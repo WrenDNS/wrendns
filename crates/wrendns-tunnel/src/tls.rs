@@ -236,7 +236,12 @@ impl PinSet {
     /// Reads `<data_dir>/cloud/tunnel-ca.json`.
     pub fn load(path: &Path) -> Result<Self, String> {
         let raw = std::fs::read(path).map_err(|e| e.to_string())?;
-        let f: PinFile = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        Self::from_json(&raw)
+    }
+
+    /// Parses the JSON form written by [`PinSet::to_json`].
+    pub fn from_json(raw: &[u8]) -> Result<Self, String> {
+        let f: PinFile = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
         let key = |s: &str| -> Result<CaKey, String> {
             CaKey::from_spki(&unhex(s).ok_or("bad hex")?).map_err(str::to_owned)
         };

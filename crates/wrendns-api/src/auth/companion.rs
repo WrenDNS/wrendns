@@ -544,6 +544,8 @@ impl CompanionAuthStore {
                     via: Via::Token { id: id.to_owned() },
                     agent: None,
                     display: None,
+                    relay: None,
+                    session: None,
                     companion: Some(CompanionGrant {
                         companion_id: comp_id.clone(),
                         scopes,
@@ -568,6 +570,8 @@ impl CompanionAuthStore {
                         via: Via::Token { id: id.to_owned() },
                         agent: None,
                         display: None,
+                        relay: None,
+                        session: None,
                         companion: Some(CompanionGrant {
                             companion_id: comp_id.clone(),
                             scopes: BTreeSet::new(),

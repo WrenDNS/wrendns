@@ -421,8 +421,22 @@ async fn api_906_companions_api_roles_agent_refusal_and_mcp() {
     assert_eq!(s_w, StatusCode::CONFLICT);
     assert_eq!(vw["code"], "weakening_needs_guarded");
 
-    // ThroughTunnel refuses companion discovery with 403 remote_not_allowed.
-    let mut tun = app.signed_in(
+    // ThroughTunnel refuses companion discovery with 403 remote_not_allowed (even for a valid
+    // relayed admin session).
+    let (s_ra, _, _) = send(
+        &app,
+        app.signed_in(
+            "PUT",
+            "/api/v1/cloud/settings",
+            serde_json::json!({"allowRemoteAdmin": true}),
+        ),
+    )
+    .await;
+    assert_eq!(s_ra, StatusCode::OK);
+    let (rel_cookie, rel_csrf) = app.relayed_hosted_session(auth::Role::Admin);
+    let mut tun = with_session(
+        &rel_cookie,
+        &rel_csrf,
         "POST",
         "/api/v1/companions/discover",
         serde_json::json!({"upstream": "https://xdr.home.example.net"}),

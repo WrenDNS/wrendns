@@ -2864,6 +2864,26 @@
       "docs": "recovery"
     },
     {
+      "id": "wrendns-cloud",
+      "title": "Connect a cluster to WrenDNS Cloud",
+      "term": "WrenDNS Cloud",
+      "summary": "Links a WrenDNS cluster to WrenDNS Cloud over an outbound mutually authenticated tunnel for encrypted remote access, certificate renewal, and multi-site management. Local DNS answering never depends on the cloud tunnel.",
+      "when": "You want encrypted remote access to your cluster UI or roaming DNS through WrenDNS Cloud without opening inbound firewall ports.",
+      "example": "On the cluster primary under Settings -> WrenDNS Cloud, select Link to WrenDNS Cloud, compare the grouped 8x8 cloud key fingerprint with the portal confirmation page, and confirm the code.",
+      "caution": "Linking, unlinking, key recovery, slug moves, and cloud settings are admin-only and LAN-only by default (refused over the cloud relay and refused to agent tokens). Replace a cloud key only for manual recovery after removal or key_in_use; losing the cloud raises degraded health only and never interrupts local DNS.",
+      "docs": "wrendns-cloud"
+    },
+    {
+      "id": "wrendns-cloud-hosted-signin",
+      "title": "Hosted sign-in, subject approvals, and node factors",
+      "term": "Hosted sign-in",
+      "summary": "Maps WrenDNS Cloud portal users to local node roles without trusting cloud group claims. Every new subject waits in the pending queue with its cloud email labelled unverified, from the cloud until an administrator on the local network approves it and assigns a role.",
+      "when": "You linked your cluster to WrenDNS Cloud and want approved people to sign in remotely over the cloud relay with a node-held second factor.",
+      "example": "On your local network under Settings -> WrenDNS Cloud, approve a pending subject as viewer or operator, enroll a node-held TOTP authenticator or passkey for that subject, and keep maximum hosted role at operator.",
+      "caution": "Relayed sign-in is refused without an enrolled node-held TOTP or passkey and is blocked whenever an unacknowledged Certificate Transparency alert is active. All hosted sign-in approvals, role changes, factor enrolments, settings, and CT-alert acknowledgements require a session created directly on the LAN and are never available to agent tokens.",
+      "docs": "wrendns-cloud"
+    },
+    {
       "id": "dhcp-service-impact",
       "title": "DHCP service impact and safety waits",
       "term": "Service impact",

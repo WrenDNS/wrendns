@@ -403,7 +403,7 @@
             {/if}
           </div>
         {/if}
-        <p class="legend small muted" aria-label="Legend">
+        <p class="map-legend small muted" aria-label="Legend">
           {#each HEALTH_ORDER as h (h)}
             <span class="lg {h}"><svg width="16" height="16" viewBox="-9 -9 18 18" aria-hidden="true"><path d={HEALTH_SHAPE[h]} /></svg>{HEALTH_SHORT[h]}</span>
           {/each}
@@ -428,6 +428,9 @@
 </div>
 
 <style>
+  .filters {
+    gap: 10px;
+  }
   .worldscroll {
     overflow-x: auto;
     padding-bottom: 4px;
@@ -493,7 +496,10 @@
     cursor: pointer;
     text-align: left;
   }
-  svg {
+  .worldfig figcaption {
+    margin-bottom: 6px;
+  }
+  .worldscroll > svg {
     display: block;
     width: 100%;
     min-width: 640px;
@@ -567,11 +573,17 @@
   .marker.idle .diamond {
     stroke: var(--muted);
   }
-  .lg svg {
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
     min-width: 0;
   }
-  .lg.marker-lg {
-    color: var(--muted);
+  th,
+  td {
+    text-align: left;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--surface-2);
   }
   .attribution {
     margin: 12px 0 0;

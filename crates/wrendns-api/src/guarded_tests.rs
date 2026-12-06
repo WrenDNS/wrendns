@@ -36,6 +36,11 @@ const GUARDED_IDS: &[&str] = &[
     "dhcp-wait-end",
     "dhcp-member-remove-statement",
     "dhcp-record-new",
+    "cloud-link",
+    "cloud-unlink",
+    "cloud-new-key",
+    "cloud-move-slug",
+    "cloud-settings",
     "companions",
 ];
 

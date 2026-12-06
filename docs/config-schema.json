@@ -116,6 +116,10 @@
         "trust_edns_mac_from": []
       }
     },
+    "cloud": {
+      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nsettings (`[cloud]`): replicated configuration holding `lan_networks` only. Serialized\nonly when set (CLU-010).",
+      "$ref": "#/$defs/CloudConfig"
+    },
     "cluster": {
       "description": "Cluster identity (full cluster settings arrive with M5).",
       "$ref": "#/$defs/ClusterConfig",
@@ -1563,6 +1567,20 @@
           "default": [],
           "items": {
             "description": "IP network, e.g. \"192.168.0.0/16\" or \"fd00::/8\" (a bare address means a single host).",
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CloudConfig": {
+      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
+      "type": "object",
+      "properties": {
+        "lan_networks": {
+          "description": "Additional CIDRs refused as relayed source addresses (`spec/14` §12.2), beyond the\nbuilt-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.",
+          "type": "array",
+          "items": {
             "type": "string"
           }
         }

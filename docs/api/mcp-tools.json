@@ -1320,6 +1320,21 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "cloud_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. Nothing is planned for apply_plan and nothing changes. The plan an update of the cluster would follow now, made by the primary: from and to per node, the order (canaries, replicas, witnesses, the primary last), the nodes not updated and why (up to date, container or Helm, no helper, updates off, offline or in maintenance as warnings), the release notes link and the index's date, the blockers (pinned, a configuration bake, a drill, too few nodes), and whether DNS stops (a single node). Propose it to an admin with the numbers: the start is their click in the web UI with their password; apply_plan refuses an update plan for every agent token. Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,

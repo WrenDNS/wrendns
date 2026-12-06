@@ -171,17 +171,13 @@ impl Applier for Companions {
             return Err(Problem::new(Code::InvalidConfig, msg));
         }
 
-        // Check licensed companions (T31.21 entitlements gate, §7.14.13 / §8.18).
+        // Check licensed companions against live PlatformService entitlements (REQ: API-906, CLD-912, §8.18).
         for c in &next {
-            if c.enabled && c.product.is_some() {
-                return Err(Problem::new(
-                    Code::CompanionNeedsCloudLink,
-                    format!(
-                        "licensed companion `{}` cannot be enabled until WrenDNS Cloud entitlements are linked (T31.21)",
-                        c.id
-                    ),
-                )
-                .hint("Link this cluster to WrenDNS Cloud or register the companion disabled."));
+            if c.enabled
+                && let Some(product) = &c.product
+            {
+                cx.host
+                    .check_companion_entitlement(c.id.as_str(), product.as_str())?;
             }
         }
 

@@ -59,8 +59,8 @@ pub use schema::*;
 pub use types::{ByteSize, Cidr, SafeString, SourceSpec, parse_rfc3339, parse_source};
 pub use validate::{
     MAX_LISTS, MAX_PUBLIC_URL, MatchKey, UPSTREAM_SCHEMES, addrs_clash, check_public_url,
-    dnstap_address_ok, otlp_errors, probe_target, provider_errors as oidc_provider_errors,
-    sink_errors, valid_list_name,
+    cloud_lan_network_ok, dnstap_address_ok, otlp_errors, probe_target,
+    provider_errors as oidc_provider_errors, sink_errors, valid_list_name,
 };
 
 /// A config problem located by its key path (e.g. `upstream[1].url`, `cache.bogus`).
@@ -239,6 +239,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "slo",
         "probe",
         "upstream_check",
+        "cloud",
     ] {
         if let Some(Value::Table(t)) = root.get(section) {
             keys.extend(t.keys().map(|k| format!("{section}.{k}")));

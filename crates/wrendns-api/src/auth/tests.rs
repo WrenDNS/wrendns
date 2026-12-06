@@ -27,6 +27,8 @@ fn api_003_promotion_is_confirmed_with_the_password() {
         },
         agent: None,
         display: None,
+        relay: None,
+        session: None,
         companion: None,
     };
     assert_eq!(
@@ -646,6 +648,7 @@ fn api_004_break_glass_default_refuses_lan_on_every_path() {
         basic: Some(("root".into(), "correct horse battery".into())),
         https: true,
         remote,
+        relayed: false,
     };
     assert_eq!(
         a.authenticate(&basic(Some(lan)), T0 + 2).unwrap_err().code,

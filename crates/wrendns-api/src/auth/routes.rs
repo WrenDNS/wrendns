@@ -31,12 +31,16 @@ pub(crate) fn reason(headers: &HeaderMap) -> Option<String> {
         .map(|r| r.chars().take(500).collect())
 }
 
-/// The session cookie's name on plain HTTP.
+/// The session cookie's name on plain HTTP (and legacy fallback).
 pub const COOKIE: &str = "wrendns_session";
-/// REQ: API-906 (T31.20, ADR-1121 point 7) — the host-only session cookie's name on HTTPS
-/// (`Secure`, `Path=/`, no `Domain`). A sibling host under the same home domain cannot plant or
-/// shadow it.
+/// REQ: API-004, API-906, CLD-902 (T36.6, T31.20, ADR-1049 §4, ADR-1121 point 7) — host-only
+/// session cookie emitted over HTTPS (`Secure`, `Path=/`, no `Domain`). A sibling host under the
+/// same home domain cannot plant or shadow it.
 pub const HOST_COOKIE: &str = "__Host-wrendns_session";
+/// REQ: API-004, CLD-902 (T36.6, ADR-1049 §4) — `__Host-` prefixed OIDC state cookie emitted over HTTPS.
+pub const HOST_FLOW_COOKIE: &str = "__Host-wrendns_oidc";
+/// REQ: API-004, CLD-902 (T36.6, ADR-1049 §4) — `__Host-` prefixed hosted factor cookie emitted over HTTPS.
+pub const HOST_FACTOR_COOKIE: &str = "__Host-wrendns_factor";
 /// REQ: API-906 (T31.20, ADR-1121 point 7) — requests whose headers exceed 16 KiB get a 431 page
 /// explaining how to clear site cookies (cookie-flood defence).
 pub const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -71,11 +75,16 @@ pub(crate) fn body<T>(b: Result<Json<T>, JsonRejection>) -> Result<T, Problem> {
         .map_err(|e| Problem::invalid(format!("request body: {}", e.body_text())))
 }
 
-/// The client's address. Behind a trusted proxy (`[api] trusted_proxies`: an ingress, a
-/// reverse proxy) it's the rightmost `X-Forwarded-For` entry that isn't itself a trusted
-/// proxy; entries further left are client-supplied and can be forged. Used for lockouts,
-/// break-glass networks, Stage 2 pass binding, and audit entries.
+/// The client's address. On a relayed request (`RelayContext`), always returns the broker's
+/// reported address and never reads `X-Forwarded-For` or `ConnectInfo` (REQ: CLD-901, `spec/14`
+/// §12.2). Behind a trusted proxy (`[api] trusted_proxies`: an ingress, a reverse proxy) it's the
+/// rightmost `X-Forwarded-For` entry that isn't itself a trusted proxy; entries further left are
+/// client-supplied and can be forged. Used for lockouts, break-glass networks, Stage 2 pass
+/// binding, and audit entries.
 pub fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
+    if let Some(relay) = req_ext.get::<super::RelayContext>() {
+        return relay.reported_ip;
+    }
     if let Some(o) = req_ext.get::<OnBehalfOf>() {
         return o.0;
     }
@@ -108,6 +117,9 @@ pub(crate) fn remote_under(
     headers: &HeaderMap,
     proxies: &[(IpAddr, u8)],
 ) -> IpAddr {
+    if let Some(relay) = req_ext.get::<super::RelayContext>() {
+        return relay.reported_ip;
+    }
     let trusted = |ip: IpAddr| proxies.iter().any(|(n, l)| super::in_network(ip, *n, *l));
     let _ = auth;
     let peer = req_ext
@@ -144,6 +156,9 @@ pub(crate) fn remote_under_proven(
     new: &[(IpAddr, u8)],
     old: &[(IpAddr, u8)],
 ) -> Option<IpAddr> {
+    if super::is_relayed(req_ext) {
+        return None;
+    }
     let peer = req_ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())?;
     let listed = |l: &[(IpAddr, u8)]| l.iter().any(|(n, len)| super::in_network(peer, *n, *len));
     if listed(new) {
@@ -180,6 +195,11 @@ pub(crate) fn break_glass_proxied(
     req_ext: &axum::http::Extensions,
     headers: &HeaderMap,
 ) -> bool {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 3) — a relayed request is always remote: never
+    // loopback, never inside `allowed_admin_networks`, never break-glass.
+    if super::is_relayed(req_ext) {
+        return true;
+    }
     let s = auth.settings();
     if !(s.disable_local_login && s.break_glass_default) || req_ext.get::<OnBehalfOf>().is_some() {
         return false;
@@ -188,6 +208,104 @@ pub(crate) fn break_glass_proxied(
         .get::<ConnectInfo<SocketAddr>>()
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip());
     !is_trusted_proxy(auth, peer) && PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
+}
+
+/// REQ: API-004, API-016, CLD-902 (T36.6 AC 11, ADR-1049) — true only when the incoming HTTP
+/// request arrived directly on the local network:
+/// - NOT relayed (`!RelayContext` and `!ThroughTunnel`),
+/// - NOT through a public listener (`!ListenerMeta.public`),
+/// - NOT through a `proxy_protocol` listener (`!ListenerMeta.proxy_protocol`),
+/// - NOT through an untrusted reverse proxy (`!break_glass_proxied`), and
+/// - source address inside `allowed_admin_networks`.
+#[must_use]
+pub fn request_is_lan(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
+    if super::is_relayed(req_ext) {
+        return false;
+    }
+    if let Some(meta) = req_ext.get::<super::ListenerMeta>()
+        && (meta.public || meta.proxy_protocol)
+    {
+        return false;
+    }
+    if break_glass_proxied(auth, req_ext, headers) {
+        return false;
+    }
+    if req_ext.get::<ConnectInfo<SocketAddr>>().is_some() || req_ext.get::<OnBehalfOf>().is_some() {
+        let ip = remote(auth, req_ext, headers);
+        auth.in_allowed_admin_networks(ip)
+    } else {
+        !auth.settings().admin_networks.is_empty()
+    }
+}
+
+/// REQ: API-004, API-016, CLD-902 (T36.6 AC 11, ADR-1049) — the single shared helper gating every
+/// "on the LAN" step: true only when the current request arrived directly on the LAN AND the
+/// session was created directly on the LAN (`origin == Lan && made_on_lan`).
+///
+/// A session opened through a `proxy_protocol` listener whose header claimed a LAN address is
+/// NEVER a LAN session.
+#[must_use]
+pub fn session_made_on_lan(
+    auth: &Auth,
+    p: &Principal,
+    req_ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+) -> bool {
+    if !request_is_lan(auth, req_ext, headers) {
+        return false;
+    }
+    if !matches!(p.via, Via::Session { .. }) || p.agent.is_some() || p.display.is_some() {
+        return false;
+    }
+    p.session
+        .as_ref()
+        .is_some_and(|s| s.origin == super::SessionOrigin::Lan && s.made_on_lan)
+}
+
+/// REQ: API-004, API-016, CLD-902 (T36.6 AC 11) — enforces an interactive LAN admin session
+/// (never for agents, never over relay, never through public or `proxy_protocol` listeners).
+pub(crate) fn require_lan_admin_session(
+    auth: &Auth,
+    p: &Principal,
+    req_ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+    what: &str,
+) -> Result<(), Problem> {
+    if p.agent.is_some() {
+        return Err(Problem::new(
+            Code::AgentNotAllowed,
+            format!("{what} is not available to agents"),
+        )
+        .hint("Use an interactive administrator session on the local network."));
+    }
+    if p.role != Role::Admin {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!("this needs the admin role; you have {}", p.role.as_str()),
+        ));
+    }
+    if !matches!(p.via, Via::Session { .. }) {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!("{what} requires a signed-in interactive administrator session"),
+        )
+        .hint("Sign in to the web UI on your local network."));
+    }
+    if super::is_relayed(req_ext) {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            format!("{what} can't be done through the remote connection"),
+        )
+        .hint("Sign in to the node's own web UI on your local network."));
+    }
+    if !session_made_on_lan(auth, p, req_ext, headers) {
+        return Err(Problem::new(
+            Code::LanSessionRequired,
+            format!("{what} requires a session created directly on the local network"),
+        )
+        .hint("Sign in directly on a local listener from an address inside allowed_admin_networks (not relayed, not public, and not via proxy_protocol)."));
+    }
+    Ok(())
 }
 
 pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -213,7 +331,7 @@ pub struct TlsConnection;
 /// HTTP Basic credentials in the clear. The MCP server's in-process requests carry it only when
 /// their outer request qualified.
 pub fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> bool {
-    if req_ext.get::<TlsConnection>().is_some() {
+    if req_ext.get::<TlsConnection>().is_some() || super::is_relayed(req_ext) {
         return true;
     }
     let says = headers
@@ -235,14 +353,17 @@ pub fn is_https(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderM
 }
 
 /// REQ: API-906 (T31.27, §8.10) — strict loopback check for Stage 2 passes on plain HTTP:
-/// peer is loopback, `remote()` equals peer (no trusted proxy), NO forwarding headers
-/// (`X-Forwarded-For`, `X-Forwarded-Proto`, `Forwarded`), and `Host` host is `localhost`,
+/// peer is loopback (never relayed), `remote()` equals peer (no trusted proxy), NO forwarding
+/// headers (`X-Forwarded-For`, `X-Forwarded-Proto`, `Forwarded`), and `Host` host is `localhost`,
 /// `127.0.0.1`, or `[::1]`.
 pub fn is_strict_loopback(
     auth: &Auth,
     req_ext: &axum::http::Extensions,
     headers: &HeaderMap,
 ) -> bool {
+    if super::is_relayed(req_ext) {
+        return false;
+    }
     let Some(peer) = req_ext
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip().to_canonical())
@@ -659,6 +780,8 @@ pub async fn authenticate(
     next: Next,
 ) -> Response {
     let headers = req.headers().clone();
+    let relayed = super::is_relayed(req.extensions());
+    let relay_ctx = req.extensions().get::<super::RelayContext>().copied();
     let https = is_https(&auth, req.extensions(), &headers);
     let ip = remote(&auth, req.extensions(), &headers);
     // A proxied request that isn't trusted can't be break-glass: no address to check (ADR-944).
@@ -690,12 +813,13 @@ pub async fn authenticate(
             basic,
             https,
             remote: ip,
+            relayed,
         };
         auth2.authenticate(&p, now())
     })
     .await;
     let path = req.uri().path().to_owned();
-    let principal = match result {
+    let mut principal = match result {
         Ok(Some(p)) => p,
         Ok(None) => {
             return challenge(&auth, &path, false, Problem::new(Code::Unauthorized, "sign in to use the API")
@@ -704,6 +828,7 @@ pub async fn authenticate(
         }
         Err(p) => return challenge(&auth, &path, presented_token, p.into_response()),
     };
+    principal.relay = relay_ctx;
     let method = req.method().clone();
     // REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.12) — companion tokens (`wdt_…`) are strictly
     // confined to `/api/v1/companions/self*` and the routes their granted scopes name. A rotated
@@ -749,7 +874,6 @@ pub async fn authenticate(
         return refused;
     }
     // REQ: AGT-004, AGT-005, AGT-009 — agent tokens: scopes, group, rate, reason, kill switch.
-    let mut principal = principal;
     if let (Some(grant), Via::Token { id }) = (principal.agent.as_mut(), &principal.via) {
         grant.client = headers
             .get("x-wrendns-client")
@@ -917,15 +1041,51 @@ pub async fn require_admin(req: axum::extract::Request, next: Next) -> Response 
     require(Role::Admin, req, next).await
 }
 
+/// REQ: API-004, CLD-902 (T36.6 AC 3, ADR-1049) — enforces the `admin` role and refuses relayed
+/// interactive sessions arriving over a hosted name unless `allow_remote_admin` is enabled or the
+/// request arrived on a verified custom hostname.
+pub async fn require_admin_guarded(
+    State((backend, auth)): State<(crate::Shared, AuthState)>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    let Some(p) = req.extensions().get::<Principal>() else {
+        return Problem::new(Code::Unauthorized, "sign in to use the API").into_response();
+    };
+    if p.role < Role::Admin {
+        return Problem::new(
+            Code::Forbidden,
+            format!("this needs the admin role; you have {}", p.role.as_str()),
+        )
+        .into_response();
+    }
+    if super::is_relayed(req.extensions()) && matches!(p.via, Via::Session { .. }) {
+        let host_class = auth.effective_host_class(p, req.headers(), req.extensions());
+        let remote_admin_allowed = backend
+            .cloud_backend()
+            .is_some_and(|c| c.cloud_remote_admin_allowed() || c.cloud_remote_guarded_allowed());
+        if host_class == super::HostClass::Hosted && !remote_admin_allowed {
+            return Problem::new(
+                Code::RemoteNotAllowed,
+                "admin routes can't be used over a hosted name while remote admin is off",
+            )
+            .hint("Sign in on your local network, enable allow_remote_admin, or use a verified custom domain.")
+            .into_response();
+        }
+    }
+    next.run(req).await
+}
+
 pub(crate) fn principal(ext: &axum::http::Extensions) -> Result<Principal, Problem> {
     ext.get::<Principal>()
         .cloned()
         .ok_or_else(|| Problem::new(Code::Unauthorized, "sign in to use the API"))
 }
 
-fn session_cookie(s: &NewSession, ttl: u64, https: bool) -> HeaderValue {
-    // REQ: API-906 (T31.20 AC 6, ADR-1121 point 7) — `__Host-wrendns_session` on HTTPS (Secure,
-    // Path=/, no Domain); `wrendns_session` on plain HTTP.
+pub(crate) fn session_cookie(s: &NewSession, ttl: u64, https: bool) -> HeaderValue {
+    // REQ: API-004, API-906 (T36.6, T31.20 AC 6, ADR-1049 §4, ADR-1121 point 7) — emit
+    // `__Host-wrendns_session` with `Path=/; Secure` (no Domain) on HTTPS; keep
+    // `wrendns_session` on plain HTTP.
     let (name, secure) = if https {
         (HOST_COOKIE, "; Secure")
     } else {
@@ -946,6 +1106,26 @@ fn clear_host_cookie() -> HeaderValue {
 
 fn clear_cookie() -> HeaderValue {
     HeaderValue::from_static("wrendns_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+}
+
+pub(crate) fn factor_cookie(value: &str, max_age: u64, https: bool) -> HeaderValue {
+    let raw = if https {
+        format!(
+            "{HOST_FACTOR_COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}; Secure"
+        )
+    } else {
+        format!(
+            "{}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}",
+            super::hosted::FACTOR_COOKIE
+        )
+    };
+    HeaderValue::from_str(&raw).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+pub(crate) fn factor_cookie_from(headers: &HeaderMap) -> Option<String> {
+    cookie(headers, HOST_FACTOR_COOKIE)
+        .or_else(|| cookie(headers, super::hosted::FACTOR_COOKIE))
+        .map(str::to_owned)
 }
 
 // ---- types
@@ -1485,6 +1665,7 @@ pub(crate) async fn status(
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
 ) -> Result<Json<AuthStatus>, Problem> {
+    let relayed = super::is_relayed(&req_ext);
     let https = is_https(&auth, &req_ext, &headers);
     let (session, bearer, basic) = presented(&headers, https);
     let ip = remote(&auth, &req_ext, &headers);
@@ -1498,6 +1679,7 @@ pub(crate) async fn status(
             basic,
             https,
             remote: p_ip,
+            relayed,
         };
         let who = auth.authenticate(&p, now()).ok().flatten();
         let (user, csrf) = match &who {
@@ -1522,11 +1704,24 @@ pub(crate) async fn status(
             authenticated: user.is_some(),
             user,
             csrf_token: csrf,
-            local_login: !proxied && auth.local_login_allowed(ip),
+            local_login: !relayed && !proxied && auth.local_login_allowed(ip),
             oidc,
         }))
     })
     .await
+}
+
+/// REQ: CLD-901 (`spec/14` §12.2) — refuses an endpoint over the cloud relay with 403
+/// `remote_not_allowed`.
+fn refuse_relayed(ext: &axum::http::Extensions, what: &str) -> Result<(), Problem> {
+    if super::is_relayed(ext) {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            format!("{what} can't be done through the remote connection"),
+        )
+        .hint("Sign in to the node's own web UI on your local network."));
+    }
+    Ok(())
 }
 
 /// Create the first admin.
@@ -1543,13 +1738,24 @@ pub(crate) async fn setup(
     req_ext: axum::http::Extensions,
     b: Result<Json<SetupRequest>, JsonRejection>,
 ) -> Result<Response, Problem> {
+    // REQ: CLD-901 (`spec/14` §12.2) — first-run setup is refused over the relay.
+    refuse_relayed(&req_ext, "first-run setup")?;
     let r = body(b)?;
     let ip = remote(&auth, &req_ext, &headers);
     let https = is_https(&auth, &req_ext, &headers);
+    let made_on_lan = request_is_lan(&auth, &req_ext, &headers);
     let ttl = auth.settings().session_ttl_secs;
     let (user, sess, info) = blocking(move || {
         let user = auth.setup(&r.setup_token, &r.username, &r.password, now())?;
-        let sess = auth.start_session(&user, ip, now())?;
+        let sess = auth.start_session_with_meta(
+            &user,
+            ip,
+            now(),
+            wrendns_store::state::SessionMeta {
+                made_on_lan,
+                ..wrendns_store::state::SessionMeta::default()
+            },
+        )?;
         let info = me(&auth, &user, None)?;
         Ok((user, sess, info))
     })
@@ -1586,10 +1792,22 @@ pub(crate) async fn login(
 ) -> Result<Response, Problem> {
     let r = body(b)?;
     let ip = remote(&auth, &req_ext, &headers);
+    // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 2, AC 3) — local password sign-in and break-glass
+    // are refused over the relay; failures count by reported IP (5 attempts -> 429 rate_limited).
+    if super::is_relayed(&req_ext) {
+        let relay = req_ext.get::<super::RelayContext>().copied();
+        let problem =
+            match blocking(move || Ok(auth.relayed_login_refusal(ip, relay.as_ref(), now()))).await
+            {
+                Ok(p) | Err(p) => p,
+            };
+        return Err(problem);
+    }
     if break_glass_proxied(&auth, &req_ext, &headers) {
         return Err(Auth::local_login_refused());
     }
     let https = is_https(&auth, &req_ext, &headers);
+    let made_on_lan = request_is_lan(&auth, &req_ext, &headers);
     let ttl = auth.settings().session_ttl_secs;
     let (sess, info) = blocking(move || {
         let user = auth.login(
@@ -1600,13 +1818,22 @@ pub(crate) async fn login(
             ip,
             now(),
         )?;
-        let sess = auth.start_session(&user, ip, now())?;
+        let sess = auth.start_session_with_meta(
+            &user,
+            ip,
+            now(),
+            wrendns_store::state::SessionMeta {
+                made_on_lan,
+                ..wrendns_store::state::SessionMeta::default()
+            },
+        )?;
         // REQ: API-006 — sign-ins are audited (failures only when they lock an account).
         let who = Actor {
             name: user.username.clone(),
             kind: "session",
             remote: Some(ip.to_string()),
             reason: None,
+            relay: None,
         };
         auth.record(&who, "auth.login", &user.username, &serde_json::json!({}));
         Ok((sess, me(&auth, &user, None)?))
@@ -1724,6 +1951,9 @@ pub(crate) async fn open_display(
     req_ext: axum::http::Extensions,
     b: Result<Json<OpenDisplay>, JsonRejection>,
 ) -> Result<Response, Problem> {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 8) — wall display links are LAN-only and refused
+    // over the relay.
+    refuse_relayed(&req_ext, "opening a wall display")?;
     let r = body(b)?;
     let ip = remote(&auth, &req_ext, &headers);
     let https = is_https(&auth, &req_ext, &headers);
@@ -1735,6 +1965,7 @@ pub(crate) async fn open_display(
             kind: "session",
             remote: Some(ip.to_string()),
             reason: None,
+            relay: None,
         };
         auth.record(&who, "display.open", &name, &serde_json::json!({}));
         Ok((sess, name))
@@ -1787,6 +2018,7 @@ pub(crate) async fn create_display(
     req_ext: axum::http::Extensions,
     b: Result<Json<CreateDisplay>, JsonRejection>,
 ) -> Result<(StatusCode, Json<NewDisplay>), Problem> {
+    refuse_relayed(&req_ext, "managing wall displays")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -1863,6 +2095,7 @@ pub(crate) async fn revoke_display(
     req_ext: axum::http::Extensions,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing wall displays")?;
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
@@ -1926,12 +2159,38 @@ pub(crate) async fn logout(
 }
 
 fn flow_cookie(value: &str, max_age: u64, https: bool) -> HeaderValue {
-    let secure = if https { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{}={value}; Path=/api/v1/auth/oidc; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}",
-        super::oidc::FLOW_COOKIE
-    ))
-    .unwrap_or_else(|_| HeaderValue::from_static(""))
+    // REQ: API-004 (T36.6, ADR-1049 §4) — `__Host-wrendns_oidc` requires `Path=/; Secure` (no
+    // Domain) on HTTPS; keep the legacy path-scoped cookie name on plain HTTP.
+    let raw = if https {
+        format!(
+            "{HOST_FLOW_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}; Secure"
+        )
+    } else {
+        format!(
+            "{}={value}; Path=/api/v1/auth/oidc; HttpOnly; SameSite=Lax; Max-Age={max_age}",
+            super::oidc::FLOW_COOKIE
+        )
+    };
+    HeaderValue::from_str(&raw).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+fn wants_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|a| a.contains("application/json") && !a.contains("text/html"))
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 
 /// REQ: API-906 (T31.27, §8.10) — returns true if a relative redirect target would land under
@@ -1962,17 +2221,26 @@ pub(crate) fn to_ui(path: &str) -> Response {
 
 /// Where a failed sign-in lands: the sign-in page with the reason.
 fn login_error(message: &str) -> Response {
-    let enc: String = message
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                char::from(b).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect();
-    to_ui(&format!("/#/?loginError={enc}"))
+    to_ui(&format!("/#/?loginError={}", percent_encode(message)))
+}
+
+fn hosted_problem_response(headers: &HeaderMap, p: Problem) -> Response {
+    if wants_json(headers) {
+        return p.into_response();
+    }
+    let code_str = serde_json::to_value(p.code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "forbidden".into());
+    let mut r = to_ui(&format!(
+        "/#/?loginError={}&code={}",
+        percent_encode(&p.detail),
+        percent_encode(&code_str)
+    ));
+    if let Ok(v) = HeaderValue::from_str(&code_str) {
+        r.headers_mut().insert("x-wrendns-error", v);
+    }
+    r
 }
 
 /// Start signing in with an OIDC provider.
@@ -1983,6 +2251,7 @@ fn login_error(message: &str) -> Response {
 #[utoipa::path(get, path = "/api/v1/auth/oidc/{id}/start", tag = "auth",
     params(("id" = String, Path, description = "Provider ID"), OidcStart),
     responses((status = 302, description = "To the provider's sign-in page."),
+        (status = 403, body = Problem, description = "Refused (for example, an active CT alert blocks relayed sign-in)."),
         (status = 404, body = Problem, description = "Not found."), (status = 503, body = Problem, description = "Not available on this node right now.")))]
 pub(crate) async fn oidc_start(
     State(auth): State<AuthState>,
@@ -1994,8 +2263,27 @@ pub(crate) async fn oidc_start(
     let Some(oidc) = auth.oidc() else {
         return login_error("sign-in providers aren't configured");
     };
+    // REQ: API-004, CLD-902 (T36.6 AC 8) — block relayed hosted sign-in while a CT alert is active.
+    if oidc.is_hosted(&id) && super::is_relayed(&req_ext) && auth.ct_alert_active() {
+        return hosted_problem_response(
+            &headers,
+            Problem::new(
+                Code::CtAlertActive,
+                "relayed sign-in is blocked while an unacknowledged Certificate Transparency alert is active",
+            )
+            .hint("Inspect and acknowledge the CT alert on your local network before signing in remotely."),
+        );
+    }
     let back = super::oidc::safe_return(q.return_to.as_deref());
-    match oidc.start(&id, &back).await {
+    let raw_host = super::hosted::request_host(&headers).map(str::to_owned);
+    let verified_custom = auth
+        .hosted_settings()
+        .map(|s| s.verified_custom_hosts)
+        .unwrap_or_default();
+    match oidc
+        .start_for_host(&id, &back, raw_host.as_deref(), &verified_custom)
+        .await
+    {
         Ok(s) => {
             let mut r = to_ui(&s.redirect);
             r.headers_mut().insert(
@@ -2021,7 +2309,10 @@ pub(crate) async fn oidc_start(
 /// sign-in and performs the bound operation; the browser goes to `/#/cluster` with the outcome.
 #[utoipa::path(get, path = "/api/v1/auth/oidc/{id}/callback", tag = "auth",
     params(("id" = String, Path, description = "Provider ID"), OidcCallback),
-    responses((status = 302, description = "Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`.")))]
+    responses((status = 302, description = "Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`."),
+        (status = 202, body = super::hosted::HostedFactorChallenge, description = "Relayed hosted sign-in requires verifying a node-held second factor (`Accept: application/json`)."),
+        (status = 403, body = Problem, description = "Hosted sign-in refused (`pending_approval`, `node_factor_required`, or `ct_alert_active` when `Accept: application/json`).")))]
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn oidc_callback(
     State((auth, backend)): State<(AuthState, crate::Shared)>,
     headers: HeaderMap,
@@ -2045,21 +2336,120 @@ pub(crate) async fn oidc_callback(
     let (Some(code), Some(state)) = (q.code.as_deref(), q.state.as_deref()) else {
         return login_error("the provider's answer was incomplete");
     };
-    let browser = cookie(&headers, super::oidc::FLOW_COOKIE)
+    let browser = cookie(&headers, HOST_FLOW_COOKIE)
+        .or_else(|| cookie(&headers, super::oidc::FLOW_COOKIE))
         .or_else(|| cookie(&headers, crate::legacy::FLOW_COOKIE))
         .map(str::to_owned);
-    let (who, back) = match oidc.finish(&id, code, state, browser.as_deref()).await {
+    let raw_host = super::hosted::request_host(&headers).map(str::to_owned);
+    let finished = match oidc
+        .finish_for_host(&id, code, state, browser.as_deref(), raw_host.as_deref())
+        .await
+    {
         Ok(v) => v,
         Err(p) => return login_error(&p.detail),
     };
     let ip = remote(&auth, &req_ext, &headers);
+    let relay = req_ext.get::<super::RelayContext>().copied();
     let https = is_https(&auth, &req_ext, &headers);
+    let made_on_lan = request_is_lan(&auth, &req_ext, &headers);
     let ttl = auth.settings().session_ttl_secs;
+
+    // REQ: API-004, API-016, CLD-902 (T36.6) — hosted provider branch: ignore group claims,
+    // check subject-to-role approval table, cap by `max_role`, enforce CT alert and node-held
+    // second factor on relayed sign-ins.
+    if let Some((issuer, hosted_cfg)) = finished.hosted {
+        let who = finished.identity;
+        let back = finished.return_to;
+        let host_class = finished.host_class;
+        let auth2 = Arc::clone(&auth);
+        let back_for_blocking = back.clone();
+        let outcome = blocking(move || {
+            let mut res = auth2.complete_hosted_oidc_callback(
+                &issuer,
+                &hosted_cfg,
+                &who,
+                host_class,
+                ip,
+                relay,
+                made_on_lan,
+                now(),
+            )?;
+            if let super::hosted::HostedCallbackOutcome::FactorRequired {
+                ref mut challenge, ..
+            } = res
+            {
+                challenge.return_to.clone_from(&back_for_blocking);
+                auth2.set_factor_challenge_return_to(&challenge.challenge, &back_for_blocking);
+            } else if let super::hosted::HostedCallbackOutcome::Session {
+                ref mut return_to, ..
+            } = res
+            {
+                *return_to = back_for_blocking;
+            }
+            Ok(res)
+        })
+        .await;
+        return match outcome {
+            Ok(super::hosted::HostedCallbackOutcome::Session {
+                session, return_to, ..
+            }) => {
+                let mut r = to_ui(&return_to);
+                let h = r.headers_mut();
+                h.append(header::SET_COOKIE, session_cookie(&session, ttl, https));
+                h.append(header::SET_COOKIE, flow_cookie("", 0, https));
+                r
+            }
+            Ok(super::hosted::HostedCallbackOutcome::FactorRequired {
+                challenge,
+                browser_cookie,
+            }) => {
+                let fc = factor_cookie(
+                    &browser_cookie,
+                    super::hosted::FACTOR_CHALLENGE_TTL_SECS,
+                    https,
+                );
+                if wants_json(&headers) {
+                    let mut r = (StatusCode::ACCEPTED, Json(challenge)).into_response();
+                    let h = r.headers_mut();
+                    h.append(header::SET_COOKIE, fc);
+                    h.append(header::SET_COOKIE, flow_cookie("", 0, https));
+                    r
+                } else {
+                    let mut r = to_ui(&format!(
+                        "/#/?hostedFactor={}&rpId={}&totp={}",
+                        percent_encode(&challenge.challenge),
+                        percent_encode(&challenge.rp_id),
+                        challenge.totp_available
+                    ));
+                    let h = r.headers_mut();
+                    h.append(header::SET_COOKIE, fc);
+                    h.append(header::SET_COOKIE, flow_cookie("", 0, https));
+                    r
+                }
+            }
+            Err(p) => hosted_problem_response(&headers, p),
+        };
+    }
+
+    let who = finished.identity;
+    let back = finished.return_to;
     let pid = id.clone();
     let issuer = oidc.issuer(&id).unwrap_or_default().to_owned();
     let signed_in = blocking(move || {
-        let user = auth.oidc_user(&oidc, &pid, &who, ip, now())?;
-        let sess = auth.start_session(&user, ip, now())?;
+        let user = auth.oidc_user_relayed(&oidc, &pid, &who, ip, relay, now())?;
+        let sess = auth.start_session_with_meta(
+            &user,
+            ip,
+            now(),
+            wrendns_store::state::SessionMeta {
+                origin: if relay.is_some() { "relayed" } else { "lan" },
+                auth_kind: "oidc",
+                host_class: "direct",
+                node_factor_verified: false,
+                made_on_lan,
+                hosted_subject: None,
+            },
+        )?;
         auth.state()
             .set_session_provider(&crypto::secret_hash(&sess.cookie), &pid, &issuer)
             .map_err(db)?;
@@ -2106,6 +2496,7 @@ pub(crate) async fn change_password(
     req_ext: axum::http::Extensions,
     b: Result<Json<PasswordChange>, JsonRejection>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "changing a password")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2156,6 +2547,7 @@ pub(crate) async fn totp_setup(
     State(auth): State<AuthState>,
     req_ext: axum::http::Extensions,
 ) -> Result<Json<TotpSetup>, Problem> {
+    refuse_relayed(&req_ext, "enrolling two-factor authentication")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
@@ -2192,6 +2584,7 @@ pub(crate) async fn totp_enable(
     req_ext: axum::http::Extensions,
     b: Result<Json<TotpCode>, JsonRejection>,
 ) -> Result<Json<RecoveryCodes>, Problem> {
+    refuse_relayed(&req_ext, "enrolling two-factor authentication")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2237,6 +2630,7 @@ pub(crate) async fn totp_disable(
     req_ext: axum::http::Extensions,
     b: Result<Json<PasswordConfirm>, JsonRejection>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "disabling two-factor authentication")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2298,6 +2692,7 @@ pub(crate) async fn create_token(
     req_ext: axum::http::Extensions,
     b: Result<Json<CreateToken>, JsonRejection>,
 ) -> Result<(StatusCode, Json<NewToken>), Problem> {
+    refuse_relayed(&req_ext, "managing API tokens")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2444,6 +2839,7 @@ pub(crate) async fn delete_token(
     req_ext: axum::http::Extensions,
     Path(id): Path<String>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing API tokens")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
@@ -2507,6 +2903,7 @@ pub(crate) async fn revoke_user_token(
     req_ext: axum::http::Extensions,
     Path((id, token)): Path<(i64, String)>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing API tokens")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;
@@ -2568,6 +2965,7 @@ pub(crate) async fn create_user(
     req_ext: axum::http::Extensions,
     b: Result<Json<CreateUser>, JsonRejection>,
 ) -> Result<(StatusCode, Json<UserInfo>), Problem> {
+    refuse_relayed(&req_ext, "managing users")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2606,6 +3004,7 @@ pub(crate) async fn update_user(
     Path(id): Path<i64>,
     b: Result<Json<UpdateUser>, JsonRejection>,
 ) -> Result<Json<UserInfo>, Problem> {
+    refuse_relayed(&req_ext, "managing users")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let r = body(b)?;
@@ -2700,6 +3099,7 @@ pub(crate) async fn delete_user(
     req_ext: axum::http::Extensions,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, Problem> {
+    refuse_relayed(&req_ext, "managing users")?;
     // REQ: CLU-003 (T9.1) — on a replica, identities come from the primary.
     auth.identity_writable()?;
     let p = principal(&req_ext)?;

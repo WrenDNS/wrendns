@@ -426,7 +426,7 @@
             </div>
           </div>
         {/if}
-        <p class="legend small muted" aria-label="Legend">
+        <p class="map-legend small muted" aria-label="Legend">
           {#each HEALTH_ORDER as h (h)}
             <span class="lg {h}" data-testid="legend-item"><svg class="hicon" width="16" height="16" viewBox="-9 -9 18 18" aria-hidden="true"><path d={HEALTH_SHAPE[h]} /></svg>{HEALTH_SHORT[h]}</span>
           {/each}
@@ -502,6 +502,9 @@
       grid-template-columns: minmax(0, 1fr) 320px;
     }
   }
+  .filters {
+    gap: 10px;
+  }
   .pill-field input {
     border: 0;
     border-radius: var(--radius-full);
@@ -517,6 +520,9 @@
   }
   .mapfig {
     margin: 0;
+  }
+  .mapfig figcaption {
+    margin-bottom: 6px;
   }
   /* Only the map itself: the legend's and the panel's icons keep their own 16 px (fork #25). */
   .mapscroll > svg {
@@ -618,31 +624,23 @@
     height: 16px;
     flex: none;
   }
-  .hbadge path {
-    fill: none;
-    stroke-width: 1.8;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    stroke: currentColor;
-  }
-  .hbadge.green {
-    color: var(--ok-strong);
-  }
-  .hbadge.yellow {
-    color: var(--warn-strong);
-  }
-  .hbadge.red {
-    color: var(--bad-strong);
-  }
-  .hbadge.idle {
-    color: var(--muted);
-  }
   .hbadge {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     font-weight: 600;
     margin-right: 8px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th,
+  td {
+    text-align: left;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--surface-2);
   }
   .nodepanel h3 {
     font-size: 13px;

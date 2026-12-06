@@ -2342,6 +2342,7 @@ impl Engine {
                 kind: "session",
                 remote: a.remote.clone(),
                 reason: None,
+                relay: None,
             },
             username: a.admin.clone(),
             session: Some(format!("fwd:{}", a.admin)),

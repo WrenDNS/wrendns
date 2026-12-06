@@ -1852,6 +1852,239 @@
         }
       }
     },
+    "/api/v1/auth/hosted/passkeys/begin": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Begin node-held passkey registration for the signed-in hosted user.",
+        "description": "Issues a single-use `WebAuthn` registration challenge scoped to the tenant's `<slug>.<suffix>`\nRelying Party ID; requires a session created directly on the local network and refuses agents.",
+        "operationId": "self_passkey_begin",
+        "responses": {
+          "200": {
+            "description": "WebAuthn registration options scoped to `<slug>.<suffix>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegisterBeginResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/passkeys/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish node-held passkey registration for the signed-in hosted user.",
+        "description": "Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) against the pending challenge\nand stores the public key on the node for relayed sign-ins; requires a LAN session.",
+        "operationId": "self_passkey_finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPasskeyInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid passkey payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/totp/enable": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Enable node-held TOTP for the signed-in hosted user.",
+        "description": "Verifies a 6-digit TOTP code against the staged secret and activates TOTP as a node-held second\nfactor for future relayed sign-ins; requires a LAN session and refuses agents.",
+        "operationId": "self_totp_enable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "TOTP enabled."
+          },
+          "401": {
+            "description": "Wrong or reused TOTP code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/totp/setup": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start node-held TOTP enrollment for the signed-in hosted user.",
+        "description": "Generates a fresh TOTP secret and `otpauth://` URI for the signed-in hosted subject; requires\na session created directly on the local network (`session_made_on_lan`) and refuses agents.",
+        "operationId": "self_totp_setup",
+        "responses": {
+          "200": {
+            "description": "Secret and otpauth URL; confirm with `/api/v1/auth/hosted/totp/enable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpSetup"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN hosted OIDC session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/hosted/verify": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Complete relayed hosted sign-in with a node-held second factor.",
+        "description": "Verifies a node-enrolled TOTP code or `WebAuthn` passkey assertion against the single-use\nchallenge issued by the hosted OIDC callback (bound by the `__Host-wrendns_factor` cookie).\nEnforces per-account relayed step-up lockout across rotating client addresses and refuses while\nan unacknowledged CT alert is active. Sets the relayed session cookie on success.",
+        "operationId": "hosted_verify",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedVerifyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Verified: relayed session cookie set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedVerifyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Expired challenge, wrong browser binding, or invalid TOTP/passkey.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Refused (for example, `ct_alert_active` or disabled subject).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed second-factor attempts for this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -2017,8 +2250,28 @@
           }
         ],
         "responses": {
+          "202": {
+            "description": "Relayed hosted sign-in requires verifying a node-held second factor (`Accept: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedFactorChallenge"
+                }
+              }
+            }
+          },
           "302": {
             "description": "Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`."
+          },
+          "403": {
+            "description": "Hosted sign-in refused (`pending_approval`, `node_factor_required`, or `ct_alert_active` when `Accept: application/json`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -2054,6 +2307,16 @@
         "responses": {
           "302": {
             "description": "To the provider's sign-in page."
+          },
+          "403": {
+            "description": "Refused (for example, an active CT alert blocks relayed sign-in).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "404": {
             "description": "Not found.",
@@ -4052,6 +4315,1156 @@
         }
       }
     },
+    "/api/v1/cloud/hosted": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Inspect hosted sign-in mappings, pending approvals, settings, and CT-alert state (admin only).",
+        "description": "Refused for agent tokens (`403 agent_not_allowed`).",
+        "operationId": "get_hosted_state",
+        "responses": {
+          "200": {
+            "description": "Current hosted sign-in state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused for agents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/ct-alert/ack": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Acknowledge an active Certificate Transparency alert on the LAN.",
+        "description": "Clears the unacknowledged CT-alert block and re-enables relayed hosted sign-in after a local\nadministrator inspects the certificate event (REQ: API-004, CLD-902; T36.6 AC 8).",
+        "operationId": "ack_ct_alert",
+        "requestBody": {
+          "description": "Optional acknowledgement note.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CtAlertAckRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "CT alert acknowledged; relayed sign-in re-enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/pending/{subject}": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Reject and remove a pending hosted subject.",
+        "description": "Deletes an unapproved hosted subject from the node's pending queue without creating any local\naccount or role mapping; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "reject_pending",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/pending/{subject}/approve": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Approve a pending hosted subject and assign a local role.",
+        "description": "Moves an unmapped hosted subject out of the pending queue into the node's subject-to-role\ntable with the chosen local role; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "approve_pending",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovePendingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Approved and mapped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSubjectInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session (`lan_session_required`, `remote_not_allowed`, or `agent_not_allowed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No unexpired pending entry for that subject.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/settings": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Update node-local hosted sign-in settings.",
+        "description": "Updates node-local `maxRole`, `verifiedCustomHosts`, and `syncAllowlist` controlling hosted\nrole caps and hosted-name write guards; requires an interactive LAN admin session.",
+        "operationId": "update_hosted_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated hosted sign-in state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedAuthState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid hostname or sync kind.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Create or update a hosted subject-to-role mapping.",
+        "description": "Maps a portal-minted subject ID (`sub`) to a local role (capped by `maxRole`) or disables an\nexisting subject; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "upsert_subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertHostedSubjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedSubjectInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid subject or missing issuer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke a hosted subject mapping, its node factors, and its active sessions.",
+        "description": "Removes the subject from the node's approval table, deletes its TOTP secret and passkeys, and\nimmediately ends all sessions belonging to that subject; requires a LAN admin session.",
+        "operationId": "delete_subject",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/begin": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Begin passkey registration for a mapped hosted subject.",
+        "description": "Issues a single-use `WebAuthn` registration challenge scoped to `<slug>.<suffix>` for an\napproved hosted subject; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_passkey_begin",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "WebAuthn registration options.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegisterBeginResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/finish": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Complete passkey registration for a mapped hosted subject.",
+        "description": "Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) and stores the public key on\nthis node; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_passkey_finish",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegisterFinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostedPasskeyInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid passkey payload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/{credential_id}": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke a registered passkey for a mapped hosted subject.",
+        "description": "Removes the named passkey credential from this node and ends relayed sessions if the subject\nno longer holds any node factor; requires an interactive LAN admin session and refuses agents.",
+        "operationId": "admin_subject_passkey_delete",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "credential_id",
+            "in": "path",
+            "description": "Passkey credential ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Passkey removed."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp": {
+      "delete": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Revoke TOTP for a mapped hosted subject.",
+        "description": "Clears the subject's node-held TOTP secret and ends relayed sessions if no other node-held\nfactor remains enrolled; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_disable",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "TOTP disabled."
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/enable": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Confirm and enable TOTP for a mapped hosted subject.",
+        "description": "Verifies a 6-digit TOTP code against the subject's staged secret and enables node-held TOTP\nfor relayed sign-ins; requires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_enable",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "TOTP enabled."
+          },
+          "401": {
+            "description": "Wrong or reused TOTP code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/setup": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Start TOTP enrollment for a mapped hosted subject.",
+        "description": "Generates a fresh node-held TOTP secret and `otpauth://` URI for an approved hosted subject;\nrequires an interactive LAN admin session and refuses agent tokens.",
+        "operationId": "admin_subject_totp_setup",
+        "parameters": [
+          {
+            "name": "subject",
+            "in": "path",
+            "description": "Portal-minted subject ID (`sub`)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "TOTP secret and otpauth URL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpSetup"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires a LAN interactive admin session.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/key/new": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Generate a fresh Ed25519 cloud key on this node (\"Make a new cloud key\").",
+        "description": "Manual recovery for `cloud_node_removed` or `key_in_use` (`spec/14` §4, §8.2): replaces the\nnode-local key and deletes the mismatched certificate. On a replica whose primary holds a\nconfirmed lease, requests a `first` certificate through the primary (`pending` until confirmed\nin the portal); on a primary or sole member, instructs the admin to link again by device code.\nNever automatic, admin interactive LAN session only, never for agent tokens.",
+        "operationId": "cloud_new_key",
+        "requestBody": {
+          "description": "Optional confirmation phrase and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "New cloud key generated; returns its grouped 8x8 fingerprint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudNewKeyResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is a witness or ephemeral pod.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/link/poll/{attempt_id}": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Poll the progress of an active WrenDNS Cloud device-code link attempt.",
+        "description": "Returns `pending`, `complete`, `expired`, or `error` (with typed portal error codes and whether\n\"Make a new cloud key\" is offered). Admin interactive LAN session only; never reachable by\nagent tokens (`403 agent_not_allowed`) or over the cloud relay without explicit opt-in.",
+        "operationId": "cloud_link_poll",
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "description": "Attempt identifier returned by POST /api/v1/cloud/link/start.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current status of the device-code link attempt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudLinkPollResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No link attempt with that ID (unknown or cleared by restart).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/link/start": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Start an RFC 8628 device-code link attempt with WrenDNS Cloud.",
+        "description": "Runs on the cluster primary (refuses standalone nodes, replicas, emergency primaries, witnesses,\nand clusters with a member missing the `cloud` gate feature). Queries reachable full members\nfor their cloud SPKI fingerprints, requests a device code from the portal, and polls in the\nbackground until confirmed, declined, or expired. Admin interactive LAN session only; refused\nfor agent tokens (`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`)\nunless explicitly opted in.",
+        "operationId": "cloud_link_start",
+        "requestBody": {
+          "description": "Optional staging portal URL override and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudLinkStartRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Device code and member key fingerprints to confirm in the portal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudLinkStartResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid portal URL or malformed request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Cluster cannot link now (standalone, replica, emergency primary, upgrade gate holding, or another attempt is running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/move-slug": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Confirm or decline a standing WrenDNS Cloud Move slug request.",
+        "description": "Sends `MoveSlugConfirm` (`confirm` or `decline`) up this confirmed member's tunnel (`spec/14`\n§4.5). When the broker answers `move_applied`, records the `slug_moved` unlink marker in\n`cloud_binding` through the primary. Admin interactive LAN session only; never reachable by\nagent tokens (`403 agent_not_allowed`).",
+        "operationId": "cloud_move_slug",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudMoveSlugRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "MoveSlugConfirm queued on the tunnel.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudMoveSlugResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid move_id or decision (must be `confirm` or `decline`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No matching standing MoveSlugRequest on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/retry": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Trigger an immediate WrenDNS Cloud retry (\"Retry now\").",
+        "description": "Clears wait gates for `csr_refused` / `countersign_refused` certificate requests and wakes a\nbacked-off or stopped tunnel (`cloud_node_removed`) to attempt a fresh dial immediately\n(`spec/14` §4.5, §8.2). Admin interactive LAN session only; never reachable by agent tokens\n(`403 agent_not_allowed`).",
+        "operationId": "cloud_retry",
+        "requestBody": {
+          "description": "Optional audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Retry triggered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudRetryResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is not linked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/settings": {
+      "put": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).",
+        "description": "Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the\n`Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or\nthis node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin\ninteractive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the\ncloud relay (`403 remote_not_allowed`) unless opted in.",
+        "operationId": "cloud_update_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated WrenDNS Cloud settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/status": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Read WrenDNS Cloud link, tunnel, certificate, removal, and node-name status.",
+        "description": "Returns whether this node is linked to WrenDNS Cloud, tunnel health and cipher suite, grouped\n8x8 cloud key fingerprint, certificate validity and two-thirds-life renewal timestamp, lease\nverdict, pending disconnects or slug moves, member removals, node-name sync results, configured\nLAN refusal networks, and node-local relay opt-ins. Never returns private keys, tokens, or raw\nDER bytes. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).",
+        "operationId": "cloud_status",
+        "responses": {
+          "200": {
+            "description": "Current WrenDNS Cloud status on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cloud/unlink": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Unlink this cluster from WrenDNS Cloud.",
+        "description": "Commits the `unlink` marker to `cloud_binding` on the primary (allowed on an emergency primary\ntoo) so every full member sends `Disconnect{unlink}` on its tunnel and deletes its local cloud\nkey only once the broker confirms denial (`Close{removed}` or `certificate_revoked`). Admin\ninteractive LAN session only; never reachable by agent tokens (`403 agent_not_allowed`).",
+        "operationId": "cloud_unlink",
+        "requestBody": {
+          "description": "Optional confirmation phrase and audit reason.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CloudActionRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unlink marker committed and Disconnect queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudUnlinkResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Node is not linked or not the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cluster": {
       "get": {
         "tags": [
@@ -5869,7 +7282,7 @@
           {
             "name": "since",
             "in": "query",
-            "description": "Opaque sequence cursor from the previous `ended-sessions` response; omit on first poll or after `410 cursor_expired`.",
+            "description": "Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 `cursor_expired`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -5925,15 +7338,17 @@
         "tags": [
           "config"
         ],
-        "summary": "REQ: API-906 (T31.21, §7.14.2, §7.14.13) — fetch this companion's cloud-signed entitlement.",
-        "description": "Authenticated by a companion token (`wdt_…`). Answers `404 not_in_version_1` until the T36.18\nplatform-channel entitlement statements are wired.",
+        "summary": "REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's\ncloud-signed entitlement.",
+        "description": "Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)\nwith an active or in-grace platform entitlement, returns `200 OK` with the signed platform\nenvelope, base64 payload, parsed statement, evaluated status, and current root-signed key\nmanifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the\ncluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed\ncompanions (`product` unset).",
         "operationId": "companion_self_entitlement",
         "responses": {
           "200": {
-            "description": "Cloud-signed companion entitlement statement (active once T36.18 platform channel is wired).",
+            "description": "Verified cloud-signed entitlement bundle and key manifest for this licensed companion.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionEntitlementAnswer"
+                }
               }
             }
           },
@@ -5948,7 +7363,7 @@
             }
           },
           "403": {
-            "description": "Companion token required.",
+            "description": "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -5958,7 +7373,7 @@
             }
           },
           "404": {
-            "description": "Not active in version 1 (entitlements wait for T36.18).",
+            "description": "Unlicensed companion (no `product` declared).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20675,6 +22090,19 @@
           }
         }
       },
+      "ApprovePendingRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
+      },
       "AttributionBudget": {
         "type": "object",
         "description": "REQ: OBS-027 — the budget over the window.",
@@ -22705,6 +24133,900 @@
           }
         }
       },
+      "CloudActionRequest": {
+        "type": "object",
+        "description": "Request body for admin-only cloud actions (`unlink`, `key/new`, `retry`).",
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudLinkMemberPreview": {
+        "type": "object",
+        "description": "Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4).",
+        "required": [
+          "nodeId",
+          "name"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer."
+          },
+          "name": {
+            "type": "string",
+            "description": "Validated node name label, or empty if invalid/colliding."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          }
+        }
+      },
+      "CloudLinkPollResponse": {
+        "type": "object",
+        "description": "Response body for `GET /api/v1/cloud/link/poll/{attempt_id}`.",
+        "required": [
+          "attemptId",
+          "status",
+          "offersNewKey"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "description": "Attempt identifier from `POST /api/v1/cloud/link/start`."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Human-readable error text when `status` is `expired` or `error`."
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Typed error code when `status` is `expired` or `error` (e.g. `access_denied`, `key_in_use`)."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudMemberStatus"
+            },
+            "description": "Per-member states returned by the portal once `status == \"complete\"`."
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest non-fatal progress notice (e.g. waiting for confirmation or portal rate-limit wait)."
+          },
+          "offersNewKey": {
+            "type": "boolean",
+            "description": "True when the error calls for the admin-only \"Make a new cloud key\" action (`key_denied` or\n`key_in_use`)."
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound slug once `status == \"complete\"`."
+          },
+          "status": {
+            "type": "string",
+            "description": "Attempt state: `pending`, `complete`, `expired`, or `error`."
+          },
+          "suffix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound suffix once `status == \"complete\"`."
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound tenant ID once `status == \"complete\"`."
+          },
+          "tunnelHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Bound tunnel host once `status == \"complete\"`."
+          }
+        }
+      },
+      "CloudLinkStartRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/link/start`.",
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-link`)."
+          },
+          "portalBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional non-production portal base HTTPS URL (host name, ending in `/`)."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudLinkStartResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/link/start`.",
+        "required": [
+          "attemptId",
+          "userCode",
+          "verificationUri",
+          "verificationUriComplete",
+          "expiresIn",
+          "interval",
+          "fingerprint",
+          "members"
+        ],
+        "properties": {
+          "attemptId": {
+            "type": "string",
+            "description": "Opaque identifier used to poll `GET /api/v1/cloud/link/poll/{attempt_id}`."
+          },
+          "expiresIn": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lifetime of the user code in seconds (1..=600).",
+            "minimum": 0
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "Grouped 8x8 SHA-256 fingerprint of the linking primary's cloud key."
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recommended polling interval in seconds.",
+            "minimum": 0
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudLinkMemberPreview"
+            },
+            "description": "Cluster full members included in the link request and any fingerprints they reported."
+          },
+          "userCode": {
+            "type": "string",
+            "description": "Verbatim RFC 8628 user code to enter in the portal confirmation page."
+          },
+          "verificationUri": {
+            "type": "string",
+            "description": "Verification URL to open in a browser."
+          },
+          "verificationUriComplete": {
+            "type": "string",
+            "description": "Verification URL pre-filled with the user code."
+          }
+        }
+      },
+      "CloudMemberStatus": {
+        "type": "object",
+        "description": "Observed cloud registration state for one cluster member (`spec/14` §4 \"The register\").",
+        "required": [
+          "nodeId",
+          "state"
+        ],
+        "properties": {
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          },
+          "state": {
+            "type": "string",
+            "description": "Registration state (`confirmed`, `named`, `pending`, `denied`, `needs_new_key`, or\n`unknown (<state>)`)."
+          }
+        }
+      },
+      "CloudMoveSlugRequestBody": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/move-slug`.",
+        "required": [
+          "moveId",
+          "decision"
+        ],
+        "properties": {
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-move-slug`)."
+          },
+          "decision": {
+            "type": "string",
+            "description": "Administrator decision: `\"confirm\"` or `\"decline\"`."
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal `move_id` from the standing `MoveSlugRequest`."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudMoveSlugResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/move-slug`.",
+        "required": [
+          "moveId",
+          "decision",
+          "queued",
+          "message"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "description": "Decision submitted (`confirm` or `decline`)."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary."
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal `move_id`."
+          },
+          "queued": {
+            "type": "boolean",
+            "description": "True once `MoveSlugConfirm` has been queued on the tunnel."
+          }
+        }
+      },
+      "CloudNewKeyResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/key/new` (\"Make a new cloud key\").",
+        "required": [
+          "fingerprint",
+          "requestedFirst",
+          "needsRelink",
+          "message"
+        ],
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "description": "Grouped 8x8 SHA-256 fingerprint of the newly generated cloud key."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable next step for the administrator."
+          },
+          "needsRelink": {
+            "type": "boolean",
+            "description": "True when this node is the primary or sole member and must link again by device code."
+          },
+          "requestedFirst": {
+            "type": "boolean",
+            "description": "True when this replica immediately requested a `first` certificate through the primary."
+          }
+        }
+      },
+      "CloudNodeNameStatus": {
+        "type": "object",
+        "description": "Name-sync status for one full cluster member (`spec/14` §4 \"Node names\", §4.5).",
+        "required": [
+          "nodeId",
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Member label sent for `<node>.<slug>.<suffix>`, or empty when invalid/colliding."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID."
+          },
+          "result": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest per-entry result code (`name_applied`, `name_invalid`, `name_reserved`,\n`name_taken`, `name_unknown`, `name_removed`, or `unknown (<code>)`), or null if pending."
+          }
+        }
+      },
+      "CloudPendingMoveSlug": {
+        "type": "object",
+        "description": "Standing `MoveSlugRequest` waiting for a node admin's confirmation or decline (`spec/14` §4.5).",
+        "required": [
+          "moveId",
+          "slug",
+          "targetClusterId",
+          "targetClusterName",
+          "expiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix timestamp in seconds when this move notice expires by this node's clock.",
+            "minimum": 0
+          },
+          "moveId": {
+            "type": "string",
+            "description": "32-character lowercase hexadecimal move identifier minted by the portal."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Slug requested to move away from this cluster."
+          },
+          "targetClusterId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal cluster ID of the destination cluster."
+          },
+          "targetClusterName": {
+            "type": "string",
+            "description": "Human-readable display name of the destination cluster (untrusted input; escape on render)."
+          }
+        }
+      },
+      "CloudPlatformEntitlement": {
+        "type": "object",
+        "description": "Compact summary of one verified companion entitlement (`API-906`, `ADR-1121` point 17).",
+        "required": [
+          "product",
+          "edition",
+          "state",
+          "notAfter"
+        ],
+        "properties": {
+          "daysLeft": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Remaining days in the current paid or grace window, when applicable.",
+            "minimum": 0
+          },
+          "edition": {
+            "type": "string",
+            "description": "Subscription edition named in the signed statement."
+          },
+          "notAfter": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Paid-through Unix timestamp in seconds (`not_after`).",
+            "minimum": 0
+          },
+          "product": {
+            "type": "string",
+            "description": "Licensed companion product identifier (e.g. `wrenhub`)."
+          },
+          "state": {
+            "type": "string",
+            "description": "Evaluated licence state (`licensed`, `fetch_needed`, `billing_grace`, `offline_grace`,\n`revoked_billing_grace`, `ended`, `needs_cloud_link`, `not_licensed`)."
+          }
+        }
+      },
+      "CloudPlatformStatus": {
+        "type": "object",
+        "description": "Compact summary of the verified ADR-1062 platform channel state (`CLD-912`, `API-906`).",
+        "required": [
+          "rootKeysConfigured",
+          "manifestExpired",
+          "activeKeys",
+          "revokedKeys",
+          "freshness",
+          "entitlementsCount"
+        ],
+        "properties": {
+          "activeKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of active (non-revoked, within validity window) delegated keys in the manifest.",
+            "minimum": 0
+          },
+          "entitlements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudPlatformEntitlement"
+            },
+            "description": "Compact per-product status summaries for stored companion entitlements."
+          },
+          "entitlementsCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of verified companion entitlements stored for this cluster.",
+            "minimum": 0
+          },
+          "freshness": {
+            "type": "string",
+            "description": "Timestamp freshness state (`unconfigured`, `none`, `fresh`, `stale`)."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest non-fatal platform refresh error message, if any."
+          },
+          "lastFetchUnix": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix timestamp of the latest platform manifest/timestamp fetch attempt, if any.",
+            "minimum": 0
+          },
+          "manifestExpired": {
+            "type": "boolean",
+            "description": "True when the held key manifest has expired (`platform_keys_expired`)."
+          },
+          "manifestExpires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Held key manifest expiry Unix timestamp in seconds, if any.",
+            "minimum": 0
+          },
+          "manifestSeq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Sequence number of the currently held verified key manifest, if any.",
+            "minimum": 0
+          },
+          "revokedKeys": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of revoked key entries in the held manifest.",
+            "minimum": 0
+          },
+          "rootKeysConfigured": {
+            "type": "boolean",
+            "description": "True when offline root public keys are configured in this build."
+          },
+          "staleReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Specific staleness reason code when `freshness == \"stale\"`, if any."
+          },
+          "timestampExpires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Expiry Unix timestamp of the freshest verified timestamp statement, if any.",
+            "minimum": 0
+          },
+          "timestampIssued": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Issued Unix timestamp of the freshest verified timestamp statement, if any.",
+            "minimum": 0
+          }
+        }
+      },
+      "CloudRemovalStatus": {
+        "type": "object",
+        "description": "Latest cloud answer recorded for a member removed from the cluster registry (`spec/14` §9).",
+        "required": [
+          "nodeId"
+        ],
+        "properties": {
+          "latestAnswer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest `MemberRemovedResult` code (`removal_applied`, `removal_held`, `removal_refused`,\n`removal_unknown`, `store_unavailable`), or null while unanswered."
+          },
+          "nodeId": {
+            "type": "string",
+            "description": "16-character lowercase hexadecimal node ID of the removed member."
+          }
+        }
+      },
+      "CloudRetryResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/retry`.",
+        "required": [
+          "retried",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary."
+          },
+          "retried": {
+            "type": "boolean",
+            "description": "True when a retry or immediate redial was triggered."
+          }
+        }
+      },
+      "CloudSettingsRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/settings`.",
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Node-local opt-in allowing non-guarded admin routes over the cloud relay. Omit to leave\nunchanged."
+          },
+          "allowRemoteGuarded": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Node-local opt-in allowing guarded actions over the cloud relay. Omit to leave unchanged."
+          },
+          "confirm": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional guarded confirmation phrase (`<node> cloud-settings`)."
+          },
+          "lanNetworks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Replicated `[cloud] lan_networks` CIDRs refused on relayed streams (IPv4 `/8..=32`, IPv6\n`/32..=128`, up to 64 entries). Omit to leave unchanged."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator reason recorded in the audit log."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSettingsResponse": {
+        "type": "object",
+        "description": "Response body for `PUT /api/v1/cloud/settings`.",
+        "required": [
+          "lanNetworks",
+          "effectiveLanNetworks",
+          "allowRemoteAdmin",
+          "allowRemoteGuarded"
+        ],
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": "boolean",
+            "description": "Active node-local `allow_remote_admin` opt-in."
+          },
+          "allowRemoteGuarded": {
+            "type": "boolean",
+            "description": "Active node-local `allow_remote_guarded` opt-in."
+          },
+          "effectiveLanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "lanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stored `[cloud] lan_networks` CIDRs."
+          }
+        }
+      },
+      "CloudStatus": {
+        "type": "object",
+        "description": "Current WrenDNS Cloud status on this node (`GET /api/v1/cloud/status`, MCP `cloud_status`).\n\nContains metadata, health, tunnel metrics, and grouped key fingerprints only; never contains\nprivate keys, enrolment tokens, or raw DER material.",
+        "required": [
+          "linked",
+          "nonProductionCloud",
+          "tunnelUp",
+          "tunnelState",
+          "renewOnly",
+          "healthReasons",
+          "pendingDisconnect",
+          "removals",
+          "nodeNames",
+          "members",
+          "lanNetworks",
+          "effectiveLanNetworks",
+          "allowRemoteAdmin",
+          "allowRemoteGuarded"
+        ],
+        "properties": {
+          "allowRemoteAdmin": {
+            "type": "boolean",
+            "description": "Node-local opt-in allowing non-guarded admin routes over the cloud relay (default false)."
+          },
+          "allowRemoteGuarded": {
+            "type": "boolean",
+            "description": "Node-local opt-in allowing guarded actions over the cloud relay (default false)."
+          },
+          "certNotAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leaf cloud certificate `notAfter` in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "certNotBefore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Leaf cloud certificate `notBefore` in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "clockOffsetSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Broker clock minus this node's clock in seconds (display only; never used to sign)."
+          },
+          "effectiveLanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "healthReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Active cloud health reason codes (always degraded, never severe; DNS unaffected)."
+          },
+          "keyFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars."
+          },
+          "lanNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Configured `[cloud] lan_networks` CIDRs refused on relayed streams."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest human-readable cloud error or status detail, when any."
+          },
+          "leaseStatus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal)."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "True when this node holds a stored cluster binding to WrenDNS Cloud."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudMemberStatus"
+            },
+            "description": "Full cluster members and their cloud enrolment states."
+          },
+          "nodeNames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudNodeNameStatus"
+            },
+            "description": "Per-member `<node>` label sync results from the latest `NodeNamesResult`."
+          },
+          "nonProductionCloud": {
+            "type": "boolean",
+            "description": "True when `portalBase` points to a non-production staging cloud (`spec/14` §4.4)."
+          },
+          "pendingDisconnect": {
+            "type": "boolean",
+            "description": "True when a `Disconnect` is queued waiting for broker confirmation before key deletion."
+          },
+          "pendingMoveSlug": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudPendingMoveSlug",
+                "description": "Active `MoveSlugRequest` waiting for an admin's confirm or decline, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "platform": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudPlatformStatus",
+                "description": "Verified ADR-1062 platform keys, timestamp freshness, and companion entitlements summary."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "portalBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Portal base URL used for linking (`https://dns.wrendns.com/link/v1/` in production)."
+          },
+          "removals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CloudRemovalStatus"
+            },
+            "description": "Member removals reported to the cloud and their latest answers."
+          },
+          "renewAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Scheduled two-thirds-life renewal timestamp in Unix seconds, when a certificate is stored.",
+            "minimum": 0
+          },
+          "renewOnly": {
+            "type": "boolean",
+            "description": "True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1)."
+          },
+          "roundTripMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).",
+            "minimum": 0
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cluster slug bound in WrenDNS Cloud when linked."
+          },
+          "suffix": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Tenant domain suffix (e.g. `wrendns.net`) when linked."
+          },
+          "suite": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Negotiated TLS 1.3 cipher suite name when connected (`spec/14` §2.1, §13)."
+          },
+          "tenantId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "32-character lowercase hexadecimal tenant ID when linked."
+          },
+          "tunnelHost": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Outbound tunnel host (`tunnel.<suffix>`) when linked."
+          },
+          "tunnelState": {
+            "type": "string",
+            "description": "Tunnel lifecycle state (`off`, `connecting`, `up`, `backoff`, `stopped`)."
+          },
+          "tunnelUp": {
+            "type": "boolean",
+            "description": "True while the outbound tunnel is up and heartbeating."
+          }
+        }
+      },
+      "CloudUnlinkResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/cloud/unlink`.",
+        "required": [
+          "unlinking",
+          "slug",
+          "disconnectPending",
+          "message"
+        ],
+        "properties": {
+          "disconnectPending": {
+            "type": "boolean",
+            "description": "True while this node waits for the broker to confirm `Disconnect` before deleting its key."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable summary of what happened."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Slug being unlinked."
+          },
+          "unlinking": {
+            "type": "boolean",
+            "description": "True once the `unlink` marker is committed to `cloud_binding`."
+          }
+        }
+      },
       "ClusterCheck": {
         "type": "object",
         "description": "One health check with a plain-language fix when it fails.",
@@ -24730,6 +27052,12 @@
           "owned_by_category",
           "budget_refused",
           "confirm_required",
+          "session_not_relayed",
+          "pending_approval",
+          "node_factor_required",
+          "ct_alert_active",
+          "signing_required",
+          "lan_session_required",
           "duplicate_session_cookie",
           "cross_site_refused",
           "origin_refused",
@@ -25047,6 +27375,126 @@
             "type": "boolean"
           },
           "node": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionEntitlementAnswer": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/entitlement` (`REQ: API-906, CLD-912`,\n`docs/design/companion-plugins.md` §7.14.2, §7.14.13, §8.18).",
+        "required": [
+          "schema",
+          "status",
+          "signed",
+          "payload",
+          "statement"
+        ],
+        "properties": {
+          "days_left": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "manifest": {
+            "description": "Currently held root-signed platform key manifest for offline verification by the companion."
+          },
+          "payload": {
+            "type": "string",
+            "description": "Standard base64 of the exact verified `EntitlementStatement` bytes matching\n`signed.envelope.sha256`."
+          },
+          "schema": {
+            "type": "string"
+          },
+          "signed": {
+            "description": "Raw cloud-signed platform `SignedEnvelope` (`envelope`, `key_id`, `signature`)."
+          },
+          "statement": {
+            "$ref": "#/components/schemas/CompanionEntitlementStatement",
+            "description": "Parsed verified entitlement statement (frozen `snake_case` field names)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Evaluated licence state: `\"licensed\"`, `\"fetch_needed\"`, `\"billing_grace\"`,\n`\"offline_grace\"`, or `\"revoked_billing_grace\"`."
+          }
+        }
+      },
+      "CompanionEntitlementStatement": {
+        "type": "object",
+        "description": "Verified entitlement statement payload carried inside a cloud-signed platform envelope\n(`REQ: API-906, CLD-912`, `ADR-1121` point 17, `docs/design/companion-plugins.md` §8.18).",
+        "required": [
+          "id",
+          "scope",
+          "tenant",
+          "product",
+          "edition",
+          "not_after",
+          "billing_grace_days",
+          "offline_grace_days",
+          "sequence"
+        ],
+        "properties": {
+          "billing_grace_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "clusters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "edition": {
+            "type": "string"
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "not_after": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "offline_grace_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "product": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tenant": {
             "type": "string"
           }
         }
@@ -26332,6 +28780,59 @@
           "reason": {
             "type": "string",
             "description": "Why it isn't read."
+          }
+        }
+      },
+      "CtAlertAckRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/cloud/hosted/ct-alert/ack`.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "CtAlertInfo": {
+        "type": "object",
+        "description": "Certificate Transparency alert state blocking relayed sign-in until acknowledged on the LAN.",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "acknowledgedBy": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "acknowledgedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sinceUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -31635,6 +34136,15 @@
           }
         }
       },
+      "HostClass": {
+        "type": "string",
+        "description": "Trust classification of the hostname a request or session uses (REQ: API-004, CLD-902;\nT36.6 AC 3, AC 10; ADR-1049).",
+        "enum": [
+          "direct",
+          "hosted",
+          "custom_verified"
+        ]
+      },
       "HostInfo": {
         "type": "object",
         "description": "One host sample, with sizes in bytes and shares in percent.",
@@ -31978,6 +34488,376 @@
           },
           "latest": {
             "$ref": "#/components/schemas/HostInfo"
+          }
+        }
+      },
+      "HostedAuthState": {
+        "type": "object",
+        "description": "Complete hosted sign-in state returned by `GET /api/v1/cloud/hosted`.",
+        "required": [
+          "maxRole",
+          "ctAlert",
+          "verifiedCustomHosts",
+          "syncAllowlist",
+          "subjects",
+          "pending"
+        ],
+        "properties": {
+          "ctAlert": {
+            "$ref": "#/components/schemas/CtAlertInfo"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxRole": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "pending": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedPendingInfo"
+            }
+          },
+          "rpId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedSubjectInfo"
+            }
+          },
+          "syncAllowlist": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "verifiedCustomHosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "HostedFactorChallenge": {
+        "type": "object",
+        "description": "Challenge returned when relayed hosted sign-in requires verifying a node-held second factor.",
+        "required": [
+          "factorRequired",
+          "challenge",
+          "subject",
+          "rpId",
+          "totpAvailable",
+          "passkeyIds",
+          "returnTo",
+          "expiresUnixSeconds"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "factorRequired": {
+            "type": "boolean"
+          },
+          "passkeyIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "returnTo": {
+            "type": "string"
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "totpAvailable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "HostedPasskeyInfo": {
+        "type": "object",
+        "description": "Registered passkey metadata shown in the admin API (never includes private material).",
+        "required": [
+          "credentialId",
+          "label",
+          "rpId",
+          "alg",
+          "signCount",
+          "createdUnixSeconds"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string"
+          },
+          "createdUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lastUsedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "signCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "HostedPendingInfo": {
+        "type": "object",
+        "description": "An unmapped hosted subject awaiting LAN administrator approval.",
+        "required": [
+          "subject",
+          "issuer",
+          "emailLabel",
+          "firstSeenUnixSeconds",
+          "lastSeenUnixSeconds",
+          "expiresUnixSeconds"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailLabel": {
+            "type": "string",
+            "description": "Always `\"unverified, from the cloud\"`."
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "firstSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "lastSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "remote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": "string"
+          }
+        }
+      },
+      "HostedSettingsUpdateRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/hosted/settings`.",
+        "properties": {
+          "maxRole": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "syncAllowlist": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "verifiedCustomHosts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostedSubjectInfo": {
+        "type": "object",
+        "description": "An approved hosted subject mapping in `GET /api/v1/cloud/hosted`.",
+        "required": [
+          "subject",
+          "issuer",
+          "role",
+          "effectiveRole",
+          "disabled",
+          "approvedBy",
+          "approvedUnixSeconds",
+          "updatedUnixSeconds",
+          "totpEnabled",
+          "passkeys",
+          "hasNodeFactor"
+        ],
+        "properties": {
+          "approvedBy": {
+            "type": "string"
+          },
+          "approvedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "effectiveRole": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Effective role after applying `maxRole`."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailLabel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always `\"unverified, from the cloud\"` when `email` is present."
+          },
+          "hasNodeFactor": {
+            "type": "boolean"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "passkeys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostedPasskeyInfo"
+            }
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Assigned local role before applying `maxRole`."
+          },
+          "subject": {
+            "type": "string"
+          },
+          "totpEnabled": {
+            "type": "boolean"
+          },
+          "updatedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "HostedVerifyRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "challenge"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "passkey": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PasskeyAssertionInput",
+                "description": "`WebAuthn`/passkey assertion signed by a node-registered credential."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "totp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "6-digit TOTP code from the user's node-enrolled authenticator app."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HostedVerifyResponse": {
+        "type": "object",
+        "description": "Response body for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "subject",
+          "role",
+          "csrfToken",
+          "expiresUnixSeconds",
+          "returnTo",
+          "factor"
+        ],
+        "properties": {
+          "csrfToken": {
+            "type": "string"
+          },
+          "expiresUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "factor": {
+            "type": "string"
+          },
+          "returnTo": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "subject": {
+            "type": "string"
           }
         }
       },
@@ -38611,6 +41491,121 @@
           }
         }
       },
+      "PasskeyAssertionInput": {
+        "type": "object",
+        "description": "`WebAuthn`/passkey assertion payload for `POST /api/v1/auth/hosted/verify`.",
+        "required": [
+          "credentialId",
+          "clientDataJson",
+          "authenticatorData",
+          "signature"
+        ],
+        "properties": {
+          "authenticatorData": {
+            "type": "string",
+            "description": "Base64url-encoded `WebAuthn` `authenticatorData` bytes."
+          },
+          "clientDataJson": {
+            "type": "string",
+            "description": "Base64url-encoded `clientDataJSON` bytes."
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string",
+            "description": "Base64url-encoded signature bytes (ASN.1 DER for ES256, 64-byte raw for `EdDSA`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeyRegisterBeginResponse": {
+        "type": "object",
+        "description": "Response body for beginning node-held passkey registration on the LAN.",
+        "required": [
+          "challenge",
+          "rpId",
+          "rpName",
+          "userId",
+          "userName",
+          "timeoutMs",
+          "pubKeyCredParams"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "pubKeyCredParams": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Supported COSE algorithm identifiers (`-7` ES256, `-8` `EdDSA`)."
+          },
+          "rpId": {
+            "type": "string"
+          },
+          "rpName": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "userId": {
+            "type": "string"
+          },
+          "userName": {
+            "type": "string"
+          }
+        }
+      },
+      "PasskeyRegisterFinishRequest": {
+        "type": "object",
+        "description": "Request body for finishing node-held passkey registration on the LAN.",
+        "required": [
+          "challenge",
+          "credentialId",
+          "label",
+          "alg",
+          "publicKey",
+          "clientDataJson"
+        ],
+        "properties": {
+          "alg": {
+            "type": "string",
+            "description": "`\"ES256\"` (65-byte uncompressed P-256 point) or `\"EdDSA\"` (32-byte Ed25519 public key)."
+          },
+          "authenticatorData": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional base64url-encoded `authenticatorData` bytes (checked for RP ID hash and UP flag)."
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "clientDataJson": {
+            "type": "string",
+            "description": "Base64url-encoded `clientDataJSON` bytes (`type: \"webauthn.create\"`)."
+          },
+          "credentialId": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-readable credential name (e.g. `\"YubiKey 5\"`)."
+          },
+          "publicKey": {
+            "type": "string",
+            "description": "Base64url-encoded raw public key bytes."
+          }
+        },
+        "additionalProperties": false
+      },
       "PasswordChange": {
         "type": "object",
         "required": [
@@ -41085,6 +44080,24 @@
             "example": "TikTok"
           }
         }
+      },
+      "SessionAuthKind": {
+        "type": "string",
+        "description": "Which sign-in mechanism opened a UI session (REQ: API-004, API-016).",
+        "enum": [
+          "password",
+          "oidc",
+          "hosted_oidc",
+          "display"
+        ]
+      },
+      "SessionOrigin": {
+        "type": "string",
+        "description": "Where a UI session was opened (REQ: API-004, API-016; T36.6 AC 6).",
+        "enum": [
+          "lan",
+          "relayed"
+        ]
       },
       "SetupRequest": {
         "type": "object",
@@ -43883,6 +46896,37 @@
           }
         }
       },
+      "UpsertHostedSubjectRequest": {
+        "type": "object",
+        "description": "Request body for `PUT /api/v1/cloud/hosted/subjects/{subject}`.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "additionalProperties": false
+      },
       "UpstreamChecks": {
         "type": "object",
         "description": "REQ: OBS-019 (ADR-108) — one node's view of its upstreams' answers: second opinions\n(sampled, `[upstream_check]`), DNSSEC verdicts, and the EDE codes they returned.",
@@ -44933,6 +47977,10 @@
     {
       "name": "dhcp",
       "description": "REQ: OPS-008 (T51.3, ADR-1132) - the DHCPv4 server's configuration: pools and reservations. This build stores and validates them; it serves no address."
+    },
+    {
+      "name": "cloud",
+      "description": "REQ: CLD-901, CLD-902 (T36.4, T36.5; ADR-1047, ADR-1048, ADR-1120) — WrenDNS Cloud status (`cloud:read` for MCP) and guarded LAN-only admin actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings); never for agent tokens."
     },
     {
       "name": "agents",

@@ -206,6 +206,7 @@ fn admin_caller() -> GuardedCaller {
             kind: "session",
             remote: Some("192.0.2.10".to_owned()),
             reason: None,
+            relay: None,
         },
         username: "admin".to_owned(),
         session: Some("sess-admin".to_owned()),

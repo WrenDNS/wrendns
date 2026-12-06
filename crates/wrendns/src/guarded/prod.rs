@@ -528,7 +528,7 @@ impl Host for ProdHost {
         target: &str,
         detail: &Value,
     ) -> Result<(), String> {
-        let d = detail.to_string();
+        let d = wrendns_api::auth::audit_detail_with_relay(detail, actor.relay.as_ref());
         self.state
             .audit_append(&NewAudit {
                 ts: super::now_secs(),
@@ -696,6 +696,20 @@ impl Host for ProdHost {
                     .hint("Upgrade every member named, then repeat the write. DNS is unaffected.")
             },
         )
+    }
+
+    fn check_companion_entitlement(
+        &self,
+        companion_id: &str,
+        product: &str,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::check_product_entitlement(
+            &self.src,
+            companion_id,
+            product,
+            crate::companion_keys::now_secs(),
+        )
+        .map(|_| ())
     }
 
     fn apply_companions(

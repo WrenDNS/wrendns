@@ -179,6 +179,26 @@ pub(crate) fn enforce_dns_delegation(
     enforce(cluster, Feature::DnsProviderDelegation)
 }
 
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
+/// older replica refuses to read (`deny_unknown_fields`).
+pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
+    !cfg.cloud.lan_networks.is_empty()
+}
+
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the gate for the first `[cloud]` setting: `Ok` unless
+/// `after` starts using `[cloud]` (`before` did not) while a member's build does not announce
+/// `cloud`. Used by the file loader on reload and by the API write path.
+pub(crate) fn enforce_cloud(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_cloud(after) || uses_cloud(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::Cloud)
+}
+
 /// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) - whether a configuration uses `[[companion]]`,
 /// which an older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_companions(cfg: &wrendns_config::Config) -> bool {
@@ -200,12 +220,13 @@ pub(crate) fn enforce_companions(
 }
 
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
-/// providers, delegated providers, and companions. A node holds the set of them its configuration
-/// uses.
-pub(crate) const HOLDABLE: [Feature; 4] = [
+/// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
+/// them its configuration uses.
+pub(crate) const HOLDABLE: [Feature; 5] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
+    Feature::Cloud,
     Feature::Companions,
 ];
 
@@ -215,6 +236,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::Locations => uses_locations(cfg),
         Feature::DnsProviders => uses_dns_providers(cfg),
         Feature::DnsProviderDelegation => uses_dns_delegation(cfg),
+        Feature::Cloud => uses_cloud(cfg),
         Feature::Companions => uses_companions(cfg),
         _ => false,
     }
@@ -231,19 +253,21 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
         Feature::Locations => strip_locations(cfg),
         Feature::DnsProviders => cfg.dns_provider.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
+        Feature::Cloud => cfg.cloud.lan_networks.clear(),
         Feature::Companions => cfg.companion.clear(),
         _ => {}
     }
 }
 
-/// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4,
-/// companions 8).
+/// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
+/// companions 16).
 const fn bit(f: Feature) -> u8 {
     match f {
         Feature::Locations => 1,
         Feature::DnsProviders => 2,
         Feature::DnsProviderDelegation => 4,
-        Feature::Companions => 8,
+        Feature::Cloud => 8,
+        Feature::Companions => 16,
         _ => 0,
     }
 }
@@ -473,6 +497,12 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
     }
     if !providers.is_empty() {
         parts.push(format!("DNS providers: {}", providers.join(", ")));
+    }
+    if !cfg.cloud.lan_networks.is_empty() {
+        parts.push(format!(
+            "cloud LAN networks: {}",
+            cfg.cloud.lan_networks.join(", ")
+        ));
     }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));

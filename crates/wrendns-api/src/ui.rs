@@ -37,6 +37,10 @@ const BRAND_MAP_PATH: &str = "icons/brand-map.json";
 /// served outside `ui/dist` and fetched lazily by the World page.
 static WORLD_DATA: &[u8] = include_bytes!("../../../ui/src/lib/world-data.json");
 const WORLD_DATA_PATH: &str = "world/data.json";
+/// Static UI form field definitions and GeoIP error copy (REQ: API-005, OBS-902; ADR-1020
+/// amendment): served outside `ui/dist` and fetched lazily by tuning, GeoIP, and settings editors.
+static UI_DATA: &[u8] = include_bytes!("../../../ui/src/lib/ui-data.json");
+const UI_DATA_PATH: &str = "data/ui-data.json";
 
 /// Content Security Policy for every UI response. Styles are only stylesheets: the UI sets
 /// dynamic styles through the CSSOM, which CSP allows, never through `style` attributes.
@@ -260,6 +264,7 @@ pub fn serve_with_companions_and_shells(
         _ if path == BRANDS_PATH => (Cow::Borrowed(BRANDS), false),
         _ if path == BRAND_MAP_PATH => (Cow::Borrowed(BRAND_MAP), false),
         _ if path == WORLD_DATA_PATH => (Cow::Borrowed(WORLD_DATA), false),
+        _ if path == UI_DATA_PATH => (Cow::Borrowed(UI_DATA), false),
         // A client that accepts gzip gets the stored file; any other gets it inflated.
         Some(f) if accepts_gzip(headers) => (f.data, true),
         Some(f) => match gunzip(&f.data) {
@@ -288,6 +293,7 @@ pub fn serve_with_companions_and_shells(
             || path == BRANDS_PATH
             || path == BRAND_MAP_PATH
             || path == WORLD_DATA_PATH
+            || path == UI_DATA_PATH
         {
             "public, max-age=3600"
         } else {
@@ -415,6 +421,23 @@ mod tests {
                 .unwrap()
                 .contains("US|United States")
         );
+    }
+
+    // REQ: API-005, OBS-902 (ADR-1020 amendment) — static form field definitions and GeoIP error
+    // copy are served outside `ui/dist` with the UI's security headers.
+    #[test]
+    fn api_005_ui_data_is_served_from_the_binary() {
+        let uri: Uri = "/data/ui-data.json?v=0".parse().unwrap();
+        let resp = serve(&Method::GET, &uri, &HeaderMap::new());
+        assert_eq!(resp.status(), StatusCode::OK);
+        let h = resp.headers();
+        assert_eq!(h[header::CONTENT_TYPE], "application/json");
+        assert!(h.contains_key(header::CONTENT_SECURITY_POLICY));
+        assert_eq!(h[header::CACHE_CONTROL], "public, max-age=3600");
+        let v: serde_json::Value = serde_json::from_slice(UI_DATA).unwrap();
+        assert!(v["geoipErrorWords"].as_object().unwrap().len() >= 30);
+        assert!(v["tuning"]["dnstap"]["fields"].as_array().unwrap().len() >= 5);
+        assert!(v["settingsFields"]["special"].as_array().unwrap().len() >= 5);
     }
 
     // REQ: NFR-001 (ADR-168) — a UI file is stored gzipped and inflated for a client that
