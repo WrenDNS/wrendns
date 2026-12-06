@@ -3583,6 +3583,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-platform"
+version = "1.1.0"
+dependencies = [
+ "base64",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "wrendns-policy"
 version = "1.1.0"
 dependencies = [
