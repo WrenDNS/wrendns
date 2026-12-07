@@ -141,8 +141,33 @@
       { "key": "refuse_chaos", "label": "Refuse CHAOS queries", "type": "bool", "initial": true, "advanced": true, "help": "version.bind, id.server, and the like get REFUSED." },
       { "key": "localhost", "label": "Answer localhost", "type": "bool", "initial": true, "advanced": true, "help": "localhost and *.localhost answer 127.0.0.1 and ::1." },
       { "key": "ddr_name", "label": "Encrypted DNS name (DDR)", "type": "text", "placeholder": "dns.example.com", "admin": true, "help": "The name on this node's encrypted listeners' certificates. Windows 11, iOS, and macOS then find those listeners by themselves. Only an admin sets it: it is one name for the whole cluster." }
+    ],
+    "rollout": [
+      { "key": "canaries", "label": "Canary nodes", "type": "multi", "help": "They (and the primary) get each change first. None: changes reach every node at once." },
+      { "key": "bake_secs", "label": "Bake time (seconds)", "type": "number", "placeholder": "300", "help": "How long a change runs on the canaries before everyone gets it. At least 5." },
+      { "key": "servfail_pct", "label": "Fail above this SERVFAIL share (%)", "type": "number", "placeholder": "5", "help": "Or 2 points over the canaries' share before the change, whichever is higher; judged from 50 answers." },
+      { "key": "require_traffic", "label": "Wait for 50 answers before judging", "type": "bool", "advanced": true, "help": "Off: a quiet bake passes. On: keep baking until the canaries answered 50 queries (or the longest bake), then judge." },
+      { "key": "max_bake_secs", "label": "Longest bake (seconds)", "type": "number", "placeholder": "3600", "advanced": true },
+      { "key": "fail_on_disconnect", "label": "Fail when a canary disconnects for a minute", "type": "bool", "advanced": true, "initial": true, "help": "It might have crashed on the change. A pod rescheduled mid-bake fails the rollout too; unpin to try again." },
+      { "key": "history", "label": "Versions kept for pinning", "type": "number", "placeholder": "20", "advanced": true }
     ]
   },
+  "agentScopes": [
+    ["analytics:read", "Statistics, top lists, anomalies, explain"],
+    ["querylog:read", "The query log (who asked for what)"],
+    ["config:read", "Lists, groups, devices, names, upstreams"],
+    ["config:write:clients", "Name and regroup devices"],
+    ["config:write:locations", "Make locations; with the devices scope, pin a device to one"],
+    ["config:write:records", "Change names on your network"],
+    ["config:write:forwards", "Send domains to other servers"],
+    ["dhcp:read", "Read DHCPv4 status, leases (shaped by privacy level), pools, reservations, and cluster record"],
+    ["config:write:dhcp", "Plan adding, changing, or removing DHCPv4 reservations (admin only; never pools or guarded actions)"],
+    ["ops:pause", "Pause and resume blocking"],
+    ["ops:anomalies", "Acknowledge device anomalies (and take it back)"],
+    ["ops:discovery_test", "Test an SNMP agent of the network inventory (admin only)"],
+    ["cmdb:writeback", "Write the CMDB companion’s display hint for a device (shown beside the name, never used for DNS or groups)"],
+    ["cluster:admin", "Promote a node; staged rollouts and pins"]
+  ],
   "pageFields": {
     "list": [
       { "key": "url", "label": "Download from", "type": "text", "placeholder": "https://example.org/hosts.txt", "help": "Hosts files, plain domain lists, Adblock-style lists, and response policy zones (set Format to rpz) all work. Or leave this empty and write the rules below." },
@@ -205,6 +230,45 @@
     "upstreamGroup": [
       { "key": "members", "label": "Upstreams", "type": "multi" },
       { "key": "strategy", "label": "Strategy", "type": "select", "options": ["failover", "round_robin", "weighted", "fastest", "parallel"], "help": "failover: in order, the next on failure. fastest: the quickest lately. parallel: ask several, take the first answer." }
+    ],
+    "alertDestination": [
+      { "key": "type", "label": "Type", "type": "select", "options": ["email", "ntfy", "gotify", "pushover", "slack", "webhook"], "initial": "email", "help": "email (any provider’s SMTP), ntfy, Gotify or Pushover (phone push), slack (Slack, Mattermost, Discord), or a JSON webhook. A destination with a stored or file credential is changed by an admin." },
+      { "key": "url", "label": "Address", "type": "text", "placeholder": "smtp://smtp.gmail.com:587 or https://ntfy.sh/my-topic", "help": "Email: smtp://host:587 (STARTTLS) or smtps://host:465. Pushover: leave empty for pushover.net, or a proxy’s https:// URL. Others: the https:// URL." },
+      { "key": "from", "label": "From (email)", "type": "text", "placeholder": "you@gmail.com" },
+      { "key": "to", "label": "To (email, one per line)", "type": "lines", "placeholder": "you@gmail.com" },
+      { "key": "username", "label": "Account (email)", "type": "text", "placeholder": "you@gmail.com" },
+      { "key": "password_ref", "label": "Password (email)", "type": "secret", "fileKey": "password_file", "admin": true, "help": "The password (a Gmail app password, for example), kept encrypted on this node and never shown again. A password_file in the configuration wins over it." },
+      { "key": "token_ref", "label": "Token (ntfy, Gotify, Pushover app)", "type": "secret", "fileKey": "token_file", "admin": true, "help": "The access token of your ntfy or Gotify server, or the API token of your Pushover application, kept encrypted on this node and never shown again. A token_file in the configuration wins over it." },
+      { "key": "user_key_ref", "label": "User or group key (Pushover)", "type": "secret", "fileKey": "user_key_file", "admin": true, "helpTopic": "pushover", "help": "Your Pushover user key (or a delivery group’s key), kept encrypted on this node and never shown again. A user_key_file in the configuration wins over it." },
+      { "key": "device", "label": "Device (Pushover)", "type": "text", "placeholder": "all devices", "help": "One of your Pushover devices by name; empty sends to all of them." },
+      { "key": "priority_firing", "label": "Priority when firing (Pushover)", "type": "number", "min": -2, "max": 1, "placeholder": "0", "help": "From -2 (no notification) to 1 (bypasses quiet hours). Default 0." },
+      { "key": "priority_resolved", "label": "Priority when resolved (Pushover)", "type": "number", "min": -2, "max": 1, "placeholder": "-1", "help": "The same range. Default -1: a message without a sound." },
+      { "key": "sound", "label": "Sound (Pushover)", "type": "text", "placeholder": "siren", "help": "The name of a Pushover sound; empty uses your account default." },
+      { "key": "tls_ca", "label": "Private CA (email)", "type": "text", "placeholder": "/etc/wrendns/mail-ca.pem", "advanced": true }
+    ],
+    "alertRule": [
+      { "key": "when", "label": "When", "type": "select", "initial": "upstream_down", "help": "What the rule watches. The ? above the Rules list explains each condition." },
+      { "key": "to", "label": "Send to", "type": "multi" },
+      { "key": "for_secs", "label": "For at least (seconds)", "type": "number", "placeholder": "60", "help": "How long the condition must hold before the alert goes out, so short blips stay quiet." },
+      { "key": "threshold", "label": "Threshold", "type": "number", "placeholder": "5 (servfail_rate), 90 (disk_full), 14 days (cert_expiring), 60 s (primary_unreachable)", "advanced": true, "help": "The unit depends on the condition: a percentage for servfail_rate (default 5, from 0 to 100) and disk_full (default 90), days for cert_expiring (default 14, from 1 to 365), and seconds for primary_unreachable (default 60, from 15 to 86400): how long a replica may go without reaching its primary before the alert. Other conditions ignore it." },
+      { "key": "enabled", "label": "On", "type": "bool", "initial": true }
+    ],
+    "sink": [
+      { "key": "type", "label": "Type", "type": "select", "options": ["webhook", "syslog", "file"], "initial": "webhook", "help": "webhook: batched HTTP POSTs (Loki, Vector, Splunk, a SIEM). syslog: RFC 5424 over UDP, TCP or TLS (TCP and TLS keep events in the buffer and retry while the collector is down; drops are counted). file: JSON lines, rotated, on this node." },
+      { "key": "url", "label": "URL", "type": "text", "placeholder": "https://logs.example.net/ingest", "help": "Where batches are posted. A password in the address is set in the configuration file, not here: store a token below instead." },
+      { "key": "format", "label": "Format", "type": "select", "options": ["json_lines", "json_array", "otlp_logs"], "help": "json_lines suits Loki, Vector and Fluent Bit; otlp_logs sends OpenTelemetry logs to <collector>/v1/logs." },
+      { "key": "token_ref", "label": "Token", "type": "secret", "fileKey": "token_file", "help": "Sent as Authorization: <scheme> <token>. Stored encrypted and read for every batch, so a rotated token is used from the next one." },
+      { "key": "token_scheme", "label": "Token scheme", "type": "text", "placeholder": "Bearer", "advanced": true, "help": "Bearer by default; Splunk HEC uses Splunk." },
+      { "key": "batch", "label": "Events per batch", "type": "number", "placeholder": "500" },
+      { "key": "flush_secs", "label": "Longest wait for a batch (seconds)", "type": "number", "placeholder": "5" },
+      { "key": "spill_max_bytes", "label": "Keep refused batches on disk (size)", "type": "text", "placeholder": "64MiB", "advanced": true, "help": "Empty: a refused batch is dropped (and counted). Otherwise kept on this node up to this size and sent once the collector is back." },
+      { "key": "address", "label": "Address", "type": "text", "placeholder": "udp://192.168.1.20:514", "help": "udp://host:514, tcp://host:514 or tls://host:6514. A private collector's CA is set in the configuration file." },
+      { "key": "facility", "label": "Syslog facility", "type": "number", "placeholder": "16", "advanced": true, "help": "16 is local0." },
+      { "key": "path", "label": "File name", "type": "text", "placeholder": "queries.jsonl", "help": "Written under this node's data directory, in sinks/. Letters, digits, dot, dash and underscore only." },
+      { "key": "max_bytes", "label": "Rotate at (size)", "type": "text", "placeholder": "100MiB", "advanced": true },
+      { "key": "keep", "label": "Rotated files kept", "type": "number", "placeholder": "3", "advanced": true },
+      { "key": "statuses", "label": "Only these answers", "type": "multi", "options": ["cached", "forwarded", "stale", "refreshed", "local", "special", "blocked", "refused", "rate_limited", "malformed", "servfail", "dropped"], "help": "None chosen means every event. Names and clients follow the query log's privacy level." },
+      { "key": "max_buffer", "label": "Events held while it is slow", "type": "number", "placeholder": "10000", "advanced": true, "help": "Past this, new events are dropped and counted: a slow collector never slows DNS." }
     ]
   }
 }

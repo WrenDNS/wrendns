@@ -12,9 +12,9 @@ function walk(dir) {
   for (const f of readdirSync(dir)) {
     const p = join(dir, f);
     if (statSync(p).isDirectory()) walk(p);
-    else if (/\.(svelte|ts)$/.test(f)) {
+    else if (/\.(svelte|ts)$/.test(f) || f === 'ui-data.json') {
       // A HelpButton tag, or a ConfigEditor field's `helpTopic` (rendered as a HelpButton).
-      for (const m of readFileSync(p, 'utf8').matchAll(/<HelpButton id="([^"]+)"|helpTopic: '([^']+)'/g)) {
+      for (const m of readFileSync(p, 'utf8').matchAll(/<HelpButton id="([^"]+)"|"?helpTopic"?:\s*['"]([^'"]+)['"]/g)) {
         m[1] ??= m[2];
         used.set(m[1], [...(used.get(m[1]) ?? []), p.slice(resolve(here, '..').length + 1)]);
       }

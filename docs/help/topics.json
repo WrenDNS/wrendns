@@ -2922,6 +2922,16 @@
       "example": "Take a snapshot before editing VLAN or firewall rules, then compare two versions to review exactly what changed.",
       "caution": "Admin only (never open to agents). Secret fields (Wi-Fi passphrases, RADIUS/VPN secrets, SSH passwords, SNMP communities) are omitted from diffs. Backups are diff-only and never restored onto devices.",
       "docs": "routers"
+    },
+    {
+      "id": "custom-roles",
+      "title": "Custom RBAC roles",
+      "term": "Custom roles",
+      "summary": "Combines object-kind permissions (<kind>:<verb> where verb is read, create, update, or remove) into named roles alongside the built-in viewer, operator, and admin presets.",
+      "when": "You want someone to edit only specific areas — for example updating existing local DNS records without creating or removing them — instead of granting full operator access.",
+      "example": "Create a role named record-editor with records:read and records:update, then assign it to a user under Settings -> Users or a hosted subject under Settings -> WrenDNS Cloud.",
+      "caution": "Guarded settings, secrets writes, users, custom roles, and other admin-only operations always require the built-in admin role even if a custom role names their kind. User and agent API tokens never exceed their owner's live role permissions. Deleting a custom role is refused while any user or hosted subject still uses it.",
+      "docs": "custom-roles"
     }
   ]
 }

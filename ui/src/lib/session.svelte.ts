@@ -57,8 +57,43 @@ whenSignedOut(() => {
   session.user = null;
 });
 
-const rank = { viewer: 0, operator: 1, admin: 2 } as const;
+const rank: Record<string, number> = { viewer: 0, operator: 1, admin: 2 };
+
+export type PermVerb = 'read' | 'create' | 'update' | 'remove';
 
 export function can(role: S['Role']): boolean {
-  return session.user !== null && rank[session.user.role] >= rank[role];
+  const u = session.user;
+  if (!u || u.customRole) return false;
+  const r = rank[u.role];
+  return r !== undefined && r >= rank[role];
+}
+
+// REQ: API-004 (T36.3) — custom RBAC role helpers.
+export function isCustomRole(): boolean {
+  const u = session.user;
+  return u !== null && (Boolean(u.customRole) || !(u.role in rank));
+}
+
+export function canPerm(kind: string, verb: PermVerb): boolean {
+  const u = session.user;
+  if (!u) return false;
+  if (!isCustomRole() && u.role === 'admin') return true;
+  if (u.permissions) return u.permissions.includes(`${kind}:${verb}`);
+  return !isCustomRole() && (verb === 'read' ? can('viewer') : can('operator'));
+}
+
+export function canAnyWrite(kind: string): boolean {
+  return canPerm(kind, 'create') || canPerm(kind, 'update') || canPerm(kind, 'remove');
+}
+
+const VERB_WORDS: Record<'create' | 'update' | 'remove', string> = {
+  create: 'adding',
+  update: 'changing',
+  remove: 'removing',
+};
+
+export function permReason(kind: string, verb: 'create' | 'update' | 'remove', noun?: string): string | null {
+  if (canPerm(kind, verb)) return null;
+  const role = session.user?.role ?? 'unknown';
+  return `Your role (${role}) doesn't allow ${VERB_WORDS[verb]} ${noun ?? kind} (needs ${kind}:${verb}).`;
 }

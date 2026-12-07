@@ -5,7 +5,7 @@
   import { flockCss } from '../lib/flock';
   import { href, navigate, route } from '../lib/router.svelte';
   import { ago, num } from '../lib/format';
-  import { can, session } from '../lib/session.svelte';
+  import { can, canPerm, isCustomRole, permReason } from '../lib/session.svelte';
   import { isHashed } from '../lib/icons/brands.svelte';
   import { copyText as writeClipboard } from '../lib/theme';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
@@ -84,7 +84,14 @@
   // REQ: OBS-025 — what each device looks like, by address.
   let identities = $state<Record<string, S['DeviceIdentity']>>({});
   let error = $state<unknown>(null);
-  const canEdit = $derived(session.user?.role === 'admin' || session.user?.role === 'operator');
+  const canEdit = $derived(can('operator'));
+  const custom = $derived(isCustomRole());
+  // REQ: API-004 (T36.3 AC 5) — custom role permissions & disabled reasons for devices.
+  const canUpdateClient = $derived(canEdit || canPerm('clients', 'update'));
+  const canRemoveClient = $derived(canEdit || canPerm('clients', 'remove'));
+  const clientCreateReason = $derived(custom ? permReason('clients', 'create', 'devices') : null);
+  const clientUpdateReason = $derived(custom ? permReason('clients', 'update', 'devices') : null);
+  const clientRemoveReason = $derived(custom ? permReason('clients', 'remove', 'devices') : null);
   const isAdmin = $derived(can('admin'));
   const dhcpEnabled = $derived(dhcpStatus?.enabled === true);
   const priv = $derived(dhcpStatus?.privacyLevel ?? 0);
@@ -135,14 +142,24 @@
   }
 
   function load() {
-    Promise.all([api.clients(), api.top('clients', 100, undefined, undefined, undefined, 'rolling'), api.groups()])
-      .then(([c, t, g]) => {
+    api
+      .clients()
+      .then((c) => {
         configured = c.items;
-        seen = t.items;
-        seenMissing = t.missingNodes ?? [];
-        groups = g.items;
+        error = null;
       })
       .catch((e) => (error = e));
+    api
+      .top('clients', 100, undefined, undefined, undefined, 'rolling')
+      .then((t) => {
+        seen = t.items;
+        seenMissing = t.missingNodes ?? [];
+      })
+      .catch(() => {});
+    api
+      .groups()
+      .then((g) => (groups = g.items))
+      .catch(() => {});
     api
       .dhcpLeases()
       .then((l) => (found = l.items))
@@ -369,6 +386,9 @@
   {:else if tab === 'devices'}
     <section class="card">
       <h2>Devices</h2>
+      {#if custom && (clientCreateReason || clientUpdateReason || clientRemoveReason)}
+        <p class="hint muted small" data-testid="clients-perm-reason">{clientCreateReason ?? clientUpdateReason ?? clientRemoveReason}</p>
+      {/if}
       {#if hintStatus}
         <p class={`notice small ${hintStatus.ok ? 'ok' : 'bad'}`} role="status" data-testid="cmdb-hint-status">{hintStatus.text}</p>
       {/if}
@@ -425,8 +445,8 @@
                         {#if h.stale}<span class="badge warn" data-testid="cmdb-hint-stale" title={`Written ${ago(h.at)}: older than 7 days`}>stale</span>{/if}
                         {#if h.nameHidden}
                           <span class="muted">(hidden at this privacy level)</span>
-                        {:else if h.name !== c.name && canEdit && c.source === 'api'}
-                          <button type="button" class="link small copy-btn" aria-label={`Use the CMDB name for ${c.name}`} onclick={() => useHintName(c)}>Use this name</button>
+                        {:else if h.name !== c.name && (canEdit || custom) && c.source === 'api'}
+                          <button type="button" class="link small copy-btn" disabled={!canUpdateClient} title={clientUpdateReason ?? undefined} aria-label={`Use the CMDB name for ${c.name}`} onclick={() => useHintName(c)}>Use this name</button>
                         {:else if h.name !== c.name && c.source !== 'api'}
                           <span class="muted">(defined in the config file: change the name there)</span>
                         {/if}
@@ -465,8 +485,8 @@
                   <td class="small">{c.source === 'api' ? 'the UI / API' : 'config file'}</td>
                   <td class="num nowrap">
                     <button type="button" class="link small" onclick={() => openDevice(c.name, 'policy')} data-testid="open-policy" aria-label={`Policy of ${c.name}`}>Policy</button>
-                    {#if c.source === 'api' && canEdit}
-                      <button class="link small" onclick={() => remove(c.name)} aria-label={`Forget ${c.name}`}>Forget</button>
+                    {#if c.source === 'api' && (canEdit || custom)}
+                      <button class="link small" disabled={!canRemoveClient} title={clientRemoveReason ?? undefined} onclick={() => remove(c.name)} aria-label={`Forget ${c.name}`}>Forget</button>
                     {/if}
                   </td>
                 </tr>

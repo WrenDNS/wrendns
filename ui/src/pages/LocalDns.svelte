@@ -5,7 +5,7 @@
   // elsewhere. Every change is previewed (sentence + diagram) and can be tested with Explain.
   import { api, ApiError, type S } from '../lib/api';
   import { href } from '../lib/router.svelte';
-  import { session } from '../lib/session.svelte';
+  import { can, canPerm, isCustomRole, permReason } from '../lib/session.svelte';
   import { currentMode } from '../lib/mode.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
@@ -18,22 +18,50 @@
   // REQ: DNS-018 (T7.22) — zones from the config files (shown since T8.6).
   let zones = $state<S['ZoneInfo'][]>([]);
   let error = $state<unknown>(null);
-  const canEdit = $derived(session.user?.role === 'admin' || session.user?.role === 'operator');
+  const canEdit = $derived(can('operator'));
+  const custom = $derived(isCustomRole());
+  // REQ: API-004 (T36.3 AC 5) — per-verb permissions & disabled reasons for custom roles.
+  const canCreateRec = $derived(canEdit || canPerm('records', 'create'));
+  const canUpdateRec = $derived(canEdit || canPerm('records', 'update'));
+  const canRemoveRec = $derived(canEdit || canPerm('records', 'remove'));
+  const addRecordReason = $derived(custom ? permReason('records', 'create') : null);
+  const editRecordReason = $derived(custom ? permReason('records', 'update') : null);
+  const removeRecordReason = $derived(custom ? permReason('records', 'remove') : null);
+  const canCreateZone = $derived(canEdit || canPerm('zones', 'create'));
+  const canUpdateZone = $derived(canEdit || canPerm('zones', 'update'));
+  const canRemoveZone = $derived(canEdit || canPerm('zones', 'remove'));
+  const addZoneReason = $derived(custom ? permReason('zones', 'create') : null);
+  const editZoneReason = $derived(custom ? permReason('zones', 'update') : null);
+  const removeZoneReason = $derived(custom ? permReason('zones', 'remove') : null);
+  const canCreateFwd = $derived(canEdit || canPerm('forwards', 'create'));
+  const canUpdateFwd = $derived(canEdit || canPerm('forwards', 'update'));
+  const canRemoveFwd = $derived(canEdit || canPerm('forwards', 'remove'));
+  const addFwdReason = $derived(custom ? permReason('forwards', 'create') : null);
+  const editFwdReason = $derived(custom ? permReason('forwards', 'update') : null);
+  const removeFwdReason = $derived(custom ? permReason('forwards', 'remove') : null);
   const advanced = $derived(currentMode() === 'advanced');
   const types = $derived(advanced ? ['A', 'AAAA', 'CNAME', 'PTR', 'TXT', 'MX', 'SRV'] : ['A', 'AAAA', 'CNAME']);
 
   function load() {
-    Promise.all([api.localNames(), api.forwards()])
-      .then(([n, f]) => {
+    api
+      .localNames()
+      .then((n) => {
         names = n.items;
-        forwards = f.items;
         error = null;
       })
       .catch((e) => (error = e));
-    api
-      .zones()
-      .then((z) => (zones = z.items))
-      .catch(() => (zones = []));
+    if (!custom || canPerm('forwards', 'read')) {
+      api
+        .forwards()
+        .then((f) => (forwards = f.items))
+        .catch(() => (forwards = []));
+    }
+    if (!custom || canPerm('zones', 'read')) {
+      api
+        .zones()
+        .then((z) => (zones = z.items))
+        .catch(() => (zones = []));
+    }
   }
   $effect(load);
 
@@ -167,7 +195,7 @@
   );
   // REQ: API-014 (T24.16, ADR-926) — a server that runs a program (exec://, unix://) is an admin's.
   const runsProgram = (servers: string) => servers.split(/[\s,]+/).some((s) => /^(exec|unix):\/\//i.test(s));
-  const forwardBlocked = $derived(Boolean(fw && session.user?.role !== 'admin' && runsProgram(fw.servers)));
+  const forwardBlocked = $derived(Boolean(fw && !can('admin') && runsProgram(fw.servers)));
   function editForward(f: S['ForwardInfo']) {
     fw = {
       domain: f.domain,
@@ -300,13 +328,16 @@
   </div>
   <ErrorNote {error} />
 
-  {#if canEdit}
+  {#if canEdit || custom}
     <div class="row mb3">
-      <button class="primary" onclick={openWizard}>Set up your home domain</button>
-      <button onclick={openAdd}>Add a name</button>
-      <button onclick={() => ((fw = { domain: '', servers: '', stub: false, groups: '', qtypes: '', dnssec: true, nodeOnly: false, allowLocal: false, allowPrivate: false }), (formError = done = ''))}>Send a domain to another server</button>
-      <button onclick={openZone} data-testid="zone-add">Add a zone</button>
+      <button class="primary" onclick={openWizard} disabled={!canCreateRec} title={addRecordReason ?? undefined}>Set up your home domain</button>
+      <button onclick={openAdd} disabled={!canCreateRec} title={addRecordReason ?? undefined}>Add a name</button>
+      <button onclick={() => ((fw = { domain: '', servers: '', stub: false, groups: '', qtypes: '', dnssec: true, nodeOnly: false, allowLocal: false, allowPrivate: false }), (formError = done = ''))} disabled={!canCreateFwd} title={addFwdReason ?? undefined}>Send a domain to another server</button>
+      <button onclick={openZone} disabled={!canCreateZone} title={addZoneReason ?? undefined} data-testid="zone-add">Add a zone</button>
     </div>
+    {#if addRecordReason}
+      <p class="hint muted small" data-testid="records-create-reason">{addRecordReason}</p>
+    {/if}
   {/if}
 
   <!-- REQ: DNS-023 (T24.13, ADR-901, ADR-914) — device names in DNS, and the admin's mDNS switch. -->
@@ -339,9 +370,9 @@
                 <td class="small">{n.managedBy ? `Managed by companion ${n.managedBy}` : n.source === 'api' ? 'the UI / API' : 'config file'}</td>
                 <td class="num nowrap">
                   <a class="small" href={href('/explain', { name: n.name, client: '127.0.0.1' })}>Test</a>
-                  {#if n.source === 'api' && !n.managedBy && canEdit}
-                    <button class="link small" onclick={() => openEdit(n)}>Edit</button>
-                    <button class="link small" onclick={() => removeName(n.name)} aria-label={`Remove ${n.name}`}>Remove</button>
+                  {#if n.source === 'api' && !n.managedBy && (canEdit || custom)}
+                    <button class="link small" onclick={() => openEdit(n)} disabled={!canUpdateRec} title={editRecordReason ?? undefined}>Edit</button>
+                    <button class="link small" onclick={() => removeName(n.name)} disabled={!canRemoveRec} title={removeRecordReason ?? undefined} aria-label={`Remove ${n.name}`}>Remove</button>
                   {/if}
                 </td>
               </tr>
@@ -352,7 +383,7 @@
     </section>
   {/each}
 
-  {#if zones.length || canEdit}
+  {#if zones.length || canCreateZone}
     <section class="card" data-testid="zones">
       <h2>Zones<HelpButton id="zones" /></h2>
       <p class="muted small">
@@ -374,9 +405,9 @@
                   <td class="small mono">{z.source === 'api' ? 'the UI / API' : (z.file ?? 'config file')}</td>
                   <td class="num nowrap">
                     <a class="small" href={href('/explain', { name: z.name, client: '127.0.0.1' })}>Test</a>
-                    {#if z.source === 'api' && canEdit}
-                      <button class="link small" onclick={() => openZoneEdit(z)} aria-label={`Edit zone ${z.name}`}>Edit</button>
-                      <button class="link small" onclick={() => removeZone(z.name)} aria-label={`Remove zone ${z.name}`}>Remove</button>
+                    {#if z.source === 'api' && (canEdit || custom)}
+                      <button class="link small" onclick={() => openZoneEdit(z)} disabled={!canUpdateZone} title={editZoneReason ?? undefined} aria-label={`Edit zone ${z.name}`}>Edit</button>
+                      <button class="link small" onclick={() => removeZone(z.name)} disabled={!canRemoveZone} title={removeZoneReason ?? undefined} aria-label={`Remove zone ${z.name}`}>Remove</button>
                     {/if}
                   </td>
                 </tr>
@@ -403,9 +434,9 @@
                 <td class="mono small">{f.servers.join(', ')}{#if f.stub}<span class="muted"> (stub zone)</span>{/if}{#if f.matchGroup.length}<span class="muted"> for {f.matchGroup.join(', ')}</span>{/if}{#if f.matchQtype.length}<span class="muted"> for {f.matchQtype.join(', ')}</span>{/if}{#if f.nodeOnly}<span class="muted"> (this node only)</span>{/if}</td>
                 <td class="small">{f.source === 'api' ? 'the UI / API' : 'config file'}</td>
                 <td class="num">
-                  {#if f.source === 'api' && canEdit}
-                    <button class="link small" onclick={() => editForward(f)} aria-label={`Edit ${f.domain}`}>Edit</button>
-                    <button class="link small" onclick={() => removeForward(f.domain)} aria-label={`Stop sending ${f.domain}`}>Remove</button>
+                  {#if f.source === 'api' && (canEdit || custom)}
+                    <button class="link small" onclick={() => editForward(f)} disabled={!canUpdateFwd} title={editFwdReason ?? undefined} aria-label={`Edit ${f.domain}`}>Edit</button>
+                    <button class="link small" onclick={() => removeForward(f.domain)} disabled={!canRemoveFwd} title={removeFwdReason ?? undefined} aria-label={`Stop sending ${f.domain}`}>Remove</button>
                   {/if}
                 </td>
               </tr>

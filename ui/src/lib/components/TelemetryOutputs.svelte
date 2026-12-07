@@ -15,6 +15,8 @@
   import HelpButton from './HelpButton.svelte';
   import OtlpExport from './OtlpExport.svelte';
   import { secretNameFor } from './SecretField.svelte';
+  import { ensureUiData, patchFields, uiData } from '../ui-data.svelte';
+  $effect(() => { ensureUiData(); });
 
   const isAdmin = $derived(can('admin'));
   let list = $state<S['SinkList'] | null>(null);
@@ -82,36 +84,23 @@
   }
 
   const type = (v: Record<string, unknown>) => v.type as string | undefined;
-  const STATUSES = ['cached', 'forwarded', 'stale', 'refreshed', 'local', 'special', 'blocked', 'refused', 'rate_limited', 'malformed', 'servfail', 'dropped'];
-
-  const sinkFields: Field[] = [
-    { key: 'type', label: 'Type', type: 'select', options: ['webhook', 'syslog', 'file'], initial: 'webhook',
-      help: 'webhook: batched HTTP POSTs (Loki, Vector, Splunk, a SIEM). syslog: RFC 5424 over UDP, TCP or TLS (TCP and TLS keep events in the buffer and retry while the collector is down; drops are counted). file: JSON lines, rotated, on this node.' },
-    { key: 'url', label: 'URL', type: 'text', placeholder: 'https://logs.example.net/ingest', showIf: (v) => type(v) === 'webhook',
-      help: 'Where batches are posted. A password in the address is set in the configuration file, not here: store a token below instead.' },
-    { key: 'format', label: 'Format', type: 'select', options: ['json_lines', 'json_array', 'otlp_logs'], showIf: (v) => type(v) === 'webhook',
-      help: 'json_lines suits Loki, Vector and Fluent Bit; otlp_logs sends OpenTelemetry logs to <collector>/v1/logs.' },
-    { key: 'token_ref', label: 'Token', type: 'secret', fileKey: 'token_file', secretName: (n) => secretNameFor('sink', n, 'token'),
-      showIf: (v) => type(v) === 'webhook',
-      help: 'Sent as Authorization: <scheme> <token>. Stored encrypted and read for every batch, so a rotated token is used from the next one.' },
-    { key: 'token_scheme', label: 'Token scheme', type: 'text', placeholder: 'Bearer', advanced: true, showIf: (v) => type(v) === 'webhook',
-      help: 'Bearer by default; Splunk HEC uses Splunk.' },
-    { key: 'batch', label: 'Events per batch', type: 'number', placeholder: '500', showIf: (v) => type(v) === 'webhook' },
-    { key: 'flush_secs', label: 'Longest wait for a batch (seconds)', type: 'number', placeholder: '5', showIf: (v) => type(v) === 'webhook' },
-    { key: 'spill_max_bytes', label: 'Keep refused batches on disk (size)', type: 'text', placeholder: '64MiB', advanced: true, showIf: (v) => type(v) === 'webhook',
-      help: 'Empty: a refused batch is dropped (and counted). Otherwise kept on this node up to this size and sent once the collector is back.' },
-    { key: 'address', label: 'Address', type: 'text', placeholder: 'udp://192.168.1.20:514', showIf: (v) => type(v) === 'syslog',
-      help: 'udp://host:514, tcp://host:514 or tls://host:6514. A private collector\'s CA is set in the configuration file.' },
-    { key: 'facility', label: 'Syslog facility', type: 'number', placeholder: '16', advanced: true, showIf: (v) => type(v) === 'syslog', help: '16 is local0.' },
-    { key: 'path', label: 'File name', type: 'text', placeholder: 'queries.jsonl', showIf: (v) => type(v) === 'file',
-      help: 'Written under this node\'s data directory, in sinks/. Letters, digits, dot, dash and underscore only.' },
-    { key: 'max_bytes', label: 'Rotate at (size)', type: 'text', placeholder: '100MiB', advanced: true, showIf: (v) => type(v) === 'file' },
-    { key: 'keep', label: 'Rotated files kept', type: 'number', placeholder: '3', advanced: true, showIf: (v) => type(v) === 'file' },
-    { key: 'statuses', label: 'Only these answers', type: 'multi', options: STATUSES,
-      help: 'None chosen means every event. Names and clients follow the query log\'s privacy level.' },
-    { key: 'max_buffer', label: 'Events held while it is slow', type: 'number', placeholder: '10000', advanced: true,
-      help: 'Past this, new events are dropped and counted: a slow collector never slows DNS.' },
-  ];
+  const WEBHOOK_KEYS = new Set(['url', 'format', 'token_ref', 'token_scheme', 'batch', 'flush_secs', 'spill_max_bytes']);
+  const SYSLOG_KEYS = new Set(['address', 'facility']);
+  const FILE_KEYS = new Set(['path', 'max_bytes', 'keep']);
+  const sinkFields = $derived<Field[]>(
+    patchFields(
+      uiData.pageFields.sink,
+      { token_ref: { secretName: (n) => secretNameFor('sink', n, 'token') } },
+      (f) =>
+        WEBHOOK_KEYS.has(f.key)
+          ? { showIf: (v) => type(v) === 'webhook' }
+          : SYSLOG_KEYS.has(f.key)
+            ? { showIf: (v) => type(v) === 'syslog' }
+            : FILE_KEYS.has(f.key)
+              ? { showIf: (v) => type(v) === 'file' }
+              : undefined,
+    ),
+  );
 
   function summary(def: Record<string, unknown>): string {
     const t = String(def.type ?? '');
