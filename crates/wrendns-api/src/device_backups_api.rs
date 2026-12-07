@@ -666,7 +666,7 @@ pub(crate) fn admin_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router
 #[utoipa::path(
     get,
     path = "/api/v1/routers/{name}/config-backups",
-    tag = "routers",
+    tag = "config",
     params(("name" = String, Path, description = "Configured UniFi router name.")),
     responses(
         (status = 200, body = DeviceBackupListResponse, description = "Backup versions for this router."),
@@ -696,7 +696,7 @@ pub(crate) async fn list_router_config_backups(
 #[utoipa::path(
     get,
     path = "/api/v1/routers/{name}/config-backups/diff",
-    tag = "routers",
+    tag = "config",
     params(
         ("name" = String, Path, description = "Configured UniFi router name."),
         DeviceBackupDiffQuery,
@@ -740,7 +740,7 @@ pub(crate) async fn diff_router_config_backups(
 #[utoipa::path(
     post,
     path = "/api/v1/routers/{name}/config-backups/snapshot",
-    tag = "routers",
+    tag = "config",
     params(("name" = String, Path, description = "Configured UniFi router name.")),
     responses(
         (status = 200, body = DeviceBackupSnapshotResponse, description = "Snapshot result."),
@@ -786,7 +786,7 @@ pub(crate) async fn snapshot_router_config_backup(
 #[utoipa::path(
     delete,
     path = "/api/v1/routers/{name}/config-backups",
-    tag = "routers",
+    tag = "config",
     params(("name" = String, Path, description = "Configured router name.")),
     responses(
         (status = 200, body = DeviceBackupDeleteResponse, description = "Deleted backup count."),
