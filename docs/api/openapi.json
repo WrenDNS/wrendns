@@ -16787,6 +16787,267 @@
         }
       }
     },
+    "/api/v1/routers/{name}/config-backups": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "List stored encrypted configuration backup versions for a UniFi router.",
+        "description": "DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1135). Admin only; never open to agent\ntokens. Returns version metadata only (never decrypted secrets).",
+        "operationId": "list_router_config_backups",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Configured UniFi router name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Backup versions for this router.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBackupListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only; agents get `agent_not_allowed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No router with that name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Delete all stored encrypted configuration backups for a router on this node.",
+        "description": "DSC-001, API-901 (T50.1, ADR-1135). Admin only; never open to agent tokens. Audited as\n`router.config_backup.delete`.",
+        "operationId": "delete_router_config_backups",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Configured router name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted backup count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBackupDeleteResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only; agents get `agent_not_allowed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/routers/{name}/config-backups/diff": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Diff two stored configuration backup versions for a UniFi router/device (secret fields omitted).",
+        "description": "DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1135). Admin only; never open to agent tokens. Secret\nfields are stripped completely before computing the diff; `secretsChanged` indicates whether\nany omitted secret changed.",
+        "operationId": "diff_router_config_backups",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Configured UniFi router name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "device",
+            "in": "query",
+            "description": "Device key (`\"controller\"` by default).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Earlier version number.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Later version number.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Redacted unified diff between the two versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBackupDiffResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only; agents get `agent_not_allowed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Router or backup version not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Secrets store is locked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/routers/{name}/config-backups/snapshot": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Take an on-demand read-only encrypted configuration snapshot of a UniFi router.",
+        "description": "DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135). Admin only; never open to agent tokens.\nUnchanged configurations store no new version; at most 50 versions are kept per device.\nAudited as `router.config_backup.snapshot`.",
+        "operationId": "snapshot_router_config_backup",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Configured UniFi router name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Snapshot result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceBackupSnapshotResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin only; agents get `agent_not_allowed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Router not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Router is not a UniFi router.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Secrets store locked or UniFi controller unreachable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/rules": {
       "get": {
         "tags": [
@@ -28832,6 +29093,255 @@
               "null"
             ],
             "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceBackupDeleteResponse": {
+        "type": "object",
+        "description": "Response for `DELETE /api/v1/routers/{name}/config-backups`.",
+        "required": [
+          "router",
+          "deleted"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "router": {
+            "type": "string"
+          }
+        }
+      },
+      "DeviceBackupDeviceSummary": {
+        "type": "object",
+        "description": "Summary of one device's backup history under a router.",
+        "required": [
+          "deviceKey",
+          "deviceLabel",
+          "versionCount",
+          "latestVersion",
+          "latestTakenAt"
+        ],
+        "properties": {
+          "deviceKey": {
+            "type": "string"
+          },
+          "deviceLabel": {
+            "type": "string"
+          },
+          "latestTakenAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "latestVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "versionCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceBackupDiffLine": {
+        "type": "object",
+        "description": "One line in a redacted configuration backup diff.",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`context`, `add`, `remove`, or `hunk`."
+          },
+          "text": {
+            "type": "string",
+            "description": "Line text (never contains any secret field)."
+          }
+        }
+      },
+      "DeviceBackupDiffResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v1/routers/{name}/config-backups/diff`.",
+        "required": [
+          "router",
+          "deviceKey",
+          "fromVersion",
+          "toVersion",
+          "fromTakenAt",
+          "toTakenAt",
+          "secretsChanged",
+          "addedLines",
+          "removedLines",
+          "truncated"
+        ],
+        "properties": {
+          "addedLines": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "deviceKey": {
+            "type": "string"
+          },
+          "fromTakenAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "fromVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceBackupDiffLine"
+            }
+          },
+          "removedLines": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "router": {
+            "type": "string"
+          },
+          "secretsChanged": {
+            "type": "boolean",
+            "description": "True if any omitted secret field changed between the two snapshots (values are never shown)."
+          },
+          "toTakenAt": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "toVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DeviceBackupListResponse": {
+        "type": "object",
+        "description": "Response for `GET /api/v1/routers/{name}/config-backups`.",
+        "required": [
+          "router",
+          "configBackupEnabled",
+          "secretsLocked",
+          "maxVersions"
+        ],
+        "properties": {
+          "configBackupEnabled": {
+            "type": "boolean"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceBackupDeviceSummary"
+            }
+          },
+          "maxVersions": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "router": {
+            "type": "string"
+          },
+          "secretsLocked": {
+            "type": "boolean"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceBackupVersionInfo"
+            }
+          }
+        }
+      },
+      "DeviceBackupSnapshotResponse": {
+        "type": "object",
+        "description": "Response for `POST /api/v1/routers/{name}/config-backups/snapshot`.",
+        "required": [
+          "router",
+          "storedCount",
+          "unchangedCount"
+        ],
+        "properties": {
+          "controllerVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Latest controller version number after the snapshot, if available.",
+            "minimum": 0
+          },
+          "router": {
+            "type": "string"
+          },
+          "storedCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of devices (including the controller) whose configuration changed and stored a new\nversion.",
+            "minimum": 0
+          },
+          "unchangedCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of devices checked whose configuration was unchanged (no new version stored).",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceBackupVersionInfo": {
+        "type": "object",
+        "description": "Metadata for one stored encrypted device configuration version.",
+        "required": [
+          "deviceKey",
+          "deviceLabel",
+          "version",
+          "takenAt",
+          "redactedBytes"
+        ],
+        "properties": {
+          "deviceKey": {
+            "type": "string",
+            "description": "Device key (`\"controller\"` for the UniFi site settings, or normalized MAC)."
+          },
+          "deviceLabel": {
+            "type": "string",
+            "description": "Human-readable device label."
+          },
+          "redactedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Approximate byte size of the redacted JSON snapshot.",
+            "minimum": 0
+          },
+          "takenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix timestamp (seconds) when the snapshot was stored.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Monotonic version number for this `(router, deviceKey)`.",
             "minimum": 0
           }
         }

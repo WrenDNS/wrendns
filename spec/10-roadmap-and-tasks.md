@@ -762,8 +762,10 @@ Two tasks from the design session of 2026-10-18, built in order T15.1 → T15.2 
 
 UniFi first: the controller's settings as sorted JSON from reads, stored encrypted with the stored-secrets key, admin-only, diff only, never restored. Low priority, after M45. Needs its own record before its code, because it reads and stores device secrets. Design: docs/design/network-topology.md, section 6 G; decisions: ADR-1131 point 16. The standing rule applies: each control ships with its help topic and Playwright test in the same task.
 
-- [ ] **T50.1 The record and the UniFi read.** *(DSC-001; ADR-1131 point 16)* The ADR for reading and storing device configuration; the read, the secret-field list and the encrypted store. *AC:* (1) no secret field is shown in a diff; (2) an unchanged configuration stores no new version; (3) at most 50 versions per device.
-- [ ] **T50.2 The diff view and the control.** *(API-901)* The device page's backup card, with its help topic and Playwright test.
+- [x] **T50.1 The record and the UniFi read.** *(DSC-001; ADR-1131 point 16)* The ADR for reading and storing device configuration; the read, the secret-field list and the encrypted store. *AC:* (1) no secret field is shown in a diff; (2) an unchanged configuration stores no new version; (3) at most 50 versions per device.
+  - *Done 2026-12-06 (Proposed ADR-1135):* read-only UniFi controller snapshot reader (`config_backup = true`, opt-in, off by default), canonical sorted JSON with volatile telemetry stripping and BLAKE3 dedup (AC 2), complete secret-field stripping prior to diff with `secretsChanged` digest indicator (AC 1), ChaCha20-Poly1305 encryption under a dedicated `NodeKey`-derived subkey in node-local `state.db` migration 18 with atomic 50-version retention cap (AC 3), admin-only routes excluded from agent tokens, and `FederatedBackend` delegation for clustered nodes.
+- [x] **T50.2 The diff view and the control.** *(API-901)* The device page's backup card, with its help topic and Playwright test.
+  - *Done 2026-12-06:* **Configuration backups** card (`RouterBackupsCard.svelte`) on the Routers page with version list, on-demand **Back up now**, redacted unified diff viewer, `unifi-config-backups` help topic, `docs/running.md`, `site/guide-devices.html`, and Playwright test `ui/tests/e2e/8-unifi-config-backups.spec.ts`.
 
 ## M49 — Changes pushed to devices: Wake-on-LAN first (owner decision 2026-12-02; GitHub issue 259; milestone F of the topology note)
 

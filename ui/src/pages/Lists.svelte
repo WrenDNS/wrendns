@@ -19,6 +19,8 @@
   import TabPanel from '../lib/components/TabPanel.svelte';
   import Categories from '../lib/components/Categories.svelte';
   import { navigate } from '../lib/router.svelte';
+  import { ensureUiData, uiData } from '../lib/ui-data.svelte';
+  $effect(() => { ensureUiData(); });
 
   const tabs: TabItem[] = [
     { id: 'lists', label: 'Lists' },
@@ -38,26 +40,8 @@
   // The lists page shows every list, or only the ones the categories own (REQ: FLT-901).
   let only = $state<'all' | 'categories'>('all');
 
-  // REQ: API-002 (T7.5) — add and change lists here.
-  const listFields: Field[] = [
-    { key: 'url', label: 'Download from', type: 'text', placeholder: 'https://example.org/hosts.txt',
-      help: 'Hosts files, plain domain lists, Adblock-style lists, and response policy zones (set Format to rpz) all work. Or leave this empty and write the rules below.' },
-    { key: 'rules', label: 'Rules', type: 'lines', placeholder: 'ads.example.com, ||tracker.example^ (one per line)' },
-    { key: 'kind', label: 'Kind', type: 'select', options: ['block', 'allow'], initial: 'block' },
-    // REQ: FLT-906 (T40.9) — how the text is read: each line's syntax is detected (auto), or it is a response policy zone.
-    { key: 'format', label: 'Format', type: 'select', options: ['auto', 'rpz'], initial: 'auto', helpTopic: 'list-rpz',
-      help: 'auto: hosts, domain, and Adblock lines are told apart. rpz: the text is a response policy zone (a DNS zone file); it must be a block list, and each record says what happens to its name.' },
-    { key: 'match', label: 'Plain names match', type: 'select', options: ['subtree', 'exact'], advanced: true,
-      help: 'subtree: the name and everything below it. exact: only the name itself.' },
-    { key: 'enabled', label: 'On', type: 'bool', initial: true },
-    // REQ: FLT-004 (T27.11) — the list's own size limit and stale age (empty: the lists' defaults).
-    { key: 'max_bytes', label: 'Largest download', type: 'text', placeholder: '64MiB (empty: the default)', helpTopic: 'list-limits' },
-    { key: 'stale_after_days', label: 'Stale after (days; 0: never)', type: 'number', min: 0, helpTopic: 'list-limits' },
-    // REQ: OBS-018 — try a list before it blocks anything.
-    { key: 'mode', label: 'Mode', type: 'select', options: ['enforce', 'shadow'], initial: 'enforce',
-      help: 'enforce: it blocks. shadow: it never blocks; the page shows what it would have blocked, so you can judge it first.' },
-    { key: 'refresh_secs', label: 'Check for updates every (seconds)', type: 'number', placeholder: '86400', advanced: true },
-  ];
+  // REQ: API-002 (T7.5), FLT-004 (T27.11), FLT-906 (T40.9), OBS-018 — static field metadata served from `/data/ui-data.json`.
+  const listFields = $derived<Field[]>(uiData.pageFields.list);
 
   let lists = $state<S['ListInfo'][]>([]);
   // REQ: FLT-004 — on a replica, the nodes whose hits are left out (the primary's among them when

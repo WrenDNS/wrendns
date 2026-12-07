@@ -13,6 +13,13 @@ export interface UiDataPayload {
     simulate: Field[];
     special: Field[];
   };
+  pageFields: {
+    list: Field[];
+    schedule: Field[];
+    group: Field[];
+    upstream: Field[];
+    upstreamGroup: Field[];
+  };
 }
 
 export const uiData = $state<{
@@ -20,12 +27,26 @@ export const uiData = $state<{
   geoipErrorWords: Record<string, string>;
   tuning: Record<string, { fields: Field[]; note?: string }>;
   settingsFields: UiDataPayload['settingsFields'];
+  pageFields: UiDataPayload['pageFields'];
 }>({
   ready: false,
   geoipErrorWords: {},
   tuning: {},
   settingsFields: { rateLimit: [], exclusion: [], simulate: [], special: [] },
+  pageFields: { list: [], schedule: [], group: [], upstream: [], upstreamGroup: [] },
 });
+
+export function patchFields(
+  base: Field[],
+  overrides: Record<string, Partial<Field>>,
+  each?: (f: Field) => Partial<Field> | undefined,
+): Field[] {
+  return base.map((f) => {
+    const o = overrides[f.key];
+    const e = each?.(f);
+    return o || e ? { ...f, ...e, ...o } : f;
+  });
+}
 
 declare const __UI_DATA_VERSION__: string;
 
@@ -42,6 +63,7 @@ export function ensureUiData(): Promise<void> {
       uiData.geoipErrorWords = d.geoipErrorWords;
       uiData.tuning = d.tuning;
       uiData.settingsFields = d.settingsFields;
+      uiData.pageFields = d.pageFields;
       uiData.ready = true;
     })
     .catch(() => {

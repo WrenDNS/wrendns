@@ -2912,6 +2912,16 @@
       "example": "Register https://xdr.home.example.net at 192.0.2.20: WrenDNS creates the managed A record, probes health off the DNS path, and refuses edits to that name on the Names page.",
       "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling.",
       "docs": "running"
+    },
+    {
+      "id": "unifi-config-backups",
+      "title": "Encrypted UniFi configuration backups",
+      "term": "UniFi configuration backups",
+      "summary": "Read-only sorted JSON snapshots of your UniFi controller settings and hardware configs, stored encrypted on this node under its stored-secrets key. Keeps up to 50 versions per device and skips unchanged snapshots.",
+      "when": "You want a local change history and diff view of your UniFi gateway and switch settings without granting WrenDNS any write access to the controller.",
+      "example": "Take a snapshot before editing VLAN or firewall rules, then compare two versions to review exactly what changed.",
+      "caution": "Admin only (never open to agents). Secret fields (Wi-Fi passphrases, RADIUS/VPN secrets, SSH passwords, SNMP communities) are omitted from diffs. Backups are diff-only and never restored onto devices.",
+      "docs": "routers"
     }
   ]
 }
