@@ -147,7 +147,7 @@
             class="mono"
             required
             maxlength="64"
-            pattern={"[a-z][a-z0-9_-]{0,63}"}
+            pattern={"[a-z][a-z0-9_\\-]{0,63}"}
             placeholder="record-editor"
             bind:value={editing.name}
             readonly={!editing.isNew}

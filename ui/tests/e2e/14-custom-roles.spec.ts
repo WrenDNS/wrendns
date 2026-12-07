@@ -120,10 +120,10 @@ test('api_004_t36_3_ac5 create custom role, assign user, verify disabled control
 
     // 3. Admin creates user `alice-rec` assigned to `record-editor`.
     const addUserForm = page.locator('form.add-user');
-    await addUserForm.getByLabel('Username').fill(USER.user);
-    await addUserForm.getByLabel('Password').fill(USER.pass);
-    await addUserForm.getByLabel('Role').selectOption(ROLE);
-    await addUserForm.getByRole('button', { name: 'Add' }).click();
+    await addUserForm.getByLabel('Username', { exact: true }).fill(USER.user);
+    await addUserForm.getByLabel('Password', { exact: true }).fill(USER.pass);
+    await addUserForm.getByLabel('Role', { exact: true }).selectOption(ROLE);
+    await addUserForm.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page.locator('tr', { hasText: USER.user })).toBeVisible({ timeout: 15_000 });
 
     // Refuses deleting the role while assigned (409 Conflict surfaced cleanly in RolesEditor).
