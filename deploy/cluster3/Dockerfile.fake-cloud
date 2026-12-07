@@ -11,11 +11,11 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    cargo build --locked --profile bench-fast -p wrendns-tunnel --features fake-broker --example e2e_fake_cloud
+    cargo build --locked -p wrendns-tunnel --features fake-broker --example e2e_fake_cloud
 
 FROM ${WRENDNS_HUB}/library/debian:bookworm-slim
 RUN mkdir -p /shared && chown 65532:65532 /shared && chmod 0755 /shared
-COPY --from=build /src/target/bench-fast/examples/e2e_fake_cloud /usr/local/bin/e2e_fake_cloud
+COPY --from=build /src/target/debug/examples/e2e_fake_cloud /usr/local/bin/e2e_fake_cloud
 USER 65532:65532
 EXPOSE 8444 8445 8446
 ENTRYPOINT ["/usr/local/bin/e2e_fake_cloud"]
