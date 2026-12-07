@@ -567,6 +567,9 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     let dhcp_actions = p == "/api/v1/dhcp/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
         || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
+    // REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — encrypted device configuration backups hold
+    // device secrets: admin only, never agent tokens whatever their scopes or HTTP method.
+    let device_backups = p.starts_with("/api/v1/routers/") && p.contains("/config-backups");
     // REQ: CLD-901, CLD-902 (T36.5; ADR-1048 point 5, `spec/13` §3.2) — WrenDNS Cloud Link,
     // Unlink, Make a new cloud key, MoveSlugConfirm, Retry, and `[cloud]` guarded settings are
     // admin-only, LAN-only, and never for agent tokens whatever their scopes; only
@@ -583,6 +586,7 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions
+        || device_backups
         || cloud_non_status
         || companion_writes
         || provider_records

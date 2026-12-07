@@ -4330,6 +4330,33 @@ impl Backend for Federated {
         self.local
             .companion_shell_origins_for_csp(host, https, relayed, has_forwarding)
     }
+    // REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135) — UniFi device configuration
+    // backups are stored node-locally under this node's `secrets.key` (`state.db`).
+    fn list_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<wrendns_api::device_backups_api::DeviceBackupListResponse, Problem>> {
+        self.local.list_device_backups(router)
+    }
+    fn diff_device_backups(
+        &self,
+        router: &str,
+        device_key: &str,
+        from: u64,
+        to: u64,
+    ) -> BoxFuture<Result<wrendns_api::device_backups_api::DeviceBackupDiffResponse, Problem>> {
+        self.local.diff_device_backups(router, device_key, from, to)
+    }
+    fn snapshot_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<wrendns_api::device_backups_api::DeviceBackupSnapshotResponse, Problem>>
+    {
+        self.local.snapshot_device_backups(router)
+    }
+    fn delete_device_backups(&self, router: &str) -> BoxFuture<Result<u64, Problem>> {
+        self.local.delete_device_backups(router)
+    }
 }
 
 /// REQ: API-015 (ADR-903 §4) — one member's references to stored secrets (`Read::SecretRefs`).

@@ -142,5 +142,69 @@
       { "key": "localhost", "label": "Answer localhost", "type": "bool", "initial": true, "advanced": true, "help": "localhost and *.localhost answer 127.0.0.1 and ::1." },
       { "key": "ddr_name", "label": "Encrypted DNS name (DDR)", "type": "text", "placeholder": "dns.example.com", "admin": true, "help": "The name on this node's encrypted listeners' certificates. Windows 11, iOS, and macOS then find those listeners by themselves. Only an admin sets it: it is one name for the whole cluster." }
     ]
+  },
+  "pageFields": {
+    "list": [
+      { "key": "url", "label": "Download from", "type": "text", "placeholder": "https://example.org/hosts.txt", "help": "Hosts files, plain domain lists, Adblock-style lists, and response policy zones (set Format to rpz) all work. Or leave this empty and write the rules below." },
+      { "key": "rules", "label": "Rules", "type": "lines", "placeholder": "ads.example.com, ||tracker.example^ (one per line)" },
+      { "key": "kind", "label": "Kind", "type": "select", "options": ["block", "allow"], "initial": "block" },
+      { "key": "format", "label": "Format", "type": "select", "options": ["auto", "rpz"], "initial": "auto", "helpTopic": "list-rpz", "help": "auto: hosts, domain, and Adblock lines are told apart. rpz: the text is a response policy zone (a DNS zone file); it must be a block list, and each record says what happens to its name." },
+      { "key": "match", "label": "Plain names match", "type": "select", "options": ["subtree", "exact"], "advanced": true, "help": "subtree: the name and everything below it. exact: only the name itself." },
+      { "key": "enabled", "label": "On", "type": "bool", "initial": true },
+      { "key": "max_bytes", "label": "Largest download", "type": "text", "placeholder": "64MiB (empty: the default)", "helpTopic": "list-limits" },
+      { "key": "stale_after_days", "label": "Stale after (days; 0: never)", "type": "number", "min": 0, "helpTopic": "list-limits" },
+      { "key": "mode", "label": "Mode", "type": "select", "options": ["enforce", "shadow"], "initial": "enforce", "help": "enforce: it blocks. shadow: it never blocks; the page shows what it would have blocked, so you can judge it first." },
+      { "key": "refresh_secs", "label": "Check for updates every (seconds)", "type": "number", "placeholder": "86400", "advanced": true }
+    ],
+    "schedule": [
+      { "key": "action", "label": "During the windows", "type": "select", "options": ["block_all", "enable_lists", "block_services"], "initial": "block_all", "help": "block_all: a bedtime (everything blocked except quick allow rules and local names). enable_lists: extra lists apply. block_services: extra services are blocked." },
+      { "key": "window", "label": "Windows (one per line)", "type": "lines", "placeholder": "weekdays 21:00-07:00\nsat,sun 23:00-08:00", "help": "Days: mon … sun, weekdays, weekends, daily. An end before the start runs past midnight." },
+      { "key": "lists", "label": "Lists (enable_lists)", "type": "multi" },
+      { "key": "services", "label": "Services (block_services)", "type": "multi" },
+      { "key": "tz", "label": "Time zone", "type": "text", "placeholder": "America/New_York", "advanced": true, "help": "IANA time zone. Default: the node’s." }
+    ],
+    "group": [
+      { "key": "networks", "label": "Networks", "type": "lines", "placeholder": "10.20.2.0/24", "help": "One per line. Every device on these networks belongs to the group." },
+      { "key": "router_names", "label": "Router names", "type": "lines", "placeholder": "kitchen-tablet", "help": "One per line, in the label form (Kitchen Tablet is kitchen-tablet): a device the router named this, and that no device entry names, belongs to the group, whatever its address." },
+      { "key": "lists", "label": "Lists", "type": "multi", "help": "Leave all unticked on a new group to use every enabled list." },
+      { "key": "upstreams", "label": "Upstream servers", "type": "select", "help": "The upstream group this group’s questions go to. (default) uses the default group; routes for a domain still win." },
+      { "key": "safe_search", "label": "Safe search", "type": "bool", "help": "Google, Bing, DuckDuckGo, Yandex, and Pixabay show only safe results; YouTube uses Restricted Mode." },
+      { "key": "safe_search_engines", "label": "Safe search engines", "type": "multi", "advanced": true, "help": "Only these engines are restricted (and safe search is on). Empty with Safe search on means every engine." },
+      { "key": "youtube_restrict", "label": "YouTube restriction", "type": "select", "options": ["strict", "moderate", "off"], "advanced": true },
+      { "key": "blocked_services", "label": "Blocked services", "type": "multi", "help": "Block a whole service (all its domains) for this group, on top of its lists." },
+      { "key": "rebinding_protection", "label": "Rebinding protection", "type": "bool", "advanced": true, "helpTopic": "rebinding", "help": "Block answers from the internet that point at private addresses (DNS rebinding)." },
+      { "key": "rebinding_allow", "label": "Rebinding exceptions", "type": "lines", "placeholder": "plex.direct", "helpTopic": "rebinding", "help": "Domains allowed to answer with private addresses, one per line (your own domain, plex.direct)." },
+      { "key": "block_answer_ips", "label": "Block answers in", "type": "lines", "placeholder": "203.0.113.0/24", "advanced": true, "help": "Answers with an address in these networks are blocked, whatever the name." },
+      { "key": "rewrite", "label": "Rewrites", "type": "lines", "placeholder": "nas.example.com 192.168.1.10", "helpTopic": "rewrites", "help": "One per line: a name, then its answer. *.example.com covers every name under it. Blocks still win." },
+      { "key": "dns64", "label": "DNS64", "type": "bool", "advanced": true, "help": "Make IPv6 addresses for IPv4-only names, for IPv6-only networks with NAT64." },
+      { "key": "dns64_prefix", "label": "DNS64 prefix", "type": "text", "placeholder": "64:ff9b::/96", "advanced": true },
+      { "key": "dns64_exclude", "label": "DNS64 exclusions", "type": "lines", "placeholder": "2001:db8:bad::/48", "advanced": true, "help": "IPv6 addresses here count as missing (the name gets made-up ones); IPv4 addresses here are never made into IPv6." },
+      { "key": "filter_aaaa", "label": "No IPv6 addresses", "type": "bool", "advanced": true, "help": "Answer IPv6 (AAAA) questions with nothing, so these devices use IPv4: for a network whose IPv6 is broken. Your own names still answer. Not with DNS64." },
+      { "key": "schedules", "label": "Schedules", "type": "multi", "help": "Schedules this group follows (make them under Schedules, below)." },
+      { "key": "block_mode", "label": "Blocked answer", "type": "select", "options": ["null_ip", "nxdomain", "nodata", "refused", "custom_ip"], "helpTopic": "block-response" },
+      { "key": "block_ips", "label": "Block addresses (custom_ip)", "type": "lines", "placeholder": "192.168.1.2", "helpTopic": "block-response", "help": "Used only with Blocked answer = custom_ip: an IPv4 address answers A, an IPv6 address answers AAAA." },
+      { "key": "block_ttl", "label": "Block TTL (seconds)", "type": "number", "placeholder": "60", "min": 0, "max": 86400, "helpTopic": "block-response", "help": "How long clients may keep a block: 0 to 86400 seconds." },
+      { "key": "ede", "label": "Extended DNS Error", "type": "select", "options": ["blocked", "filtered"], "helpTopic": "block-response", "help": "blocked (15) for ads and trackers; filtered (17) for parental controls, where the client asked for it." },
+      { "key": "ede_text", "label": "Name the list in the error", "type": "bool", "initial": true, "helpTopic": "block-response", "help": "Off hides the name of the list that blocked the name from the error text." },
+      { "key": "priority", "label": "Priority", "type": "number", "placeholder": "0", "advanced": true, "help": "When a device matches several groups, the highest priority wins." },
+      { "key": "color", "label": "Color", "type": "text", "placeholder": "the brand colour for its place", "advanced": true }
+    ],
+    "upstream": [
+      { "key": "url", "label": "Address", "type": "text", "placeholder": "tls://9.9.9.9 or https://dns.quad9.net/dns-query", "help": "udp://, tcp://, tls:// (DNS over TLS), https:// (DNS over HTTPS), or quic://. An exec:// or unix:// address runs a program: only an admin sets one." },
+      { "key": "tls_server_name", "label": "TLS server name", "type": "text", "placeholder": "dns.quad9.net", "advanced": true, "help": "The name on the server certificate, for tls:// and quic:// addresses given by IP." },
+      { "key": "source", "label": "Source address", "type": "text", "placeholder": "198.51.100.0/24 or 198.51.100.252", "advanced": true, "helpTopic": "upstream-source", "help": "Send the queries to this upstream from one of the addresses this node holds (udp://, tcp://, tls://, https://, recursive://). A network, such as 198.51.100.0/24, means the address each node holds in it: in a cluster use a network, since one node’s address is missing on the others. Saving an address this node doesn’t hold is refused." },
+      { "key": "timeout_ms", "label": "Timeout (ms)", "type": "number", "placeholder": "2000", "advanced": true },
+      { "key": "recursive.qname_minimization", "label": "Send each server only the part of the name it needs", "type": "bool", "initial": true, "fallback": true, "helpTopic": "recursive-options", "help": "QNAME minimisation (RFC 9156). On by default; if a zone breaks with it, the full name is asked as a fallback." },
+      { "key": "recursive.case_randomization", "label": "Randomise the letter case of each query (0x20)", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-options", "help": "An extra check against forged answers. Off by default: a few servers do not echo the case." },
+      { "key": "recursive.ipv6", "label": "Ask servers over IPv6 too", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-options", "help": "Needs an IPv6 route to the Internet." },
+      { "key": "recursive.allow_local_servers", "label": "Ask servers at loopback and link-local addresses", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-server-addresses", "help": "Off by default: a public delegation can never aim this resolver at this machine. Turn it on only for a test setup or an authoritative server on this host." },
+      { "key": "recursive.allow_private_servers", "label": "Ask servers at private addresses outside the stub zone", "type": "bool", "initial": false, "fallback": false, "helpTopic": "recursive-server-addresses", "help": "Off by default: private addresses are asked only inside the stub zone, so a public delegation cannot aim this resolver at your home network." },
+      { "key": "recursive.stub_zone", "label": "Stub zone", "type": "text", "placeholder": "corp.example", "help": "Names at or under it are asked of the stub servers instead of the root. Send the zone here with a route." },
+      { "key": "recursive.stub_servers", "label": "Stub servers", "type": "lines", "placeholder": "192.0.2.53", "help": "The stub zone’s servers, one IP address per line." }
+    ],
+    "upstreamGroup": [
+      { "key": "members", "label": "Upstreams", "type": "multi" },
+      { "key": "strategy", "label": "Strategy", "type": "select", "options": ["failover", "round_robin", "weighted", "fastest", "parallel"], "help": "failover: in order, the next on failure. fastest: the quickest lately. parallel: ask several, take the first answer." }
+    ]
   }
 }

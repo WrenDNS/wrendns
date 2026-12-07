@@ -11,6 +11,7 @@ mod api_906_companions;
 mod api_910_updates;
 mod cld_901_relay;
 mod cld_902_cloud_api;
+mod dsc_001_device_backups;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
@@ -59,6 +60,9 @@ struct Fake {
     dhcp_leases_override: Mutex<Option<Vec<DhcpLease>>>,
     dhcp_status_override: Mutex<Option<crate::dhcp_api::DhcpStatusResponse>>,
     dhcp_obs_override: Mutex<Option<crate::dhcp_api::DhcpObservationsResponse>>,
+    /// REQ: DSC-001 (T50.1, T50.2) — mock UniFi config backups in tests.
+    device_backup_list: Mutex<Option<crate::device_backups_api::DeviceBackupListResponse>>,
+    device_backup_diff: Mutex<Option<crate::device_backups_api::DeviceBackupDiffResponse>>,
     /// REQ: CLD-901, CLD-902 (T36.5) — controllable WrenDNS Cloud state for API/MCP tests.
     cloud_state: Mutex<Option<crate::cloud_api::CloudStatus>>,
     cloud_calls: Mutex<Vec<String>>,
@@ -131,6 +135,60 @@ impl Backend for Fake {
             .unwrap()
             .clone()
             .unwrap_or_default()
+    }
+    fn list_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupListResponse, Problem>> {
+        let resp = self
+            .device_backup_list
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| crate::device_backups_api::DeviceBackupListResponse {
+                router: router.to_owned(),
+                max_versions: 50,
+                ..Default::default()
+            });
+        Box::pin(std::future::ready(Ok(resp)))
+    }
+    fn diff_device_backups(
+        &self,
+        router: &str,
+        device_key: &str,
+        from: u64,
+        to: u64,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupDiffResponse, Problem>> {
+        let resp = self
+            .device_backup_diff
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| crate::device_backups_api::DeviceBackupDiffResponse {
+                router: router.to_owned(),
+                device_key: device_key.to_owned(),
+                from_version: from,
+                to_version: to,
+                ..Default::default()
+            });
+        Box::pin(std::future::ready(Ok(resp)))
+    }
+    fn snapshot_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupSnapshotResponse, Problem>> {
+        let r = router.to_owned();
+        Box::pin(std::future::ready(Ok(
+            crate::device_backups_api::DeviceBackupSnapshotResponse {
+                router: r,
+                stored_count: 1,
+                unchanged_count: 0,
+                controller_version: Some(1),
+            },
+        )))
+    }
+    fn delete_device_backups(&self, _router: &str) -> BoxFuture<Result<u64, Problem>> {
+        Box::pin(std::future::ready(Ok(2)))
     }
     fn cloud_backend(&self) -> Option<&dyn crate::cloud_api::CloudBackend> {
         Some(self)
@@ -2867,7 +2925,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // /cloud/unlink, /cloud/key/new, /cloud/move-slug, /cloud/retry, and /cloud/settings (T36.5 B5).
     // 273 with API-004/API-016/CLD-902's 17 hosted sign-in, self-service node-factor, subject
     // approval, hosted settings, and CT-alert routes (T36.6).
-    assert_eq!(paths.len(), 273);
+    // 276 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
+    assert_eq!(paths.len(), 276);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

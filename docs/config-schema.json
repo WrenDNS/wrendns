@@ -4800,6 +4800,10 @@
           ],
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
+        "config_backup": {
+          "description": "REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1135) — UniFi only: take encrypted read-only\nconfiguration snapshots (sorted JSON, diff only, never restored, at most 50 versions per\ndevice) during router polls. Off by default.",
+          "type": "boolean"
+        },
         "interval_secs": {
           "description": "Seconds between reads.",
           "type": "integer",

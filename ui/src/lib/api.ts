@@ -349,6 +349,14 @@ export const api = {
   deleteRouter: (name: string) => del<unknown>(`/routers/${enc(name)}`),
   checkRouter: (b: Record<string, unknown>) => post<S['RouterCheck']>('/checks/router', b),
   routerCertificate: (url: string) => post<S['RouterCertificate']>('/checks/router-certificate', { url }),
+  // REQ: DSC-001, API-901 (T50.1, T50.2; ADR-1135) — admin-only encrypted UniFi config backups.
+  routerConfigBackups: (name: string) => get<S['DeviceBackupListResponse']>(`/routers/${enc(name)}/config-backups`),
+  routerConfigBackupDiff: (name: string, device: string, from: number, to: number) =>
+    get<S['DeviceBackupDiffResponse']>(`/routers/${enc(name)}/config-backups/diff?device=${enc(device)}&from=${from}&to=${to}`),
+  snapshotRouterConfigBackup: (name: string) =>
+    post<S['DeviceBackupSnapshotResponse']>(`/routers/${enc(name)}/config-backups/snapshot`, {}),
+  deleteRouterConfigBackups: (name: string) =>
+    del<S['DeviceBackupDeleteResponse']>(`/routers/${enc(name)}/config-backups`),
   // REQ: API-016 (T23.10) — OIDC sign-in providers (admins): the list with each one's status on this
   // node, and the writes (the client secret is a stored name, never a value).
   oidcProviders: () => get<S['OidcProviderList']>('/oidc-providers'),
