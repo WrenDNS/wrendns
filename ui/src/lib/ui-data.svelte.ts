@@ -12,13 +12,18 @@ export interface UiDataPayload {
     exclusion: Field[];
     simulate: Field[];
     special: Field[];
+    rollout: Field[];
   };
+  agentScopes: [string, string][];
   pageFields: {
     list: Field[];
     schedule: Field[];
     group: Field[];
     upstream: Field[];
     upstreamGroup: Field[];
+    alertDestination: Field[];
+    alertRule: Field[];
+    sink: Field[];
   };
 }
 
@@ -27,13 +32,15 @@ export const uiData = $state<{
   geoipErrorWords: Record<string, string>;
   tuning: Record<string, { fields: Field[]; note?: string }>;
   settingsFields: UiDataPayload['settingsFields'];
+  agentScopes: [string, string][];
   pageFields: UiDataPayload['pageFields'];
 }>({
   ready: false,
   geoipErrorWords: {},
   tuning: {},
-  settingsFields: { rateLimit: [], exclusion: [], simulate: [], special: [] },
-  pageFields: { list: [], schedule: [], group: [], upstream: [], upstreamGroup: [] },
+  settingsFields: { rateLimit: [], exclusion: [], simulate: [], special: [], rollout: [] },
+  agentScopes: [],
+  pageFields: { list: [], schedule: [], group: [], upstream: [], upstreamGroup: [], alertDestination: [], alertRule: [], sink: [] },
 });
 
 export function patchFields(
@@ -63,6 +70,7 @@ export function ensureUiData(): Promise<void> {
       uiData.geoipErrorWords = d.geoipErrorWords;
       uiData.tuning = d.tuning;
       uiData.settingsFields = d.settingsFields;
+      uiData.agentScopes = d.agentScopes;
       uiData.pageFields = d.pageFields;
       uiData.ready = true;
     })

@@ -64,7 +64,7 @@ for (const id of providers) {
     await expect(page.locator('header .who .role')).toHaveText('admin');
     // The account was created on first sign-in and is marked as provider-managed.
     await page.goto('/#/settings?tab=users');
-    await expect(page.locator('main table')).toContainText(`signs in with ${id}`);
+    await expect(page.locator('main table').first()).toContainText(`signs in with ${id}`);
     // Signing out also signs out at the provider, which returns to WrenDNS.
     await page.getByRole('button', { name: 'Sign out' }).click();
     // Keycloak asks "Do you want to log out?" (no id_token_hint is sent; ADR-034).

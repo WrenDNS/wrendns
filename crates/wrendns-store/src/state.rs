@@ -288,6 +288,16 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX device_config_backups_lookup
         ON device_config_backups(router, device_key, version DESC);",
+    // 19: custom RBAC roles (T36.3, API-004, ADR-1049 points 5, 6): per-object-kind permission
+    // sets replicated ahead of users and hosted subjects in Identities.
+    "CREATE TABLE custom_roles (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        permissions TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'local'
+    );",
 ];
 
 /// REQ: API-910 (T43.6, ADR-1124 point 18) — the `meta` key holding when this node first ran a
@@ -352,6 +362,7 @@ pub mod audit;
 pub mod hosted;
 pub mod identity;
 pub mod managed;
+pub mod roles;
 pub mod secrets;
 pub use acks::AnomalyAck;
 pub use audit::{AuditEntry, NewAudit, Verify};
@@ -360,9 +371,13 @@ pub use hosted::{
     SessionMeta,
 };
 pub use identity::{
-    IdHostedPasskey, IdHostedSubject, IdRecovery, IdToken, IdUser, Identities, ImportReport,
+    IdHostedPasskey, IdHostedSubject, IdRecovery, IdRole, IdToken, IdUser, Identities, ImportReport,
 };
 pub use managed::{Managed, ManagedError, Replay};
+pub use roles::{
+    BUILTIN_ROLES, CustomRole, MAX_CUSTOM_ROLES, MAX_DESCRIPTION_CHARS, RoleError, is_builtin_role,
+    normalize_role_slug,
+};
 pub use secrets::{SecretRow, Stamp};
 
 /// A user row.

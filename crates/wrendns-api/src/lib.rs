@@ -1578,6 +1578,12 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (host, https, relayed, has_forwarding);
         Vec::new()
     }
+    /// REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — enforces the `custom_roles` N-1
+    /// compatibility gate before creating a custom role or assigning a custom role to a user or
+    /// hosted subject. Default `Ok(())` on standalone or test backends.
+    fn check_custom_roles_gate(&self) -> Result<(), Problem> {
+        Ok(())
+    }
 }
 
 /// REQ: CLU-001 (ADR-155) — a request to remove a node, as the API checked it (and as it crosses
@@ -1892,6 +1898,10 @@ pub struct ManagedWrite {
     /// applied). `None`: not known, as for a write an older node forwarded; a change that
     /// touches a credential is then refused (409 `upgrade_required`).
     pub role: Option<auth::Role>,
+    /// REQ: API-004 (T36.3; ADR-1049 point 6) — canonical role name of the caller (`viewer`,
+    /// `operator`, `admin`, or custom role slug) so the primary resolves custom-role create vs
+    /// update permissions under `If-Match`. `None` from older nodes.
+    pub role_name: Option<String>,
     /// REQ: API-014 — the agent token's name when an agent asks: agents never make the
     /// admin-only credential changes, whatever their scopes.
     pub agent: Option<String>,
@@ -2032,6 +2042,11 @@ pub struct ClientWrite {
     /// applies the write finds the device by this ID again, under its write lock, and answers 404
     /// when no device holds it there: a rename meanwhile never sends the write to another device.
     pub id: Option<String>,
+    /// REQ: API-004 (T36.3) — caller's built-in role (`Role::Viewer` for custom roles).
+    pub role: Option<auth::Role>,
+    /// REQ: API-004 (T36.3; ADR-1049 point 6) — canonical role name of the caller so the primary
+    /// enforces custom-role `clients:create` vs `clients:update` under `If-Match`.
+    pub role_name: Option<String>,
 }
 
 /// REQ: DSC-919 (review of T42.1) - the registry ID a `/clients/{id}` write's path named, kept in
@@ -2214,6 +2229,8 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(updates_api::read_routes(Arc::clone(&backend)))
         // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status read (MCP `cloud_status`).
         .merge(cloud_api::read_routes(Arc::clone(&backend)))
+        // REQ: API-004 (T36.3) — built-in and custom RBAC roles read-only listing (`config:read`).
+        .merge(auth::roles_api::read_routes(Arc::clone(&auth)))
         .route_layer(from_fn(auth::routes::require_viewer));
     let protected =
         data.merge(auth::routes::self_service(Arc::clone(&auth)))
@@ -2337,10 +2354,21 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                     .route_layer(from_fn(auth::routes::require_operator)),
             )
             .merge(
-                auth::routes::admin(Arc::clone(&auth)).route_layer(from_fn_with_state(
-                    (Arc::clone(&backend), Arc::clone(&auth)),
-                    auth::routes::require_admin_guarded,
-                )),
+                auth::routes::admin(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: API-004 (T36.3) — custom RBAC role CRUD: admin-only, LAN-only, never agents.
+            .merge(
+                auth::roles_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
             )
             // REQ: OPS-004 — "Check now" for updates is an admin action.
             .merge(
@@ -2451,10 +2479,12 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             // REQ: API-004, API-016, CLD-902 (T36.6) — hosted OIDC subject approvals, node factors,
             // `max_role` cap, and CT-alert acknowledgement (LAN admin session only; never for agents).
             .merge(
-                hosted_api::admin_routes(Arc::clone(&auth)).route_layer(from_fn_with_state(
-                    (Arc::clone(&backend), Arc::clone(&auth)),
-                    auth::routes::require_admin_guarded,
-                )),
+                hosted_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
             )
             // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database's "Update now" and "Delete": admin
             // sessions only, no agent scope (a node downloading from the internet is an admin's call).
@@ -2579,7 +2609,10 @@ async fn fallback(
         companions_api::companion_self,
         companions_api::companion_self_keys, companions_api::companion_self_ended_sessions,
         companions_api::companion_self_introspect, companions_api::companion_self_rotated_token,
-        companions_api::companion_self_entitlement
+        companions_api::companion_self_entitlement,
+        auth::roles_api::list_roles, auth::roles_api::get_role,
+        auth::roles_api::create_role, auth::roles_api::update_role,
+        auth::roles_api::delete_role
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
@@ -2597,6 +2630,9 @@ async fn fallback(
         auth::routes::TotpCode, auth::routes::PasswordConfirm, auth::routes::RecoveryCodes,
         auth::routes::TokenInfo, auth::routes::TokenKind, auth::routes::CreateToken, auth::routes::NewToken, auth::routes::DisplayInfo, auth::routes::CreateDisplay, auth::routes::NewDisplay, auth::routes::OpenDisplay, auth::routes::DisplayOpened,
         auth::routes::UserInfo, auth::routes::CreateUser, auth::routes::UpdateUser,
+        auth::roles::Verb, auth::roles::ObjectKind, auth::roles::RoleKindInfo,
+        auth::roles_api::RoleInfo, auth::roles_api::RoleList,
+        auth::roles_api::CreateRoleRequest, auth::roles_api::UpdateRoleRequest,
         auth::routes::AuditInfo, auth::routes::AuditPage, auth::routes::AuditVerify,
         auth::routes::OidcButton, auth::routes::LogoutResult,
         auth::hosted::SessionOrigin, auth::hosted::SessionAuthKind, auth::hosted::HostClass,
@@ -3869,6 +3905,7 @@ async fn forwards(State(b): State<Shared>) -> axum::response::Response {
 async fn config_entries(
     State(b): State<Shared>,
     Query(q): Query<EntriesQuery>,
+    ext: axum::http::Extensions,
 ) -> Result<Json<Items<ConfigEntry>>, Problem> {
     // REQ: API-902 (ADR-956 §2) — the reserved kind `guarded` is read and written only through
     // `/api/v1/guarded`: the generic kind routes refuse it.
@@ -3879,9 +3916,34 @@ async fn config_entries(
         )
         .hint("GET /api/v1/guarded lists what is guarded and what is pending."));
     }
+    let custom_filter = ext
+        .get::<auth::Principal>()
+        .filter(|p| p.is_custom_role)
+        .cloned();
+    if let Some(p) = &custom_filter
+        && let Some(kind_str) = q.kind.as_deref()
+    {
+        let allowed = auth::roles::config_entry_object_kind(kind_str)
+            .is_some_and(|ok| p.permissions.contains(ok, auth::Verb::Read));
+        if !allowed {
+            return Err(Problem::new(
+                crate::problem::Code::Forbidden,
+                format!(
+                    "custom role `{}` lacks read permission for config kind `{kind_str}`",
+                    p.role_name
+                ),
+            ));
+        }
+    }
     // A replica's entries come from its primary (CLU-002): the read waits on the cluster.
     let bk = Arc::clone(&b);
-    let items = blocking(move || Ok(bk.config_entries(q.kind.as_deref()))).await?;
+    let mut items = blocking(move || Ok(bk.config_entries(q.kind.as_deref()))).await?;
+    if let Some(p) = &custom_filter {
+        items.retain(|e| {
+            auth::roles::config_entry_object_kind(&e.kind)
+                .is_some_and(|ok| p.permissions.contains(ok, auth::Verb::Read))
+        });
+    }
     Ok(Json(Items {
         missing_nodes: Vec::new(),
         items,

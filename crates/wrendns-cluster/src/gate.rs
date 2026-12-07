@@ -101,11 +101,16 @@ pub enum Feature {
     /// An older member refuses the unknown `companion` key, so the first companion waits until
     /// every member announces this.
     Companions,
+    /// REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — custom RBAC roles replicated with
+    /// identities (`custom_roles` table) and carried as `role_name` on forwarded writes. An older
+    /// member would drop custom roles and fall back on unknown role names, so creating or
+    /// assigning a custom role waits until every member announces this.
+    CustomRoles,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 23] = [
+    pub const ALL: [Feature; 24] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -129,6 +134,7 @@ impl Feature {
         Self::DhcpRelay,
         Self::Cloud,
         Self::Companions,
+        Self::CustomRoles,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -157,6 +163,7 @@ impl Feature {
             Self::DhcpRelay => "dhcp_relay",
             Self::Cloud => "cloud",
             Self::Companions => "companions",
+            Self::CustomRoles => "custom_roles",
         }
     }
 
@@ -188,6 +195,7 @@ impl Feature {
             Self::DhcpRelay => "relayed DHCP pools",
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
+            Self::CustomRoles => "custom roles",
         }
     }
 }
@@ -202,7 +210,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 23] = [
+const ANNOUNCED: [Feature; 24] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -226,6 +234,7 @@ const ANNOUNCED: [Feature; 23] = [
     Feature::DhcpRelay,
     Feature::Cloud,
     Feature::Companions,
+    Feature::CustomRoles,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -375,7 +384,8 @@ mod tests {
                 "dhcp_replication".to_owned(),
                 "dhcp_relay".to_owned(),
                 "cloud".to_owned(),
-                "companions".to_owned()
+                "companions".to_owned(),
+                "custom_roles".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -564,6 +574,29 @@ mod tests {
             "node pi-b runs version 1.6.0, which does not know WrenDNS Cloud; upgrade it first"
         );
         let r = check_members(&[], &["pi-c".to_owned()], Feature::Cloud).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — this build announces `custom_roles`,
+    // and a member whose build does not (or a registered member that has never reported) blocks
+    // the gate.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_custom_roles() {
+        assert!(knows(&own_features(), Feature::CustomRoles));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Cloud, Feature::Companions]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::CustomRoles).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know custom roles; upgrade it first"
+        );
+        let r = check_members(&[], &["pi-c".to_owned()], Feature::CustomRoles).unwrap_err();
         assert_eq!(r.blockers[0].node, "pi-c");
     }
 }

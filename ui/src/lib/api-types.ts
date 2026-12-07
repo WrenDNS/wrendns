@@ -5572,6 +5572,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List built-in and custom RBAC roles.
+         * @description Returns the three built-in presets (`viewer`, `operator`, `admin`), every custom role stored
+         *     on the node with its assignee counts, and the catalog of object kinds and verbs.
+         */
+        get: operations["list_roles"];
+        put?: never;
+        /**
+         * Create a custom RBAC role.
+         * @description Creates a named set of `<kind>:<verb>` permissions (at most 64 custom roles). Requires the
+         *     built-in `admin` role on the local network and primary node, waits until every cluster member
+         *     announces `custom_roles`, and is refused for agent tokens.
+         */
+        post: operations["create_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/roles/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one built-in or custom RBAC role.
+         * @description Returns the role's description, permission strings, and current assignee counts, or `404` if
+         *     no role with that name exists.
+         */
+        get: operations["get_role"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an unused custom RBAC role.
+         * @description Removes a custom role from the node. Refuses with `409 Conflict` if the name is a built-in
+         *     role or if any local user or hosted OIDC subject is currently assigned to it.
+         */
+        delete: operations["delete_role"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a custom RBAC role's description or permissions.
+         * @description Replaces the description and/or permission set of an existing custom role and clears cached
+         *     HTTP Basic results so permission changes take effect immediately. Built-in roles cannot be
+         *     modified.
+         */
+        patch: operations["update_role"];
+        trace?: never;
+    };
     "/api/v1/routers": {
         parameters: {
             query?: never;
@@ -6950,7 +7009,7 @@ export interface paths {
         put?: never;
         /**
          * Add a user (admin).
-         * @description `role` is `viewer`, `operator`, or `admin`. The password needs at least 10 characters.
+         * @description `role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.
          */
         post: operations["create_user"];
         delete?: never;
@@ -7402,7 +7461,8 @@ export interface components {
         };
         /** @description Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`. */
         ApprovePendingRequest: {
-            role: components["schemas"]["Role"];
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+            role: string;
         };
         /** @description REQ: OBS-027 — the budget over the window. */
         AttributionBudget: {
@@ -10031,6 +10091,14 @@ export interface components {
             /** @description Only from these addresses or networks (`10.20.2.0/24`, `10.0.0.5`); at most 16. */
             networks?: string[];
         };
+        /** @description Request body for `POST /api/v1/roles` (REQ: API-004). */
+        CreateRoleRequest: {
+            description?: string;
+            /** @description Slug matching `^[a-z][a-z0-9_-]{0,63}$` (not `viewer`, `operator`, or `admin`). */
+            name: string;
+            /** @description Permission strings of the form `"<kind>:<verb>"`. */
+            permissions: string[];
+        };
         CreateToken: {
             /**
              * Format: int32
@@ -10062,7 +10130,8 @@ export interface components {
             /** @description Allow HTTP Basic on the API for scripts and scrapers (default false). */
             allowBasicApi?: boolean | null;
             password: string;
-            role: components["schemas"]["Role"];
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or existing custom role name. */
+            role: string;
             username: string;
         };
         /** @description A credential field of a node's configuration, with where its value comes from. */
@@ -12781,16 +12850,19 @@ export interface components {
             /** Format: int64 */
             approvedUnixSeconds: number;
             disabled: boolean;
-            /** @description Effective role after applying `maxRole`. */
-            effectiveRole: components["schemas"]["Role"];
+            /**
+             * @description Effective role after applying `maxRole` (presets are capped by `maxRole`; custom roles
+             *     keep their name and have their permissions intersected with `maxRole` at request time).
+             */
+            effectiveRole: string;
             email?: string | null;
             /** @description Always `"unverified, from the cloud"` when `email` is present. */
             emailLabel?: string | null;
             hasNodeFactor: boolean;
             issuer: string;
             passkeys: components["schemas"]["HostedPasskeyInfo"][];
-            /** @description Assigned local role before applying `maxRole`. */
-            role: components["schemas"]["Role"];
+            /** @description Assigned local role (`viewer`, `operator`, `admin`, or custom role name) before applying `maxRole`. */
+            role: string;
             subject: string;
             totpEnabled: boolean;
             /** Format: int64 */
@@ -12810,7 +12882,7 @@ export interface components {
             expiresUnixSeconds: number;
             factor: string;
             returnTo: string;
-            role: components["schemas"]["Role"];
+            role: string;
             subject: string;
         };
         /**
@@ -14426,7 +14498,8 @@ export interface components {
                 id: number;
                 /** @description The sign-in provider for users created by OIDC sign-in (they have no password here). */
                 oidcProvider?: string | null;
-                role: components["schemas"]["Role"];
+                /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+                role: string;
                 totpEnabled: boolean;
                 username: string;
             }[];
@@ -15017,6 +15090,8 @@ export interface components {
         /** @description The signed-in user. */
         Me: {
             allowBasicApi: boolean;
+            /** @description REQ: API-004 (T36.3) — true when backed by a custom role rather than a built-in preset. */
+            customRole?: boolean;
             /**
              * @description REQ: OBS-035 (T14.13) — a wall display's session: the display's name. It shows only
              *     the wall.
@@ -15030,13 +15105,18 @@ export interface components {
              *     password at an update's click.
              */
             oidcProvider?: string | null;
+            /** @description REQ: API-004 (T36.3) — effective `"<kind>:<verb>"` permissions for this principal. */
+            permissions?: string[];
             /**
              * Format: int64
              * @description Unused recovery codes (when TOTP is on).
              */
             recoveryCodesLeft: number;
-            /** @description Effective role (a token's scope caps its owner's role). */
-            role: components["schemas"]["Role"];
+            /**
+             * @description Effective role (`viewer`, `operator`, `admin`, or custom role name; a token's scope caps
+             *     its owner's role).
+             */
+            role: string;
             totpEnabled: boolean;
             username: string;
             /** @description How this request authenticated: `session`, `token`, or `basic`. */
@@ -15414,6 +15494,16 @@ export interface components {
              */
             time?: string | null;
         };
+        /**
+         * @description Object kinds over which RBAC permissions are expressed (REQ: API-004; ADR-1049 point 5).
+         *
+         *     The first 30 kinds are assignable to custom roles. The remaining 18 kinds represent
+         *     admin-only or guarded areas; they are accepted when parsing permission strings so a custom
+         *     role can name them, while runtime enforcement keeps every admin-only and guarded route
+         *     strictly admin-only (`403 Forbidden`).
+         * @enum {string}
+         */
+        ObjectKind: "clients" | "records" | "zones" | "forwards" | "locations" | "rules" | "upstreams" | "lists" | "groups" | "schedules" | "alerts" | "anomalies" | "ratelimit" | "exclusions" | "simulate" | "map" | "special" | "local" | "kubernetes" | "cmdb" | "tuning" | "analytics" | "querylog" | "blocking" | "cache" | "annotations" | "maintenance" | "drills" | "plans" | "roles" | "guarded" | "secrets" | "routers" | "dns_providers" | "dhcp" | "companions" | "cloud" | "dnstap" | "telemetry" | "oidc_providers" | "discovery" | "cluster" | "updates" | "access" | "users" | "audit" | "pihole" | "backup";
         /** @description A page of observations. */
         ObservationPage: {
             /**
@@ -16347,6 +16437,41 @@ export interface components {
          * @enum {string}
          */
         Role: "viewer" | "operator" | "admin";
+        /** @description One built-in or custom RBAC role (REQ: API-004). */
+        RoleInfo: {
+            builtin: boolean;
+            /** Format: int64 */
+            createdUnixSeconds?: number | null;
+            description: string;
+            /**
+             * Format: int64
+             * @description Number of hosted OIDC subjects assigned this role.
+             */
+            hostedSubjectCount: number;
+            name: string;
+            /** @description Permission strings of the form `"<kind>:<verb>"`. */
+            permissions: string[];
+            /** Format: int64 */
+            updatedUnixSeconds?: number | null;
+            /**
+             * Format: int64
+             * @description Number of local/OIDC users assigned this role.
+             */
+            userCount: number;
+        };
+        /** @description Metadata describing one object kind for `GET /api/v1/roles` (REQ: API-004). */
+        RoleKindInfo: {
+            adminOnly: boolean;
+            description: string;
+            kind: string;
+            label: string;
+            verbs: string[];
+        };
+        /** @description Response of `GET /api/v1/roles` (REQ: API-004). */
+        RoleList: {
+            items: components["schemas"]["RoleInfo"][];
+            kinds: components["schemas"]["RoleKindInfo"][];
+        };
         /** @description REQ: CLU-013 — what a rollout or pin action did (or, as a dry run, would do). */
         RolloutAction: {
             changes?: string[];
@@ -17849,6 +17974,11 @@ export interface components {
             password?: components["schemas"]["Secret"] | null;
             totp?: components["schemas"]["Secret"] | null;
         };
+        /** @description Request body for `PATCH /api/v1/roles/{name}` (REQ: API-004). */
+        UpdateRoleRequest: {
+            description?: string | null;
+            permissions?: string[] | null;
+        };
         /** @description A rollout, as the primary keeps it. */
         UpdateRolloutInfo: {
             /** Format: int64 */
@@ -17962,14 +18092,16 @@ export interface components {
             password?: string | null;
             /** @description Turn off the user's TOTP (if they lost their device). */
             resetTotp?: boolean | null;
-            role?: components["schemas"]["Role"] | null;
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or existing custom role name. */
+            role?: string | null;
         };
         /** @description Request body for `PUT /api/v1/cloud/hosted/subjects/{subject}`. */
         UpsertHostedSubjectRequest: {
             disabled?: boolean | null;
             email?: string | null;
             issuer?: string | null;
-            role: components["schemas"]["Role"];
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+            role: string;
         };
         /**
          * @description REQ: OBS-019 (ADR-108) — one node's view of its upstreams' answers: second opinions
@@ -18130,10 +18262,16 @@ export interface components {
             id: number;
             /** @description The sign-in provider for users created by OIDC sign-in (they have no password here). */
             oidcProvider?: string | null;
-            role: components["schemas"]["Role"];
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+            role: string;
             totpEnabled: boolean;
             username: string;
         };
+        /**
+         * @description Action verb on an object kind (REQ: API-004; ADR-1049 point 5).
+         * @enum {string}
+         */
+        Verb: "read" | "create" | "update" | "remove";
         /** @description What a `vqlog` query costs (REQ: AGT-012). */
         VqlogCost: {
             blocks: number;
@@ -30912,6 +31050,220 @@ export interface operations {
             };
             /** @description Tracing isn't available on this node. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Built-in presets, custom roles, and object kinds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleList"];
+                };
+            };
+        };
+    };
+    create_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleInfo"];
+                };
+            };
+            /** @description Invalid role name, description, or permission string. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires built-in admin on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Built-in name, duplicate name, 64-role cap, replica node, or cluster member too old (`upgrade_required`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Role name (built-in preset or custom slug) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Role details. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleInfo"];
+                };
+            };
+            /** @description No role with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Custom role slug */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires built-in admin on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No custom role with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Built-in role, role still assigned, or replica node. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Custom role slug */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleInfo"];
+                };
+            };
+            /** @description Invalid description or permission string. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires built-in admin on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No custom role with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Built-in role or replica node. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

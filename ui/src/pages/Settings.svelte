@@ -12,6 +12,8 @@
   import Tabs, { activeTab, type TabItem } from '../lib/components/Tabs.svelte';
   import TabPanel from '../lib/components/TabPanel.svelte';
   import WallDisplays from '../lib/components/WallDisplays.svelte';
+  // REQ: API-004 (T36.3) — custom RBAC roles editor (admins).
+  import RolesEditor from '../lib/components/RolesEditor.svelte';
   import BackupCard from '../lib/components/BackupCard.svelte';
   // REQ: OPS-011, OPS-012 (T27.11) — this node's support-log and update switches (admins).
   import NodeSwitches from '../lib/components/NodeSwitches.svelte';
@@ -49,7 +51,7 @@
   import CloudCard from '../lib/components/CloudCard.svelte';
   // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
   import CompanionsCard from '../lib/components/CompanionsCard.svelte';
-  import { ensureUiData, uiData } from '../lib/ui-data.svelte';
+  import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
   $effect(() => { ensureUiData(); });
 
   const tabs = $derived<TabItem[]>(
@@ -102,20 +104,7 @@
       ...Object.fromEntries(fixed.map((n) => [n.nodeId, `${n.site} (${n.nodeId.slice(0, 8)})`])),
       ...Object.fromEntries(sites.map((s) => [`site:${s}`, `every node at site ${s}`])),
     };
-    return [
-      { key: 'canaries', label: 'Canary nodes', type: 'multi', options, optionLabels,
-        help: 'They (and the primary) get each change first. None: changes reach every node at once.' },
-      { key: 'bake_secs', label: 'Bake time (seconds)', type: 'number', placeholder: '300',
-        help: 'How long a change runs on the canaries before everyone gets it. At least 5.' },
-      { key: 'servfail_pct', label: 'Fail above this SERVFAIL share (%)', type: 'number', placeholder: '5',
-        help: "Or 2 points over the canaries' share before the change, whichever is higher; judged from 50 answers." },
-      { key: 'require_traffic', label: 'Wait for 50 answers before judging', type: 'bool', advanced: true,
-        help: 'Off: a quiet bake passes. On: keep baking until the canaries answered 50 queries (or the longest bake), then judge.' },
-      { key: 'max_bake_secs', label: 'Longest bake (seconds)', type: 'number', placeholder: '3600', advanced: true },
-      { key: 'fail_on_disconnect', label: 'Fail when a canary disconnects for a minute', type: 'bool', advanced: true, initial: true,
-        help: 'It might have crashed on the change. A pod rescheduled mid-bake fails the rollout too; unpin to try again.' },
-      { key: 'history', label: 'Versions kept for pinning', type: 'number', placeholder: '20', advanced: true },
-    ];
+    return patchFields(uiData.settingsFields.rollout, { canaries: { options, optionLabels } });
   });
   const rolloutNote = (v: Record<string, unknown>) => {
     const c = (v.canaries as string[] | undefined) ?? [];
@@ -210,24 +199,7 @@
   let tokenCompanionId = $state('');
   let tokenCompanionRole = $state<'viewer' | 'operator' | 'admin'>('viewer');
   let tokenCompanions = $state<S['CompanionEntry'][]>([]);
-  const agentScopes: [string, string][] = [
-    ['analytics:read', 'Statistics, top lists, anomalies, explain'],
-    ['querylog:read', 'The query log (who asked for what)'],
-    ['config:read', 'Lists, groups, devices, names, upstreams'],
-    ['config:write:clients', 'Name and regroup devices'],
-    ['config:write:locations', 'Make locations; with the devices scope, pin a device to one'],
-    ['config:write:records', 'Change names on your network'],
-    ['config:write:forwards', 'Send domains to other servers'],
-    // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — non-default DHCP read & admin-only reservation plan scopes.
-    ['dhcp:read', 'Read DHCPv4 status, leases (shaped by privacy level), pools, reservations, and cluster record'],
-    ['config:write:dhcp', 'Plan adding, changing, or removing DHCPv4 reservations (admin only; never pools or guarded actions)'],
-    ['ops:pause', 'Pause and resume blocking'],
-    ['ops:anomalies', 'Acknowledge device anomalies (and take it back)'],
-    ['ops:discovery_test', 'Test an SNMP agent of the network inventory (admin only)'],
-    // REQ: DSC-919 (review of T31.10a) — the CMDB companion's token.
-    ['cmdb:writeback', 'Write the CMDB companion’s display hint for a device (shown beside the name, never used for DNS or groups)'],
-    ['cluster:admin', 'Promote a node; staged rollouts and pins'],
-  ];
+  const agentScopes = $derived(uiData.agentScopes);
   // REQ: API-005 (T22.4, AGT-004) — scope presets: the scopes an integration's README asks for.
   const agentPresets: Record<string, { label: string; name: string; scopes: string[] }> = {
     'home-assistant': {
@@ -309,8 +281,14 @@
 
   // ---- users (admin)
   let users = $state<S['UserInfo'][]>([]);
-  let nu = $state({ username: '', password: '', role: 'viewer' as S['Role'], allowBasicApi: false });
+  let roleList = $state<S['RoleInfo'][]>([]);
+  let rolesRev = $state(0);
+  let nu = $state({ username: '', password: '', role: 'viewer', allowBasicApi: false });
   let userError = $state<unknown>(null);
+  function roleChoices(current?: string): string[] {
+    const names = roleList.length ? roleList.map((r) => r.name) : ['viewer', 'operator', 'admin'];
+    return current && !names.includes(current) ? [...names, current] : names;
+  }
   async function loadUsers() {
     try {
       users = (await api.users()).items;
@@ -325,6 +303,7 @@
       await api.createUser({ ...nu });
       nu = { username: '', password: '', role: 'viewer', allowBasicApi: false };
       await loadUsers();
+      rolesRev++;
     } catch (err) {
       userError = err;
     }
@@ -334,6 +313,7 @@
     try {
       await api.updateUser(u.id, b);
       await loadUsers();
+      rolesRev++;
     } catch (err) {
       userError = err;
       await loadUsers();
@@ -345,6 +325,7 @@
     try {
       await api.deleteUser(u.id);
       await loadUsers();
+      rolesRev++;
     } catch (err) {
       userError = err;
     }
@@ -741,10 +722,8 @@
                   {#if u.oidcProvider}<div class="muted small">signs in with {u.oidcProvider}</div>{/if}
                 </td>
                 <td>
-                  <select aria-label={`Role of ${u.username}`} value={u.role} onchange={(e) => patchUser(u, { role: e.currentTarget.value as S['Role'] })}>
-                    <option value="viewer">viewer</option>
-                    <option value="operator">operator</option>
-                    <option value="admin">admin</option>
+                  <select aria-label={`Role of ${u.username}`} value={u.role} onchange={(e) => patchUser(u, { role: e.currentTarget.value })}>
+                    {#each roleChoices(u.role) as r (r)}<option value={r}>{r}</option>{/each}
                   </select>
                 </td>
                 <td>
@@ -795,9 +774,7 @@
           <input aria-label="Username" required placeholder="username" autocomplete="off" bind:value={nu.username} />
           <input aria-label="Password" required type="password" minlength="10" placeholder="password (10+ characters)" autocomplete="new-password" bind:value={nu.password} />
           <select aria-label="Role" bind:value={nu.role}>
-            <option value="viewer">viewer</option>
-            <option value="operator">operator</option>
-            <option value="admin">admin</option>
+            {#each roleChoices(nu.role) as r (r)}<option value={r}>{r}</option>{/each}
           </select>
           <label class="switch small"><input type="checkbox" role="switch" bind:checked={nu.allowBasicApi} />HTTP Basic</label><HelpButton id="http-basic" />
           <button class="primary" type="submit">Add</button>
@@ -805,6 +782,8 @@
         <p class="muted small">Viewers see dashboards and the query log; operators can also pause blocking and manage lists, clients, and groups; admins can do everything.</p>
       </form>
     </section>
+    <!-- REQ: API-004 (T36.3) — custom RBAC roles. -->
+    <RolesEditor rev={rolesRev} onchanged={(items) => (roleList = items)} />
     <!-- REQ: OBS-035 (T14.13) — wall displays. -->
     <WallDisplays />
   {:else if tab === 'audit' && can('admin')}
@@ -816,6 +795,7 @@
             <select aria-label="Action" bind:value={auditAction} onchange={() => loadAudit()}>
               <option value="">All changes</option>
               <option value="user.">Users</option>
+              <option value="role.">Roles</option>
               <option value="token.">API tokens</option>
               <option value="auth.">Sign-ins and lockouts</option>
               <option value="config.">Configuration</option>

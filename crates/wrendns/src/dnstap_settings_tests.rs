@@ -782,6 +782,7 @@ async fn forwarded(
         by: "alice".into(),
         simulate: None,
         role: Some(Role::Admin),
+        role_name: None,
         agent: None,
         origin: Some(node.to_owned()),
         node_view,

@@ -465,6 +465,9 @@ struct AssertionSeed {
     email: Option<String>,
     cip: Option<String>,
     role: Role,
+    /// REQ: API-004, API-906 (T36.3; ADR-1121 point 13) — sorted `"<kind>:<verb>"` strings for
+    /// custom roles (empty for built-in presets).
+    perms: Vec<String>,
     amr: Option<Vec<String>>,
     auth_time: Option<u64>,
     session_hash: Option<Vec<u8>>,
@@ -862,7 +865,17 @@ pub(crate) async fn handle_c_request(
             "operator" => Role::Operator,
             _ => Role::Viewer,
         };
-        if snap.role < min_role {
+        let Some(eff_role) = snap.companion_role else {
+            return node_error_response(
+                StatusCode::FORBIDDEN,
+                "below_min_role",
+                "custom role does not satisfy companion min_role",
+                None,
+                is_iframe_doc_request(&headers),
+                &ctx,
+            );
+        };
+        if eff_role < min_role {
             return node_error_response(
                 StatusCode::FORBIDDEN,
                 "below_min_role",
@@ -890,7 +903,8 @@ pub(crate) async fn handle_c_request(
             name: release_name.then_some(snap.username),
             email,
             cip: release_addr.then(|| client_ip.to_canonical().to_string()),
-            role: snap.role,
+            role: eff_role,
+            perms: snap.perms,
             amr: Some(snap.amr),
             auth_time: Some(snap.created),
             session_hash: Some(active.session_hash),
@@ -988,6 +1002,7 @@ pub(crate) async fn handle_c_request(
             email: None,
             cip: release_addr.then(|| client_ip.to_canonical().to_string()),
             role: client_auth.role,
+            perms: Vec::new(),
             amr: None,
             auth_time: None,
             session_hash: None,
@@ -1769,7 +1784,7 @@ fn build_and_sign_assertion(
         email: seed.email,
         cip: seed.cip,
         role: seed.role.as_str().to_owned(),
-        perms: Vec::new(),
+        perms: seed.perms,
         amr: seed.amr,
         auth_time: seed.auth_time,
         sid,

@@ -119,12 +119,28 @@ pub struct IdHostedPasskey {
     pub created_at: u64,
 }
 
+/// REQ: API-004, CLU-003 (T36.3; ADR-1049 point 6) — a custom RBAC role, replicated from
+/// primary to replicas ahead of users and hosted subjects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdRole {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub permissions: Vec<String>,
+    pub created: u64,
+    pub updated: u64,
+}
+
 /// Every identity on the primary, in a stable order (so equal content hashes equally).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identities {
     pub users: Vec<IdUser>,
     pub recovery: Vec<IdRecovery>,
     pub tokens: Vec<IdToken>,
+    /// REQ: API-004, CLU-003 (T36.3; ADR-1049 point 6) — custom RBAC roles, replicated ahead of
+    /// users and hosted subjects so every assigned role name resolves on the replica.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<IdRole>,
     /// REQ: API-004, CLU-003 (T36.6) — hosted OIDC subject-to-role mappings and TOTP factors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosted_subjects: Vec<IdHostedSubject>,
@@ -156,6 +172,9 @@ pub struct ImportReport {
     /// were disabled, or whose local account the primary's replaced: their sign-in sessions
     /// here were ended, as the primary ends them, and cached Basic results must be dropped.
     pub signed_out: Vec<i64>,
+    /// REQ: API-004, CLU-003 (T36.3) — true when any custom role was added, updated, or removed
+    /// or any user's assigned role changed, so cached Basic results must be cleared.
+    pub roles_changed: bool,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -291,6 +310,22 @@ impl State {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut st = c.prepare(
+                "SELECT name, description, permissions, created, updated
+                 FROM custom_roles ORDER BY name",
+            )?;
+            let roles = st
+                .query_map([], |r| {
+                    let raw: String = r.get(2)?;
+                    Ok(IdRole {
+                        name: r.get(0)?,
+                        description: r.get(1)?,
+                        permissions: super::roles::decode_permissions(&raw),
+                        created: u(r.get(3)?),
+                        updated: u(r.get(4)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             let companion_tokens: Option<String> = c
                 .query_row(
                     "SELECT value FROM meta WHERE key = 'companion.tokens'",
@@ -309,6 +344,7 @@ impl State {
                 users,
                 recovery,
                 tokens,
+                roles,
                 hosted_subjects,
                 hosted_passkeys,
                 companion_tokens,
@@ -324,6 +360,62 @@ impl State {
         let conn = self.lock();
         let tx = super::write_tx(&conn)?;
         let mut rep = ImportReport::default();
+        // REQ: API-004, CLU-003 (T36.3; ADR-1049 point 6) — import custom roles FIRST, before
+        // users and hosted subjects, so every replicated role name resolves immediately.
+        let mut roles_seen = Vec::with_capacity(ids.roles.len());
+        for r in &ids.roles {
+            let slug =
+                super::roles::normalize_role_slug(&r.name).map_err(|_| bad("custom role name"))?;
+            if super::roles::is_builtin_role(&slug) {
+                return Err(bad("built-in role in custom_roles").into());
+            }
+            let mut perms: Vec<&str> = r.permissions.iter().map(String::as_str).collect();
+            perms.sort_unstable();
+            perms.dedup();
+            let perms_json =
+                serde_json::to_string(&perms).map_err(|_| bad("custom role permissions"))?;
+            let existing: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT description, permissions FROM custom_roles WHERE name = ?1",
+                    [&slug],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if existing
+                .as_ref()
+                .is_none_or(|(d, p)| d != &r.description || p != &perms_json)
+            {
+                rep.roles_changed = true;
+            }
+            tx.execute(
+                "INSERT INTO custom_roles (name, description, permissions, created, updated, origin)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'cluster')
+                 ON CONFLICT(name) DO UPDATE SET
+                    description = excluded.description,
+                    permissions = excluded.permissions,
+                    created = excluded.created,
+                    updated = excluded.updated,
+                    origin = 'cluster'",
+                params![slug, r.description, perms_json, i(r.created), i(r.updated)],
+            )?;
+            roles_seen.push(slug);
+        }
+        let stale_roles: Vec<String> = {
+            let mut st = tx.prepare("SELECT name FROM custom_roles WHERE origin = 'cluster'")?;
+            st.query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|name| {
+                    !roles_seen
+                        .iter()
+                        .any(|seen| seen.eq_ignore_ascii_case(name))
+                })
+                .collect()
+        };
+        for name in &stale_roles {
+            tx.execute("DELETE FROM custom_roles WHERE name = ?1", [name])?;
+            rep.roles_changed = true;
+        }
         // The primary's user ID → this node's.
         let mut map = std::collections::HashMap::new();
         for p in &ids.users {
@@ -331,17 +423,29 @@ impl State {
                 Some(h) => Some(unhex(h).ok_or_else(|| bad("TOTP secret"))?),
                 None => None,
             };
-            let existing: Option<(i64, String, i64, String, bool)> = tx
+            let existing: Option<(i64, String, i64, String, bool, String)> = tx
                 .query_row(
-                    "SELECT id, origin, totp_last_step, password_hash, disabled
+                    "SELECT id, origin, totp_last_step, password_hash, disabled, role
                      FROM users WHERE username = ?1",
                     [&p.username],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
                 )
                 .optional()?;
-            let local_id = if let Some((id, origin, step, hash, disabled)) = existing {
+            let local_id = if let Some((id, origin, step, hash, disabled, old_role)) = existing {
                 if origin == "local" {
                     rep.replaced_local.push(p.username.clone());
+                }
+                if !old_role.eq_ignore_ascii_case(&p.role) {
+                    rep.roles_changed = true;
                 }
                 if origin == "local" || hash != p.password_hash || (p.disabled && !disabled) {
                     // A display session belongs to its token, not the user's sign-ins.
@@ -978,5 +1082,98 @@ mod tests {
             r.meta_get("companion.registry_id").unwrap().as_deref(),
             Some("reg12345678901234567890")
         );
+    }
+
+    // REQ: API-004, CLU-003 (T36.3; ADR-1049 point 6) — custom roles replicate ahead of users
+    // and hosted subjects, preserve local-only roles, remove stale cluster roles, and signal
+    // `roles_changed` whenever a role or a user's assigned role changes.
+    #[test]
+    fn api_004_custom_roles_replicate_with_identities() {
+        let p = primary();
+        p.create_role(
+            "dns-editor",
+            "Local records editor",
+            &["records:read".into(), "records:update".into()],
+            1_000,
+        )
+        .unwrap();
+        p.create_role("log-reader", "Reads logs", &["querylog:read".into()], 1_001)
+            .unwrap();
+        p.create_user("carol", "h_carol", "dns-editor", true, 1_002)
+            .unwrap();
+        p.upsert_hosted_subject(
+            "hosted-sub-1",
+            "https://issuer.test",
+            "dns-editor",
+            Some("c@example.com"),
+            false,
+            "alice",
+            1_003,
+        )
+        .unwrap();
+
+        let r = State::in_memory().unwrap();
+        r.create_role(
+            "local-only",
+            "Kept on replica",
+            &["analytics:read".into()],
+            900,
+        )
+        .unwrap();
+
+        let doc = p.export_identities().unwrap();
+        assert_eq!(
+            doc.roles
+                .iter()
+                .map(|role| role.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["dns-editor", "log-reader"],
+            "exported roles are sorted by name"
+        );
+
+        let rep = r.import_identities(&doc).unwrap();
+        assert!(rep.roles_changed);
+        let got = r.role("dns-editor").unwrap().unwrap();
+        assert_eq!(got.origin, "cluster");
+        assert_eq!(got.permissions, vec!["records:read", "records:update"]);
+        assert_eq!(r.user_by_name("carol").unwrap().unwrap().role, "dns-editor");
+        assert_eq!(
+            r.hosted_subject("hosted-sub-1").unwrap().unwrap().role,
+            "dns-editor"
+        );
+        assert!(
+            r.role("local-only").unwrap().is_some(),
+            "local role survives replication"
+        );
+
+        // Re-importing the exact same snapshot does not report roles_changed.
+        let rep_same = r.import_identities(&doc).unwrap();
+        assert!(!rep_same.roles_changed);
+
+        // Updating permissions on primary updates replica and sets roles_changed.
+        p.update_role(
+            "dns-editor",
+            None,
+            Some(&["records:create".into(), "records:read".into()]),
+            2_000,
+        )
+        .unwrap();
+        let rep_upd = r
+            .import_identities(&p.export_identities().unwrap())
+            .unwrap();
+        assert!(rep_upd.roles_changed);
+        assert_eq!(
+            r.role("dns-editor").unwrap().unwrap().permissions,
+            vec!["records:create", "records:read"]
+        );
+
+        // Deleting an unused role on primary removes it on replica and keeps local roles.
+        p.delete_role("log-reader").unwrap();
+        let rep_del = r
+            .import_identities(&p.export_identities().unwrap())
+            .unwrap();
+        assert!(rep_del.roles_changed);
+        assert!(r.role("log-reader").unwrap().is_none());
+        assert!(r.role("local-only").unwrap().is_some());
     }
 }

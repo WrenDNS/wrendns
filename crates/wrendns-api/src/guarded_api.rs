@@ -81,7 +81,7 @@ pub(crate) fn require_admin_session(p: &Principal) -> Result<(), Problem> {
         )
         .hint("Guarded settings (listeners, the API address, TLS, proxies, secret keys, cluster, restart) are for people: an admin changes them in the web UI, or in the configuration file."));
     }
-    if p.role != Role::Admin {
+    if p.is_custom_role || p.role != Role::Admin {
         return Err(Problem::new(
             Code::Forbidden,
             "only an admin can change guarded settings",

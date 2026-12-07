@@ -20,6 +20,7 @@
   <ul class="onpage">
     <li><a href="#first-admin">Create the first admin</a></li>
     <li><a href="#people">Add people and pick roles</a></li>
+    <li><a href="#custom-roles">Custom roles</a></li>
     <li><a href="#two-factor">Turn on two-factor sign-in</a></li>
     <li><a href="#sso">Single sign-on with OpenID Connect</a></li>
     <li><a href="#tokens">Tokens for scripts, tools, and agents</a></li>
@@ -93,7 +94,7 @@ WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH='$argon2id$v=19$...'   # from: echo 'a lon
       </ol>
     </div>
     <div class="panel" id="people-api"><h3>API / CLI</h3>
-      <p>Admins manage users at <code>/api/v1/users</code> (here with an <code>admin</code>-scope token). <code>role</code> is <code>viewer</code>, <code>operator</code>, or <code>admin</code>:</p>
+      <p>Admins manage users at <code>/api/v1/users</code> (here with an <code>admin</code>-scope token). <code>role</code> is <code>viewer</code>, <code>operator</code>, <code>admin</code>, or the slug of a custom role:</p>
 <pre><code>curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"username":"ana","password":"a long passphrase","role":"operator"}' \
   http://dns.example.com:8053/api/v1/users</code></pre>
@@ -102,6 +103,17 @@ WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH='$argon2id$v=19$...'   # from: echo 'a lon
   </div>
   <div class="callout"><p><b>The last admin can't be removed or demoted.</b> Keep at least two admins, or set up <a href="#sso">break-glass access</a>, so you can't lock yourself out.</p></div>
   <p class="muted">Each person changes their own password under <b>Settings → Account</b>. Changing it signs out their other sessions.</p>
+</section>
+
+<section id="custom-roles">
+  <h2>Custom roles</h2>
+  <p>When the three built-in presets are broader than you need, an admin can define up to 64 custom roles under <b>Settings → Users → Roles</b> (or <code>/api/v1/roles</code>) as sets of <code>&lt;kind&gt;:&lt;verb&gt;</code> permissions using <code>read</code>, <code>create</code>, <code>update</code>, and <code>remove</code>.</p>
+  <ul>
+    <li><b>Create vs. update:</b> a role with <code>records:update</code> and without <code>records:create</code> can edit an existing local DNS record (<code>200</code>) and gets <code>403</code> when creating a new one; the primary decides create vs. update under <code>If-Match</code>, including for writes forwarded from replicas.</li>
+    <li><b>Visible UI feedback:</b> for custom roles, controls that lack a write permission stay visible and disabled with the missing permission named, instead of disappearing silently.</li>
+    <li><b>Admin-only stays admin-only:</b> guarded settings, secrets writes, users, custom roles, and never-for-agents endpoints always require the built-in <code>admin</code> role, even if a custom role names their kind.</li>
+    <li><b>Live token and cluster safety:</b> API and agent tokens are intersected live with their owner's custom role on every request; custom roles replicate with users across the cluster and wait until every member announces the <code>custom_roles</code> feature before creation or assignment.</li>
+  </ul>
 </section>
 
 <section id="two-factor">

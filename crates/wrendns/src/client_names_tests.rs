@@ -478,6 +478,8 @@ async fn dsc_925_failed_write_withdraws_its_hint() {
             simulate: None,
             origin: Some("agent".to_owned()),
             id: None,
+            role: None,
+            role_name: None,
         })
         .await;
     assert!(r.is_err(), "{r:?}");
@@ -515,6 +517,8 @@ async fn dsc_925_forwarded_origin_only_names_a_caller() {
                 simulate: None,
                 origin: Some(said.to_owned()),
                 id: None,
+                role: None,
+                role_name: None,
             })
             .await
             .unwrap();

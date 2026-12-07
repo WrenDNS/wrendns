@@ -16567,6 +16567,266 @@
         }
       }
     },
+    "/api/v1/roles": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "List built-in and custom RBAC roles.",
+        "description": "Returns the three built-in presets (`viewer`, `operator`, `admin`), every custom role stored\non the node with its assignee counts, and the catalog of object kinds and verbs.",
+        "operationId": "list_roles",
+        "responses": {
+          "200": {
+            "description": "Built-in presets, custom roles, and object kinds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleList"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Create a custom RBAC role.",
+        "description": "Creates a named set of `<kind>:<verb>` permissions (at most 64 custom roles). Requires the\nbuilt-in `admin` role on the local network and primary node, waits until every cluster member\nannounces `custom_roles`, and is refused for agent tokens.",
+        "operationId": "create_role",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid role name, description, or permission string.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires built-in admin on the local network.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Built-in name, duplicate name, 64-role cap, replica node, or cluster member too old (`upgrade_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/roles/{name}": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Read one built-in or custom RBAC role.",
+        "description": "Returns the role's description, permission strings, and current assignee counts, or `404` if\nno role with that name exists.",
+        "operationId": "get_role",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Role name (built-in preset or custom slug)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Role details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleInfo"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No role with that name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Delete an unused custom RBAC role.",
+        "description": "Removes a custom role from the node. Refuses with `409 Conflict` if the name is a built-in\nrole or if any local user or hosted OIDC subject is currently assigned to it.",
+        "operationId": "delete_role",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Custom role slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "403": {
+            "description": "Requires built-in admin on the local network.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No custom role with that name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Built-in role, role still assigned, or replica node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Update a custom RBAC role's description or permissions.",
+        "description": "Replaces the description and/or permission set of an existing custom role and clears cached\nHTTP Basic results so permission changes take effect immediately. Built-in roles cannot be\nmodified.",
+        "operationId": "update_role",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "Custom role slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid description or permission string.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires built-in admin on the local network.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No custom role with that name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Built-in role or replica node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/routers": {
       "get": {
         "tags": [
@@ -21140,7 +21400,7 @@
           "auth"
         ],
         "summary": "Add a user (admin).",
-        "description": "`role` is `viewer`, `operator`, or `admin`. The password needs at least 10 characters.",
+        "description": "`role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.",
         "operationId": "create_user",
         "requestBody": {
           "content": {
@@ -22359,7 +22619,8 @@
         ],
         "properties": {
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "type": "string",
+            "description": "Built-in role (`viewer`, `operator`, `admin`) or custom role name."
           }
         },
         "additionalProperties": false
@@ -28884,6 +29145,31 @@
         },
         "additionalProperties": false
       },
+      "CreateRoleRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/roles` (REQ: API-004).",
+        "required": [
+          "name",
+          "permissions"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Slug matching `^[a-z][a-z0-9_-]{0,63}$` (not `viewer`, `operator`, or `admin`)."
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Permission strings of the form `\"<kind>:<verb>\"`."
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateToken": {
         "type": "object",
         "required": [
@@ -28969,7 +29255,8 @@
             "type": "string"
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "type": "string",
+            "description": "Built-in role (`viewer`, `operator`, `admin`) or existing custom role name."
           },
           "username": {
             "type": "string"
@@ -35268,8 +35555,8 @@
             "type": "boolean"
           },
           "effectiveRole": {
-            "$ref": "#/components/schemas/Role",
-            "description": "Effective role after applying `maxRole`."
+            "type": "string",
+            "description": "Effective role after applying `maxRole` (presets are capped by `maxRole`; custom roles\nkeep their name and have their permissions intersected with `maxRole` at request time)."
           },
           "email": {
             "type": [
@@ -35297,8 +35584,8 @@
             }
           },
           "role": {
-            "$ref": "#/components/schemas/Role",
-            "description": "Assigned local role before applying `maxRole`."
+            "type": "string",
+            "description": "Assigned local role (`viewer`, `operator`, `admin`, or custom role name) before applying `maxRole`."
           },
           "subject": {
             "type": "string"
@@ -35371,7 +35658,7 @@
             "type": "string"
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "type": "string"
           },
           "subject": {
             "type": "string"
@@ -39192,7 +39479,8 @@
                   "description": "The sign-in provider for users created by OIDC sign-in (they have no password here)."
                 },
                 "role": {
-                  "$ref": "#/components/schemas/Role"
+                  "type": "string",
+                  "description": "Built-in role (`viewer`, `operator`, `admin`) or custom role name."
                 },
                 "totpEnabled": {
                   "type": "boolean"
@@ -40478,6 +40766,10 @@
           "allowBasicApi": {
             "type": "boolean"
           },
+          "customRole": {
+            "type": "boolean",
+            "description": "REQ: API-004 (T36.3) — true when backed by a custom role rather than a built-in preset."
+          },
           "display": {
             "type": [
               "string",
@@ -40496,6 +40788,13 @@
             ],
             "description": "REQ: API-910 (T43.7, design 8.4) — the sign-in provider of a user created by OIDC sign-in\n(no password here): the UI offers such an admin \"Sign in again to update\" instead of the\npassword at an update's click."
           },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-004 (T36.3) — effective `\"<kind>:<verb>\"` permissions for this principal."
+          },
           "recoveryCodesLeft": {
             "type": "integer",
             "format": "int64",
@@ -40503,8 +40802,8 @@
             "minimum": 0
           },
           "role": {
-            "$ref": "#/components/schemas/Role",
-            "description": "Effective role (a token's scope caps its owner's role)."
+            "type": "string",
+            "description": "Effective role (`viewer`, `operator`, `admin`, or custom role name; a token's scope caps\nits owner's role)."
           },
           "totpEnabled": {
             "type": "boolean"
@@ -41398,6 +41697,60 @@
           }
         },
         "additionalProperties": false
+      },
+      "ObjectKind": {
+        "type": "string",
+        "description": "Object kinds over which RBAC permissions are expressed (REQ: API-004; ADR-1049 point 5).\n\nThe first 30 kinds are assignable to custom roles. The remaining 18 kinds represent\nadmin-only or guarded areas; they are accepted when parsing permission strings so a custom\nrole can name them, while runtime enforcement keeps every admin-only and guarded route\nstrictly admin-only (`403 Forbidden`).",
+        "enum": [
+          "clients",
+          "records",
+          "zones",
+          "forwards",
+          "locations",
+          "rules",
+          "upstreams",
+          "lists",
+          "groups",
+          "schedules",
+          "alerts",
+          "anomalies",
+          "ratelimit",
+          "exclusions",
+          "simulate",
+          "map",
+          "special",
+          "local",
+          "kubernetes",
+          "cmdb",
+          "tuning",
+          "analytics",
+          "querylog",
+          "blocking",
+          "cache",
+          "annotations",
+          "maintenance",
+          "drills",
+          "plans",
+          "roles",
+          "guarded",
+          "secrets",
+          "routers",
+          "dns_providers",
+          "dhcp",
+          "companions",
+          "cloud",
+          "dnstap",
+          "telemetry",
+          "oidc_providers",
+          "discovery",
+          "cluster",
+          "updates",
+          "access",
+          "users",
+          "audit",
+          "pihole",
+          "backup"
+        ]
       },
       "ObservationPage": {
         "type": "object",
@@ -43535,6 +43888,117 @@
           "operator",
           "admin"
         ]
+      },
+      "RoleInfo": {
+        "type": "object",
+        "description": "One built-in or custom RBAC role (REQ: API-004).",
+        "required": [
+          "name",
+          "builtin",
+          "description",
+          "permissions",
+          "userCount",
+          "hostedSubjectCount"
+        ],
+        "properties": {
+          "builtin": {
+            "type": "boolean"
+          },
+          "createdUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "description": {
+            "type": "string"
+          },
+          "hostedSubjectCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of hosted OIDC subjects assigned this role.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Permission strings of the form `\"<kind>:<verb>\"`."
+          },
+          "updatedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "userCount": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of local/OIDC users assigned this role.",
+            "minimum": 0
+          }
+        }
+      },
+      "RoleKindInfo": {
+        "type": "object",
+        "description": "Metadata describing one object kind for `GET /api/v1/roles` (REQ: API-004).",
+        "required": [
+          "kind",
+          "label",
+          "description",
+          "verbs",
+          "adminOnly"
+        ],
+        "properties": {
+          "adminOnly": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "verbs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RoleList": {
+        "type": "object",
+        "description": "Response of `GET /api/v1/roles` (REQ: API-004).",
+        "required": [
+          "items",
+          "kinds"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleInfo"
+            }
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleKindInfo"
+            }
+          }
+        }
       },
       "RolloutAction": {
         "type": "object",
@@ -47093,6 +47557,28 @@
         },
         "additionalProperties": false
       },
+      "UpdateRoleRequest": {
+        "type": "object",
+        "description": "Request body for `PATCH /api/v1/roles/{name}` (REQ: API-004).",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "permissions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateRolloutInfo": {
         "type": "object",
         "description": "A rollout, as the primary keeps it.",
@@ -47409,14 +47895,11 @@
             "description": "Turn off the user's TOTP (if they lost their device)."
           },
           "role": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Role"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Built-in role (`viewer`, `operator`, `admin`) or existing custom role name."
           }
         }
       },
@@ -47446,7 +47929,8 @@
             ]
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "type": "string",
+            "description": "Built-in role (`viewer`, `operator`, `admin`) or custom role name."
           }
         },
         "additionalProperties": false
@@ -47852,7 +48336,8 @@
             "description": "The sign-in provider for users created by OIDC sign-in (they have no password here)."
           },
           "role": {
-            "$ref": "#/components/schemas/Role"
+            "type": "string",
+            "description": "Built-in role (`viewer`, `operator`, `admin`) or custom role name."
           },
           "totpEnabled": {
             "type": "boolean"
@@ -47861,6 +48346,16 @@
             "type": "string"
           }
         }
+      },
+      "Verb": {
+        "type": "string",
+        "description": "Action verb on an object kind (REQ: API-004; ADR-1049 point 5).",
+        "enum": [
+          "read",
+          "create",
+          "update",
+          "remove"
+        ]
       },
       "VqlogCost": {
         "type": "object",

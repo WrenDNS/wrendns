@@ -12,6 +12,7 @@ use std::sync::{Mutex, PoisonError};
 use axum::http::Method;
 
 use super::Role;
+use super::roles::{ObjectKind, PermissionSet, Verb};
 use crate::problem::{Code, Problem};
 
 /// Every scope an agent token can hold, with what it allows.
@@ -247,6 +248,161 @@ pub fn implied_role(scopes: &BTreeSet<String>) -> Role {
         .unwrap_or(Role::Viewer)
 }
 
+/// REQ: API-004 (T36.3; ADR-1049 point 5) — true for agent scopes that require the built-in
+/// `admin` role and can never be granted to a custom role's agent token.
+#[must_use]
+pub fn is_admin_only_scope(scope: &str) -> bool {
+    matches!(
+        scope,
+        "cluster:admin" | "ops:discovery_test" | "config:write:dhcp"
+    ) || parse_companion_scope(scope).is_some_and(|(_, r)| r == Role::Admin)
+}
+
+/// REQ: API-004 (T36.3; ADR-1049 point 5) — maps one agent scope name to the `(ObjectKind, Verb)`
+/// permissions it covers, for live intersection with a custom-role owner's permissions.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn scope_permissions(scope: &str) -> PermissionSet {
+    use ObjectKind as K;
+    use Verb::{Create, Read, Remove, Update};
+    let mut set = PermissionSet::empty();
+    let add_crud = |set: &mut PermissionSet, kind: K| {
+        set.insert(kind, Create);
+        set.insert(kind, Update);
+        set.insert(kind, Remove);
+    };
+    match scope {
+        "analytics:read" => {
+            for k in [
+                K::Analytics,
+                K::Anomalies,
+                K::Cache,
+                K::Blocking,
+                K::Map,
+                K::Annotations,
+                K::Drills,
+                K::Dhcp,
+            ] {
+                set.insert(k, Read);
+            }
+        }
+        "querylog:read" => {
+            set.insert(K::Querylog, Read);
+            set.insert(K::Simulate, Read);
+        }
+        "config:read" => {
+            for k in [
+                K::Clients,
+                K::Records,
+                K::Zones,
+                K::Forwards,
+                K::Locations,
+                K::Rules,
+                K::Upstreams,
+                K::Lists,
+                K::Groups,
+                K::Schedules,
+                K::Alerts,
+                K::Anomalies,
+                K::Ratelimit,
+                K::Exclusions,
+                K::Simulate,
+                K::Map,
+                K::Special,
+                K::Local,
+                K::Kubernetes,
+                K::Tuning,
+                K::Roles,
+                K::Secrets,
+                K::Routers,
+                K::DnsProviders,
+                K::Companions,
+                K::Telemetry,
+                K::Pihole,
+                K::Updates,
+                K::Dhcp,
+            ] {
+                set.insert(k, Read);
+            }
+        }
+        "config:write:clients" => add_crud(&mut set, K::Clients),
+        "config:write:records" => {
+            add_crud(&mut set, K::Records);
+            add_crud(&mut set, K::Zones);
+        }
+        "config:write:locations" => add_crud(&mut set, K::Locations),
+        "config:write:forwards" => add_crud(&mut set, K::Forwards),
+        "config:write:rules" => add_crud(&mut set, K::Rules),
+        "config:write:upstreams" => add_crud(&mut set, K::Upstreams),
+        "config:write:lists" => add_crud(&mut set, K::Lists),
+        "config:write:alerts" => add_crud(&mut set, K::Alerts),
+        "config:write:groups" => {
+            add_crud(&mut set, K::Groups);
+            add_crud(&mut set, K::Schedules);
+        }
+        "config:write:ratelimit" => {
+            set.insert(K::Ratelimit, Update);
+            set.insert(K::Ratelimit, Remove);
+        }
+        "config:write:anomalies" => add_crud(&mut set, K::Anomalies),
+        "config:write:exclusions" => {
+            set.insert(K::Exclusions, Update);
+            set.insert(K::Exclusions, Remove);
+        }
+        "config:write:simulate" => {
+            set.insert(K::Simulate, Update);
+            set.insert(K::Simulate, Remove);
+        }
+        "config:write:map" => {
+            set.insert(K::Map, Update);
+            set.insert(K::Map, Remove);
+        }
+        "config:write:special" => {
+            set.insert(K::Special, Update);
+            set.insert(K::Special, Remove);
+        }
+        "config:write:local" => {
+            set.insert(K::Local, Update);
+            set.insert(K::Local, Remove);
+        }
+        "dhcp:read" => set.insert(K::Dhcp, Read),
+        "config:write:dhcp" => add_crud(&mut set, K::Dhcp),
+        "ops:pause" => set.insert(K::Blocking, Update),
+        "ops:cache" => set.insert(K::Cache, Update),
+        "ops:anomalies" => set.insert(K::Anomalies, Update),
+        "ops:maintenance" => {
+            set.insert(K::Maintenance, Create);
+            set.insert(K::Maintenance, Remove);
+        }
+        "ops:annotate" => set.insert(K::Annotations, Create),
+        "ops:drill" => {
+            set.insert(K::Drills, Create);
+            set.insert(K::Drills, Remove);
+        }
+        "ops:discovery_test" => set.insert(K::Discovery, Update),
+        "cmdb:observe" => set.insert(K::Cmdb, Read),
+        "cmdb:writeback" => set.insert(K::Clients, Update),
+        "cloud:read" => set.insert(K::Cloud, Read),
+        "cluster:admin" => add_crud(&mut set, K::Cluster),
+        other => {
+            if let Some((_, role)) = parse_companion_scope(other) {
+                return PermissionSet::preset(role);
+            }
+        }
+    }
+    set
+}
+
+/// Union of [`scope_permissions`] across all scopes of an agent grant.
+#[must_use]
+pub fn scopes_permissions(scopes: &BTreeSet<String>) -> PermissionSet {
+    let mut out = PermissionSet::empty();
+    for s in scopes {
+        out = out.union(&scope_permissions(s));
+    }
+    out
+}
+
 /// What a route needs from an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Need {
@@ -348,6 +504,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/guarded"
             // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's status (no token).
             | "/api/v1/pihole-api"
+            // REQ: API-004 (T36.3) — custom RBAC roles listing (read-only; writes stay admin-only).
+            | "/api/v1/roles"
             // REQ: API-910 (T43.6, ADR-1124 point 19) — every member's build, helper and the
             // rollout (MCP `update_status`).
             | "/api/v1/updates" => {
@@ -396,6 +554,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             _ if location_path(p) => return Need::Scope("config:read"),
             // REQ: CLD-904 (T36.10b) - one DNS provider.
             _ if dns_provider_path(p) => return Need::Scope("config:read"),
+            // REQ: API-004 (T36.3) — one role definition (read-only).
+            _ if role_path(p) => return Need::Scope("config:read"),
             _ if under("/api/v1/stats") || under("/api/v1/analytics") => {
                 return Need::Scope("analytics:read");
             }
@@ -583,12 +743,20 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // only, never agent tokens whatever their scopes (`GET /api/v1/companions` is read-only).
     let companion_writes = p.starts_with("/api/v1/companions/")
         || (p == "/api/v1/companions" && *method != Method::GET && *method != Method::HEAD);
+    // REQ: API-004 (T36.3; ADR-1049 point 5) — custom RBAC role changes are admin-only, never
+    // for agent tokens whatever their scopes (`GET /api/v1/roles*` is read-only with `config:read`).
+    let role_writes = (p == "/api/v1/roles" || p.starts_with("/api/v1/roles/"))
+        && matches!(
+            *method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        );
     ((secret || pihole || providers) && write)
         || updates
         || dhcp_actions
         || device_backups
         || cloud_non_status
         || companion_writes
+        || role_writes
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.
@@ -625,6 +793,12 @@ fn location_path(p: &str) -> bool {
 /// REQ: CLD-904 (T36.10b) - `/api/v1/dns-providers/{name}`.
 fn dns_provider_path(p: &str) -> bool {
     p.strip_prefix("/api/v1/dns-providers/")
+        .is_some_and(|n| !n.is_empty() && !n.contains('/'))
+}
+
+/// REQ: API-004 (T36.3) — `/api/v1/roles/{name}`.
+fn role_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/roles/")
         .is_some_and(|n| !n.is_empty() && !n.contains('/'))
 }
 

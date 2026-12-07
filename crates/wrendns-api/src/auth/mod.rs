@@ -11,6 +11,8 @@ pub mod companion;
 pub mod crypto;
 pub mod hosted;
 pub mod oidc;
+pub mod roles;
+pub mod roles_api;
 pub mod routes;
 
 pub use companion::{
@@ -20,6 +22,9 @@ pub use companion::{
 pub use hosted::{
     HOSTED_PROVIDER_ID, HostClass, HostedProviderConfig, ListenerMeta, RelayedSni, SessionAuthKind,
     SessionOrigin, SessionProvenance,
+};
+pub use roles::{
+    ObjectKind, Permission, PermissionSet, ResolvedRole, RoleKindInfo, RoutePerm, Verb,
 };
 
 use std::collections::{HashMap, VecDeque};
@@ -227,8 +232,18 @@ pub struct AgentGrant {
 pub struct Principal {
     pub user_id: i64,
     pub username: String,
-    /// The user's role, capped by a token's scope (or an agent token's scopes).
+    /// The user's built-in role, capped by a token's scope (or an agent token's scopes).
+    /// REQ: API-004 (T36.3) — for custom roles this is ALWAYS `Role::Viewer` (never `Operator`
+    /// or `Admin`) so every admin/guarded/credential guard fails closed by construction.
     pub role: Role,
+    /// REQ: API-004 (T36.3) — canonical role name (`viewer`, `operator`, `admin`, or custom slug).
+    pub role_name: String,
+    /// REQ: API-004 (T36.3) — live effective permission set (after token scope / hosted
+    /// `max_role` intersection).
+    pub permissions: PermissionSet,
+    /// REQ: API-004 (T36.3) — true when backed by a custom (or unknown) role rather than one of
+    /// the three built-in presets.
+    pub is_custom_role: bool,
     pub via: Via,
     /// Set for agent tokens: what they may do, checked on every request.
     pub agent: Option<AgentGrant>,
@@ -246,13 +261,18 @@ pub struct Principal {
     pub companion: Option<CompanionGrant>,
 }
 
-/// REQ: API-906 (T31.21, §7.14.4) — snapshot of an interactive session for signing a companion
-/// handoff ticket.
+/// REQ: API-906 (T31.21, §7.14.4), API-004 (T36.3, ADR-1121 point 13) — snapshot of an
+/// interactive session for signing a companion handoff ticket.
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
     pub user_id: i64,
     pub username: String,
     pub role: Role,
+    /// Highest built-in preset contained by the user's role (`None` if a custom role does not
+    /// contain even `viewer`, in which case companion handoff returns `403 below_min_role`).
+    pub companion_role: Option<Role>,
+    /// Sorted `"<kind>:<verb>"` strings for custom roles (empty for built-in presets; ADR-1121 p13).
+    pub perms: Vec<String>,
     pub created: u64,
     pub expires: u64,
     pub amr: Vec<String>,
@@ -859,7 +879,47 @@ impl Auth {
         self.state.purge_sessions(now, idle_before).map_err(db)
     }
 
-    /// Creates a user (validates, hashes the password). Blocking.
+    /// REQ: API-004 (T36.3; ADR-1049 points 5, 6) — resolves a role name against built-in
+    /// presets and `custom_roles`. An unknown or missing role ALWAYS fails closed with an empty
+    /// [`PermissionSet`] (never `Role::Viewer`).
+    pub fn resolve_role(&self, name: &str) -> Result<ResolvedRole, Problem> {
+        let lower = name.trim().to_ascii_lowercase();
+        if let Some(preset) = Role::parse(&lower) {
+            return Ok(ResolvedRole {
+                name: preset.as_str().to_owned(),
+                preset: Some(preset),
+                permissions: PermissionSet::preset(preset),
+            });
+        }
+        if let Some(row) = self.state.role(&lower).map_err(db)? {
+            return Ok(ResolvedRole {
+                name: row.name,
+                preset: None,
+                permissions: PermissionSet::parse_stored(&row.permissions),
+            });
+        }
+        Ok(ResolvedRole {
+            name: lower,
+            preset: None,
+            permissions: PermissionSet::empty(),
+        })
+    }
+
+    /// REQ: API-004 (T36.3) — validates that `name` refers to a built-in preset or an existing
+    /// custom role, returning `(canonical_name, is_custom)`.
+    pub fn validate_role_name(&self, name: &str) -> Result<(String, bool), Problem> {
+        let lower = name.trim().to_ascii_lowercase();
+        if let Some(preset) = Role::parse(&lower) {
+            return Ok((preset.as_str().to_owned(), false));
+        }
+        if let Some(row) = self.state.role(&lower).map_err(db)? {
+            return Ok((row.name, true));
+        }
+        Err(Problem::invalid(format!("unknown role `{name}`"))
+            .hint("Use viewer, operator, admin, or the name of an existing custom role."))
+    }
+
+    /// Creates a user with a built-in preset role (validates, hashes the password). Blocking.
     pub fn create_user(
         &self,
         username: &str,
@@ -868,11 +928,25 @@ impl Auth {
         allow_basic_api: bool,
         now: u64,
     ) -> Result<User, Problem> {
+        self.create_user_with_role(username, password, role.as_str(), allow_basic_api, now)
+    }
+
+    /// REQ: API-004 (T36.3) — creates a user with either a built-in role or an existing custom
+    /// role name (validates, hashes the password). Blocking.
+    pub fn create_user_with_role(
+        &self,
+        username: &str,
+        password: &str,
+        role: &str,
+        allow_basic_api: bool,
+        now: u64,
+    ) -> Result<User, Problem> {
         valid_username(username)?;
         valid_password(password)?;
+        let (canonical_role, _) = self.validate_role_name(role)?;
         let hash = crypto::hash_password(password).map_err(Problem::internal)?;
         self.state
-            .create_user(username, &hash, role.as_str(), allow_basic_api, now)
+            .create_user(username, &hash, &canonical_role, allow_basic_api, now)
             .map_err(|e| match e {
                 StateError::Duplicate(n) => {
                     Problem::new(Code::Conflict, format!("a user named `{n}` already exists"))
@@ -1191,11 +1265,19 @@ impl Auth {
                 "wrong username or password",
             ));
         };
-        let role = Role::parse(&user.role).unwrap_or(Role::Viewer);
-        if self.settings.disable_local_login && role != Role::Admin {
+        let resolved = self.resolve_role(&user.role)?;
+        if self.settings.disable_local_login && resolved.preset != Some(Role::Admin) {
             return Err(Self::local_login_refused());
         }
-        let must_totp = user.totp_enabled || self.settings.totp_required_roles.contains(&role);
+        let eff_totp_role = resolved.preset.unwrap_or_else(|| {
+            if resolved.permissions.has_any_write() {
+                Role::Operator
+            } else {
+                Role::Viewer
+            }
+        });
+        let must_totp =
+            user.totp_enabled || self.settings.totp_required_roles.contains(&eff_totp_role);
         if must_totp {
             self.second_factor(&user, totp, recovery, now)
                 .inspect_err(|e| {
@@ -1786,10 +1868,45 @@ impl Auth {
                 (s.created, amr)
             }
         };
+        let mut resolved = self.resolve_role(&user.role)?;
+        if SessionAuthKind::parse(&s.auth_kind) == SessionAuthKind::HostedOidc
+            && let Some(sub) = s.hosted_subject.as_deref()
+            && let Some(hs) = self.state.hosted_subject(sub).map_err(db)?
+        {
+            let settings = self.hosted_settings()?;
+            let max_role = Role::parse(&settings.max_role).unwrap_or(Role::Operator);
+            let mapped = self.resolve_role(&hs.role)?;
+            resolved = if let Some(preset) = mapped.preset {
+                let eff = preset.min(max_role);
+                ResolvedRole {
+                    name: eff.as_str().to_owned(),
+                    preset: Some(eff),
+                    permissions: PermissionSet::preset(eff),
+                }
+            } else {
+                ResolvedRole {
+                    name: mapped.name,
+                    preset: None,
+                    permissions: mapped
+                        .permissions
+                        .intersect(&PermissionSet::preset(max_role)),
+                }
+            };
+        }
+        let companion_role = resolved
+            .preset
+            .or_else(|| resolved.permissions.highest_contained_preset(false));
+        let perms = if resolved.is_custom() {
+            resolved.permissions.to_wire_strings()
+        } else {
+            Vec::new()
+        };
         Ok(Some(SessionSnapshot {
             user_id: user.id,
             username: user.username,
-            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            role: companion_role.unwrap_or(Role::Viewer),
+            companion_role,
+            perms,
             created,
             expires: s.expires,
             amr,
@@ -1865,7 +1982,16 @@ impl Auth {
         if token.last_used.is_none_or(|t| now.saturating_sub(t) >= 60) {
             let _ = self.state.touch_token(id, now);
         }
-        let owner_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        let resolved = self.resolve_role(&user.role)?;
+        let Some(owner_role) = resolved
+            .preset
+            .or_else(|| resolved.permissions.highest_contained_preset(false))
+        else {
+            return Err(Problem::new(
+                Code::Forbidden,
+                "token owner's custom role does not satisfy any companion role",
+            ));
+        };
         Ok(CompanionClientAuth {
             sub: format!("token:{}", token.id),
             owner_user_id: user.id,
@@ -1926,10 +2052,22 @@ impl Auth {
         } else {
             vec!["pwd".to_owned()]
         };
+        let companion_role = if p.is_custom_role {
+            p.permissions.highest_contained_preset(false)
+        } else {
+            Some(p.role)
+        };
+        let perms = if p.is_custom_role {
+            p.permissions.to_wire_strings()
+        } else {
+            Vec::new()
+        };
         Ok(Some(SessionSnapshot {
             user_id: user.id,
             username: user.username,
-            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            role: companion_role.unwrap_or(Role::Viewer),
+            companion_role,
+            perms,
             created: s.created,
             expires: s.expires,
             amr,
@@ -2082,7 +2220,15 @@ impl Auth {
         if token.last_used.is_none_or(|t| now.saturating_sub(t) >= 60) {
             let _ = self.state.touch_token(id, now);
         }
-        let owner_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        let Ok(resolved) = self.resolve_role(&user.role) else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
+        let Some(owner_role) = resolved
+            .preset
+            .or_else(|| resolved.permissions.highest_contained_preset(false))
+        else {
+            return Ok(CompanionIntrospectOutcome::Inactive);
+        };
         Ok(CompanionIntrospectOutcome::Active {
             sub: format!("token:{}", token.id),
             owner: format!("user:{}", user.id),
@@ -2208,9 +2354,10 @@ impl Auth {
             }
         }
         let user = self.active_user(s.user_id)?;
-        let mut role = Role::parse(&user.role).unwrap_or(Role::Viewer);
-        // REQ: API-004, CLD-902 (T36.6 AC 1, AC 2, AC 5) — for hosted OIDC sessions, dynamically
-        // enforce the subject-to-role mapping, `max_role` cap, disabled state, and factor presence.
+        let mut resolved = self.resolve_role(&user.role)?;
+        // REQ: API-004, CLD-902 (T36.6 AC 1, AC 2, AC 5; T36.3) — for hosted OIDC sessions,
+        // dynamically enforce the subject-to-role mapping, `max_role` cap, disabled state, and
+        // factor presence. Custom roles are intersected with `PermissionSet::preset(max_role)`.
         if auth_kind == SessionAuthKind::HostedOidc {
             let Some(sub) = s.hosted_subject.as_deref() else {
                 let _ = self.state.delete_session(&id_hash);
@@ -2238,9 +2385,24 @@ impl Auth {
                 ));
             }
             let settings = self.hosted_settings()?;
-            let mapped_role = Role::parse(&hs.role).unwrap_or(Role::Viewer);
             let max_role = Role::parse(&settings.max_role).unwrap_or(Role::Operator);
-            role = mapped_role.min(max_role);
+            let mapped = self.resolve_role(&hs.role)?;
+            resolved = if let Some(preset) = mapped.preset {
+                let eff = preset.min(max_role);
+                ResolvedRole {
+                    name: eff.as_str().to_owned(),
+                    preset: Some(eff),
+                    permissions: PermissionSet::preset(eff),
+                }
+            } else {
+                ResolvedRole {
+                    name: mapped.name,
+                    preset: None,
+                    permissions: mapped
+                        .permissions
+                        .intersect(&PermissionSet::preset(max_role)),
+                }
+            };
         }
         // Record this client address (normalized: IPv6 /64) for Stage 2 pass binding (§8.3).
         if let Some(ip) = remote {
@@ -2250,9 +2412,13 @@ impl Auth {
         if now.saturating_sub(s.last_seen) >= 60 {
             let _ = self.state.touch_session(&id_hash, now);
         }
+        let is_custom_role = resolved.is_custom();
         Ok(Some(Principal {
             user_id: user.id,
-            role,
+            role: resolved.preset.unwrap_or(Role::Viewer),
+            role_name: resolved.name,
+            permissions: resolved.permissions,
+            is_custom_role,
             username: user.username,
             via: Via::Session {
                 id_hash,
@@ -2320,6 +2486,9 @@ impl Auth {
         Ok(Some(Principal {
             user_id: user.id,
             role: Role::Viewer,
+            role_name: Role::Viewer.as_str().to_owned(),
+            permissions: PermissionSet::preset(Role::Viewer),
+            is_custom_role: false,
             username: format!("display:{}", token.name),
             via: Via::Session {
                 id_hash,
@@ -2445,34 +2614,64 @@ impl Auth {
             );
         }
         let user = self.active_user(token.user_id)?;
-        let user_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
+        let resolved = self.resolve_role(&user.role)?;
         if token.last_used.is_none_or(|t| now.saturating_sub(t) >= 60) {
             let _ = self.state.touch_token(id, now);
         }
-        // REQ: AGT-004 — an agent token acts with its scopes, never above its owner.
-        let (role, agent) = match &token.agent_scopes {
-            Some(list) => {
+        // REQ: AGT-004, API-004 (T36.3 AC 3) — an agent or user token acts with the live
+        // intersection of its scopes and its owner's current role, never above its owner.
+        let (role, role_name, permissions, is_custom_role, agent) =
+            if let Some(list) = &token.agent_scopes {
                 let scopes: std::collections::BTreeSet<String> =
                     list.split_whitespace().map(str::to_owned).collect();
-                let role = user_role.min(agent::implied_role(&scopes));
                 let grant = AgentGrant {
                     token_name: token.name.clone(),
-                    scopes,
+                    scopes: scopes.clone(),
                     group: token.agent_group.clone(),
                     rate_per_minute: token.agent_rate_per_minute,
                     client: None,
                 };
-                (role, Some(grant))
-            }
-            None => (
-                user_role.min(Scope::parse(&token.scope).unwrap_or(Scope::Read).role()),
-                None,
-            ),
-        };
+                if let Some(user_role) = resolved.preset {
+                    let eff = user_role.min(agent::implied_role(&scopes));
+                    let perms = resolved
+                        .permissions
+                        .intersect(&agent::scopes_permissions(&scopes));
+                    (eff, eff.as_str().to_owned(), perms, false, Some(grant))
+                } else {
+                    let non_admin_scopes: std::collections::BTreeSet<String> = scopes
+                        .into_iter()
+                        .filter(|s| !agent::is_admin_only_scope(s))
+                        .collect();
+                    let perms = resolved
+                        .permissions
+                        .intersect(&agent::scopes_permissions(&non_admin_scopes));
+                    (Role::Viewer, resolved.name, perms, true, Some(grant))
+                }
+            } else {
+                let scope = Scope::parse(&token.scope).unwrap_or(Scope::Read);
+                if let Some(user_role) = resolved.preset {
+                    let eff = user_role.min(scope.role());
+                    (
+                        eff,
+                        eff.as_str().to_owned(),
+                        PermissionSet::preset(eff),
+                        false,
+                        None,
+                    )
+                } else {
+                    let perms = resolved
+                        .permissions
+                        .intersect(&PermissionSet::for_user_token_scope(scope));
+                    (Role::Viewer, resolved.name, perms, true, None)
+                }
+            };
         Ok(Principal {
             user_id: user.id,
             username: user.username,
             role,
+            role_name,
+            permissions,
+            is_custom_role,
             via: Via::Token { id: id.to_owned() },
             agent,
             display: None,
@@ -2572,9 +2771,14 @@ impl Auth {
             )
             .hint("Use an API token instead."));
         }
+        let resolved = self.resolve_role(&user.role)?;
+        let is_custom_role = resolved.is_custom();
         Ok(Principal {
             user_id: user.id,
-            role: Role::parse(&user.role).unwrap_or(Role::Viewer),
+            role: resolved.preset.unwrap_or(Role::Viewer),
+            role_name: resolved.name,
+            permissions: resolved.permissions,
+            is_custom_role,
             username: user.username,
             via: Via::Basic,
             agent: None,
@@ -2717,6 +2921,15 @@ impl Auth {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|_, (id, _)| *id != user_id);
+    }
+
+    /// REQ: API-004 (T36.3) — clears all cached HTTP Basic results (e.g. when a custom role's
+    /// permissions are updated or replicated).
+    pub fn clear_basic_cache(&self) {
+        self.basic_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 

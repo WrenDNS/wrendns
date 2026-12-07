@@ -1085,8 +1085,25 @@ impl Auth {
                 .map(|s| (*s).to_owned())
                 .collect();
         }
-        let user_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
-        let role = user_role.min(super::agent::implied_role(&scopes));
+        let resolved = self.resolve_role(&user.role)?;
+        let (role, role_name, permissions, is_custom_role) =
+            if let Some(user_role) = resolved.preset {
+                let eff = user_role.min(super::agent::implied_role(&scopes));
+                let perms = resolved
+                    .permissions
+                    .intersect(&super::agent::scopes_permissions(&scopes));
+                (eff, eff.as_str().to_owned(), perms, false)
+            } else {
+                let non_admin: std::collections::BTreeSet<String> = scopes
+                    .iter()
+                    .filter(|s| !super::agent::is_admin_only_scope(s))
+                    .cloned()
+                    .collect();
+                let perms = resolved
+                    .permissions
+                    .intersect(&super::agent::scopes_permissions(&non_admin));
+                (Role::Viewer, resolved.name, perms, true)
+            };
         // The MCP client the token was issued to names the agent in the audit log.
         let client = claims
             .get("azp")
@@ -1101,6 +1118,9 @@ impl Auth {
             user_id: user.id,
             username: user.username,
             role,
+            role_name,
+            permissions,
+            is_custom_role,
             via: super::Via::Token {
                 id: format!("oauth:{client}:{sub}"),
             },

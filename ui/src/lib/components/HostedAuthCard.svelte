@@ -23,7 +23,9 @@
   let dirty = $state(false);
   let seeded = false;
 
-  let pendingRoles = $state<Record<string, S['Role']>>({});
+  let pendingRoles = $state<Record<string, string>>({});
+  let roleNames = $state<string[]>(['viewer', 'operator', 'admin']);
+  const roleChoices = (cur?: string) => (cur && !roleNames.includes(cur) ? [...roleNames, cur] : roleNames);
   let totpTarget = $state<string | null>(null);
   let totpSetup = $state<S['TotpSetup'] | null>(null);
   let totpCode = $state('');
@@ -33,7 +35,9 @@
   async function load() {
     if (!isAdmin) return;
     try {
-      data = await api.hostedAuth();
+      const [h, r] = await Promise.all([api.hostedAuth(), api.roles().catch(() => null)]);
+      data = h;
+      if (r) roleNames = r.items.map((x) => x.name);
       error = null;
     } catch (e) {
       error = e;
@@ -157,8 +161,8 @@
                   <td class="small"><div>{p.email || 'none'}</div><span class="badge warn" data-testid="hosted-unverified-label">{p.emailLabel || 'unverified, from the cloud'}</span></td>
                   <td class="small nowrap">{dateTime(p.firstSeenUnixSeconds)}{#if p.remote}<div class="muted mono">{p.remote}</div>{/if}</td>
                   <td>
-                    <select aria-label={`Approve role for ${p.subject}`} value={pendingRoles[p.subject] ?? 'viewer'} onchange={(e) => (pendingRoles[p.subject] = e.currentTarget.value as S['Role'])} data-testid="hosted-pending-role-{p.subject}">
-                      <option>viewer</option><option>operator</option><option>admin</option>
+                    <select aria-label={`Approve role for ${p.subject}`} value={pendingRoles[p.subject] ?? 'viewer'} onchange={(e) => (pendingRoles[p.subject] = e.currentTarget.value)} data-testid="hosted-pending-role-{p.subject}">
+                      {#each roleChoices(pendingRoles[p.subject]) as r (r)}<option value={r}>{r}</option>{/each}
                     </select>
                   </td>
                   <td class="num nowrap">
@@ -188,8 +192,8 @@
                     {#if u.disabled}<span class="badge bad">disabled</span>{/if}
                   </td>
                   <td>
-                    <select aria-label={`Role for ${u.subject}`} value={u.role} disabled={busy} onchange={(e) => { const role = e.currentTarget.value as S['Role']; void run(async () => (await api.hostedUpsertSubject(u.subject, { role }), `Updated ${u.subject} role to ${role}.`)); }} data-testid="hosted-role-{u.subject}">
-                      <option>viewer</option><option>operator</option><option>admin</option>
+                    <select aria-label={`Role for ${u.subject}`} value={u.role} disabled={busy} onchange={(e) => { const role = e.currentTarget.value; void run(async () => (await api.hostedUpsertSubject(u.subject, { role }), `Updated ${u.subject} role to ${role}.`)); }} data-testid="hosted-role-{u.subject}">
+                      {#each roleChoices(u.role) as r (r)}<option value={r}>{r}</option>{/each}
                     </select>
                     {#if u.effectiveRole !== u.role}<div class="small muted" data-testid="hosted-effective-{u.subject}">Effective: {u.effectiveRole}</div>{/if}
                   </td>

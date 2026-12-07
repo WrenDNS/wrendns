@@ -5569,6 +5569,19 @@ impl Backend for ApiBackend {
         crate::companion_keys::shell_origins_of(&self.src, https, relayed)
     }
 
+    // REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — wait until every member announces
+    // `custom_roles` before creating or assigning a custom role.
+    fn check_custom_roles_gate(&self) -> Result<(), Problem> {
+        crate::upgrade_gate::enforce(
+            self.src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::CustomRoles,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then retry. DNS is unaffected.")
+        })
+    }
+
     // REQ: OPS-004 (ADR-046) — "Check now" in Settings.
     fn check_updates(
         &self,
@@ -6037,6 +6050,7 @@ impl Backend for ApiBackend {
                     let current = state
                         .config_version()
                         .map_err(|e| Problem::internal(e.to_string()))?;
+                    enforce_custom_role_client(&src, &w, current)?;
                     plan_client(&src, &state, &w).map(|p| (p, current))
                 })
                 .await
@@ -6887,6 +6901,7 @@ pub(crate) fn spawn_rule_sweep(
                     simulate: None,
                     // The node itself: a quick rule holds no credential.
                     role: Some(wrendns_api::auth::Role::Admin),
+                    role_name: None,
                     agent: None,
                     origin: None,
                     node_view: None,
@@ -9732,6 +9747,7 @@ impl ApiBackend {
                     let current = state
                         .config_version()
                         .map_err(|e| Problem::internal(e.to_string()))?;
+                    enforce_custom_role_managed(&src, &state, &w, current)?;
                     // REQ: API-014, CLU-003 (ADR-048 amended 2026-12-02, review of 2026-12-02) -
                     // the exception decided again here, under the write lock, from what the
                     // plan merges (the files and the stored rows), not from the configuration
@@ -12187,6 +12203,7 @@ mod group_content_marker_tests {
             by: "t".into(),
             simulate: None,
             role: None,
+            role_name: None,
             agent: agent.map(str::to_owned),
             origin: None,
             node_view: None,
@@ -12197,6 +12214,199 @@ mod group_content_marker_tests {
         assert_eq!(e.code, Code::AgentNotAllowed);
         assert!(plan_override(&src, &state, &write(None)).is_ok());
     }
+}
+
+/// REQ: API-004 (T36.3; ADR-1049 point 6) — returns `Some(role_name)` when the caller used a
+/// custom role rather than one of the three built-in presets (`viewer`, `operator`, `admin`).
+fn custom_role_name(role_name: Option<&str>) -> Option<&str> {
+    let raw = role_name?.trim();
+    if raw.is_empty() || wrendns_api::auth::Role::parse(&raw.to_ascii_lowercase()).is_some() {
+        return None;
+    }
+    Some(raw)
+}
+
+fn override_exists<T: crate::managed::Named>(
+    name: &str,
+    file_items: &[T],
+    ovr_items: &[(String, crate::managed::Ovr<T>)],
+) -> bool {
+    match ovr_items.iter().find(|(k, _)| k == name) {
+        Some((_, crate::managed::Ovr::Set(_))) => true,
+        Some((_, crate::managed::Ovr::Hidden)) => false,
+        None => file_items
+            .iter()
+            .any(|item| crate::managed::Named::name(item) == name),
+    }
+}
+
+/// REQ: API-004 (T36.3; ADR-1049 point 6) — determines whether the target entry of `w` currently
+/// exists on the primary under the config-write lock, so `PUT` chooses `Verb::Update` vs
+/// `Verb::Create`.
+fn managed_entry_exists(
+    src: &Sources,
+    state: &wrendns_store::state::State,
+    w: &ManagedWrite,
+) -> bool {
+    if wrendns_api::auth::roles::is_singleton_managed_kind(w.kind) {
+        return true;
+    }
+    let file = plan_files(src);
+    let entries = crate::managed::entries(state);
+    let trimmed = w.name.trim();
+    match w.kind {
+        ManagedKind::Record => {
+            let n = norm(&w.name);
+            file.record.iter().any(|r| norm(&r.name) == n)
+                || entries.records.iter().any(|(k, _)| norm(k) == n)
+        }
+        ManagedKind::Zone => {
+            let n = norm(&w.name);
+            file.zone.iter().any(|z| norm(&z.name) == n)
+                || entries.zones.iter().any(|(k, _)| norm(k) == n)
+        }
+        ManagedKind::Forward => {
+            let n = norm(&w.name);
+            file.route
+                .iter()
+                .any(|r| r.match_suffix.iter().any(|s| norm(s) == n))
+                || entries.forwards.iter().any(|(k, _)| norm(k) == n)
+        }
+        ManagedKind::Location => {
+            let n = norm(&w.name);
+            file.location.iter().any(|l| l.slug.as_str() == n)
+                || entries.locations.iter().any(|(k, _)| k.as_str() == n)
+        }
+        ManagedKind::Rule => {
+            let n = norm(&w.name);
+            file.rule.iter().any(|r| norm(&r.id) == n)
+                || entries.rules.iter().any(|r| norm(&r.id) == n)
+        }
+        ManagedKind::Upstream => override_exists(trimmed, &file.upstream, &entries.upstreams),
+        ManagedKind::UpstreamGroup => {
+            override_exists(trimmed, &file.upstream_group, &entries.upstream_groups)
+        }
+        ManagedKind::List => override_exists(trimmed, &file.list, &entries.lists),
+        ManagedKind::Group | ManagedKind::GroupSources => {
+            override_exists(trimmed, &file.group, &entries.groups)
+        }
+        ManagedKind::AlertDestination => override_exists(
+            trimmed,
+            &file.alerts.destination,
+            &entries.alert_destinations,
+        ),
+        ManagedKind::AlertRule => override_exists(trimmed, &file.alerts.rule, &entries.alert_rules),
+        ManagedKind::Schedule => override_exists(trimmed, &file.schedule, &entries.schedules),
+        ManagedKind::AnomalyMute => {
+            override_exists(trimmed, &file.anomaly_mute, &entries.anomaly_mutes)
+        }
+        ManagedKind::KubernetesMap => {
+            match entries.kubernetes_map.iter().find(|(k, _)| k == trimmed) {
+                Some((_, crate::managed::Ovr::Set(_))) => true,
+                Some((_, crate::managed::Ovr::Hidden)) => false,
+                None => file.kubernetes.map.iter().any(|r| r.key() == trimmed),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// REQ: API-004 (T36.3 AC 2, AC 4; ADR-1049 points 5, 6) — enforces exact `create` vs `update` vs
+/// `remove` for custom roles on the primary under `src.config_writes` and `If-Match`. Applies to
+/// both `dry_run = true` and `dry_run = false`.
+fn enforce_custom_role_managed(
+    src: &Sources,
+    state: &wrendns_store::state::State,
+    w: &ManagedWrite,
+    current: u64,
+) -> Result<(), Problem> {
+    let Some(role_name) = custom_role_name(w.role_name.as_deref()) else {
+        return Ok(());
+    };
+    if let Some(v) = w.expect
+        && v != current
+    {
+        return Err(version_conflict(current));
+    }
+    if wrendns_api::auth::roles::is_admin_only_managed_kind(w.kind)
+        || w.kind == ManagedKind::GroupSources
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{role_name}` cannot modify admin-only kind `{:?}`",
+                w.kind
+            ),
+        ));
+    }
+    let kind = wrendns_api::auth::roles::object_kind_of(w.kind);
+    let verb = if w.body.is_none() {
+        wrendns_api::auth::Verb::Remove
+    } else if managed_entry_exists(src, state, w) {
+        wrendns_api::auth::Verb::Update
+    } else {
+        wrendns_api::auth::Verb::Create
+    };
+    let auth = src
+        .auth
+        .get()
+        .ok_or_else(|| Problem::unavailable("the auth store isn't open yet"))?;
+    let resolved = auth.resolve_role(role_name)?;
+    if !resolved.permissions.contains(kind, verb) {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{}` lacks permission `{}:{}`",
+                resolved.name,
+                kind.as_str(),
+                verb.as_str()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// REQ: API-004 (T36.3 AC 2; ADR-1049 point 6) — enforces exact `clients:create` vs
+/// `clients:update` vs `clients:remove` for custom roles on the primary under `src.config_writes`
+/// and `If-Match`.
+fn enforce_custom_role_client(src: &Sources, w: &ClientWrite, current: u64) -> Result<(), Problem> {
+    let Some(role_name) = custom_role_name(w.role_name.as_deref()) else {
+        return Ok(());
+    };
+    if let Some(v) = w.expect
+        && v != current
+    {
+        return Err(version_conflict(current));
+    }
+    let verb = if w.input.is_none() {
+        wrendns_api::auth::Verb::Remove
+    } else {
+        let cfg = unheld_config(src);
+        if cfg.client.iter().any(|c| c.name.as_str() == w.name) {
+            wrendns_api::auth::Verb::Update
+        } else {
+            wrendns_api::auth::Verb::Create
+        }
+    };
+    let auth = src
+        .auth
+        .get()
+        .ok_or_else(|| Problem::unavailable("the auth store isn't open yet"))?;
+    let resolved = auth.resolve_role(role_name)?;
+    if !resolved
+        .permissions
+        .contains(wrendns_api::auth::ObjectKind::Clients, verb)
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{}` lacks permission `clients:{}`",
+                resolved.name,
+                verb.as_str()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// REQ: DSC-902 (T31.2) - the CMDB's reads are synchronous SQLite; they run on the blocking pool,

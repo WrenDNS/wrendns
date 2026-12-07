@@ -21,6 +21,9 @@ fn api_003_promotion_is_confirmed_with_the_password() {
         user_id: u.id,
         username: "root".into(),
         role: Role::Admin,
+        role_name: Role::Admin.as_str().into(),
+        permissions: PermissionSet::preset(Role::Admin),
+        is_custom_role: false,
         via: Via::Session {
             id_hash: Vec::new(),
             csrf: String::new(),

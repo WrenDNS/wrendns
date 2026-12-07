@@ -278,10 +278,10 @@ pub(crate) fn require_lan_admin_session(
         )
         .hint("Use an interactive administrator session on the local network."));
     }
-    if p.role != Role::Admin {
+    if p.is_custom_role || p.role != Role::Admin {
         return Err(Problem::new(
             Code::Forbidden,
-            format!("this needs the admin role; you have {}", p.role.as_str()),
+            format!("this needs the admin role; you have {}", p.role_name),
         ));
     }
     if !matches!(p.via, Via::Session { .. }) {
@@ -1016,18 +1016,92 @@ fn with_group(uri: &axum::http::Uri, group: &str) -> Option<axum::http::Uri> {
 }
 
 async fn require(min: Role, req: axum::extract::Request, next: Next) -> Response {
-    match req.extensions().get::<Principal>() {
-        Some(p) if p.role >= min => next.run(req).await,
-        Some(p) => Problem::new(
+    let Some(p) = req.extensions().get::<Principal>() else {
+        return Problem::new(Code::Unauthorized, "sign in to use the API").into_response();
+    };
+    // REQ: API-004 (T36.3 AC 1, AC 4; ADR-1049 point 5) — built-in presets behave identically to
+    // before; custom roles are checked per route against `(ObjectKind, Verb)` and never satisfy
+    // `Role::Admin` or `never_for_agents` routes.
+    if !p.is_custom_role {
+        return if p.role >= min {
+            next.run(req).await
+        } else {
+            Problem::new(
+                Code::Forbidden,
+                format!(
+                    "this needs the {} role; you have {}",
+                    min.as_str(),
+                    p.role.as_str()
+                ),
+            )
+            .into_response()
+        };
+    }
+    if min == Role::Admin {
+        return Problem::new(
+            Code::Forbidden,
+            format!("this needs the admin role; you have {}", p.role_name),
+        )
+        .into_response();
+    }
+    let method = req.method();
+    let path = req.uri().path();
+    if super::agent::never_for_agents(method, path)
+        && !super::roles::is_companion_handoff(method, path)
+    {
+        return Problem::new(
             Code::Forbidden,
             format!(
-                "this needs the {} role; you have {}",
-                min.as_str(),
-                p.role.as_str()
+                "custom role `{}` cannot access admin-only route {method} {path}",
+                p.role_name
+            ),
+        )
+        .into_response();
+    }
+    match super::roles::route_permission(method, path) {
+        super::RoutePerm::Any => next.run(req).await,
+        super::RoutePerm::Exact(kind, verb) => {
+            if p.permissions.contains(kind, verb) {
+                next.run(req).await
+            } else {
+                Problem::new(
+                    Code::Forbidden,
+                    format!(
+                        "custom role `{}` lacks permission `{}:{}`",
+                        p.role_name,
+                        kind.as_str(),
+                        verb.as_str()
+                    ),
+                )
+                .into_response()
+            }
+        }
+        super::RoutePerm::Upsert(kind) => {
+            if p.permissions.contains(kind, super::Verb::Create)
+                || p.permissions.contains(kind, super::Verb::Update)
+            {
+                next.run(req).await
+            } else {
+                Problem::new(
+                    Code::Forbidden,
+                    format!(
+                        "custom role `{}` lacks `{}:create` or `{}:update`",
+                        p.role_name,
+                        kind.as_str(),
+                        kind.as_str()
+                    ),
+                )
+                .into_response()
+            }
+        }
+        super::RoutePerm::AdminOnly => Problem::new(
+            Code::Forbidden,
+            format!(
+                "this needs the admin role; custom role `{}` cannot access {method} {path}",
+                p.role_name
             ),
         )
         .into_response(),
-        None => Problem::new(Code::Unauthorized, "sign in to use the API").into_response(),
     }
 }
 
@@ -1052,10 +1126,10 @@ pub async fn require_admin_guarded(
     let Some(p) = req.extensions().get::<Principal>() else {
         return Problem::new(Code::Unauthorized, "sign in to use the API").into_response();
     };
-    if p.role < Role::Admin {
+    if p.is_custom_role || p.role < Role::Admin {
         return Problem::new(
             Code::Forbidden,
-            format!("this needs the admin role; you have {}", p.role.as_str()),
+            format!("this needs the admin role; you have {}", p.role_name),
         )
         .into_response();
     }
@@ -1136,8 +1210,15 @@ pub(crate) fn factor_cookie_from(headers: &HeaderMap) -> Option<String> {
 pub struct Me {
     pub id: i64,
     pub username: String,
-    /// Effective role (a token's scope caps its owner's role).
-    pub role: Role,
+    /// Effective role (`viewer`, `operator`, `admin`, or custom role name; a token's scope caps
+    /// its owner's role).
+    pub role: String,
+    /// REQ: API-004 (T36.3) — effective `"<kind>:<verb>"` permissions for this principal.
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// REQ: API-004 (T36.3) — true when backed by a custom role rather than a built-in preset.
+    #[serde(default, rename = "customRole")]
+    pub custom_role: bool,
     pub totp_enabled: bool,
     pub allow_basic_api: bool,
     /// Unused recovery codes (when TOTP is on).
@@ -1353,7 +1434,8 @@ pub struct NewToken {
 pub struct UserInfo {
     pub id: i64,
     pub username: String,
-    pub role: Role,
+    /// Built-in role (`viewer`, `operator`, `admin`) or custom role name.
+    pub role: String,
     pub disabled: bool,
     pub totp_enabled: bool,
     pub allow_basic_api: bool,
@@ -1368,7 +1450,8 @@ pub struct UserInfo {
 pub struct CreateUser {
     pub username: String,
     pub password: String,
-    pub role: Role,
+    /// Built-in role (`viewer`, `operator`, `admin`) or existing custom role name.
+    pub role: String,
     /// Allow HTTP Basic on the API for scripts and scrapers (default false).
     pub allow_basic_api: Option<bool>,
 }
@@ -1376,7 +1459,8 @@ pub struct CreateUser {
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateUser {
-    pub role: Option<Role>,
+    /// Built-in role (`viewer`, `operator`, `admin`) or existing custom role name.
+    pub role: Option<String>,
     pub disabled: Option<bool>,
     pub allow_basic_api: Option<bool>,
     /// Set a new password (ends the user's sessions).
@@ -1395,7 +1479,7 @@ fn user_info(u: &User) -> UserInfo {
     UserInfo {
         id: u.id,
         username: u.username.clone(),
-        role: Role::parse(&u.role).unwrap_or(Role::Viewer),
+        role: u.role.clone(),
         disabled: u.disabled,
         totp_enabled: u.totp_enabled,
         allow_basic_api: u.allow_basic_api,
@@ -1405,10 +1489,26 @@ fn user_info(u: &User) -> UserInfo {
 }
 
 fn me(auth: &Auth, u: &User, p: Option<&Principal>) -> Result<Me, Problem> {
+    let (role, permissions, custom_role) = if let Some(p) = p {
+        (
+            p.role_name.clone(),
+            p.permissions.to_wire_strings(),
+            p.is_custom_role,
+        )
+    } else {
+        let resolved = auth.resolve_role(&u.role)?;
+        (
+            resolved.name.clone(),
+            resolved.permissions.to_wire_strings(),
+            resolved.is_custom(),
+        )
+    };
     Ok(Me {
         id: u.id,
         username: u.username.clone(),
-        role: p.map_or_else(|| Role::parse(&u.role).unwrap_or(Role::Viewer), |p| p.role),
+        role,
+        permissions,
+        custom_role,
         totp_enabled: u.totp_enabled,
         allow_basic_api: u.allow_basic_api,
         recovery_codes_left: auth
@@ -1488,10 +1588,14 @@ pub fn self_service(auth: AuthState) -> Router {
 }
 
 /// Admin-only user management and the audit log.
-pub fn admin(auth: AuthState) -> Router {
+pub fn admin(backend: crate::Shared, auth: AuthState) -> Router {
+    let role_assign = Router::new()
+        .route("/api/v1/users", post(create_user))
+        .route("/api/v1/users/{id}", patch(update_user))
+        .with_state((backend, Arc::clone(&auth)));
     Router::new()
-        .route("/api/v1/users", get(list_users).post(create_user))
-        .route("/api/v1/users/{id}", patch(update_user).delete(delete_user))
+        .route("/api/v1/users", get(list_users))
+        .route("/api/v1/users/{id}", delete(delete_user))
         .route("/api/v1/users/{id}/tokens", get(user_tokens))
         .route(
             "/api/v1/users/{id}/tokens/{token}",
@@ -1503,6 +1607,7 @@ pub fn admin(auth: AuthState) -> Router {
         .route("/api/v1/displays", get(list_displays).post(create_display))
         .route("/api/v1/displays/{id}", delete(revoke_display))
         .with_state(auth)
+        .merge(role_assign)
 }
 
 /// One audit-log entry.
@@ -1713,7 +1818,7 @@ pub(crate) async fn status(
 
 /// REQ: CLD-901 (`spec/14` §12.2) — refuses an endpoint over the cloud relay with 403
 /// `remote_not_allowed`.
-fn refuse_relayed(ext: &axum::http::Extensions, what: &str) -> Result<(), Problem> {
+pub(crate) fn refuse_relayed(ext: &axum::http::Extensions, what: &str) -> Result<(), Problem> {
     if super::is_relayed(ext) {
         return Err(Problem::new(
             Code::RemoteNotAllowed,
@@ -2686,6 +2791,7 @@ pub(crate) async fn list_tokens(
 /// The token is shown only in this response. Needs a signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(post, path = "/api/v1/tokens", tag = "auth", request_body = CreateToken,
     responses((status = 201, body = NewToken, description = "Created."), (status = 403, body = Problem, description = "Signed in, but not allowed to do this (role, token scope, or agent restriction).")))]
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn create_token(
     State(auth): State<AuthState>,
     headers: HeaderMap,
@@ -2708,22 +2814,45 @@ pub(crate) async fn create_token(
             return Err(Problem::invalid("`name`: 1-64 characters"));
         }
         let kind = r.kind.unwrap_or_default();
-        let agent = agent_scopes(&r, kind, p.role)?;
+        let agent = agent_scopes(&r, kind, &p)?;
         let scope = match &agent {
             Some((_, Role::Admin)) => Scope::Admin,
             Some((_, Role::Operator)) => Scope::Write,
             Some(_) => Scope::Read,
             None => r.scope.unwrap_or(Scope::Read),
         };
-        if scope.role() > p.role {
-            return Err(Problem::new(
-                Code::Forbidden,
-                format!(
-                    "a `{}` token needs at least the {} role",
-                    scope.as_str(),
-                    scope.role().as_str()
-                ),
-            ));
+        if !p.is_custom_role {
+            if scope.role() > p.role {
+                return Err(Problem::new(
+                    Code::Forbidden,
+                    format!(
+                        "a `{}` token needs at least the {} role",
+                        scope.as_str(),
+                        scope.role().as_str()
+                    ),
+                ));
+            }
+        } else if agent.is_none() {
+            // REQ: API-004 (T36.3 AC 3) — custom-role user tokens: `admin` requires built-in
+            // admin; `write` requires >= 1 write verb; `read` is allowed for any user.
+            match scope {
+                Scope::Admin => {
+                    return Err(Problem::new(
+                        Code::Forbidden,
+                        "an `admin` token requires the built-in admin role",
+                    ));
+                }
+                Scope::Write if !p.permissions.has_any_write() => {
+                    return Err(Problem::new(
+                        Code::Forbidden,
+                        format!(
+                            "a `write` token requires a role with at least one create, update, or remove permission; `{}` is read-only",
+                            p.role_name
+                        ),
+                    ));
+                }
+                Scope::Read | Scope::Write => {}
+            }
         }
         let (id, secret) = (crypto::random_id(), crypto::random_secret());
         let now = now();
@@ -2780,12 +2909,14 @@ pub(crate) async fn create_token(
     .await
 }
 
-/// REQ: AGT-004 — an agent token's scopes (read-only by default) and the role they need,
-/// checked against the creator's role; `None` for user tokens.
+/// REQ: AGT-004, API-004 (T36.3 AC 3) — an agent token's scopes (read-only by default) and the
+/// role they need, checked against the creator's role (or custom-role permissions); `None` for
+/// user tokens.
+#[allow(clippy::too_many_lines)]
 fn agent_scopes(
     r: &CreateToken,
     kind: TokenKind,
-    creator: Role,
+    creator: &Principal,
 ) -> Result<Option<(std::collections::BTreeSet<String>, Role)>, Problem> {
     if kind != TokenKind::Agent {
         if !r.scopes.is_empty() || r.group.is_some() || r.rate_per_minute.is_some() {
@@ -2796,7 +2927,8 @@ fn agent_scopes(
         }
         return Ok(None);
     }
-    let wanted: Vec<String> = if r.scopes.is_empty() {
+    let defaulted = r.scopes.is_empty();
+    let wanted: Vec<String> = if defaulted {
         super::agent::DEFAULT_SCOPES
             .iter()
             .map(|s| (*s).to_owned())
@@ -2804,15 +2936,74 @@ fn agent_scopes(
     } else {
         r.scopes.clone()
     };
-    let scopes = super::agent::parse_scopes(&wanted)?;
+    let mut scopes = super::agent::parse_scopes(&wanted)?;
     let needs = super::agent::implied_role(&scopes);
-    if needs > creator {
+    if creator.is_custom_role {
+        for s in &scopes {
+            if super::agent::is_admin_only_scope(s) {
+                return Err(Problem::new(
+                    Code::Forbidden,
+                    format!(
+                        "scope `{s}` requires the built-in admin role; you have custom role `{}`",
+                        creator.role_name
+                    ),
+                ));
+            }
+            if let Some((_, cap_role)) = super::agent::parse_companion_scope(s)
+                && creator
+                    .permissions
+                    .highest_contained_preset(false)
+                    .is_none_or(|contained| contained < cap_role)
+            {
+                return Err(Problem::new(
+                    Code::Forbidden,
+                    format!(
+                        "scope `{s}` requires a role containing `{}`; custom role `{}` does not",
+                        cap_role.as_str(),
+                        creator.role_name
+                    ),
+                ));
+            }
+        }
+        if defaulted {
+            scopes.retain(|s| {
+                !super::agent::scope_permissions(s)
+                    .intersect(&creator.permissions)
+                    .is_empty()
+            });
+            if scopes.is_empty() {
+                return Err(Problem::new(
+                    Code::Forbidden,
+                    format!(
+                        "custom role `{}` has no permissions matching the default agent scopes",
+                        creator.role_name
+                    ),
+                )
+                .hint("Pass explicit `scopes` matching permissions granted to your role."));
+            }
+        } else {
+            for s in &scopes {
+                if super::agent::scope_permissions(s)
+                    .intersect(&creator.permissions)
+                    .is_empty()
+                {
+                    return Err(Problem::new(
+                        Code::Forbidden,
+                        format!(
+                            "custom role `{}` holds no permissions covered by scope `{s}`",
+                            creator.role_name
+                        ),
+                    ));
+                }
+            }
+        }
+    } else if needs > creator.role {
         return Err(Problem::new(
             Code::Forbidden,
             format!(
                 "these scopes need the {} role; you have {}",
                 needs.as_str(),
-                creator.as_str()
+                creator.role.as_str()
             ),
         ));
     }
@@ -2824,7 +3015,18 @@ fn agent_scopes(
     if r.rate_per_minute == Some(0) {
         return Err(Problem::invalid("`ratePerMinute`: at least 1"));
     }
-    Ok(Some((scopes, needs)))
+    let stored_role = if creator.is_custom_role {
+        if super::agent::implied_role(&scopes) >= Role::Operator
+            && creator.permissions.has_any_write()
+        {
+            Role::Operator
+        } else {
+            Role::Viewer
+        }
+    } else {
+        needs
+    };
+    Ok(Some((scopes, stored_role)))
 }
 
 /// Revoke one of my API tokens.
@@ -2956,11 +3158,11 @@ pub(crate) async fn list_users(
 
 /// Add a user (admin).
 ///
-/// `role` is `viewer`, `operator`, or `admin`. The password needs at least 10 characters.
+/// `role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.
 #[utoipa::path(post, path = "/api/v1/users", tag = "auth", request_body = CreateUser,
     responses((status = 201, body = UserInfo, description = "Created."), (status = 409, body = Problem, description = "Conflicts with the current state: problem+json says what to change.")))]
 pub(crate) async fn create_user(
-    State(auth): State<AuthState>,
+    State((backend, auth)): State<(crate::Shared, AuthState)>,
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
     b: Result<Json<CreateUser>, JsonRejection>,
@@ -2972,10 +3174,14 @@ pub(crate) async fn create_user(
     let p = principal(&req_ext)?;
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {
-        let u = auth.create_user(
+        let (role_name, is_custom) = auth.validate_role_name(&r.role)?;
+        if is_custom {
+            backend.check_custom_roles_gate()?;
+        }
+        let u = auth.create_user_with_role(
             &r.username,
             &r.password,
-            r.role,
+            &role_name,
             r.allow_basic_api.unwrap_or(false),
             now(),
         )?;
@@ -2998,7 +3204,7 @@ pub(crate) async fn create_user(
     params(("id" = i64, Path, description = "User ID")),
     responses((status = 200, body = UserInfo, description = "The result."), (status = 404, body = Problem, description = "Not found."), (status = 409, body = Problem, description = "Conflicts with the current state: problem+json says what to change.")))]
 pub(crate) async fn update_user(
-    State(auth): State<AuthState>,
+    State((backend, auth)): State<(crate::Shared, AuthState)>,
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
     Path(id): Path<i64>,
@@ -3016,8 +3222,20 @@ pub(crate) async fn update_user(
             .user(id)
             .map_err(db)?
             .ok_or_else(|| Problem::not_found(format!("no user {id}")))?;
+        let new_role = match r.role.as_deref() {
+            Some(role_str) => {
+                let (canonical, is_custom) = auth.validate_role_name(role_str)?;
+                if is_custom {
+                    backend.check_custom_roles_gate()?;
+                }
+                Some(canonical)
+            }
+            None => None,
+        };
         let was_admin = u.role == "admin" && !u.disabled;
-        let stays_admin = r.role.map_or(u.role == "admin", |x| x == Role::Admin)
+        let stays_admin = new_role
+            .as_deref()
+            .map_or(u.role == "admin", |x| x == "admin")
             && !r.disabled.unwrap_or(u.disabled);
         if was_admin && !stays_admin && st.admin_count().map_err(db)? <= 1 {
             return Err(Problem::new(Code::Conflict, "this is the last admin")
@@ -3036,7 +3254,7 @@ pub(crate) async fn update_user(
             st.set_totp(id, None, false, ts).map_err(db)?;
             st.set_recovery_codes(id, &[]).map_err(db)?;
         }
-        st.update_user(id, r.role.map(Role::as_str), r.disabled, r.allow_basic_api)
+        st.update_user(id, new_role.as_deref(), r.disabled, r.allow_basic_api)
             .map_err(db)?;
         if r.disabled == Some(true) {
             let ended = st.user_session_hashes(id, None).unwrap_or_default();

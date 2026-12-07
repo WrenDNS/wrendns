@@ -327,7 +327,7 @@ pub enum HostedCallbackOutcome {
     Session {
         session: NewSession,
         return_to: String,
-        role: Role,
+        role: String,
     },
     /// Approved subject with an enrolled node factor arriving over the cloud relay: must complete
     /// `POST /api/v1/auth/hosted/verify` with a TOTP code or passkey assertion.
@@ -384,7 +384,7 @@ pub struct HostedVerifyRequest {
 #[serde(rename_all = "camelCase")]
 pub struct HostedVerifyResponse {
     pub subject: String,
-    pub role: Role,
+    pub role: String,
     pub csrf_token: String,
     pub expires_unix_seconds: u64,
     pub return_to: String,
@@ -444,10 +444,11 @@ pub struct HostedPasskeyInfo {
 pub struct HostedSubjectInfo {
     pub subject: String,
     pub issuer: String,
-    /// Assigned local role before applying `maxRole`.
-    pub role: Role,
-    /// Effective role after applying `maxRole`.
-    pub effective_role: Role,
+    /// Assigned local role (`viewer`, `operator`, `admin`, or custom role name) before applying `maxRole`.
+    pub role: String,
+    /// Effective role after applying `maxRole` (presets are capped by `maxRole`; custom roles
+    /// keep their name and have their permissions intersected with `maxRole` at request time).
+    pub effective_role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     /// Always `"unverified, from the cloud"` when `email` is present.
@@ -514,14 +515,16 @@ pub struct HostedAuthState {
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApprovePendingRequest {
-    pub role: Role,
+    /// Built-in role (`viewer`, `operator`, `admin`) or custom role name.
+    pub role: String,
 }
 
 /// Request body for `PUT /api/v1/cloud/hosted/subjects/{subject}`.
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpsertHostedSubjectRequest {
-    pub role: Role,
+    /// Built-in role (`viewer`, `operator`, `admin`) or custom role name.
+    pub role: String,
     #[serde(default)]
     pub disabled: Option<bool>,
     #[serde(default)]
@@ -830,7 +833,7 @@ impl Auth {
     pub fn ensure_hosted_user(
         &self,
         hs: &HostedSubject,
-        effective_role: Role,
+        effective_role: &str,
         now: u64,
     ) -> Result<User, Problem> {
         if let Some(existing) = self
@@ -843,14 +846,9 @@ impl Auth {
                     .set_user_issuer(existing.id, &hs.issuer)
                     .map_err(db)?;
             }
-            if existing.role != effective_role.as_str() || existing.disabled != hs.disabled {
+            if existing.role != effective_role || existing.disabled != hs.disabled {
                 self.state
-                    .update_user(
-                        existing.id,
-                        Some(effective_role.as_str()),
-                        Some(hs.disabled),
-                        None,
-                    )
+                    .update_user(existing.id, Some(effective_role), Some(hs.disabled), None)
                     .map_err(db)?;
             }
             return self
@@ -890,7 +888,7 @@ impl Auth {
             .state
             .create_oidc_user(
                 &username,
-                effective_role.as_str(),
+                effective_role,
                 HOSTED_PROVIDER_ID,
                 &hs.subject,
                 now,
@@ -993,10 +991,12 @@ impl Auth {
                 "this hosted subject is mapped to a different issuer",
             ));
         }
-        // REQ: API-004 (T36.6 AC 1, AC 2) — ignore all OIDC group claims; cap by max_role.
-        let mapped_role = Role::parse(&hs.role).unwrap_or(Role::Viewer);
+        // REQ: API-004 (T36.6 AC 1, AC 2; T36.3) — ignore all OIDC group claims; cap by max_role.
         let max_role = Role::parse(&settings.max_role).unwrap_or(Role::Operator);
-        let effective_role = mapped_role.min(max_role);
+        let effective_role = match Role::parse(&hs.role) {
+            Some(preset) => preset.min(max_role).as_str().to_owned(),
+            None => hs.role.clone(),
+        };
 
         if relayed {
             // REQ: API-004 (T36.6 AC 5) — every relayed sign-in requires a node-held second factor.
@@ -1066,7 +1066,7 @@ impl Auth {
         }
 
         // LAN sign-in for an approved hosted subject: factor is optional on LAN (AC 5).
-        let user = self.ensure_hosted_user(&hs, effective_role, now)?;
+        let user = self.ensure_hosted_user(&hs, &effective_role, now)?;
         let sess = self.start_session_with_meta(
             &user,
             remote,
@@ -1096,7 +1096,7 @@ impl Auth {
                 "provider": HOSTED_PROVIDER_ID,
                 "issuer": issuer,
                 "subject": hs.subject,
-                "role": effective_role.as_str(),
+                "role": effective_role,
                 "hostClass": host_class.as_str(),
                 "factor": "none_lan",
             }),
@@ -1258,10 +1258,12 @@ impl Auth {
             .remove(&key);
         self.clear_relayed_step_up(&lock_key);
 
-        let mapped_role = Role::parse(&hs.role).unwrap_or(Role::Viewer);
         let max_role = Role::parse(&settings.max_role).unwrap_or(Role::Operator);
-        let effective_role = mapped_role.min(max_role);
-        let user = self.ensure_hosted_user(&hs, effective_role, now)?;
+        let effective_role = match Role::parse(&hs.role) {
+            Some(preset) => preset.min(max_role).as_str().to_owned(),
+            None => hs.role.clone(),
+        };
+        let user = self.ensure_hosted_user(&hs, &effective_role, now)?;
         let sess = self.start_session_with_meta(
             &user,
             remote,
@@ -1298,7 +1300,7 @@ impl Auth {
                 "provider": HOSTED_PROVIDER_ID,
                 "issuer": pending.issuer,
                 "subject": hs.subject,
-                "role": effective_role.as_str(),
+                "role": effective_role,
                 "hostClass": pending.host_class.as_str(),
                 "factor": factor_used,
             }),
@@ -1481,15 +1483,18 @@ impl Auth {
                 .iter()
                 .map(passkey_info)
                 .collect();
-            let role = Role::parse(&hs.role).unwrap_or(Role::Viewer);
+            let effective_role = match Role::parse(&hs.role) {
+                Some(preset) => preset.min(max_role).as_str().to_owned(),
+                None => hs.role.clone(),
+            };
             let has_node_factor =
                 (hs.totp_enabled && hs.totp_secret.is_some()) || !passkeys.is_empty();
             let email_label = hs.email.as_ref().map(|_| EMAIL_UNVERIFIED_LABEL.to_owned());
             subjects.push(HostedSubjectInfo {
                 subject: hs.subject,
                 issuer: hs.issuer,
-                role,
-                effective_role: role.min(max_role),
+                role: hs.role,
+                effective_role,
                 email: hs.email,
                 email_label,
                 disabled: hs.disabled,
