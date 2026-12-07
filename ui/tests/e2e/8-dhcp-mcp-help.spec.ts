@@ -16,7 +16,7 @@ async function openHelp(page: Page, id: string) {
   await expect(panel, `help panel for ${id}`).toBeVisible();
   const text = (await panel.textContent()) ?? '';
   expect(text.trim().length, `help panel body for ${id}`).toBeGreaterThan(20);
-  const helpDialog = page.locator('[role="dialog"]').filter({ has: panel });
+  const helpDialog = panel.locator('xpath=ancestor::*[@role="dialog"][1]');
   await helpDialog.getByRole('button', { name: 'Close' }).click();
   await expect(panel).toBeHidden();
 }
