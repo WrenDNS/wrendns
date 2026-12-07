@@ -563,11 +563,26 @@ impl CloudRuntime {
         stop: watch::Receiver<bool>,
     ) {
         self.set_shutdown_watch(stop.clone());
-        #[cfg_attr(not(test), allow(unused_mut))]
+        #[cfg_attr(not(any(test, feature = "e2e")), allow(unused_mut))]
         let mut opts = RuntimeOptions {
             ui_tls,
             ..RuntimeOptions::default()
         };
+        #[cfg(feature = "e2e")]
+        if let Ok(addr) = std::env::var("WRENDNS_E2E_CLOUD_BROKER_ADDR")
+            && !addr.trim().is_empty()
+        {
+            let mut fast = Timeouts::production();
+            fast.control_stream = Duration::from_secs(5);
+            fast.hello = Duration::from_secs(5);
+            fast.backoff_cap = Some(Duration::from_millis(500));
+            fast.heartbeat = Duration::from_secs(1);
+            fast.liveness = Duration::from_secs(30);
+            fast.drain = Duration::from_secs(2);
+            opts.connect_override = Some(addr.trim().to_owned());
+            opts.timeouts = Some(fast);
+            opts.hook_tick = Some(Duration::from_millis(250));
+        }
         #[cfg(test)]
         if let Some(t) = self
             .test_start_opts

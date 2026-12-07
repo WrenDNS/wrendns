@@ -1123,15 +1123,57 @@ enum PostOutcome {
     Transient(String),
 }
 
+/// REQ: CLD-902 (T36.5 Step B8) — e2e-only hook loading a test portal root CA from
+/// `WRENDNS_E2E_CLOUD_PORTAL_CA_PEM` so the 3-node Docker Compose acceptance harness can link
+/// against the local fake portal over real TLS without weakening production WebPKI trust.
+#[cfg(feature = "e2e")]
+fn e2e_portal_overrides() -> Result<
+    (
+        Vec<rustls::pki_types::CertificateDer<'static>>,
+        ExchangeTuning,
+    ),
+    ExchangeError,
+> {
+    let mut tuning = ExchangeTuning::default();
+    let Ok(path) = std::env::var("WRENDNS_E2E_CLOUD_PORTAL_CA_PEM") else {
+        return Ok((Vec::new(), tuning));
+    };
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Ok((Vec::new(), tuning));
+    }
+    let text = std::fs::read_to_string(trimmed)
+        .map_err(|e| ExchangeError::Untrusted(format!("reading e2e portal CA {trimmed}: {e}")))?;
+    let pems = pem::parse_many(&text)
+        .map_err(|e| ExchangeError::Untrusted(format!("parsing e2e portal CA {trimmed}: {e}")))?;
+    let mut roots = Vec::new();
+    for p in pems {
+        if p.tag() == "CERTIFICATE" {
+            roots.push(rustls::pki_types::CertificateDer::from(p.into_contents()));
+        }
+    }
+    if roots.is_empty() {
+        return Err(ExchangeError::Untrusted(format!(
+            "no CERTIFICATE blocks in e2e portal CA {trimmed}"
+        )));
+    }
+    tuning.wait_scale_ms_per_sec = 250;
+    Ok((roots, tuning))
+}
+
 impl PortalClient {
     /// Production client: built-in Mozilla `WebPKI` roots and [`crate::node_resolver::shared`].
     pub(crate) fn production() -> Result<Self, ExchangeError> {
-        let http = FetchClient::new(crate::node_resolver::shared(), &[])
+        #[cfg(feature = "e2e")]
+        let (extra_roots, tuning) = e2e_portal_overrides()?;
+        #[cfg(not(feature = "e2e"))]
+        let (extra_roots, tuning): (
+            Vec<rustls::pki_types::CertificateDer<'static>>,
+            ExchangeTuning,
+        ) = (Vec::new(), ExchangeTuning::default());
+        let http = FetchClient::new(crate::node_resolver::shared(), &extra_roots)
             .map_err(|e| ExchangeError::Untrusted(format!("TLS client init: {e}")))?;
-        Ok(Self {
-            http,
-            tuning: ExchangeTuning::default(),
-        })
+        Ok(Self { http, tuning })
     }
 
     /// Custom client (for tests injecting a mock resolver, test CA root, and shortened sleeps).

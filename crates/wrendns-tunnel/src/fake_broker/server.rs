@@ -184,7 +184,12 @@ pub struct FakeBroker {
 impl FakeBroker {
     /// Listens on a free local port.
     pub async fn start(opts: BrokerOpts) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        Self::start_on("127.0.0.1:0", opts).await
+    }
+
+    /// Listens on `bind` (for example `0.0.0.0:8445` inside the 3-node e2e compose harness).
+    pub async fn start_on(bind: &str, opts: BrokerOpts) -> Self {
+        let listener = TcpListener::bind(bind).await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let denied = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::new(Mutex::new(Vec::new()));
