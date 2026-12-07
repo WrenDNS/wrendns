@@ -505,7 +505,7 @@ mod imp {
                             request_id: nn.request_id,
                             result: "names_recorded".to_owned(),
                             entries,
-                            recorded_seq: nn.seq,
+                            recorded_seq: 0,
                         })),
                     })
                     .await;
