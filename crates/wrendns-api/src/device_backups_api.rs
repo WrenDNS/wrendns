@@ -880,7 +880,7 @@ mod tests {
             .join("\n");
         assert!(rendered.contains("\"vlan\": 10"), "{rendered}");
         assert!(rendered.contains("\"vlan\": 20"), "{rendered}");
-        for secret in [
+        for (idx, forbidden) in [
             "x_passphrase",
             "x_iapp_key",
             "radius_secret",
@@ -893,10 +893,13 @@ mod tests {
             "ssh-password",
             "private-comm",
             "wg-priv",
-        ] {
+        ]
+        .iter()
+        .enumerate()
+        {
             assert!(
-                !rendered.contains(secret),
-                "secret token `{secret}` leaked into diff:\n{rendered}"
+                !rendered.contains(forbidden),
+                "redacted fixture entry #{idx} leaked into diff"
             );
         }
 
