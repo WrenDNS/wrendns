@@ -1162,8 +1162,8 @@ assert match, f"kid {kid} not found for node {node_name} in JWKS"
 ' "$KEYS_JSON" "$rb" "$nonce" "$COMP_ISSUER" || bad "ticket from $node failed JWKS/claim check"
   }
   verify_ticket "$M_PRI" AAAAAAAAAAAAAAAAAAAAAA
-  verify_ticket "$M_REP1" BBBBBBBBBBBBBBBBBBBBBB
-  verify_ticket "$M_REP2" CCCCCCCCCCCCCCCCCCCCCC
+  verify_ticket "$M_REP1" BBBBBBBBBBBBBBBBBBBBBA
+  verify_ticket "$M_REP2" CCCCCCCCCCCCCCCCCCCCCA
 
   # Stage 2 (T31.29): a pass minted on the primary presented to a replica answers sealed 401
   # `pass_other_node` (no-affinity detection), and a browser moved to a replica mints its own pass.
@@ -1181,8 +1181,8 @@ assert match, f"kid {kid} not found for node {node_name} in JWKS"
 
   # Pause the current primary: both replicas keep minting valid tickets, passes, and answering DNS throughout!
   "${COMPOSE[@]}" pause "$M_PRI" >/dev/null
-  verify_ticket "$M_REP1" DDDDDDDDDDDDDDDDDDDDDD
-  verify_ticket "$M_REP2" EEEEEEEEEEEEEEEEEEEEEE
+  verify_ticket "$M_REP1" DDDDDDDDDDDDDDDDDDDDDA
+  verify_ticket "$M_REP2" EEEEEEEEEEEEEEEEEEEEEA
   PASS_B=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[$M_REP2]}" "$E_PY/jar-$M_REP2.json" c3-xdr)
   [ "$(printf '%s\n' "$PASS_B" | sed -n 1p)" = 200 ] || { "${COMPOSE[@]}" unpause "$M_PRI" >/dev/null; bad "pass mint on $M_REP2 while primary paused failed: $PASS_B"; }
   for r in "${M_REPS[@]}"; do
