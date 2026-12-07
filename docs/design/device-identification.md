@@ -9,16 +9,17 @@ names) first: this reuses their inputs and copies their determinism rules.
 
 ## 1. What it is
 A new address on the network is a number. WrenDNS already sees three things that say what the
-device is: its **MAC** (neighbor table, EDNS MAC, router leases), the **names it announces** (mDNS,
-the router's DHCP client list), and **which registrable domains it talks to** (the anomaly engine's
+device is: its **MAC** (neighbor table, EDNS MAC, own and router leases), the **names it announces** (mDNS,
+own DHCPv4 leases when enabled, and the router's DHCP client list), and **which registrable domains it talks to** (the anomaly engine's
 learned set, the aggregator's per-client top domains). Identification scores those against a small
 **shipped catalog of signatures** and says, with evidence, "looks like a Roku player (likely)" —
 then suggests a name and, when a group asks for that class, a group. It never changes a decision.
 
 ## 2. Non-goals
 - Machine learning, fingerprint databases from other projects (Fingerbank, nmap's, Wireshark's
-  `manuf` — the last two are GPL; clean room, NFR-006), DHCP option fingerprinting (we run no DHCP
-  server, ADR-091), TLS/SNI or traffic inspection (we see DNS only).
+  `manuf` — the last two are GPL; clean room, NFR-006), DHCP option fingerprinting (DHCPv4 serving
+  is opt-in and off by default per ADR-1132, and identification does not fingerprint DHCP options),
+  TLS/SNI or traffic inspection (we see DNS only).
 - Acting on the guess: no automatic group moves, no blocking. Suggestions go through the existing
   Add-to-group action and plans.
 - A living, downloaded catalog. Signatures ship with releases (no network fetch), plus a local file
@@ -75,7 +76,7 @@ Collected by the identifier when it runs (§5), never on the query path:
 - **Vendor:** the device's MAC from, in order, the client entry (`[[client]] mac`), the neighbor table
   (`wrendns_policy::ClientTable`'s MAC view), EDNS MAC seen for the address (the aggregator records
   it on events when present), router leases (`devices.rs`). → `oui::lookup(mac)`.
-- **Names:** router DHCP hostname, mDNS name (`devices.rs` leases), the user's own name if any (not
+- **Names:** own DHCPv4 lease hostname (when enabled), router DHCP hostname, mDNS name (`devices.rs` leases), the user's own name if any (not
   used for scoring — it's the output we're suggesting — but shown).
 - **Domains:** the aggregator's per-client top domains (`Aggregates`, this hour and the last; the 64
   most recent clients) reduced to registrable domains with the existing eTLD+1 logic from the anomaly

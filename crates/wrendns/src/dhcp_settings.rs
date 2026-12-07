@@ -3,8 +3,10 @@
 //! reservations as managed kinds: `[[dhcp.pool]]` and `[[dhcp.reservation]]` entries made through the
 //! API or UI, stored in `state.db` (by pool name, and by MAC) and shared by the cluster.
 //!
-//! - **Admin only.** An operator is refused (403) and an agent never writes one. A forwarded write
-//!   without a role (an older node) is refused (409 `upgrade_required`).
+//! - **Admin only.** An operator is refused (403); pools are never writable by agents, and
+//!   reservations may only be planned/written by an admin or an admin-owned agent holding
+//!   `config:write:dhcp` (T51.9). A forwarded write without a role (an older node) is refused
+//!   (409 `upgrade_required`).
 //! - **The files win.** A pool or reservation the configuration files define is read-only here (409
 //!   `set_by_file`), and the reads say so.
 //! - **The gate.** The first write waits until every cluster member runs a build that knows
@@ -30,15 +32,14 @@ use crate::api_backend::ManagedPlan;
 use crate::http::Sources;
 use crate::managed::Entries;
 
-/// Who may change a pool or a reservation: an admin, through the API (never an agent). A write whose
+/// Who may change a DHCP pool: an admin, through the API (never an agent). A write whose
 /// role an older node didn't send is refused until that node is upgraded.
-pub(crate) fn may_change(role: Option<Role>, agent: Option<&str>) -> Result<(), Problem> {
+pub(crate) fn may_change_pool(role: Option<Role>, agent: Option<&str>) -> Result<(), Problem> {
     if agent.is_some() {
-        return Err(Problem::new(
-            Code::AgentNotAllowed,
-            "agents can't change DHCP pools or reservations",
-        )
-        .hint("Ask an admin to make this change in the UI."));
+        return Err(
+            Problem::new(Code::AgentNotAllowed, "agents can't change DHCP pools")
+                .hint("Ask an admin to make this change in the UI."),
+        );
     }
     match role {
         Some(Role::Admin) => Ok(()),
@@ -49,7 +50,25 @@ pub(crate) fn may_change(role: Option<Role>, agent: Option<&str>) -> Result<(), 
         .hint("Upgrade that node first, or make the change on the primary.")),
         Some(_) => Err(Problem::new(
             Code::Forbidden,
-            "only an admin can add, change or remove a DHCP pool or reservation",
+            "only an admin can add, change or remove a DHCP pool",
+        )
+        .hint("Ask an admin to make this change.")),
+    }
+}
+
+/// REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — who may change a DHCP reservation: an admin, or an
+/// admin-owned agent token with the `config:write:dhcp` scope (enforced in `auth::agent::check`).
+pub(crate) fn may_change_reservation(role: Option<Role>) -> Result<(), Problem> {
+    match role {
+        Some(Role::Admin) => Ok(()),
+        None => Err(Problem::new(
+            Code::UpgradeRequired,
+            "this change to the DHCP configuration needs an admin, and the node it was made on is too old to say who made it",
+        )
+        .hint("Upgrade that node first, or make the change on the primary.")),
+        Some(_) => Err(Problem::new(
+            Code::Forbidden,
+            "only an admin (or an admin-owned agent with config:write:dhcp) can add, change or remove a DHCP reservation",
         )
         .hint("Ask an admin to make this change.")),
     }
@@ -180,7 +199,7 @@ pub(crate) fn plan_pool(
     state: &wrendns_store::state::State,
     w: &ManagedWrite,
 ) -> Result<ManagedPlan, Problem> {
-    may_change(w.role, w.agent.as_deref())?;
+    may_change_pool(w.role, w.agent.as_deref())?;
     let name = w.name.trim().to_owned();
     if name.is_empty() {
         return Err(Problem::invalid("the name is empty"));
@@ -252,7 +271,8 @@ pub(crate) fn plan_pool(
         after,
         body: stored,
         recent_queries: 0,
-        impact: "Stored and shared by the cluster with no restart. No DHCP address is served by this build: a pool is configuration only until the server ships, and nothing on the DNS path changes.".to_owned(),
+        impact: "Stored and shared by the cluster with no restart. DNS answering is unaffected."
+            .to_owned(),
         warnings,
         also: Vec::new(),
         candidate: merged,
@@ -269,7 +289,7 @@ pub(crate) fn plan_reservation(
     state: &wrendns_store::state::State,
     w: &ManagedWrite,
 ) -> Result<ManagedPlan, Problem> {
-    may_change(w.role, w.agent.as_deref())?;
+    may_change_reservation(w.role)?;
     let raw = w.name.trim();
     let Some(name) = wrendns_config::normalize_mac(raw) else {
         return Err(Problem::new(
@@ -318,7 +338,7 @@ pub(crate) fn plan_reservation(
         after,
         body: stored,
         recent_queries: 0,
-        impact: "Stored and shared by the cluster with no restart. No DHCP address is served by this build, and the device's client entry, its group and the CMDB are not changed.".to_owned(),
+        impact: "Stored and shared by the cluster with no restart. The device's client entry, its group and the CMDB are not changed.".to_owned(),
         warnings,
         also: Vec::new(),
         candidate: merged,

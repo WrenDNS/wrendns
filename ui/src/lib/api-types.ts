@@ -3111,12 +3111,13 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Devices found on the network (API-010; T8.2, T8.3).
-         * @description The DHCP clients of the routers WrenDNS reads (`[[router]]`: UniFi, OPNsense, and the
-         *     devices Home Assistant names), then the names devices announce over mDNS (`[clients] mdns`),
-         *     each with the name the device has in WrenDNS and, with `[local] device_domain`, the
-         *     name it answers as in DNS. WrenDNS doesn't run a DHCP server itself (ADR-091); the path keeps its name
-         *     because these are the router's DHCP leases.
+         * Devices found on the network and active DHCPv4 leases (API-010, OPS-008; T8.2, T8.3, T51.3).
+         * @description Own DHCPv4 leases when WrenDNS serves DHCP (`source = "dhcp"`, shaped by privacy level:
+         *     clear at level 0, hashed host names at level 1, counts only for non-admins and no host names
+         *     at level 2+), plus the DHCP clients of configured routers (`[[router]]`: UniFi, OPNsense,
+         *     and devices Home Assistant names) and names devices announce over mDNS (`[clients] mdns`),
+         *     each with the name the device has in WrenDNS and, with `[local] device_domain`, the name it
+         *     answers as in DNS.
          */
         get: operations["dhcp_leases"];
         put?: never;
@@ -3179,9 +3180,8 @@ export interface paths {
         };
         /**
          * The DHCP pools in effect.
-         * @description OPS-008 (T51.3, ADR-1132). Each pool with the defaults filled in and where it comes from (the
-         *     config files, which win and are read-only here, or the API). Also the section's switches. This
-         *     build stores and validates pools only: it serves no address.
+         * @description OPS-008 (T51.3, T51.8, ADR-1132). Each pool with the defaults filled in and where it comes from
+         *     (the config files, which win and are read-only here, or the API). Also the section's switches.
          */
         get: operations["list_dhcp_pools"];
         put?: never;
@@ -10466,11 +10466,11 @@ export interface components {
         DhcpPoolList: {
             /** @description `[dhcp] eligible_nodes` (empty: this node). */
             eligibleNodes: string[];
-            /** @description `[dhcp] enabled`: whether DHCP may exist in this cluster. In this stage nothing serves. */
+            /** @description `[dhcp] enabled`: whether DHCPv4 may run in this cluster (opt-in, off by default). */
             enabled: boolean;
             /** @description The pools. */
             items: components["schemas"]["DhcpPoolEntry"][];
-            /** @description True when the files set `enabled` or `eligible_nodes` (this stage has no API for them). */
+            /** @description True when the config files set `enabled` or `eligible_nodes`. */
             switchesSetByFile: boolean;
         };
         /** @description Runtime status of one configured DHCPv4 pool. */

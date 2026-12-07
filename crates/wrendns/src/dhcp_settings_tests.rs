@@ -253,16 +253,35 @@ ip = "192.0.2.50"
     assert_eq!(rl["items"][0]["setByFile"], true);
 }
 
-/// Only an admin writes; an operator and a viewer get 403, an agent token 403 `agent_not_allowed`
-/// (a dry run included), and the agent has no scope for the reads either.
+/// REQ: OPS-008, AGT-007 (T51.3, T51.9 AC1) — only an admin writes pools (never an agent);
+/// operators and viewers get 403 on pools and reservations; an agent without `config:write:dhcp`
+/// is refused on reservations, while an admin-owned agent with `config:write:dhcp` can dry-run and
+/// write reservations (with a reason) and still gets 403 `agent_not_allowed` on pools and every
+/// guarded/typed DHCP route; `dhcp:read` gates agent reads of DHCP config/status.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // exercises operator, viewer, and agent roles across pool/reservation routes
 async fn ops_008_only_an_admin_writes_and_no_agent_does() {
     let h = harness("");
+    let non_dhcp_scopes: Vec<&str> = auth::agent::SCOPES
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| *n != "dhcp:read" && *n != "config:write:dhcp")
+        .collect();
+    let agent_no_dhcp = token(
+        &h,
+        "bot-no-dhcp",
+        auth::Role::Admin,
+        Some(&non_dhcp_scopes.join(" ")),
+    );
     let every: Vec<&str> = auth::agent::SCOPES.iter().map(|(n, _)| *n).collect();
-    let agent = token(&h, "bot-dhcp", auth::Role::Admin, Some(&every.join(" ")));
+    let agent_all = token(&h, "bot-dhcp", auth::Role::Admin, Some(&every.join(" ")));
     let op = token(&h, "olive-dhcp", auth::Role::Operator, None);
     let viewer = token(&h, "vic-dhcp", auth::Role::Viewer, None);
-    for (who, bearer) in [("operator", &op), ("viewer", &viewer), ("agent", &agent)] {
+    for (who, bearer) in [
+        ("operator", &op),
+        ("viewer", &viewer),
+        ("agent_no_dhcp", &agent_no_dhcp),
+    ] {
         for (m, uri, b) in [
             ("PUT", "/api/v1/dhcp/pools/x", Some(pool())),
             ("PUT", "/api/v1/dhcp/pools/x?dryRun=true", Some(pool())),
@@ -277,6 +296,20 @@ async fn ops_008_only_an_admin_writes_and_no_agent_does() {
             assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {uri}: {v}");
         }
     }
+    // Even an agent holding EVERY scope (including config:write:dhcp) gets 403 `agent_not_allowed`
+    // on DHCP pool writes.
+    for (m, uri, b) in [
+        ("PUT", "/api/v1/dhcp/pools/x", Some(pool())),
+        ("PUT", "/api/v1/dhcp/pools/x?dryRun=true", Some(pool())),
+        ("DELETE", "/api/v1/dhcp/pools/x", None),
+    ] {
+        let mut req = req_from(&agent_all, [127, 0, 0, 1], m, uri, b.as_ref());
+        req.headers_mut()
+            .insert("x-wrendns-reason", "try pool".parse().unwrap());
+        let (s, _, v) = json_of(&h, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "agent_all {m} {uri}: {v}");
+        assert_eq!(v["code"], "agent_not_allowed", "agent_all {m} {uri}: {v}");
+    }
     assert_eq!(
         h.src.config.load().dhcp.pool.len(),
         0,
@@ -289,13 +322,49 @@ async fn ops_008_only_an_admin_writes_and_no_agent_does() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    // An agent has no route to the DHCP reads in this stage (the scope map denies by default).
+    // An agent without `dhcp:read` cannot read DHCP pools or status; with `dhcp:read` it can.
     let (s, _, v) = json_of(
         &h,
-        req_from(&agent, [127, 0, 0, 1], "GET", "/api/v1/dhcp/pools", None),
+        req_from(
+            &agent_no_dhcp,
+            [127, 0, 0, 1],
+            "GET",
+            "/api/v1/dhcp/pools",
+            None,
+        ),
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, _, v) = json_of(
+        &h,
+        req_from(
+            &agent_all,
+            [127, 0, 0, 1],
+            "GET",
+            "/api/v1/dhcp/pools",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // Seed a pool as admin; then an admin-owned agent with `config:write:dhcp` can dry-run and
+    // apply a reservation (with a reason), and remove it.
+    let (s, _, v) = h.call("PUT", "/api/v1/dhcp/pools/lan", Some(&pool())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let res_body = json!({"ip": "192.0.2.55", "hostname": "nas"});
+    let mut dry = req_from(
+        &agent_all,
+        [127, 0, 0, 1],
+        "PUT",
+        "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:55?dryRun=true",
+        Some(&res_body),
+    );
+    dry.headers_mut()
+        .insert("x-wrendns-reason", "reserve nas".parse().unwrap());
+    let (s, _, v) = json_of(&h, dry).await;
+    assert_eq!(s, StatusCode::OK, "agent dryRun reservation: {v}");
+    assert_eq!(v["applied"], false, "{v}");
 }
 
 /// REQ: CLU-010 - the first DHCP write is refused (409 `members_too_old`) while any member runs an

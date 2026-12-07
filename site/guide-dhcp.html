@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DHCPv4 server — WrenDNS</title>
+<meta name="description" content="Run WrenDNS's opt-in DHCPv4 server on one node or a cluster: supported platforms, listen-only guards, relayed pools, failover impact in plain words, privacy levels, AI agent tools, and documented exceptions.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="guide-dhcp">
+<!-- @header -->
+<main id="main">
+<div class="wrap">
+
+<section>
+  <p class="eyebrow"><a href="guides.html">Guides</a> · Day to day</p>
+  <h1>DHCPv4 server (opt-in)</h1>
+  <p class="lede">WrenDNS includes an opt-in DHCPv4 server, off by default. Leave DHCP on your router if it already works well; switch WrenDNS's server on when you are moving off Pi-hole DHCP, working around an ISP router, or want instant DNS names and clustered failover.</p>
+  <div class="callout"><p><b>DNS never depends on DHCP.</b> With <code>[dhcp] enabled = false</code> (the default), nothing starts. When enabled, DHCP runs on its own thread: a port-67 bind error, store fault, or packet flood never affects DNS answers.</p></div>
+</section>
+
+<section id="platforms">
+  <h2>Supported platforms</h2>
+  <ul>
+    <li><b>Native Linux (systemd):</b> supported for direct LAN and relayed pools. The shipped unit already grants <code>CAP_NET_BIND_SERVICE</code>.</li>
+    <li><b>Docker Compose on the host network (<code>network_mode: host</code>):</b> supported for direct LAN and relayed pools; the shipped Compose bundle grants <code>CAP_NET_BIND_SERVICE</code>.</li>
+    <li><b>Kubernetes:</b> <b>relay-only and untested.</b> Pods do not run host-network broadcast DHCP; if you experiment with DHCP on Kubernetes, configure a router DHCP relay pointing at the serving pods' routable IPv4 addresses (never a floating VIP).</li>
+  </ul>
+  <p class="muted">DHCPv4 only for now: DHCPv6, router advertisements, PXE/vendor options, and host interfaces per VLAN are separate later decisions (ADR-1132 points 3, 4, and 9).</p>
+</section>
+
+<section id="setup">
+  <h2>Set up a pool and reservations</h2>
+  <p>Configure pools and reservations on the <b>DHCP</b> page (Network → DHCP, admin only) or in your configuration file. File-defined pools and reservations win and show as read-only in the UI.</p>
+<pre><code>[dhcp]
+enabled = true
+
+[[dhcp.pool]]
+name = "lan"
+network = "192.0.2.0/24"
+range_start = "192.0.2.100"
+range_end = "192.0.2.199"
+router = "192.0.2.1"
+domain = "home.arpa"
+lease_time_secs = 86400        # 24 h default
+mclt_secs = 900                # 15 min default
+listen_only_min_secs = 600     # 10 min minimum listen-only before switch-on
+
+[[dhcp.reservation]]
+mac = "02:00:00:00:00:50"
+ip = "192.0.2.50"
+hostname = "printer"</code></pre>
+  <ul>
+    <li><b>Listen-only first:</b> every node opens UDP port 67 in passive listen-only mode at start (nothing sent) and watches for other DHCP servers, overlapping UniFi router DHCP ranges, neighbour-table and DNS-client conflicts, and client renewals.</li>
+    <li><b>Check now (optional):</b> an admin can press <b>Check now</b> on the DHCP page before switch-on to send a single <code>DHCPDISCOVER</code> from port 68 using the node's locally administered probe MAC to spot a silent server. It is never scheduled and never available to agent tokens (ADR-1132 point 6).</li>
+    <li><b>Guarded switch-on:</b> turning serving on (<b>DHCP → Switch serving on</b>) requires a guarded preview, a typed confirmation phrase, and a reason. Switch-on is refused until the pool has listened for at least <code>listen_only_min_secs</code> (default 10 minutes), no other DHCP server was heard, and no configured UniFi network with DHCP enabled overlaps the pool range. If a configured UniFi gateway is unreadable, the preview names it and requires an explicit acknowledgement (ADR-1132 points 8 and 19).</li>
+    <li><b>Reservations and clients:</b> reservations are keyed by MAC and can link to a <code>[[client]]</code> by its id (from <b>Clients → Reserve this address</b>). That link never changes the client's group, and the CMDB never writes reservations (ADR-1132 point 7).</li>
+    <li><b>Instant DNS names:</b> with <code>[local] device_domain</code> set, a leased device answers A and PTR within a second of its ACK (subject to your privacy level).</li>
+  </ul>
+</section>
+
+<section id="relays">
+  <h2>Relayed pools (other VLANs)</h2>
+  <p>To serve another VLAN through your router's DHCP relay without adding host interfaces per VLAN, set <code>relay_agents</code> on the pool (one or more relay IPv4 addresses or CIDRs):</p>
+<pre><code>[[dhcp.pool]]
+name = "vlan20"
+network = "10.20.0.0/24"
+range_start = "10.20.0.100"
+range_end = "10.20.0.199"
+router = "10.20.0.1"
+relay_agents = ["10.20.0.1"]</code></pre>
+  <ul>
+    <li>Relayed pools do not require a local interface on <code>network</code>. Incoming relayed requests (<code>giaddr != 0</code>) match by <code>giaddr</code>, and replies go unicast to <code>giaddr:67</code> from the node's own non-VIP IPv4 address (which also goes in option 54).</li>
+    <li>Point your router's DHCP relay at each eligible serving node's own IPv4 address (never a floating VIP). In a cluster, every member must run a build announcing <code>dhcp_relay</code> before a relayed pool is saved.</li>
+  </ul>
+</section>
+
+<section id="cluster">
+  <h2>Cluster failover: what your network sees</h2>
+  <p>In a cluster, only the active node answers DHCP requests and every committed lease is replicated to the other serving nodes over mTLS before replying. A cluster requires <b>three voters</b> (three eligible nodes, or two serving nodes plus a witness) to serve DHCP; a <b>manual pair (two nodes, no witness) is refused</b> (ADR-1132 point 2).</p>
+  <p>The table below translates the cluster safety rules into plain words for the default <b>24-hour leases</b> and <b>15-minute MCLT</b> (other lease times scale proportionally; <code>W</code> is the short ~15½–16 min activation wait and <code>Wl</code> is the long ~24 h 15 min lease-time wait):</p>
+  <div class="table-wrap"><table class="std">
+    <thead>
+      <tr>
+        <th scope="col">What happens</th>
+        <th scope="col">Three voters (automatic) or Pair + witness</th>
+        <th scope="col">Three voters (manual failover)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <th scope="row">The primary dies</th>
+        <td>Existing devices keep their addresses (renewals go on). New devices wait about 16 minutes (<code>W</code>).</td>
+        <td>Nothing answers until an admin promotes a survivor (devices drop starting around 12 hours). After promotion: renewals resume at once, new devices wait 15½ minutes.</td>
+      </tr>
+      <tr>
+        <th scope="row">The primary dies, then the survivor restarts (power blip or upgrade)</th>
+        <td>Renewals continue as 15-minute leases. New devices wait up to 24 hours 15 minutes (<code>Wl</code>) unless ended early by statement.</td>
+        <td>Same, starting from the promotion.</td>
+      </tr>
+      <tr>
+        <th scope="row">Power cut and every node returns</th>
+        <td>Renewals resume within seconds; new devices wait 15½ minutes (<code>W</code>). If any node lost its lease disk, restarting nodes wait up to <code>Wl</code> while still renewing existing devices.</td>
+        <td>Same.</td>
+      </tr>
+      <tr>
+        <th scope="row">Power cut and one node never returns</th>
+        <td>Same as primary dies plus survivor restarts: renewals continue as 15-minute leases; new devices wait up to 24 hours 15 minutes (<code>Wl</code>).</td>
+        <td>Lost primary: same once promoted. Lost replica: nothing answers until the missing node is removed by statement, then renewals resume at once and new devices wait 24 hours 15 minutes.</td>
+      </tr>
+      <tr>
+        <th scope="row">A replica dies</th>
+        <td>Renewals continue as 15-minute leases; new devices keep working.</td>
+        <td>Renewals stop and devices begin dropping around 12 hours until the replica returns or is removed by statement.</td>
+      </tr>
+      <tr>
+        <th scope="row">Network partition, then heal</th>
+        <td>The majority side keeps serving as when the primary dies; devices that reach only the minority side drop. On heal, new leases may pause for 15½ minutes.</td>
+        <td>No answers until heal or promotion; on heal, new leases may pause for 15½ minutes.</td>
+      </tr>
+    </tbody>
+  </table></div>
+  <p class="muted">The <b>Cluster</b> and <b>DHCP</b> pages highlight whichever row applies to your current cluster state.</p>
+</section>
+
+<section id="exceptions">
+  <h2>Accepted costs and documented exceptions (ADR-1132)</h2>
+  <p>The failover rules are verified by an automated simulator across 20,000 random fault schedules so no two devices ever receive the same address under ordinary crashes, partitions, or restarts. The remaining trade-offs and exceptions are accepted explicitly in ADR-1132:</p>
+  <ul>
+    <li><b>Manual pairs do not serve:</b> two eligible nodes without a witness cannot serve DHCPv4.</li>
+    <li><b>Wait times after failures:</b> losing the primary pauses new leases for ~16 minutes; losing the primary and restarting the survivor pauses new leases for up to 24 h 15 min (with 24 h leases) while keeping existing devices renewed; in three-voter manual mode, a dead replica stops renewals so devices drop from 12 hours unless the replica returns or is removed by statement (ADR-1132 decision 16).</li>
+    <li><b>Exception — Early end of <code>Wl</code> (ADR-1132 point 12):</b> a node with a lost, older, or restored lease store waits <code>Wl</code> (renewing existing clients, granting no new addresses). An admin can end <code>Wl</code> early in a guarded preview (which lists addresses seen and renewed during the wait) by typing that this node's lease store was not restored from an old copy. <b>If that statement is false, one address can be given to two devices.</b></li>
+    <li><b>Exception — Removing an unreachable serving node by statement (ADR-1132 point 14):</b> removing a cluster member that appears in a DHCP serving record first removes it from DHCP by its own acknowledgement. When that node is permanently dead, an admin can remove it with the typed <b>Remove from DHCP by statement</b> action (admin-only, never open to agents), asserting it is off and will not serve again, followed by <code>Wl</code>. <b>If that node is still serving on the network, one address can be given to two devices.</b></li>
+    <li><b>Exception — Single-node restore without the typed action (ADR-1132 point 17):</b> on a single node, restoring an old disk image or data directory outside WrenDNS, or rebuilding from a configuration backup taken before a lease-time raise, without running <b>Mark lease store restored</b> (<code>dhcp-store-restored</code>), adds no extra wait and <b>can give one address to two devices</b>. Always run <b>Mark lease store restored</b> before bringing the restored node back onto the LAN (see <a href="guide-upgrades.html#dhcp-restore-exception">Restoring a single-node DHCP server</a>).</li>
+  </ul>
+</section>
+
+<section id="privacy">
+  <h2>Privacy levels</h2>
+  <p>The lease store (<code>dhcp.db</code>, kept out of configuration backups and excluded from support packages unless asked and pseudonymised) keeps the protocol minimum (MAC/client ID, IPv4, state, expiry) at every level. What WrenDNS shows follows your query-log privacy level (<code>[telemetry.qlog] privacy_level</code>):</p>
+  <ul>
+    <li><b>Level 0:</b> host names are shown in the UI, API, MCP tools, DNS, inventory, and CMDB feed.</li>
+    <li><b>Level 1:</b> leases still answer DNS, and host names are hashed with the cluster privacy key everywhere shown (Leases tab, API, MCP tools, inventory, and CMDB feed); MACs and IP addresses stay clear.</li>
+    <li><b>Level 2 and above:</b> protocol minimum only — no host names anywhere, no lease names in DNS, no DHCP inventory or CMDB feed source; per-lease and conflict rows are visible to admins only, and everyone else (including MCP tools) sees per-pool counts only.</li>
+  </ul>
+</section>
+
+<section id="agents">
+  <h2>AI agents and MCP</h2>
+  <p>DHCP scopes are never included in default agent scopes or <code>config:write:*</code>:</p>
+  <ul>
+    <li><b><code>dhcp:read</code></b> (Viewer role, non-default): enables <code>list_dhcp_leases</code> and <code>get_dhcp_status</code>. Both enforce privacy levels (hashed host names at level 1, counts only at level 2+).</li>
+    <li><b><code>config:write:dhcp</code></b> (Admin-owned token only, non-default): enables <code>plan_set_dhcp_reservation</code> to plan adding, updating, or removing a reservation (applied through <code>apply_plan</code>, with approval when <code>[agents] require_approval = true</code>).</li>
+    <li><b>Never open to agents:</b> editing pools, <b>Check now</b>, lease release, and all guarded/typed actions (<b>Switch serving on</b>, <b>Mark lease store restored</b>, <b>End long wait early</b>, <b>Remove from DHCP by statement</b>, and <b>Start new DHCP serving record</b>) have no MCP tool and return <code>403 agent_not_allowed</code> to every agent token.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Next steps</h2>
+  <div class="cta">
+    <a class="btn" href="guide-devices.html">← Groups, devices, and VLANs</a>
+    <a class="btn primary" href="guide-cluster.html">Build a cluster →</a>
+    <a class="btn" href="agents.html">AI agents and MCP</a>
+    <a class="btn" href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#dhcpv4-server-opt-in">Full DHCP documentation</a>
+  </div>
+</section>
+
+</div>
+</main>
+<!-- @footer -->
+</body>
+</html>
