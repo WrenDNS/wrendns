@@ -919,6 +919,11 @@ pub(crate) fn ensure_registry_id(src: &Sources) -> Result<String, Problem> {
 
 /// Read-only lookup of the cluster's `registry_id`, if already initialized.
 pub(crate) fn read_registry_id(state: &State) -> Option<String> {
+    if let Ok(Some(id)) = state.meta_get(LOCAL_REGISTRY_META_KEY)
+        && !id.is_empty()
+    {
+        return Some(id);
+    }
     if let Ok(rows) = state.managed(MANAGED_META_KIND) {
         for r in rows {
             if r.name == MANAGED_REGISTRY_NAME
@@ -930,11 +935,7 @@ pub(crate) fn read_registry_id(state: &State) -> Option<String> {
             }
         }
     }
-    state
-        .meta_get(LOCAL_REGISTRY_META_KEY)
-        .ok()
-        .flatten()
-        .filter(|s| !s.is_empty())
+    None
 }
 
 fn format_https_origin(host: &str, port: u16) -> Option<String> {

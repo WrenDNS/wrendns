@@ -1112,7 +1112,8 @@ if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = companions ]; then
   call "$M_PRI" POST /api/v1/companions/c3-xdr/token
   [ "$RS" = 200 ] || bad "issuing companion pairing token on $M_PRI answered $RS: $RB"
   CTOK=$(jget 'd["token"]')
-  [ -n "$CTOK" ] || bad "empty companion pairing token"
+  COMP_ISSUER=$(jget 'd["issuer"]')
+  [ -n "$CTOK" ] && [ -n "$COMP_ISSUER" ] || bad "empty companion pairing token or issuer"
   KEYS_JSON=
   ok=
   for _ in $(seq 50); do
@@ -1143,6 +1144,7 @@ import base64, json, sys
 jwks = json.loads(sys.argv[1])
 ans = json.loads(sys.argv[2])
 expected_nonce = sys.argv[3]
+expected_iss = sys.argv[4]
 tok = ans["ticket"]
 parts = tok.split(".")
 assert len(parts) == 3, "ticket is not 3-part JWS"
@@ -1151,11 +1153,13 @@ hdr = json.loads(base64.urlsafe_b64decode(pad(parts[0])))
 claims = json.loads(base64.urlsafe_b64decode(pad(parts[1])))
 assert hdr["alg"] == "EdDSA" and hdr["typ"] == "wrendns-companion-ticket+jwt", hdr
 assert claims["nonce"] == expected_nonce and claims["aud"] == "wrendns-companion:c3-xdr", claims
+got_iss = claims.get("iss")
+assert got_iss == expected_iss, f"issuer {got_iss} != {expected_iss}"
 kid = hdr["kid"]
 node_name = claims["node"]
 match = [k for k in jwks["keys"] if k["kid"] == kid and k["node"] == node_name]
 assert match, f"kid {kid} not found for node {node_name} in JWKS"
-' "$KEYS_JSON" "$rb" "$nonce" || bad "ticket from $node failed JWKS/claim check"
+' "$KEYS_JSON" "$rb" "$nonce" "$COMP_ISSUER" || bad "ticket from $node failed JWKS/claim check"
   }
   verify_ticket "$M_PRI" AAAAAAAAAAAAAAAAAAAAAA
   verify_ticket "$M_REP1" BBBBBBBBBBBBBBBBBBBBBB

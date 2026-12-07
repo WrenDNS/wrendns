@@ -131,6 +131,14 @@ pub struct Identities {
     /// REQ: API-004, CLU-003 (T36.6) — node-held passkeys for hosted subjects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosted_passkeys: Vec<IdHostedPasskey>,
+    /// REQ: API-906, CLU-003 (T31.21, T31.25) — companion token hashes and 30-day tombstones
+    /// (`meta["companion.tokens"]`), replicated from primary to replicas over mTLS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_tokens: Option<String>,
+    /// REQ: API-906, CLU-003 (T31.21, T31.25) — cluster-wide companion `registry_id`
+    /// (`meta["companion.registry_id"]`), so every member signs tickets under the same issuer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_registry_id: Option<String>,
 }
 
 /// What an import changed.
@@ -283,12 +291,28 @@ impl State {
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let companion_tokens: Option<String> = c
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'companion.tokens'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let companion_registry_id: Option<String> = c
+                .query_row(
+                    "SELECT value FROM meta WHERE key = 'companion.registry_id'",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?;
             Ok(Identities {
                 users,
                 recovery,
                 tokens,
                 hosted_subjects,
                 hosted_passkeys,
+                companion_tokens,
+                companion_registry_id,
             })
         })
     }
@@ -600,6 +624,20 @@ impl State {
                 )?;
             }
         }
+        // REQ: API-906, CLU-003 (T31.21, T31.25) — companion tokens & cluster registry ID.
+        // An older (N-1) primary sends `None`: leave any local values untouched.
+        if let Some(ref raw) = ids.companion_tokens {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('companion.tokens', ?1)",
+                [raw],
+            )?;
+        }
+        if let Some(ref rid) = ids.companion_registry_id {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('companion.registry_id', ?1)",
+                [rid],
+            )?;
+        }
         tx.commit()?;
         Ok(rep)
     }
@@ -900,5 +938,45 @@ mod tests {
             .unwrap();
         assert!(r.hosted_subject("portal-sub-1").unwrap().is_none());
         assert_eq!(r.list_hosted_passkeys("portal-sub-1").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn api_906_companion_tokens_and_registry_id_replicate() {
+        let p = primary();
+        p.meta_set(
+            "companion.tokens",
+            Some(r#"{"entries":{"c3":{"token_id":"t1"}}}"#),
+        )
+        .unwrap();
+        p.meta_set("companion.registry_id", Some("reg12345678901234567890"))
+            .unwrap();
+
+        let r = State::in_memory().unwrap();
+        let doc = p.export_identities().unwrap();
+        assert!(doc.companion_tokens.is_some());
+        assert_eq!(
+            doc.companion_registry_id.as_deref(),
+            Some("reg12345678901234567890")
+        );
+
+        r.import_identities(&doc).unwrap();
+        assert_eq!(
+            r.meta_get("companion.tokens").unwrap().as_deref(),
+            Some(r#"{"entries":{"c3":{"token_id":"t1"}}}"#)
+        );
+        assert_eq!(
+            r.meta_get("companion.registry_id").unwrap().as_deref(),
+            Some("reg12345678901234567890")
+        );
+
+        // N-1 compatibility: an older primary sending `None` leaves local metadata untouched.
+        let mut legacy = doc.clone();
+        legacy.companion_tokens = None;
+        legacy.companion_registry_id = None;
+        r.import_identities(&legacy).unwrap();
+        assert_eq!(
+            r.meta_get("companion.registry_id").unwrap().as_deref(),
+            Some("reg12345678901234567890")
+        );
     }
 }
