@@ -437,9 +437,9 @@ docker rm -f wrendns-dhcp-dhcpcd >/dev/null 2>&1 || true
 pass "dhcpcd bound distinct address $dhcpcd_ip (seen in API with source=dhcp), renewed, and released"
 
 step "T51.8 AC1 & AC2: relayed pool (10.20.0.0/24 via giaddr=192.0.2.251) DORA over real UDP to giaddr:67"
-relay_out=$(docker run --rm --network "$NET" --ip 192.0.2.251 \
+relay_out=$(docker run -i --rm --network "$NET" --ip 192.0.2.251 \
   --cap-drop ALL --cap-add NET_BIND_SERVICE \
-  -e NODE_IP="$NODE_IP" --entrypoint python3 "$CLIENTS_IMG" - <<'PY'
+  -e NODE_IP="$NODE_IP" --entrypoint python3 "$CLIENTS_IMG" - 2>&1 <<'PY' || true
 import os, socket, struct
 
 node_ip = os.environ["NODE_IP"]
