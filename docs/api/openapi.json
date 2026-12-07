@@ -17050,7 +17050,7 @@
     "/api/v1/routers/{name}/config-backups": {
       "get": {
         "tags": [
-          "routers"
+          "config"
         ],
         "summary": "List stored encrypted configuration backup versions for a UniFi router.",
         "description": "DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1135). Admin only; never open to agent\ntokens. Returns version metadata only (never decrypted secrets).",
@@ -17101,7 +17101,7 @@
       },
       "delete": {
         "tags": [
-          "routers"
+          "config"
         ],
         "summary": "Delete all stored encrypted configuration backups for a router on this node.",
         "description": "DSC-001, API-901 (T50.1, ADR-1135). Admin only; never open to agent tokens. Audited as\n`router.config_backup.delete`.",
@@ -17144,7 +17144,7 @@
     "/api/v1/routers/{name}/config-backups/diff": {
       "get": {
         "tags": [
-          "routers"
+          "config"
         ],
         "summary": "Diff two stored configuration backup versions for a UniFi router/device (secret fields omitted).",
         "description": "DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1135). Admin only; never open to agent tokens. Secret\nfields are stripped completely before computing the diff; `secretsChanged` indicates whether\nany omitted secret changed.",
@@ -17238,7 +17238,7 @@
     "/api/v1/routers/{name}/config-backups/snapshot": {
       "post": {
         "tags": [
-          "routers"
+          "config"
         ],
         "summary": "Take an on-demand read-only encrypted configuration snapshot of a UniFi router.",
         "description": "DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135). Admin only; never open to agent tokens.\nUnchanged configurations store no new version; at most 50 versions are kept per device.\nAudited as `router.config_backup.snapshot`.",
