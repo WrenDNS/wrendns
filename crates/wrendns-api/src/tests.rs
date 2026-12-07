@@ -7,6 +7,7 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod api_004_custom_roles;
 mod api_906_companions;
 mod api_910_updates;
 mod cld_901_relay;
@@ -1584,7 +1585,10 @@ impl TestApp {
                 .update_hosted_settings(Some("admin"), None, None)
                 .unwrap();
         }
-        let user = self.auth.ensure_hosted_user(&hs, role, now).unwrap();
+        let user = self
+            .auth
+            .ensure_hosted_user(&hs, role.as_str(), now)
+            .unwrap();
         let sess = self
             .auth
             .start_session_with_meta(
@@ -2926,7 +2930,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 273 with API-004/API-016/CLD-902's 17 hosted sign-in, self-service node-factor, subject
     // approval, hosted settings, and CT-alert routes (T36.6).
     // 276 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
-    assert_eq!(paths.len(), 276);
+    // 278 with API-004's /roles and /roles/{name} (T36.3).
+    assert_eq!(paths.len(), 278);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -6391,6 +6396,9 @@ async fn api_902_api_block_is_for_admins_only() {
             user_id: 1,
             username: "root".into(),
             role: auth::Role::Admin,
+            role_name: auth::Role::Admin.as_str().into(),
+            permissions: auth::PermissionSet::preset(auth::Role::Admin),
+            is_custom_role: false,
             via: auth::Via::Token { id: "t".into() },
             agent,
             display: display.map(str::to_owned),

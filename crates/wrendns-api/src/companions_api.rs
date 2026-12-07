@@ -440,6 +440,9 @@ pub struct CompanionTicketSignInput {
     pub user_id: i64,
     pub username: String,
     pub role: Role,
+    /// REQ: API-004, API-906 (T36.3; ADR-1121 point 13) — sorted `"<kind>:<verb>"` strings for
+    /// custom roles (empty for built-in presets).
+    pub perms: Vec<String>,
     pub amr: Vec<String>,
     pub auth_time: u64,
     pub session_exp: u64,
@@ -833,7 +836,12 @@ pub(crate) async fn list_companions(
     ext: axum::http::Extensions,
 ) -> Result<Json<CompanionsList>, Problem> {
     let p = principal(&ext)?;
-    let is_admin = p.role == Role::Admin && p.agent.is_none();
+    let is_admin = !p.is_custom_role && p.role == Role::Admin && p.agent.is_none();
+    let companion_role = if p.is_custom_role {
+        p.permissions.highest_contained_preset(false)
+    } else {
+        Some(p.role)
+    };
     let https = is_https(&st.auth, &ext, &headers);
     let through_tunnel = is_relayed(&ext);
     let host = headers
@@ -845,7 +853,10 @@ pub(crate) async fn list_companions(
     let mut out = Vec::with_capacity(list.companions.len());
     for mut entry in list.companions.drain(..) {
         let enabled = entry.enabled.unwrap_or(true);
-        if !is_admin && (!enabled || !role_allows(p.role, entry.min_role.as_deref())) {
+        if !is_admin
+            && (!enabled
+                || !companion_role.is_some_and(|r| role_allows(r, entry.min_role.as_deref())))
+        {
             continue;
         }
         let upstream_str = entry.upstream.as_deref().unwrap_or(&entry.origin);
@@ -1176,7 +1187,15 @@ pub(crate) async fn issue_companion_ticket(
         })?;
     // Pre-check companion existence, enabled state, licensed status, and min_role before
     // consuming rate-limit budget or prompting step-up lockout counters.
-    st.backend.companion_ticket_precheck(&id, snap.role)?;
+    // REQ: API-004, API-906 (ADR-1121 point 13) — a custom role that does not contain even
+    // `viewer` is refused with 403 `below_min_role`.
+    let Some(ticket_role) = snap.companion_role else {
+        return Err(Problem::new(
+            Code::BelowMinRole,
+            "your custom role does not satisfy this companion's minimum role",
+        ));
+    };
+    st.backend.companion_ticket_precheck(&id, ticket_role)?;
     let now = now_secs();
     let session_key = Auth::session_key(&p).unwrap_or_default();
     st.auth
@@ -1213,7 +1232,8 @@ pub(crate) async fn issue_companion_ticket(
         companion_id: id,
         user_id: snap.user_id,
         username: snap.username,
-        role: snap.role,
+        role: ticket_role,
+        perms: snap.perms,
         amr: snap.amr,
         auth_time: snap.created,
         session_exp: snap.expires,
@@ -1324,15 +1344,21 @@ pub(crate) async fn issue_companion_pass(
     let now = now_secs();
     let client_ip = remote(&st.auth, &ext, &headers);
     st.auth.record_session_ip(&snap.id_hash, client_ip, now);
+    let Some(pass_role) = snap.companion_role else {
+        return Err(Problem::new(
+            Code::BelowMinRole,
+            "your custom role does not satisfy this companion's minimum role",
+        ));
+    };
     st.backend
-        .companion_pass_precheck(&id, snap.role, relayed)?;
+        .companion_pass_precheck(&id, pass_role, relayed)?;
     let session_key = Auth::session_key(&p).unwrap_or_default();
     st.auth.check_companion_pass_rate(&session_key, &id, now)?;
     let input = CompanionPassInput {
         companion_id: id,
         user_id: snap.user_id,
         username: snap.username,
-        role: snap.role,
+        role: pass_role,
         amr: snap.amr,
         auth_time: snap.created,
         session_exp: snap.expires,
@@ -1427,7 +1453,20 @@ pub(crate) async fn step_up_companion_pass(
         ));
     }
     let relayed = is_relayed(&ext);
-    st.backend.companion_pass_precheck(&id, p.role, relayed)?;
+    let pass_role = if p.is_custom_role {
+        p.permissions
+            .highest_contained_preset(false)
+            .ok_or_else(|| {
+                Problem::new(
+                    Code::BelowMinRole,
+                    "your custom role does not satisfy this companion's minimum role",
+                )
+            })?
+    } else {
+        p.role
+    };
+    st.backend
+        .companion_pass_precheck(&id, pass_role, relayed)?;
     let now = now_secs();
     let session_key = Auth::session_key(&p).unwrap_or_default();
     st.auth

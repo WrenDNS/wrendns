@@ -1021,6 +1021,11 @@ async fn import_identities(
     for id in &rep.signed_out {
         auth.forget_basic(*id);
     }
+    // REQ: API-004, CLU-003 (T36.3) — a replicated custom-role change or user-role change
+    // clears cached HTTP Basic results so updated permissions take effect immediately.
+    if rep.roles_changed {
+        auth.clear_basic_cache();
+    }
     if !rep.replaced_local.is_empty() {
         warn!(users = ?rep.replaced_local, "cluster: users made on this node now use the primary's account of the same name");
     }

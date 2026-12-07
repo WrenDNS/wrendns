@@ -506,6 +506,7 @@ pub(crate) async fn end_dry_run(
                 by: op.by.clone(),
                 simulate: None,
                 role: Some(Role::Admin),
+                role_name: None,
                 agent: None,
                 origin: None,
                 node_view: None,

@@ -4929,6 +4929,7 @@ async fn write_inner(
                 by: actor.name.clone(),
                 simulate: None,
                 role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,
@@ -4969,6 +4970,8 @@ async fn write_inner(
                 simulate: simulate.clone(),
                 origin: Some(name_origin(&p).to_owned()),
                 id: ext.get::<crate::PathDeviceId>().map(|d| d.0.clone()),
+                role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
             })
             .await
             .map(|c| serde_json::to_value(c).unwrap_or_default()),
@@ -4983,6 +4986,7 @@ async fn write_inner(
                 simulate,
                 // REQ: API-014 (T23.2) — the backend holds credential changes to the role.
                 role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,

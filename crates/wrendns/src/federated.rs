@@ -4330,6 +4330,9 @@ impl Backend for Federated {
         self.local
             .companion_shell_origins_for_csp(host, https, relayed, has_forwarding)
     }
+    fn check_custom_roles_gate(&self) -> Result<(), Problem> {
+        self.local.check_custom_roles_gate()
+    }
     // REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135) — UniFi device configuration
     // backups are stored node-locally under this node's `secrets.key` (`state.db`).
     fn list_device_backups(

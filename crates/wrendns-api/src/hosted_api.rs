@@ -82,20 +82,26 @@ pub(crate) fn self_service_routes(auth: AuthState) -> Router {
 
 /// Admin-only routes for managing hosted subjects, pending approvals, settings, factors, and CT
 /// alerts. Every mutating route requires `session_made_on_lan`; zero agent scopes, zero MCP tools.
-pub(crate) fn admin_routes(auth: AuthState) -> Router {
-    Router::new()
-        .route("/api/v1/cloud/hosted", get(get_hosted_state))
+pub(crate) fn admin_routes(backend: crate::Shared, auth: AuthState) -> Router {
+    let role_assign = Router::new()
         .route(
             "/api/v1/cloud/hosted/pending/{subject}/approve",
             post(approve_pending),
         )
+        .route(
+            "/api/v1/cloud/hosted/subjects/{subject}",
+            put(upsert_subject),
+        )
+        .with_state((backend, Arc::clone(&auth)));
+    Router::new()
+        .route("/api/v1/cloud/hosted", get(get_hosted_state))
         .route(
             "/api/v1/cloud/hosted/pending/{subject}",
             delete(reject_pending),
         )
         .route(
             "/api/v1/cloud/hosted/subjects/{subject}",
-            put(upsert_subject).delete(delete_subject),
+            delete(delete_subject),
         )
         .route(
             "/api/v1/cloud/hosted/subjects/{subject}/totp/setup",
@@ -124,6 +130,7 @@ pub(crate) fn admin_routes(auth: AuthState) -> Router {
         .route("/api/v1/cloud/hosted/settings", put(update_hosted_settings))
         .route("/api/v1/cloud/hosted/ct-alert/ack", post(ack_ct_alert))
         .with_state(auth)
+        .merge(role_assign)
 }
 
 fn require_self_lan_hosted_subject(
@@ -401,7 +408,7 @@ pub(crate) async fn get_hosted_state(
     )
 )]
 pub(crate) async fn approve_pending(
-    State(auth): State<AuthState>,
+    State((backend, auth)): State<(crate::Shared, AuthState)>,
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
     Path(subject): Path<String>,
@@ -413,6 +420,10 @@ pub(crate) async fn approve_pending(
     let req = body(b)?;
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {
+        let (role_name, is_custom) = auth.validate_role_name(&req.role)?;
+        if is_custom {
+            backend.check_custom_roles_gate()?;
+        }
         let ts = now();
         let Some(pending) = auth.state().hosted_pending(&subject, ts).map_err(db)? else {
             return Err(Problem::not_found(format!(
@@ -423,7 +434,7 @@ pub(crate) async fn approve_pending(
             .upsert_hosted_subject(
                 &pending.subject,
                 &pending.issuer,
-                req.role.as_str(),
+                &role_name,
                 pending.email.as_deref(),
                 false,
                 &p.username,
@@ -434,7 +445,7 @@ pub(crate) async fn approve_pending(
             &auth.actor(&p, ip, why),
             "hosted.subject.approve",
             &subject,
-            &serde_json::json!({ "issuer": pending.issuer, "role": req.role.as_str() }),
+            &serde_json::json!({ "issuer": pending.issuer, "role": role_name }),
         );
         build_subject_info(&auth, &subject).map(Json)
     })
@@ -499,7 +510,7 @@ pub(crate) async fn reject_pending(
     )
 )]
 pub(crate) async fn upsert_subject(
-    State(auth): State<AuthState>,
+    State((backend, auth)): State<(crate::Shared, AuthState)>,
     headers: HeaderMap,
     req_ext: axum::http::Extensions,
     Path(subject): Path<String>,
@@ -515,6 +526,10 @@ pub(crate) async fn upsert_subject(
     }
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {
+        let (role_name, is_custom) = auth.validate_role_name(&req.role)?;
+        if is_custom {
+            backend.check_custom_roles_gate()?;
+        }
         let ts = now();
         let existing = auth.state().hosted_subject(&subject).map_err(db)?;
         let issuer = req
@@ -531,7 +546,7 @@ pub(crate) async fn upsert_subject(
             .upsert_hosted_subject(
                 &subject,
                 &issuer,
-                req.role.as_str(),
+                &role_name,
                 req.email.as_deref(),
                 disabled,
                 &p.username,
@@ -545,7 +560,7 @@ pub(crate) async fn upsert_subject(
             &auth.actor(&p, ip, why),
             "hosted.subject.upsert",
             &subject,
-            &serde_json::json!({ "issuer": issuer, "role": req.role.as_str(), "disabled": disabled }),
+            &serde_json::json!({ "issuer": issuer, "role": role_name, "disabled": disabled }),
         );
         build_subject_info(&auth, &subject).map(Json)
     })

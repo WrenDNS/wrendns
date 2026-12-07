@@ -1344,7 +1344,7 @@ pub(crate) fn sign_ticket(
         name: release_name.then_some(input.username),
         email,
         role: input.role.as_str().to_owned(),
-        perms: Vec::new(),
+        perms: input.perms,
         amr: input.amr,
         auth_time: input.auth_time,
         sid: sid.clone(),

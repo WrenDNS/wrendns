@@ -1066,6 +1066,29 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("cloud".into(), "/api/v1/cloud/status".into())]),
         },
+        // REQ: API-004 (T36.3; ADR-1049 points 5, 8)
+        Tool {
+            name: "list_roles",
+            description: "Read-only. Lists the built-in RBAC presets (viewer, operator, admin), every custom role stored on this node (with its permissions and assignee counts), and the catalog of object kinds and verbs. Pass `name` to read one role in detail. Creating, updating, and deleting custom roles are admin-only and have no MCP tool. Needs config:read.",
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Optional role name (built-in preset or custom slug) to fetch one role."
+                        }
+                    },
+                    "additionalProperties": false
+                })
+            },
+            calls: |a| {
+                Ok(match s(a, "name") {
+                    Some(name) => vec![("role".into(), format!("/api/v1/roles/{}", enc(&name)))],
+                    None => vec![("roles".into(), "/api/v1/roles".into())],
+                })
+            },
+        },
         Tool {
             name: "plan_update_cluster",
             description: "Read-only. Nothing is planned for apply_plan and nothing changes. The plan an update of the cluster would follow now, made by the primary: from and to per node, the order (canaries, replicas, witnesses, the primary last), the nodes not updated and why (up to date, container or Helm, no helper, updates off, offline or in maintenance as warnings), the release notes link and the index's date, the blockers (pinned, a configuration bake, a drill, too few nodes), and whether DNS stops (a single node). Propose it to an admin with the numbers: the start is their click in the web UI with their password; apply_plan refuses an update plan for every agent token. Needs config:read.",

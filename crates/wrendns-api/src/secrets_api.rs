@@ -350,6 +350,20 @@ fn no_store(mut r: Response, etag: Option<&str>) -> Response {
 
 /// Operators, and agents (the middleware checked their `config:read`).
 fn may_read(p: &Principal) -> Result<(), Problem> {
+    if p.is_custom_role {
+        if p.permissions
+            .contains(crate::auth::ObjectKind::Secrets, crate::auth::Verb::Read)
+        {
+            return Ok(());
+        }
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{}` lacks permission `secrets:read`",
+                p.role_name
+            ),
+        ));
+    }
     if p.role >= Role::Operator || p.agent.is_some() {
         return Ok(());
     }
@@ -521,12 +535,12 @@ fn may_write(p: &Principal) -> Result<(), Problem> {
         )
         .hint("A value would sit in the agent's plan, its approval and its transcript. A person sets it in Settings → Integrations & secrets, or with `wrendns ctl secrets set`."));
     }
-    if p.role < Role::Admin {
+    if p.is_custom_role || p.role < Role::Admin {
         return Err(Problem::new(
             Code::Forbidden,
             format!(
                 "setting or clearing a stored secret needs the admin role; you have {}",
-                p.role.as_str()
+                p.role_name
             ),
         ));
     }

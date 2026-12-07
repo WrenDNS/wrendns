@@ -548,6 +548,9 @@ mod tests {
                 user_id: 1,
                 username: "companion".into(),
                 role: crate::auth::Role::Operator,
+                role_name: crate::auth::Role::Operator.as_str().into(),
+                permissions: crate::auth::PermissionSet::preset(crate::auth::Role::Operator),
+                is_custom_role: false,
                 via: crate::auth::Via::Token { id: "t".into() },
                 agent: Some(crate::auth::AgentGrant {
                     token_name: "companion".into(),
