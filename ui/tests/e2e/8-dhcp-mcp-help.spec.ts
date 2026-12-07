@@ -16,7 +16,8 @@ async function openHelp(page: Page, id: string) {
   await expect(panel, `help panel for ${id}`).toBeVisible();
   const text = (await panel.textContent()) ?? '';
   expect(text.trim().length, `help panel body for ${id}`).toBeGreaterThan(20);
-  await page.keyboard.press('Escape');
+  const helpDialog = panel.locator('xpath=ancestor::*[@role="dialog"][1]');
+  await helpDialog.getByRole('button', { name: 'Close' }).click();
   await expect(panel).toBeHidden();
 }
 
@@ -119,6 +120,8 @@ test.describe('ops_008 t51.9 DHCP MCP tools, scopes, and help topics', () => {
       await expect(page.getByTestId('dhcp-pool-form')).toBeVisible();
       await openHelp(page, 'dhcp-pool-editor');
       await openHelp(page, 'dhcp-relayed-pools');
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('dhcp-pool-form')).toBeHidden();
 
       // Leases, Reservations, and Conflicts tabs.
       await page.getByTestId('dhcp-tab-leases').click();

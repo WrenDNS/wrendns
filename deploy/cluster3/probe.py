@@ -175,14 +175,14 @@ def req(base, jar_path, method, path, json_file=None):
 
 
 def ticket(base, jar_path, companion_id, nonce):
-    """REQ: API-906 (T31.25) — request a companion handoff ticket over loopback TLS proxy headers."""
+    """REQ: API-906 (T31.25) — request a companion handoff ticket over trusted HTTPS proxy headers."""
     jar = Jar(jar_path)
     sess = jar.data["cookies"].get("__Host-wrendns_session") or jar.data["cookies"].get("wrendns_session", "")
-    https_origin = base.replace("http://", "https://", 1)
     headers = {
+        "Host": "127.0.0.1:8053",
         "content-type": "application/json",
         "x-forwarded-proto": "https",
-        "origin": https_origin,
+        "origin": "https://127.0.0.1:8053",
         "sec-fetch-site": "same-origin",
         "cookie": f"__Host-wrendns_session={sess}",
     }
@@ -203,14 +203,16 @@ def ticket(base, jar_path, companion_id, nonce):
 
 
 def pass_mint(base, jar_path, companion_id):
-    """REQ: API-906 (T31.29) — mint a Stage 2 browser pass over direct loopback."""
+    """REQ: API-906 (T31.29) — mint a Stage 2 browser pass over trusted HTTPS proxy headers."""
     jar = Jar(jar_path)
     sess = jar.data["cookies"].get("__Host-wrendns_session") or jar.data["cookies"].get("wrendns_session", "")
     headers = {
+        "Host": "127.0.0.1:8053",
         "content-type": "application/json",
-        "origin": base,
+        "x-forwarded-proto": "https",
+        "origin": "https://127.0.0.1:8053",
         "sec-fetch-site": "same-origin",
-        "cookie": f"wrendns_session={sess}",
+        "cookie": f"__Host-wrendns_session={sess}",
     }
     if jar.data.get("csrf"):
         headers["x-csrf-token"] = jar.data["csrf"]
@@ -232,6 +234,8 @@ def pass_probe(base, path):
     """REQ: API-906 (T31.29) — send a browser-path GET to /c/<id>/p/<pass>/ and return status,
     WrenDNS-Proxy-Error header, and CSP header."""
     headers = {
+        "Host": "127.0.0.1:8053",
+        "x-forwarded-proto": "https",
         "sec-fetch-site": "cross-site",
         "sec-fetch-dest": "empty",
     }

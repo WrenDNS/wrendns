@@ -1062,17 +1062,43 @@ fi
 
 if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = companions ]; then
   step "m. companion registry, managed DNS record, and per-member Ed25519 handoff tickets (T31.25, API-906)"
-  # Guarded companion write sent to replica-a forwards to the primary and replicates to all three members.
-  COMP_VAL='{"companion":[{"id":"c3-xdr","upstream":"https://c3-xdr.cluster3.test","address":["192.0.2.88"],"record":"managed","tls_pin":"webpki","label":"C3 XDR","icon":"inventory","section":"Companions","pages":[{"id":"home","label":"Overview","path":"/"}],"min_role":"viewer","claims":["name"],"scopes":["companion:self"],"enabled":true}]}'
+  # After earlier failover checks (g, k) any member may be primary, and a killed/restarted member
+  # needs a fresh login cookie + CSRF token. Resolve the current primary & replicas dynamically.
+  for n in "${NODES[@]}"; do
+    relogin "$n" || bad "$n's administrator can't sign in before companion checks"
+  done
+  M_PRI=
+  for _ in $(seq 60); do
+    for n in "${NODES[@]}"; do
+      if [ "$(metric "${MET[$n]}" wrendns_cluster_primary)" = 1 ]; then
+        M_PRI=$n
+        break
+      fi
+    done
+    [ -n "$M_PRI" ] && break
+    sleep 0.5
+  done
+  [ -n "$M_PRI" ] || bad "no node is primary before companion checks"
+  M_REPS=()
+  for n in "${NODES[@]}"; do
+    [ "$n" = "$M_PRI" ] || M_REPS+=("$n")
+  done
+  M_REP1="${M_REPS[0]}"
+  M_REP2="${M_REPS[1]}"
+  for _ in $(seq 60); do sees_connected "$M_PRI" 3 && break; sleep 0.5; done
+  [ "$(connected_count "$M_PRI")" = 3 ] || bad "primary $M_PRI does not list 3 connected nodes before companion checks"
+
+  # Guarded companion write sent to a replica forwards to the primary and replicates to all three members.
+  COMP_VAL='{"companion":[{"id":"c3-xdr","upstream":"https://c3-xdr.cluster3.test","address":["192.0.2.88"],"record":"managed","tls_pin":["webpki"],"label":"C3 XDR","icon":"inventory","section":"Companions","pages":[{"id":"home","label":"Overview","path":"/"}],"min_role":"viewer","claims":["name"],"scopes":["companion:self"],"enabled":true}]}'
   put_json comp-prev.json "{\"value\":$COMP_VAL}"
-  call replica-a POST /api/v1/guarded/companions/preview "$E/comp-prev.json"
-  [ "$RS" = 200 ] || bad "guarded companions preview on replica-a answered $RS: $RB"
+  call "$M_REP1" POST /api/v1/guarded/companions/preview "$E/comp-prev.json"
+  [ "$RS" = 200 ] || bad "guarded companions preview on $M_REP1 answered $RS: $RB"
   PREV_ID=$(jget 'd["previewId"]')
   PHRASE=$(jget 'd["phrase"]')
   [ -n "$PREV_ID" ] && [ -n "$PHRASE" ] || bad "companions preview missing previewId or phrase: $RB"
   put_json comp-apply.json "{\"previewId\":\"$PREV_ID\",\"confirm\":\"$PHRASE\",\"value\":$COMP_VAL}"
-  call replica-a POST /api/v1/guarded/companions "$E/comp-apply.json"
-  [ "$RS" = 200 ] || bad "guarded companions confirm on replica-a answered $RS: $RB"
+  call "$M_REP1" POST /api/v1/guarded/companions "$E/comp-apply.json"
+  [ "$RS" = 200 ] || bad "guarded companions confirm on $M_REP1 answered $RS: $RB"
 
   # Every member sees the companion and answers its managed DNS record (192.0.2.88).
   for n in "${NODES[@]}"; do
@@ -1081,18 +1107,29 @@ if [ -z "${ONLY:-}" ] || [ "${ONLY:-}" = companions ]; then
     [ "$RS" = 200 ] && has '"c3-xdr"' || bad "$n does not list companion c3-xdr ($RS): $RB"
   done
 
-  # Issue pairing bundle on primary; fetch JWKS on replica-b with the companion token and verify all 3 members appear.
-  call primary POST /api/v1/companions/c3-xdr/token
-  [ "$RS" = 200 ] || bad "issuing companion pairing token on primary answered $RS: $RB"
+  # Issue pairing bundle on the current primary; fetch JWKS on a replica with the companion token
+  # (waiting briefly for token/key replication) and verify all 3 members appear.
+  call "$M_PRI" POST /api/v1/companions/c3-xdr/token
+  [ "$RS" = 200 ] || bad "issuing companion pairing token on $M_PRI answered $RS: $RB"
   CTOK=$(jget 'd["token"]')
-  [ -n "$CTOK" ] || bad "empty companion pairing token"
-  KEYS_JSON=$(curl -sS --max-time 10 -H "Authorization: Bearer $CTOK" "http://127.0.0.1:${API[replica-b]}/api/v1/companions/self/keys")
-  python3 -c '
+  COMP_ISSUER=$(jget 'd["issuer"]')
+  [ -n "$CTOK" ] && [ -n "$COMP_ISSUER" ] || bad "empty companion pairing token or issuer"
+  KEYS_JSON=
+  ok=
+  for _ in $(seq 50); do
+    KEYS_JSON=$(curl -sS --max-time 10 -H "Authorization: Bearer $CTOK" "http://127.0.0.1:${API[$M_REP2]}/api/v1/companions/self/keys" || true)
+    if python3 -c '
 import json, sys
 jwks = json.loads(sys.argv[1])
 nodes = {k["node"] for k in jwks.get("keys", []) if k.get("status") == "current"}
-assert len(nodes) == 3, f"expected 3 member current keys in JWKS, got {nodes}"
-' "$KEYS_JSON" || bad "JWKS on replica-b did not include all 3 members: $KEYS_JSON"
+assert len(nodes) == 3
+' "$KEYS_JSON" 2>/dev/null; then
+      ok=1
+      break
+    fi
+    sleep 0.2
+  done
+  [ -n "$ok" ] || bad "JWKS on $M_REP2 did not include all 3 members: $KEYS_JSON"
 
   # Mint a ticket on each of the 3 members and confirm each signs with its own kid in the shared JWKS.
   verify_ticket() {
@@ -1107,6 +1144,7 @@ import base64, json, sys
 jwks = json.loads(sys.argv[1])
 ans = json.loads(sys.argv[2])
 expected_nonce = sys.argv[3]
+expected_iss = sys.argv[4]
 tok = ans["ticket"]
 parts = tok.split(".")
 assert len(parts) == 3, "ticket is not 3-part JWS"
@@ -1115,41 +1153,45 @@ hdr = json.loads(base64.urlsafe_b64decode(pad(parts[0])))
 claims = json.loads(base64.urlsafe_b64decode(pad(parts[1])))
 assert hdr["alg"] == "EdDSA" and hdr["typ"] == "wrendns-companion-ticket+jwt", hdr
 assert claims["nonce"] == expected_nonce and claims["aud"] == "wrendns-companion:c3-xdr", claims
-match = [k for k in jwks["keys"] if k["kid"] == hdr["kid"] and k["node"] == claims["node"]]
-assert match, f"kid {hdr[\"kid\"]} not found for node {claims[\"node\"]} in JWKS"
-' "$KEYS_JSON" "$rb" "$nonce" || bad "ticket from $node failed JWKS/claim check"
+got_iss = claims.get("iss")
+assert got_iss == expected_iss, f"issuer {got_iss} != {expected_iss}"
+kid = hdr["kid"]
+node_name = claims["node"]
+match = [k for k in jwks["keys"] if k["kid"] == kid and k["node"] == node_name]
+assert match, f"kid {kid} not found for node {node_name} in JWKS"
+' "$KEYS_JSON" "$rb" "$nonce" "$COMP_ISSUER" || bad "ticket from $node failed JWKS/claim check"
   }
-  verify_ticket primary AAAAAAAAAAAAAAAAAAAAAA
-  verify_ticket replica-a BBBBBBBBBBBBBBBBBBBBBB
-  verify_ticket replica-b CCCCCCCCCCCCCCCCCCCCCC
+  verify_ticket "$M_PRI" AAAAAAAAAAAAAAAAAAAAAA
+  verify_ticket "$M_REP1" BBBBBBBBBBBBBBBBBBBBBA
+  verify_ticket "$M_REP2" CCCCCCCCCCCCCCCCCCCCCA
 
-  # Stage 2 (T31.29): a pass minted on primary presented to replica-a answers sealed 401
-  # `pass_other_node` (no-affinity detection), and a browser moved to replica-a mints its own pass.
-  PASS_OUT=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[primary]}" "$E_PY/jar-primary.json" c3-xdr)
+  # Stage 2 (T31.29): a pass minted on the primary presented to a replica answers sealed 401
+  # `pass_other_node` (no-affinity detection), and a browser moved to a replica mints its own pass.
+  PASS_OUT=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[$M_PRI]}" "$E_PY/jar-$M_PRI.json" c3-xdr)
   PASS_RS=$(printf '%s\n' "$PASS_OUT" | sed -n 1p)
   PASS_RB=$(printf '%s\n' "$PASS_OUT" | sed '1d')
-  [ "$PASS_RS" = 200 ] || bad "pass mint on primary answered $PASS_RS: $PASS_RB"
+  [ "$PASS_RS" = 200 ] || bad "pass mint on $M_PRI answered $PASS_RS: $PASS_RB"
   PASS_PREFIX=$(printf '%s' "$PASS_RB" | python3 -c "import json,sys; print(json.load(sys.stdin)['prefix'])")
-  CROSS_OUT=$("${PY[@]}" pass-probe "http://127.0.0.1:${API[replica-a]}" "${PASS_PREFIX}health")
+  CROSS_OUT=$("${PY[@]}" pass-probe "http://127.0.0.1:${API[$M_REP1]}" "${PASS_PREFIX}health")
   CROSS_RS=$(printf '%s\n' "$CROSS_OUT" | sed -n 1p)
   CROSS_ERR=$(printf '%s\n' "$CROSS_OUT" | sed -n 2p)
   CROSS_CSP=$(printf '%s\n' "$CROSS_OUT" | sed -n 3p)
-  [ "$CROSS_RS" = 401 ] && [ "$CROSS_ERR" = pass_other_node ] || bad "cross-node pass on replica-a answered $CROSS_RS ($CROSS_ERR), expected 401 pass_other_node"
+  [ "$CROSS_RS" = 401 ] && [ "$CROSS_ERR" = pass_other_node ] || bad "cross-node pass on $M_REP1 answered $CROSS_RS ($CROSS_ERR), expected 401 pass_other_node"
   grep -q 'sandbox ' <<<"$CROSS_CSP" || bad "cross-node 401 was not sealed: $CROSS_CSP"
 
-  # Pause the primary: both replicas keep minting valid tickets, passes, and answering DNS throughout!
-  "${COMPOSE[@]}" pause primary >/dev/null
-  verify_ticket replica-a DDDDDDDDDDDDDDDDDDDDDD
-  verify_ticket replica-b EEEEEEEEEEEEEEEEEEEEEE
-  PASS_B=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[replica-b]}" "$E_PY/jar-replica-b.json" c3-xdr)
-  [ "$(printf '%s\n' "$PASS_B" | sed -n 1p)" = 200 ] || { "${COMPOSE[@]}" unpause primary >/dev/null; bad "pass mint on replica-b while primary paused failed: $PASS_B"; }
-  for r in replica-a replica-b; do
-    [ "$(dnsans "$r" c3-xdr.cluster3.test)" = "NOERROR 192.0.2.88" ] || { "${COMPOSE[@]}" unpause primary >/dev/null; bad "$r stopped answering c3-xdr.cluster3.test while primary was paused"; }
+  # Pause the current primary: both replicas keep minting valid tickets, passes, and answering DNS throughout!
+  "${COMPOSE[@]}" pause "$M_PRI" >/dev/null
+  verify_ticket "$M_REP1" DDDDDDDDDDDDDDDDDDDDDA
+  verify_ticket "$M_REP2" EEEEEEEEEEEEEEEEEEEEEA
+  PASS_B=$("${PY[@]}" pass-mint "http://127.0.0.1:${API[$M_REP2]}" "$E_PY/jar-$M_REP2.json" c3-xdr)
+  [ "$(printf '%s\n' "$PASS_B" | sed -n 1p)" = 200 ] || { "${COMPOSE[@]}" unpause "$M_PRI" >/dev/null; bad "pass mint on $M_REP2 while primary paused failed: $PASS_B"; }
+  for r in "${M_REPS[@]}"; do
+    [ "$(dnsans "$r" c3-xdr.cluster3.test)" = "NOERROR 192.0.2.88" ] || { "${COMPOSE[@]}" unpause "$M_PRI" >/dev/null; bad "$r stopped answering c3-xdr.cluster3.test while primary was paused"; }
   done
-  "${COMPOSE[@]}" unpause primary >/dev/null
+  "${COMPOSE[@]}" unpause "$M_PRI" >/dev/null
 
   # Clean up: delete the companion and confirm the managed record leaves all three nodes.
-  call primary DELETE /api/v1/companions/c3-xdr
+  call "$M_PRI" DELETE /api/v1/companions/c3-xdr
   [ "$RS" = 204 ] || [ "$RS" = 200 ] || bad "deleting c3-xdr answered $RS: $RB"
   for n in "${NODES[@]}"; do
     ok=
