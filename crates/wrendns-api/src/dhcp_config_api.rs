@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: OPS-008, OPS-905, CLU-903, DSC-919 (T51.3 stage 1, ADR-1132) - the reads of the DHCP
+//! REQ: OPS-008, OPS-905, CLU-903, DSC-919 (T51.3, T51.9, ADR-1132) - the reads of the DHCP
 //! configuration: the pools and the reservations in effect, each with where it comes from. Writes
 //! (`PUT` and `DELETE /api/v1/dhcp/pools/{name}` and `/api/v1/dhcp/reservations/{mac}`) are in
-//! `config_api`, admin only, audited as `dhcp.pool.create|update|delete` and
-//! `dhcp.reservation.create|update|delete`. This stage stores and validates only: nothing here
-//! starts a server or answers a client, and a reservation never changes a client's group or writes
+//! `config_api`, admin only (reservations may also be planned by an admin-owned agent with
+//! `config:write:dhcp`; pools never), audited as `dhcp.pool.create|update|delete` and
+//! `dhcp.reservation.create|update|delete`. A reservation never changes a client's group or writes
 //! the CMDB.
 
 use axum::Json;
@@ -69,6 +69,10 @@ pub struct DhcpPoolBody {
     /// The least listen-only time in seconds before the switch-on is offered, 600 to 86400.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_only_min_secs: Option<u32>,
+    /// REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or IPv4 CIDRs (`giaddr` match).
+    /// Empty means direct LAN only; non-empty means relayed pool matched by `giaddr`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_agents: Vec<String>,
 }
 
 /// One pool in effect.
@@ -87,11 +91,11 @@ pub struct DhcpPoolEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DhcpPoolList {
-    /// `[dhcp] enabled`: whether DHCP may exist in this cluster. In this stage nothing serves.
+    /// `[dhcp] enabled`: whether DHCPv4 may run in this cluster (opt-in, off by default).
     pub enabled: bool,
     /// `[dhcp] eligible_nodes` (empty: this node).
     pub eligible_nodes: Vec<String>,
-    /// True when the files set `enabled` or `eligible_nodes` (this stage has no API for them).
+    /// True when the config files set `enabled` or `eligible_nodes`.
     pub switches_set_by_file: bool,
     /// The pools.
     pub items: Vec<DhcpPoolEntry>,
@@ -140,7 +144,7 @@ pub struct DhcpReservationList {
     pub items: Vec<DhcpReservationEntry>,
 }
 
-/// The read routes (viewers and up; no agent scope reaches them in this stage).
+/// The read routes (viewers and up; agents need `dhcp:read`).
 pub(crate) fn read_routes(backend: Shared) -> axum::Router {
     axum::Router::new()
         .route("/api/v1/dhcp/pools", get(list_dhcp_pools))
@@ -152,9 +156,8 @@ pub(crate) fn read_routes(backend: Shared) -> axum::Router {
 
 /// The DHCP pools in effect.
 ///
-/// OPS-008 (T51.3, ADR-1132). Each pool with the defaults filled in and where it comes from (the
-/// config files, which win and are read-only here, or the API). Also the section's switches. This
-/// build stores and validates pools only: it serves no address.
+/// OPS-008 (T51.3, T51.8, ADR-1132). Each pool with the defaults filled in and where it comes from
+/// (the config files, which win and are read-only here, or the API). Also the section's switches.
 #[utoipa::path(get, path = "/api/v1/dhcp/pools", tag = "dhcp",
     responses((status = 200, body = DhcpPoolList, description = "The pools.")))]
 pub(crate) async fn list_dhcp_pools(State(b): State<Shared>) -> Json<DhcpPoolList> {

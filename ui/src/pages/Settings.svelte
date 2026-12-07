@@ -218,6 +218,9 @@
     ['config:write:locations', 'Make locations; with the devices scope, pin a device to one'],
     ['config:write:records', 'Change names on your network'],
     ['config:write:forwards', 'Send domains to other servers'],
+    // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — non-default DHCP read & admin-only reservation plan scopes.
+    ['dhcp:read', 'Read DHCPv4 status, leases (shaped by privacy level), pools, reservations, and cluster record'],
+    ['config:write:dhcp', 'Plan adding, changing, or removing DHCPv4 reservations (admin only; never pools or guarded actions)'],
     ['ops:pause', 'Pause and resume blocking'],
     ['ops:anomalies', 'Acknowledge device anomalies (and take it back)'],
     ['ops:discovery_test', 'Test an SNMP agent of the network inventory (admin only)'],

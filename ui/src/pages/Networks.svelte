@@ -168,6 +168,9 @@
                   {#if n.dhcpPool}
                     <div data-testid="network-wrendns-pool">
                       <span class="badge info">{n.dhcpPool.name}</span>
+                      {#if n.dhcpPool.relayAgents?.length}
+                        <span class="badge info" data-testid="network-dhcp-relayed" title={n.dhcpPool.relayAgents.join(', ')}>relayed</span><HelpButton id="dhcp-relayed-pools" />
+                      {/if}
                       <span>{n.dhcpPool.rangeStart} – {n.dhcpPool.rangeEnd}</span>
                       <span class="muted">({n.dhcpPool.state}, {n.dhcpPool.active}/{n.dhcpPool.total})</span>
                       {#if n.dhcpPool.routerDhcpOverlap}

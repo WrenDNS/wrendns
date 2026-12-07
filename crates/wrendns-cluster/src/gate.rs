@@ -88,6 +88,10 @@ pub enum Feature {
     /// tag 8 frames and cannot acknowledge leases or removals, so a cluster with any member that
     /// does not announce this refuses DHCP replication / serving.
     DhcpReplication,
+    /// REQ: OPS-008, CLU-010 (T51.8; ADR-1132 point 4; owner decision 2026-12-05) — `relay_agents`
+    /// on `[[dhcp.pool]]`: `DhcpPoolConfig` has `deny_unknown_fields`, so an older replica refuses
+    /// the whole pool entry if `relay_agents` is non-empty.
+    DhcpRelay,
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
     /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
     /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
@@ -101,7 +105,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 22] = [
+    pub const ALL: [Feature; 23] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -122,6 +126,7 @@ impl Feature {
         Self::RegistryIds,
         Self::ClientOwners,
         Self::DhcpReplication,
+        Self::DhcpRelay,
         Self::Cloud,
         Self::Companions,
     ];
@@ -149,6 +154,7 @@ impl Feature {
             Self::RegistryIds => "registry_ids",
             Self::ClientOwners => "client_owners",
             Self::DhcpReplication => "dhcp_replication",
+            Self::DhcpRelay => "dhcp_relay",
             Self::Cloud => "cloud",
             Self::Companions => "companions",
         }
@@ -179,6 +185,7 @@ impl Feature {
             Self::RegistryIds => "the device IDs of configured devices",
             Self::ClientOwners => "the owners of configured devices",
             Self::DhcpReplication => "DHCP lease replication",
+            Self::DhcpRelay => "relayed DHCP pools",
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
         }
@@ -195,7 +202,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 22] = [
+const ANNOUNCED: [Feature; 23] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -216,6 +223,7 @@ const ANNOUNCED: [Feature; 22] = [
     Feature::RegistryIds,
     Feature::ClientOwners,
     Feature::DhcpReplication,
+    Feature::DhcpRelay,
     Feature::Cloud,
     Feature::Companions,
 ];
@@ -365,6 +373,7 @@ mod tests {
                 "registry_ids".to_owned(),
                 "client_owners".to_owned(),
                 "dhcp_replication".to_owned(),
+                "dhcp_relay".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned()
             ]
@@ -514,6 +523,26 @@ mod tests {
         );
         let r = check_members(&[], &["pi-c".to_owned()], Feature::DhcpReplication).unwrap_err();
         assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: CLU-010, OPS-008 (T51.8) — this build announces `dhcp_relay`, and a member whose build
+    // does not is refused.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_dhcp_relay() {
+        assert!(knows(&own_features(), Feature::DhcpRelay));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::DhcpReplication]);
+        let ms = [
+            ("pi-a", "1.6.0", all.as_slice()),
+            ("pi-b", "1.5.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::DhcpRelay).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.5.0, which does not know relayed DHCP pools; upgrade it first"
+        );
     }
 
     // REQ: CLD-902, CLU-010 (T36.5, ADR-1120 point 5) — this build announces `cloud`, and a

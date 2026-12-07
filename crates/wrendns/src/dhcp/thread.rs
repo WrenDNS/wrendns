@@ -990,6 +990,7 @@ impl ThreadCtx {
                     &self.cached_ifaces,
                     &self.cached_own_ips,
                     incoming_ifindex,
+                    incoming_dst,
                 ) && let Some(pool_cfg) = self.args.cfg.pool.get(pool_idx)
                 {
                     let store_ok = !self.opened.store_unreadable && self.opened.store.is_some();
@@ -1096,6 +1097,7 @@ impl ThreadCtx {
                     &self.cached_ifaces,
                     &self.cached_own_ips,
                     incoming_ifindex,
+                    incoming_dst,
                 )
                 .map_or(Ipv4Addr::UNSPECIFIED, |(ip, _)| ip);
                 if let Some(whd) = serve::evaluate_listen_only(

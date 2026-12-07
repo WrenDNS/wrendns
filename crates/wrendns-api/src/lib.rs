@@ -3588,13 +3588,14 @@ async fn anomalies(
     }))
 }
 
-/// Devices found on the network (API-010; T8.2, T8.3).
+/// Devices found on the network and active DHCPv4 leases (API-010, OPS-008; T8.2, T8.3, T51.3).
 ///
-/// The DHCP clients of the routers WrenDNS reads (`[[router]]`: UniFi, OPNsense, and the
-/// devices Home Assistant names), then the names devices announce over mDNS (`[clients] mdns`),
-/// each with the name the device has in WrenDNS and, with `[local] device_domain`, the
-/// name it answers as in DNS. WrenDNS doesn't run a DHCP server itself (ADR-091); the path keeps its name
-/// because these are the router's DHCP leases.
+/// Own DHCPv4 leases when WrenDNS serves DHCP (`source = "dhcp"`, shaped by privacy level:
+/// clear at level 0, hashed host names at level 1, counts only for non-admins and no host names
+/// at level 2+), plus the DHCP clients of configured routers (`[[router]]`: UniFi, OPNsense,
+/// and devices Home Assistant names) and names devices announce over mDNS (`[clients] mdns`),
+/// each with the name the device has in WrenDNS and, with `[local] device_domain`, the name it
+/// answers as in DNS.
 #[utoipa::path(get, path = "/api/v1/dhcp/leases", tag = "config",
     responses((status = 200, body = Items<DhcpLease>, description = "The result.")))]
 async fn dhcp_leases(

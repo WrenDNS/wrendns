@@ -166,7 +166,7 @@ match = ["10.0.5.0/24"]       # no groups: its network's group, else "default"</
 
 <section id="router">
   <h2>Names from your router and mDNS</h2>
-  <p>Your router's DHCP hands out addresses; WrenDNS can read its client list, so devices show up by name without any typing.</p>
+  <p>When your router's DHCP hands out addresses (WrenDNS's own <a href="guide-dhcp.html">DHCPv4 server</a> is opt-in and off by default), WrenDNS can read its client list, so devices show up by name without any typing.</p>
   <p>An admin sets a router up on the <b>Routers</b> page (Devices → Routers): choose the kind, enter the address, store the credential (it's never shown again), then fetch the console's certificate and trust it. Check it reads the router once and saves nothing. Each router's card shows its last read and where each credential comes from. Changes there take effect with no restart.</p>
   <p>Or in the configuration file:</p>
 <pre><code>[[router]]
@@ -263,7 +263,7 @@ value = "10.10.0.5"</code></pre>
   </div>
   <p class="muted">Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#local-records">Local records</a> and <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#local-zones">Local zones</a>.</p>
   <h3>Device names in DNS</h3>
-  <p>WrenDNS can answer for your devices' names too, without running DHCP. Devices you named, and devices your router or Home Assistant knows by name, answer under your home domain, so <code>ping kitchen-tablet.home.arpa</code> works and a reverse lookup of the address names the device. Turn it on with <b>Local DNS → Device names in DNS</b>, or <code>[local] device_domain = "home.arpa"</code>.</p>
+  <p>WrenDNS answers for your devices' names whether your router serves DHCP or you enable WrenDNS's opt-in <a href="guide-dhcp.html">DHCPv4 server</a> (where a new lease answers A and PTR within a second). Devices you named, devices with own DHCP leases, and devices your router or Home Assistant knows by name answer under your home domain, so <code>ping kitchen-tablet.home.arpa</code> works and a reverse lookup of the address names the device. Turn it on with <b>Local DNS → Device names in DNS</b>, or <code>[local] device_domain = "home.arpa"</code>.</p>
   <ul>
     <li>A name becomes one label: <code>Kitchen Tablet</code> is <code>kitchen-tablet.home.arpa</code>. If two devices end up with the same label, the one you named keeps it, then a router's name, then an mDNS name, then the lower address.</li>
     <li>Your own records win over a device name. Names follow the router's lists and appear within about 10 seconds of a read.</li>

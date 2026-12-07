@@ -4083,14 +4083,15 @@ impl Backend for ApiBackend {
                 active: live.map_or(0, |s| s.usage.active),
                 total: live.map_or(0, |s| s.usage.total),
                 router_dhcp_overlap,
+                relay_agents: pool.relay_agents.iter().map(ToString::to_string).collect(),
             })
         };
-        let mut info = |name: String,
-                        net: Ipv4Addr,
-                        prefix: u8,
-                        source: &str,
-                        r: Option<&crate::routers::Network>,
-                        own_vlan: Option<u16>| {
+        let info = |name: String,
+                    net: Ipv4Addr,
+                    prefix: u8,
+                    source: &str,
+                    r: Option<&crate::routers::Network>,
+                    own_vlan: Option<u16>| {
             let in_net: Vec<Ipv4Addr> = known
                 .iter()
                 .copied()
@@ -4109,7 +4110,7 @@ impl Backend for ApiBackend {
             } else {
                 (devices as f64 * 1000.0 / addresses as f64).round() / 10.0
             };
-            out.push(wrendns_api::model::NetworkInfo {
+            wrendns_api::model::NetworkInfo {
                 name,
                 subnet: format!("{net}/{prefix}"),
                 vlan: r.and_then(|r| r.vlan).or(own_vlan),
@@ -4126,11 +4127,18 @@ impl Backend for ApiBackend {
                 used_percent,
                 outside_pool,
                 dhcp_pool: dhcp_pool_for(net, prefix, r),
-            });
+            }
         };
         let nets = self.src.pipeline.router_networks.load();
         for n in nets.iter() {
-            info(n.name.clone(), n.subnet, n.prefix, "router", Some(n), None);
+            out.push(info(
+                n.name.clone(),
+                n.subnet,
+                n.prefix,
+                "router",
+                Some(n),
+                None,
+            ));
         }
         // REQ: API-013 (T24.32) — the networks this node is directly on (tagged VLAN interfaces,
         // or its own LAN), unless a router already reported the same subnet.
@@ -4140,14 +4148,14 @@ impl Backend for ApiBackend {
                 .iter()
                 .any(|r| r.subnet == n.subnet && r.prefix == n.prefix)
         }) {
-            info(
+            out.push(info(
                 n.name.clone(),
                 n.subnet,
                 n.prefix,
                 "interface",
                 None,
                 n.vlan,
-            );
+            ));
         }
         for g in clients.groups() {
             for c in &g.networks {
@@ -4158,8 +4166,27 @@ impl Backend for ApiBackend {
                 {
                     continue;
                 }
-                info(g.name.to_string(), net, c.prefix, "group", None, None);
+                out.push(info(g.name.to_string(), net, c.prefix, "group", None, None));
             }
+        }
+        // REQ: OPS-008 (T51.8) — surface configured DHCP pools (including relayed pools on
+        // remote VLANs) even when no router or local interface reported that subnet.
+        for p in &dhcp_cfg.dhcp.pool {
+            let Some((net, prefix)) = p.net() else {
+                continue;
+            };
+            let cidr = format!("{net}/{prefix}");
+            if out.iter().any(|n| n.subnet == cidr) {
+                continue;
+            }
+            out.push(info(
+                p.name.as_str().to_owned(),
+                net,
+                prefix,
+                "dhcp",
+                None,
+                None,
+            ));
         }
         out
     }

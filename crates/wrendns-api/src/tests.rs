@@ -14,6 +14,7 @@ mod cld_902_cloud_api;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
+mod ops_008_dhcp_mcp;
 mod t36_6_hosted_auth;
 
 /// Records what it was asked for; returns fixed data.
@@ -53,6 +54,11 @@ struct Fake {
     oidc_returns: Mutex<Vec<crate::updates_api::UpdateOidcCallback>>,
     oidc_answer: Mutex<Option<Result<crate::updates_api::UpdateOidcReturn, Problem>>>,
     code_calls: Mutex<Vec<crate::updates_api::UpdateCodeCall>>,
+    /// REQ: OPS-008, AGT-007 (T51.9) — controllable DHCP state and privacy level for MCP tests.
+    dhcp_privacy: std::sync::atomic::AtomicU8,
+    dhcp_leases_override: Mutex<Option<Vec<DhcpLease>>>,
+    dhcp_status_override: Mutex<Option<crate::dhcp_api::DhcpStatusResponse>>,
+    dhcp_obs_override: Mutex<Option<crate::dhcp_api::DhcpObservationsResponse>>,
     /// REQ: CLD-901, CLD-902 (T36.5) — controllable WrenDNS Cloud state for API/MCP tests.
     cloud_state: Mutex<Option<crate::cloud_api::CloudStatus>>,
     cloud_calls: Mutex<Vec<String>>,
@@ -101,6 +107,30 @@ const NOW: u64 = 1_791_072_000;
 impl Backend for Fake {
     fn now_unix_seconds(&self) -> u64 {
         NOW
+    }
+    fn privacy_level(&self) -> u8 {
+        self.dhcp_privacy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn dhcp_leases(&self) -> Vec<DhcpLease> {
+        self.dhcp_leases_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+    fn dhcp_status(&self) -> crate::dhcp_api::DhcpStatusResponse {
+        self.dhcp_status_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+    fn dhcp_observations(&self) -> crate::dhcp_api::DhcpObservationsResponse {
+        self.dhcp_obs_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
     }
     fn cloud_backend(&self) -> Option<&dyn crate::cloud_api::CloudBackend> {
         Some(self)
@@ -352,6 +382,7 @@ impl Backend for Fake {
         })
     }
     // REQ: FLT-017 — the map rule writes reach the backend as managed writes.
+    #[allow(clippy::too_many_lines)]
     fn write_managed(
         &self,
         w: crate::ManagedWrite,
@@ -360,7 +391,7 @@ impl Backend for Fake {
             "managed {:?} {} {}{}",
             w.kind,
             w.name,
-            w.body.map(|b| b.to_string()).unwrap_or_default(),
+            w.body.as_ref().map(ToString::to_string).unwrap_or_default(),
             w.expect
                 .map_or_else(String::new, |v| format!(" expect={v}"))
         ));
@@ -398,6 +429,25 @@ impl Backend for Fake {
                     after: None,
                     recent_queries: 0,
                     impact: String::new(),
+                    warnings: Vec::new(),
+                    keep_in_git: None,
+                    simulation: None,
+                    node: None,
+                })
+            });
+        }
+        // REQ: OPS-008, AGT-007 (T51.9) — DHCP reservation plan/apply test support.
+        if w.kind == crate::ManagedKind::DhcpReservation {
+            let applied = !w.dry_run;
+            let after = w.body.clone();
+            return Box::pin(async move {
+                Ok(crate::model::ConfigChange {
+                    applied,
+                    config_version: 7,
+                    before: None,
+                    after,
+                    recent_queries: 0,
+                    impact: "Stored and shared by the cluster with no restart.".into(),
                     warnings: Vec::new(),
                     keep_in_git: None,
                     simulation: None,

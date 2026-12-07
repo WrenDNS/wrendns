@@ -47,16 +47,68 @@ pub(crate) struct ServeOutcome {
 
 /// Selects the node's own non-VIP IPv4 address and interface index for `pool`.
 ///
-/// REQ: OPS-008 - option 54 and `IP_PKTINFO`'s `ipi_spec_dst` must always be this node's own
-/// address on the pool subnet, never a keepalived VIP. On Linux, `getifaddrs` lists an
-/// interface's primary address first and secondary VIPs after (or as `/32`), so picking the
-/// first non-`/32` address on the matching non-container interface avoids VIPs cleanly.
+/// REQ: OPS-008 (T51.3, T51.8) - option 54 and `IP_PKTINFO`'s `ipi_spec_dst` must always be this
+/// node's own non-VIP address, never a keepalived VIP.
+/// - For direct pools (`!pool.is_relayed()`), picks the node's primary non-`/32` address on the
+///   pool's subnet (and its `ifindex`).
+/// - For relayed pools (`pool.is_relayed()`), the node does not need a local interface on
+///   `pool.network`: picks the node's own non-`/32` non-loopback address (preferring the incoming
+///   destination's interface, then `incoming_ifindex`, then any non-container interface, then
+///   `own_ips[0]`) and returns `ifindex = 0` so the kernel routes unicast replies to `(giaddr, 67)`
+///   or `(ciaddr, 68)` via the routing table while pinning `ipi_spec_dst`.
 pub(crate) fn select_server_ip(
     pool: &PoolDef,
     ifaces: &[Ipv4Interface],
     own_ips: &[Ipv4Addr],
     incoming_ifindex: Option<u32>,
+    incoming_dst: Option<Ipv4Addr>,
 ) -> Option<(Ipv4Addr, u32)> {
+    if pool.is_relayed() {
+        let primary_on = |iface: &Ipv4Interface| -> Option<Ipv4Addr> {
+            if crate::discovery::sources::is_container_or_overlay(&iface.name) {
+                return None;
+            }
+            iface
+                .addrs
+                .iter()
+                .find(|a| a.prefix < 32 && !a.addr.is_loopback() && !a.addr.is_unspecified())
+                .map(|a| a.addr)
+        };
+        if let Some(dst) =
+            incoming_dst.filter(|d| !d.is_unspecified() && !d.is_broadcast() && !d.is_loopback())
+        {
+            for iface in ifaces {
+                if crate::discovery::sources::is_container_or_overlay(&iface.name) {
+                    continue;
+                }
+                if let Some(matched) = iface.addrs.iter().find(|a| a.addr == dst) {
+                    if matched.prefix < 32 {
+                        return Some((dst, 0));
+                    }
+                    if let Some(primary) = primary_on(iface) {
+                        return Some((primary, 0));
+                    }
+                }
+            }
+        }
+        if let Some(idx) = incoming_ifindex.filter(|&i| i != 0)
+            && let Some(iface) = ifaces.iter().find(|i| i.ifindex == idx)
+            && let Some(ip) = primary_on(iface)
+        {
+            return Some((ip, 0));
+        }
+        for iface in ifaces {
+            if let Some(ip) = primary_on(iface) {
+                return Some((ip, 0));
+            }
+        }
+        return own_ips
+            .iter()
+            .copied()
+            .find(|ip| !ip.is_unspecified() && !ip.is_broadcast())
+            .map(|ip| (ip, 0));
+    }
+
     let pick_on = |iface: &Ipv4Interface| -> Option<(Ipv4Addr, u32)> {
         if crate::discovery::sources::is_container_or_overlay(&iface.name) {
             return None;
@@ -98,6 +150,15 @@ pub(crate) fn select_server_ip(
 }
 
 /// Chooses the pool matching `pkt` (returns index into `pools` / `cfg.pool` and reference).
+///
+/// REQ: OPS-008 (T51.3, T51.8):
+/// - Relayed packets (`!pkt.giaddr.is_unspecified()`) match ONLY relayed pools whose
+///   `relay_agents` covers `pkt.giaddr` (never direct pools or single-pool fallback).
+/// - Unicast packets with `giaddr == 0` and non-zero `ciaddr` (RFC 2131 RENEWING / RELEASE /
+///   INFORM sent directly to option 54 by a bound client) match any pool (direct or relayed)
+///   containing `ciaddr`.
+/// - All other packets (direct LAN broadcast / initial discovery) match ONLY direct pools
+///   (`!p.is_relayed()`).
 pub(crate) fn select_pool<'a>(
     pkt: &Packet,
     pools: &'a [PoolDef],
@@ -105,28 +166,53 @@ pub(crate) fn select_pool<'a>(
     ifaces: &[Ipv4Interface],
     incoming_ifindex: Option<u32>,
 ) -> Option<(usize, &'a PoolDef)> {
-    let by_addr = |addr: Ipv4Addr| -> Option<(usize, &'a PoolDef)> {
+    // 1. Relayed packet: match exclusively by `giaddr` against configured relayed pools.
+    if !pkt.giaddr.is_unspecified() {
+        return pools
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.matches_relay(pkt.giaddr));
+    }
+
+    // 2. Direct unicast from a bound client (RENEWING / RELEASE / INFORM): may belong to a
+    //    relayed pool because RFC 2131 sends T1 renewals unicast straight to option 54.
+    let is_unicast = incoming_dst.is_some_and(|d| !d.is_unspecified() && !d.is_broadcast());
+    if is_unicast
+        && !pkt.ciaddr.is_unspecified()
+        && let Some(found) = pools
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.in_network(pkt.ciaddr))
+    {
+        return Some(found);
+    }
+
+    // 3. Direct LAN packet: match only direct (non-relayed) pools.
+    let by_direct_addr = |addr: Ipv4Addr| -> Option<(usize, &'a PoolDef)> {
         if addr.is_unspecified() || addr.is_broadcast() {
             return None;
         }
-        pools.iter().enumerate().find(|(_, p)| p.in_network(addr))
+        pools
+            .iter()
+            .enumerate()
+            .find(|(_, p)| !p.is_relayed() && p.in_network(addr))
     };
 
-    if let Some(found) = by_addr(pkt.ciaddr) {
+    if let Some(found) = by_direct_addr(pkt.ciaddr) {
         return Some(found);
     }
     if let Some(req) = pkt.requested
-        && let Some(found) = by_addr(req)
+        && let Some(found) = by_direct_addr(req)
     {
         return Some(found);
     }
     if let Some(sid) = pkt.server_id
-        && let Some(found) = by_addr(sid)
+        && let Some(found) = by_direct_addr(sid)
     {
         return Some(found);
     }
     if let Some(dst) = incoming_dst
-        && let Some(found) = by_addr(dst)
+        && let Some(found) = by_direct_addr(dst)
     {
         return Some(found);
     }
@@ -134,13 +220,16 @@ pub(crate) fn select_pool<'a>(
         && let Some(iface) = ifaces.iter().find(|i| i.ifindex == idx)
     {
         for a in &iface.addrs {
-            if let Some(found) = by_addr(a.addr) {
+            if let Some(found) = by_direct_addr(a.addr) {
                 return Some(found);
             }
         }
     }
-    if pools.len() == 1 {
-        return pools.first().map(|p| (0, p));
+    let mut direct = pools.iter().enumerate().filter(|(_, p)| !p.is_relayed());
+    if let Some(only) = direct.next()
+        && direct.next().is_none()
+    {
+        return Some(only);
     }
     None
 }
@@ -611,6 +700,7 @@ mod tests {
             previous_mclt_secs: None,
             exclusions: Vec::new(),
             listen_only_min_secs: 600,
+            relay_agents: Vec::new(),
         }
     }
 
@@ -725,7 +815,7 @@ mod tests {
             ],
         }];
         assert_eq!(
-            select_server_ip(pool, &ifaces, &[], Some(2)),
+            select_server_ip(pool, &ifaces, &[], Some(2), None),
             Some((Ipv4Addr::new(192, 0, 2, 10), 2))
         );
 
@@ -1201,5 +1291,249 @@ mod tests {
             }
         }
         let _ = BTreeMap::<Ipv4Addr, BootMs>::new();
+    }
+
+    /// REQ: OPS-008 (T51.8 AC1 & AC2) — a relayed pool selects by `giaddr` with no local NIC on
+    /// `pool.network`, replies unicast to `(giaddr, 67)` with option 54 set to the node's own
+    /// non-VIP address, keeps direct LAN packets isolated from relayed pools, handles direct
+    /// unicast T1 renewals (`giaddr == 0`) for bound relayed clients, and attributes listen-only
+    /// relayed traffic to the matching relayed pool.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn ops_008_t51_8_ac1_ac2_relayed_pool_grants_and_replies_to_giaddr_67() {
+        let mut vlan20_cfg = sample_pool_cfg();
+        vlan20_cfg.name = SafeString::new("vlan20").unwrap();
+        vlan20_cfg.network = SafeString::new("10.20.0.0/24").unwrap();
+        vlan20_cfg.range_start = Ipv4Addr::new(10, 20, 0, 100);
+        vlan20_cfg.range_end = Ipv4Addr::new(10, 20, 0, 120);
+        vlan20_cfg.router = Some(Ipv4Addr::new(10, 20, 0, 1));
+        vlan20_cfg.relay_agents = vec![SafeString::new("10.20.0.1").unwrap()];
+
+        let cfg = DhcpConfig {
+            enabled: true,
+            eligible_nodes: Vec::new(),
+            pool: vec![sample_pool_cfg(), vlan20_cfg.clone()],
+            reservation: Vec::new(),
+        };
+        let pools = pool_defs(&cfg);
+        assert!(!pools[0].is_relayed());
+        assert!(pools[1].is_relayed());
+
+        // Host only has NIC on 192.0.2.10/24 (plus a /32 VIP 192.0.2.50/32) — NO NIC on 10.20.0.0/24.
+        let ifaces = vec![Ipv4Interface {
+            name: "eth0".to_owned(),
+            ifindex: 2,
+            addrs: vec![
+                IfaceAddr {
+                    addr: Ipv4Addr::new(192, 0, 2, 10),
+                    prefix: 24,
+                },
+                IfaceAddr {
+                    addr: Ipv4Addr::new(192, 0, 2, 50),
+                    prefix: 32,
+                },
+            ],
+        }];
+
+        // Relayed DISCOVER from 10.20.0.1 matches vlan20, never direct lan.
+        let mut relayed_disc = pkt(
+            MessageType::Discover,
+            [0x02, 0, 0, 0, 0, 0x20],
+            Ipv4Addr::UNSPECIFIED,
+            None,
+            None,
+        );
+        relayed_disc.giaddr = Ipv4Addr::new(10, 20, 0, 1);
+        let picked = select_pool(
+            &relayed_disc,
+            &pools,
+            Some(Ipv4Addr::new(192, 0, 2, 10)),
+            &ifaces,
+            Some(2),
+        )
+        .expect("relayed DISCOVER matches vlan20");
+        assert_eq!(picked.0, 1);
+        assert_eq!(picked.1.name, "vlan20");
+
+        // Relayed DISCOVER from an unconfigured relay agent is ignored (never falls back to lan).
+        let mut unknown_relay = relayed_disc.clone();
+        unknown_relay.giaddr = Ipv4Addr::new(10, 99, 0, 1);
+        assert!(
+            select_pool(
+                &unknown_relay,
+                &pools,
+                Some(Ipv4Addr::new(192, 0, 2, 10)),
+                &ifaces,
+                Some(2),
+            )
+            .is_none(),
+            "unknown giaddr must never fall back to a direct pool"
+        );
+
+        // Direct broadcast DISCOVER on LAN never picks the relayed pool.
+        let direct_disc = pkt(
+            MessageType::Discover,
+            [0x02, 0, 0, 0, 0, 0x21],
+            Ipv4Addr::UNSPECIFIED,
+            None,
+            None,
+        );
+        let picked_direct = select_pool(
+            &direct_disc,
+            &pools,
+            Some(Ipv4Addr::BROADCAST),
+            &ifaces,
+            Some(2),
+        )
+        .expect("direct DISCOVER matches lan");
+        assert_eq!(picked_direct.0, 0);
+        assert_eq!(picked_direct.1.name, "lan");
+
+        // select_server_ip for relayed pool works with no local NIC on 10.20.0.0/24, skips /32 VIP,
+        // and returns ifindex = 0 for routed unicast replies.
+        assert_eq!(
+            select_server_ip(
+                &pools[1],
+                &ifaces,
+                &[],
+                Some(2),
+                Some(Ipv4Addr::new(192, 0, 2, 50))
+            ),
+            Some((Ipv4Addr::new(192, 0, 2, 10), 0))
+        );
+
+        // Full relayed DORA: OFFER + ACK go unicast to (10.20.0.1, 67) with yiaddr in 10.20.0.100..=120
+        // and option 54 == 192.0.2.10.
+        let now = BootMs::new(10_000);
+        let mut node = fresh_node(now);
+        let mut book = LeaseBook::default();
+        let mut gate = WriteGate::default();
+        let server_ip = Ipv4Addr::new(192, 0, 2, 10);
+
+        let offer_out = process_serving_packet(
+            &mut node,
+            &mut book,
+            &mut gate,
+            &pools[1],
+            &vlan20_cfg,
+            server_ip,
+            0,
+            &relayed_disc,
+            Some(server_ip),
+            0,
+            68,
+            67,
+            None,
+            |_| None,
+            now,
+        );
+        let offer = offer_out.immediate_reply.expect("relayed OFFER");
+        assert_eq!(
+            offer.dest,
+            std::net::SocketAddrV4::new(Ipv4Addr::new(10, 20, 0, 1), 67)
+        );
+        assert_eq!(offer.src_ip, server_ip);
+        assert_eq!(offer.ifindex, 0);
+        let yiaddr = Ipv4Addr::new(
+            offer.payload[16],
+            offer.payload[17],
+            offer.payload[18],
+            offer.payload[19],
+        );
+        assert!(pools[1].in_dynamic_range(yiaddr), "offered {yiaddr}");
+        let giaddr_echo = Ipv4Addr::new(
+            offer.payload[24],
+            offer.payload[25],
+            offer.payload[26],
+            offer.payload[27],
+        );
+        assert_eq!(giaddr_echo, Ipv4Addr::new(10, 20, 0, 1));
+
+        let mut relayed_req = pkt(
+            MessageType::Request,
+            [0x02, 0, 0, 0, 0, 0x20],
+            Ipv4Addr::UNSPECIFIED,
+            Some(yiaddr),
+            Some(server_ip),
+        );
+        relayed_req.giaddr = Ipv4Addr::new(10, 20, 0, 1);
+        let ack_out = process_serving_packet(
+            &mut node,
+            &mut book,
+            &mut gate,
+            &pools[1],
+            &vlan20_cfg,
+            server_ip,
+            0,
+            &relayed_req,
+            Some(server_ip),
+            0,
+            68,
+            67,
+            None,
+            |_| None,
+            now.plus(500),
+        );
+        let ack = ack_out.queued_reply.expect("relayed ACK");
+        assert_eq!(
+            ack.dest,
+            std::net::SocketAddrV4::new(Ipv4Addr::new(10, 20, 0, 1), 67)
+        );
+        assert_ne!(ack_out.effects.len(), 0);
+
+        // RFC 2131 T1 direct unicast renewal from the bound relayed client (`giaddr == 0`,
+        // `ciaddr == yiaddr`, unicast `incoming_dst == server_ip`) still matches vlan20 and replies
+        // directly to `(yiaddr, 68)`.
+        let direct_renew = pkt(
+            MessageType::Request,
+            [0x02, 0, 0, 0, 0, 0x20],
+            yiaddr,
+            None,
+            None,
+        );
+        let picked_renew = select_pool(&direct_renew, &pools, Some(server_ip), &ifaces, Some(2))
+            .expect("unicast RENEWING matches relayed pool");
+        assert_eq!(picked_renew.0, 1);
+        let renew_out = process_serving_packet(
+            &mut node,
+            &mut book,
+            &mut gate,
+            &pools[1],
+            &vlan20_cfg,
+            server_ip,
+            0,
+            &direct_renew,
+            Some(server_ip),
+            0,
+            68,
+            67,
+            None,
+            |_| None,
+            now.plus(30_000),
+        );
+        let renew_ack = renew_out.queued_reply.expect("unicast renewal ACK");
+        assert_eq!(renew_ack.dest, std::net::SocketAddrV4::new(yiaddr, 68));
+
+        // Listen-only observation of a relayed SELECTING for a foreign server attributes it to
+        // vlan20 (and ignores an unknown relay).
+        let mut obs = ObserveState::default();
+        let mut foreign_sel = pkt(
+            MessageType::Request,
+            [0x02, 0, 0, 0, 0, 0x22],
+            Ipv4Addr::UNSPECIFIED,
+            Some(Ipv4Addr::new(10, 20, 0, 105)),
+            Some(Ipv4Addr::new(10, 20, 0, 254)),
+        );
+        foreign_sel.giaddr = Ipv4Addr::new(10, 20, 0, 1);
+        let _ = crate::dhcp::observe::observe_packet(
+            &foreign_sel,
+            &[server_ip],
+            &pools,
+            &mut obs,
+            now,
+            0,
+        );
+        assert_eq!(obs.servers_for("vlan20").len(), 1);
+        assert_eq!(obs.servers_for("lan").len(), 0);
     }
 }

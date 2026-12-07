@@ -8105,8 +8105,8 @@
         "tags": [
           "config"
         ],
-        "summary": "Devices found on the network (API-010; T8.2, T8.3).",
-        "description": "The DHCP clients of the routers WrenDNS reads (`[[router]]`: UniFi, OPNsense, and the\ndevices Home Assistant names), then the names devices announce over mDNS (`[clients] mdns`),\neach with the name the device has in WrenDNS and, with `[local] device_domain`, the\nname it answers as in DNS. WrenDNS doesn't run a DHCP server itself (ADR-091); the path keeps its name\nbecause these are the router's DHCP leases.",
+        "summary": "Devices found on the network and active DHCPv4 leases (API-010, OPS-008; T8.2, T8.3, T51.3).",
+        "description": "Own DHCPv4 leases when WrenDNS serves DHCP (`source = \"dhcp\"`, shaped by privacy level:\nclear at level 0, hashed host names at level 1, counts only for non-admins and no host names\nat level 2+), plus the DHCP clients of configured routers (`[[router]]`: UniFi, OPNsense,\nand devices Home Assistant names) and names devices announce over mDNS (`[clients] mdns`),\neach with the name the device has in WrenDNS and, with `[local] device_domain`, the name it\nanswers as in DNS.",
         "operationId": "dhcp_leases",
         "responses": {
           "200": {
@@ -8223,7 +8223,7 @@
           "dhcp"
         ],
         "summary": "The DHCP pools in effect.",
-        "description": "OPS-008 (T51.3, ADR-1132). Each pool with the defaults filled in and where it comes from (the\nconfig files, which win and are read-only here, or the API). Also the section's switches. This\nbuild stores and validates pools only: it serves no address.",
+        "description": "OPS-008 (T51.3, T51.8, ADR-1132). Each pool with the defaults filled in and where it comes from\n(the config files, which win and are read-only here, or the API). Also the section's switches.",
         "operationId": "list_dhcp_pools",
         "responses": {
           "200": {
@@ -29748,6 +29748,13 @@
             "type": "string",
             "description": "The first address handed out."
           },
+          "relay_agents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or IPv4 CIDRs (`giaddr` match).\nEmpty means direct LAN only; non-empty means relayed pool matched by `giaddr`."
+          },
           "router": {
             "type": [
               "string",
@@ -29824,7 +29831,7 @@
           },
           "enabled": {
             "type": "boolean",
-            "description": "`[dhcp] enabled`: whether DHCP may exist in this cluster. In this stage nothing serves."
+            "description": "`[dhcp] enabled`: whether DHCPv4 may run in this cluster (opt-in, off by default)."
           },
           "items": {
             "type": "array",
@@ -29835,7 +29842,7 @@
           },
           "switchesSetByFile": {
             "type": "boolean",
-            "description": "True when the files set `enabled` or `eligible_nodes` (this stage has no API for them)."
+            "description": "True when the config files set `enabled` or `eligible_nodes`."
           }
         }
       },
@@ -40060,6 +40067,13 @@
           "rangeStart": {
             "type": "string",
             "description": "First address in the dynamic range."
+          },
+          "relayAgents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or CIDRs; non-empty marks a relayed pool."
           },
           "routerDhcpOverlap": {
             "type": "boolean",
