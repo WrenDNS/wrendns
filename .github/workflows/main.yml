@@ -163,7 +163,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with: { toolchain: "1.99.0", components: rustfmt }
+        with: { components: rustfmt }
       - run: cargo fmt --all --check
 
   clippy:
@@ -178,7 +178,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with: { toolchain: "1.99.0", components: clippy }
+        with: { components: clippy }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -198,8 +198,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: cargo test --workspace
@@ -239,8 +237,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: wrendns-dhcp-sim (2k schedules, release)
         env:
@@ -280,8 +276,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: sh .github/scripts/apt-install.sh dnsperf
@@ -388,8 +382,6 @@ jobs:
       - name: Build (fails over the size budget)
         run: npm run build
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # REQ: API-902 (T27.13) - the e2e server has the guarded framework's test rows and restart hook
@@ -434,8 +426,6 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # REQ: API-902 (T27.13) - the e2e server has the guarded framework's test rows and restart hook
@@ -567,8 +557,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # REQ: OPS-903, NFR-003 (T43.2 AC 7 and 12; ADR-1125 point 15l) — the update helper's tests
@@ -626,8 +614,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
@@ -738,8 +724,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
@@ -767,8 +751,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: cargo build --profile bench-fast -p wrendns
@@ -820,14 +802,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the musl image
         run: docker buildx build --platform linux/amd64 --build-arg PROFILE=bench-fast --load -t wrendns:ci .
       - name: Workers in the image (discovery handshake, Pi-hole import)
         run: bash deploy/worker-image-e2e.sh wrendns:ci
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: Worker tests on an optimized build
@@ -846,8 +826,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: bash deploy/snmp-e2e.sh
