@@ -328,19 +328,14 @@ pub(crate) async fn answer_cert_relay(
 
     // 4. Primary's own tunnel must hold a confirmed lease (`lease_status == "ok"`).
     // When a newly linked primary just pushed `cloud_binding`, its own tunnel may still be
-    // completing its first hello/heartbeat exchange; for initial member onboarding (`First`) while
-    // the primary tunnel is running, wait briefly (up to 3 s) before answering NotNow so replicas
-    // come online immediately instead of backing off for 60 s. Renewals and stopped runtimes
-    // return NotNow immediately so expired members can fall back to SelfBootstrap without delay.
-    if req.purpose == CertRelayPurpose::First
-        && !src.cloud.is_lease_ok()
-        && src.cloud.status_snapshot().is_some()
-    {
+    // starting (`start_if_linked` runs right after `persist_link_success_online`) or completing
+    // its first hello/heartbeat exchange. For initial member onboarding (`First`), wait briefly
+    // (up to 3 s) before answering NotNow so replicas come online immediately instead of backing
+    // off for 60 s. Renewals (`Renew`) return NotNow immediately so expired members fall back to
+    // SelfBootstrap without delay.
+    if req.purpose == CertRelayPurpose::First && !src.cloud.is_lease_ok() {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while !src.cloud.is_lease_ok()
-            && src.cloud.status_snapshot().is_some()
-            && tokio::time::Instant::now() < deadline
-        {
+        while !src.cloud.is_lease_ok() && tokio::time::Instant::now() < deadline {
             if sync::write_epoch(&cluster, true).is_err() {
                 break;
             }
