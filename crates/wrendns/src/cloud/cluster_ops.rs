@@ -327,6 +327,26 @@ pub(crate) async fn answer_cert_relay(
     };
 
     // 4. Primary's own tunnel must hold a confirmed lease (`lease_status == "ok"`).
+    // When a newly linked primary just pushed `cloud_binding`, its own tunnel may still be
+    // completing its first hello/heartbeat exchange; for initial member onboarding (`First`) while
+    // the primary tunnel is running, wait briefly (up to 3 s) before answering NotNow so replicas
+    // come online immediately instead of backing off for 60 s. Renewals and stopped runtimes
+    // return NotNow immediately so expired members can fall back to SelfBootstrap without delay.
+    if req.purpose == CertRelayPurpose::First
+        && !src.cloud.is_lease_ok()
+        && src.cloud.status_snapshot().is_some()
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !src.cloud.is_lease_ok()
+            && src.cloud.status_snapshot().is_some()
+            && tokio::time::Instant::now() < deadline
+        {
+            if sync::write_epoch(&cluster, true).is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
     if !src.cloud.is_lease_ok() {
         return encode_ans(&CertRelayAns::NotNow {
             reason: "primary cloud lease is not confirmed yet; retry after 60 s".to_owned(),

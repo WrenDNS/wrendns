@@ -1126,6 +1126,21 @@ enum PostOutcome {
 impl PortalClient {
     /// Production client: built-in Mozilla `WebPKI` roots and [`crate::node_resolver::shared`].
     pub(crate) fn production() -> Result<Self, ExchangeError> {
+        // REQ: CLD-902 (T36.5 Step B8) — e2e-only hook loading a test portal root CA from
+        // `WRENDNS_E2E_CLOUD_PORTAL_CA_PEM` so the 3-node Docker Compose acceptance harness links
+        // against the local fake portal over real TLS without weakening production WebPKI trust.
+        #[cfg(feature = "e2e")]
+        if let Ok(path) = std::env::var("WRENDNS_E2E_CLOUD_PORTAL_CA_PEM")
+            && !path.trim().is_empty()
+        {
+            let http = FetchClient::with_ca_file(crate::node_resolver::shared(), path.trim())
+                .map_err(|e| ExchangeError::Untrusted(format!("TLS client init: {e}")))?;
+            let tuning = ExchangeTuning {
+                wait_scale_ms_per_sec: 250,
+                ..ExchangeTuning::default()
+            };
+            return Ok(Self { http, tuning });
+        }
         let http = FetchClient::new(crate::node_resolver::shared(), &[])
             .map_err(|e| ExchangeError::Untrusted(format!("TLS client init: {e}")))?;
         Ok(Self {
