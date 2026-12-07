@@ -285,14 +285,6 @@ pub(crate) fn plan(src: &Sources, state: &State, w: &ManagedWrite) -> Result<Man
 /// an admin, or a custom role authorized for `cache` on the primary (T27.2, T36.3); the support
 /// and update switches an admin only (T27.11). A write whose role an older node didn't send is
 /// refused until that node is upgraded.
-pub(crate) fn may_change(
-    kind: ManagedKind,
-    role: Option<Role>,
-    agent: Option<&str>,
-) -> Result<(), Problem> {
-    may_change_for_write(kind, role, None, agent)
-}
-
 fn may_change_for_write(
     kind: ManagedKind,
     role: Option<Role>,
