@@ -412,6 +412,7 @@ impl Engine {
             kind: "session",
             remote: a.remote.clone(),
             reason: None,
+            relay: None,
         };
         // 2 to 8, under the lock, against the pending change.
         let verdict: Result<(), (&'static str, bool)> = {

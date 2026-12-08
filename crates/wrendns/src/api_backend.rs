@@ -3508,6 +3508,26 @@ impl Backend for ApiBackend {
         reasons.extend(crate::health::listener_not_applied_reasons(
             &crate::gate_host::mismatched(&self.src.config.load().listen),
         ));
+        // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
+        // empty when unlinked.
+        reasons.extend(self.src.cloud.health_reasons());
+        // REQ: CLD-912 (T36.18, ADR-1062 point 2) — platform key manifest expiry and timestamp
+        // freshness staleness (degraded, DNS unaffected; empty on unlinked offline first boot).
+        reasons.extend(crate::health::platform_reasons(
+            self.src
+                .platform
+                .health_reasons(self.src.cloud.is_linked(), self.src.cloud.now_unix()),
+        ));
+        // REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1051 point 6) — unacknowledged CT alert raises
+        // severe health and blocks relayed sign-in until acknowledged on the LAN (DNS unaffected).
+        if let Some(auth) = self.src.auth.get()
+            && let Ok(hs) = auth.hosted_settings()
+            && hs.ct_alert_active
+        {
+            reasons.push(crate::health::cloud_ct_alert_reason(
+                hs.ct_alert_reason.as_deref(),
+            ));
+        }
         // REQ: OPS-010 — a standalone node in maintenance leaves its own conditions out (in a
         // cluster, the federated health does it from every node's heartbeats).
         let mut maintenance = Vec::new();
@@ -3780,6 +3800,77 @@ impl Backend for ApiBackend {
     }
     // REQ: OPS-905, ADR-907 (T51.3 stage 3, AC14) — the ONLY caller of
     // `AdminPress::from_admin_route()` and the ONLY sender of `ThreadMsg::CheckNow`.
+    fn list_device_backups(
+        &self,
+        router: &str,
+    ) -> wrendns_api::BoxFuture<
+        Result<
+            wrendns_api::device_backups_api::DeviceBackupListResponse,
+            wrendns_api::problem::Problem,
+        >,
+    > {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::device_backups::list(&src, &name))
+                .await
+                .map_err(|e| wrendns_api::problem::Problem::internal(e.to_string()))?
+        })
+    }
+
+    fn diff_device_backups(
+        &self,
+        router: &str,
+        device_key: &str,
+        from: u64,
+        to: u64,
+    ) -> wrendns_api::BoxFuture<
+        Result<
+            wrendns_api::device_backups_api::DeviceBackupDiffResponse,
+            wrendns_api::problem::Problem,
+        >,
+    > {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        let dk = device_key.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::device_backups::diff(&src, &name, &dk, from, to)
+            })
+            .await
+            .map_err(|e| wrendns_api::problem::Problem::internal(e.to_string()))?
+        })
+    }
+
+    fn snapshot_device_backups(
+        &self,
+        router: &str,
+    ) -> wrendns_api::BoxFuture<
+        Result<
+            wrendns_api::device_backups_api::DeviceBackupSnapshotResponse,
+            wrendns_api::problem::Problem,
+        >,
+    > {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        Box::pin(async move { crate::device_backups::snapshot_router(src, name).await })
+    }
+
+    fn delete_device_backups(
+        &self,
+        router: &str,
+    ) -> wrendns_api::BoxFuture<Result<u64, wrendns_api::problem::Problem>> {
+        let src = Arc::clone(&self.src);
+        let name = router.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || {
+                crate::device_backups::delete_for_router(&src, &name)
+            })
+            .await
+            .map_err(|e| wrendns_api::problem::Problem::internal(e.to_string()))?
+        })
+    }
+
     fn dhcp_check_now(
         &self,
     ) -> wrendns_api::BoxFuture<
@@ -4063,14 +4154,15 @@ impl Backend for ApiBackend {
                 active: live.map_or(0, |s| s.usage.active),
                 total: live.map_or(0, |s| s.usage.total),
                 router_dhcp_overlap,
+                relay_agents: pool.relay_agents.iter().map(ToString::to_string).collect(),
             })
         };
-        let mut info = |name: String,
-                        net: Ipv4Addr,
-                        prefix: u8,
-                        source: &str,
-                        r: Option<&crate::routers::Network>,
-                        own_vlan: Option<u16>| {
+        let info = |name: String,
+                    net: Ipv4Addr,
+                    prefix: u8,
+                    source: &str,
+                    r: Option<&crate::routers::Network>,
+                    own_vlan: Option<u16>| {
             let in_net: Vec<Ipv4Addr> = known
                 .iter()
                 .copied()
@@ -4089,7 +4181,7 @@ impl Backend for ApiBackend {
             } else {
                 (devices as f64 * 1000.0 / addresses as f64).round() / 10.0
             };
-            out.push(wrendns_api::model::NetworkInfo {
+            wrendns_api::model::NetworkInfo {
                 name,
                 subnet: format!("{net}/{prefix}"),
                 vlan: r.and_then(|r| r.vlan).or(own_vlan),
@@ -4106,11 +4198,18 @@ impl Backend for ApiBackend {
                 used_percent,
                 outside_pool,
                 dhcp_pool: dhcp_pool_for(net, prefix, r),
-            });
+            }
         };
         let nets = self.src.pipeline.router_networks.load();
         for n in nets.iter() {
-            info(n.name.clone(), n.subnet, n.prefix, "router", Some(n), None);
+            out.push(info(
+                n.name.clone(),
+                n.subnet,
+                n.prefix,
+                "router",
+                Some(n),
+                None,
+            ));
         }
         // REQ: API-013 (T24.32) — the networks this node is directly on (tagged VLAN interfaces,
         // or its own LAN), unless a router already reported the same subnet.
@@ -4120,14 +4219,14 @@ impl Backend for ApiBackend {
                 .iter()
                 .any(|r| r.subnet == n.subnet && r.prefix == n.prefix)
         }) {
-            info(
+            out.push(info(
                 n.name.clone(),
                 n.subnet,
                 n.prefix,
                 "interface",
                 None,
                 n.vlan,
-            );
+            ));
         }
         for g in clients.groups() {
             for c in &g.networks {
@@ -4138,8 +4237,27 @@ impl Backend for ApiBackend {
                 {
                     continue;
                 }
-                info(g.name.to_string(), net, c.prefix, "group", None, None);
+                out.push(info(g.name.to_string(), net, c.prefix, "group", None, None));
             }
+        }
+        // REQ: OPS-008 (T51.8) — surface configured DHCP pools (including relayed pools on
+        // remote VLANs) even when no router or local interface reported that subnet.
+        for p in &dhcp_cfg.dhcp.pool {
+            let Some((net, prefix)) = p.net() else {
+                continue;
+            };
+            let cidr = format!("{net}/{prefix}");
+            if out.iter().any(|n| n.subnet == cidr) {
+                continue;
+            }
+            out.push(info(
+                p.name.as_str().to_owned(),
+                net,
+                prefix,
+                "dhcp",
+                None,
+                None,
+            ));
         }
         out
     }
@@ -5134,6 +5252,11 @@ impl Backend for ApiBackend {
         self.src.config.load().api.allow_secrets_over_http
     }
 
+    // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded admin operations.
+    fn cloud_backend(&self) -> Option<&dyn wrendns_api::cloud_api::CloudBackend> {
+        Some(self)
+    }
+
     // REQ: API-902 (T27.13, ADR-956) — guarded changes: the node's engine does the work; the routes
     // have checked who is asking.
     fn guarded_status(
@@ -5253,6 +5376,210 @@ impl Backend for ApiBackend {
 
     fn guarded_pending_proxies(&self) -> Option<Vec<(std::net::IpAddr, u8)>> {
         self.src.guarded.get().and_then(|e| e.pending_proxies())
+    }
+
+    // REQ: API-906 (T31.20; ADR-1121) — enabled companion origins for shell CSP `frame-src`.
+    fn companion_origins(&self) -> Vec<String> {
+        self.src
+            .config
+            .load()
+            .companion
+            .iter()
+            .filter(|c| c.enabled)
+            .filter_map(wrendns_config::CompanionConfig::upstream_origin)
+            .collect()
+    }
+
+    fn companions(&self, is_admin: bool) -> wrendns_api::companions_api::CompanionsList {
+        crate::companions::list_for_api(&self.src, is_admin)
+    }
+
+    fn companion_discover(
+        &self,
+        req: wrendns_api::companions_api::CompanionDiscoverRequest,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionDiscovery, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            let cfg = src.config.load_full();
+            let file_cfg = src.file_config.load_full();
+            let device_names = src.pipeline.device_names.load_full();
+            let member_ips = crate::companions::member_ips_of(&src);
+            src.companions
+                .discover(req, &cfg, &file_cfg, &device_names, member_ips)
+                .await
+        })
+    }
+
+    fn companion_patch(
+        &self,
+        id: String,
+        patch: wrendns_api::companions_api::CompanionPatch,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntry, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companions::patch_companion(&src, id, patch, by).await })
+    }
+
+    fn companion_delete(
+        &self,
+        id: String,
+        keep_record: bool,
+        by: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(
+            async move { crate::companions::delete_companion(&src, id, keep_record, by).await },
+        )
+    }
+
+    fn companion_ticket_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::ticket_precheck(&self.src, id, role)
+    }
+
+    fn companion_sign_ticket(
+        &self,
+        req: wrendns_api::companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionTicketAnswer, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::sign_ticket(&src, req) })
+    }
+
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionSelf, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_self(&src, &id).await })
+    }
+
+    fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
+        crate::companion_keys::introspect_precheck(&self.src, id)
+    }
+
+    fn companion_self_entitlement(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntitlementAnswer, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_self_entitlement(&src, &id) })
+    }
+
+    fn companion_keys(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::build_keys(&src).await })
+    }
+
+    fn companion_rotate_keys(
+        &self,
+        _by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::rotate_keys(&src).await })
+    }
+
+    fn companion_issue_token(
+        &self,
+        id: String,
+        _by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionPairingBundle, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::issue_pairing_bundle(&src, &id).await })
+    }
+
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        let id = crate::companion_keys::ensure_registry_id(&self.src).ok()?;
+        Some((crate::companion_keys::node_name_of(&self.src), id))
+    }
+
+    fn companion_member_removed(&self) {
+        crate::companion_keys::on_member_removed(&self.src);
+    }
+
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed).is_some()
+    }
+
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::ticket_precheck(&self.src, id, role)?;
+        if relayed {
+            let cfg = self.src.config.load();
+            let allowed = cfg
+                .companion
+                .iter()
+                .find(|c| c.id.as_str() == id && c.enabled)
+                .is_some_and(|c| c.allow_relay);
+            if !allowed {
+                return Err(Problem::new(
+                    wrendns_api::problem::Code::CompanionNotRelayed,
+                    format!("companion `{id}` is not enabled through WrenDNS Cloud"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn companion_create_pass(
+        &self,
+        input: wrendns_api::companions_api::CompanionPassInput,
+    ) -> Result<wrendns_api::companions_api::CompanionPassAnswer, Problem> {
+        self.companion_pass_precheck(&input.companion_id, input.role, input.relayed)?;
+        let cfg = self.src.config.load();
+        let tenant = cfg
+            .companion
+            .iter()
+            .find(|c| c.id.as_str() == input.companion_id && c.enabled)
+            .and_then(|entry| crate::companion_keys::tenant_for_companion(&self.src, entry));
+        self.src.companions.proxy.passes.create(input, tenant)
+    }
+
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        self.src
+            .companions
+            .proxy
+            .passes
+            .revoke_for_session_companion(id, session_id_hash);
+    }
+
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        // §8.10: if forwarding headers arrive when no proxy public_url is listed, or if Host is
+        // not a verified shell origin, fall back to today's CSP so the UI keeps working.
+        if has_forwarding && self.src.config.load().api.public_url.is_none() {
+            return Vec::new();
+        }
+        if crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed).is_none() {
+            return Vec::new();
+        }
+        crate::companion_keys::shell_origins_of(&self.src, https, relayed)
+    }
+
+    // REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — wait until every member announces
+    // `custom_roles` before creating or assigning a custom role.
+    fn check_custom_roles_gate(&self) -> Result<(), Problem> {
+        crate::upgrade_gate::enforce(
+            self.src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::CustomRoles,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then retry. DNS is unaffected.")
+        })
     }
 
     // REQ: OPS-004 (ADR-046) — "Check now" in Settings.
@@ -5723,6 +6050,7 @@ impl Backend for ApiBackend {
                     let current = state
                         .config_version()
                         .map_err(|e| Problem::internal(e.to_string()))?;
+                    enforce_custom_role_client(&src, &w, current)?;
                     plan_client(&src, &state, &w).map(|p| (p, current))
                 })
                 .await
@@ -6383,6 +6711,101 @@ fn owner_of_write(
     Ok(owner)
 }
 
+// REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded admin operations backed
+// by `CloudRuntime` + `cloud::sync`.
+impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
+    fn cloud_status(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::build_status(src).await })
+    }
+
+    fn cloud_remote_guarded_allowed(&self) -> bool {
+        let cfg = self.src.config.load();
+        self.src
+            .cloud
+            .api
+            .relay_policy(std::path::Path::new(cfg.node.data_dir.as_str()))
+            .allow_remote_guarded
+    }
+
+    fn cloud_remote_admin_allowed(&self) -> bool {
+        let cfg = self.src.config.load();
+        self.src
+            .cloud
+            .api
+            .relay_policy(std::path::Path::new(cfg.node.data_dir.as_str()))
+            .allow_remote_admin
+    }
+
+    fn cloud_link_start(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudLinkStartRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudLinkStartResponse, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::start_link(src, caller, req).await })
+    }
+
+    fn cloud_link_poll(
+        &self,
+        attempt_id: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudLinkPollResponse, Problem>>
+    {
+        let res = crate::cloud::api::poll_link(&self.src, &attempt_id);
+        Box::pin(std::future::ready(res))
+    }
+
+    fn cloud_unlink(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudActionRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudUnlinkResponse, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::unlink(src, caller, req).await })
+    }
+
+    fn cloud_new_key(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudActionRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudNewKeyResponse, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::make_new_key(src, caller, req).await })
+    }
+
+    fn cloud_move_slug(
+        &self,
+        _caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudMoveSlugRequestBody,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudMoveSlugResponse, Problem>>
+    {
+        let res = crate::cloud::api::move_slug(&self.src, req);
+        Box::pin(std::future::ready(res))
+    }
+
+    fn cloud_retry(
+        &self,
+        _caller: wrendns_api::cloud_api::CloudCaller,
+        _req: wrendns_api::cloud_api::CloudActionRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudRetryResponse, Problem>> {
+        let res = crate::cloud::api::retry_now(&self.src);
+        Box::pin(std::future::ready(res))
+    }
+
+    fn cloud_update_settings(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_api::CloudSettingsRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudSettingsResponse, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::api::update_settings(src, caller, req).await })
+    }
+}
+
 /// The `state.db` kind for an API kind.
 fn kind_name(k: ManagedKind) -> &'static str {
     match k {
@@ -6478,6 +6901,7 @@ pub(crate) fn spawn_rule_sweep(
                     simulate: None,
                     // The node itself: a quick rule holds no credential.
                     role: Some(wrendns_api::auth::Role::Admin),
+                    role_name: None,
                     agent: None,
                     origin: None,
                     node_view: None,
@@ -7276,6 +7700,23 @@ fn plan_managed(
         return Err(Problem::invalid("the name is empty"));
     }
     let file = plan_files(src);
+    // REQ: API-906 (T31.20, §7.3) — a local DNS name owned by a managed `[[companion]]` cannot be
+    // edited or deleted through `/api/v1/records/{name}` (`409 managed_by_companion`).
+    if w.kind == ManagedKind::Record {
+        let running = src.config.load();
+        if let Some(comp) = running.companion.iter().find(|c| {
+            c.record == wrendns_config::CompanionRecord::Managed
+                && !c.address.is_empty()
+                && c.upstream_host()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&name))
+        }) {
+            return Err(Problem::new(
+                Code::ManagedByCompanion,
+                format!("`{name}` is managed by companion `{}`", comp.label),
+            )
+            .hint("Edit or remove this companion in Settings → Companions."));
+        }
+    }
     let in_files = match w.kind {
         ManagedKind::Record => file
             .record
@@ -9171,8 +9612,41 @@ impl ApiBackend {
                     } else {
                         "file".into()
                     },
+                    managed_by: None,
                 }),
             }
+        }
+        // REQ: API-906 (T31.20, §7.3) — surface companion-managed A/AAAA records read-only on the
+        // Names page (`Managed by companion <label>`).
+        for c in &cfg.companion {
+            if c.record != wrendns_config::CompanionRecord::Managed || c.address.is_empty() {
+                continue;
+            }
+            let Some(host) = c.upstream_host() else {
+                continue;
+            };
+            if out.iter().any(|n| n.name.eq_ignore_ascii_case(&host)) {
+                continue;
+            }
+            let records = c
+                .address
+                .iter()
+                .map(|ip| RecordInput {
+                    rtype: match ip {
+                        std::net::IpAddr::V4(_) => "A".into(),
+                        std::net::IpAddr::V6(_) => "AAAA".into(),
+                    },
+                    value: ip.to_string(),
+                    ttl: Some(300),
+                    node_only: false,
+                })
+                .collect();
+            out.push(LocalName {
+                name: host,
+                records,
+                source: "companion".into(),
+                managed_by: Some(c.label.to_string()),
+            });
         }
         out
     }
@@ -9273,6 +9747,7 @@ impl ApiBackend {
                     let current = state
                         .config_version()
                         .map_err(|e| Problem::internal(e.to_string()))?;
+                    enforce_custom_role_managed(&src, &state, &w, current)?;
                     // REQ: API-014, CLU-003 (ADR-048 amended 2026-12-02, review of 2026-12-02) -
                     // the exception decided again here, under the write lock, from what the
                     // plan merges (the files and the stored rows), not from the configuration
@@ -11728,6 +12203,7 @@ mod group_content_marker_tests {
             by: "t".into(),
             simulate: None,
             role: None,
+            role_name: None,
             agent: agent.map(str::to_owned),
             origin: None,
             node_view: None,
@@ -11738,6 +12214,199 @@ mod group_content_marker_tests {
         assert_eq!(e.code, Code::AgentNotAllowed);
         assert!(plan_override(&src, &state, &write(None)).is_ok());
     }
+}
+
+/// REQ: API-004 (T36.3; ADR-1049 point 6) — returns `Some(role_name)` when the caller used a
+/// custom role rather than one of the three built-in presets (`viewer`, `operator`, `admin`).
+fn custom_role_name(role_name: Option<&str>) -> Option<&str> {
+    let raw = role_name?.trim();
+    if raw.is_empty() || wrendns_api::auth::Role::parse(&raw.to_ascii_lowercase()).is_some() {
+        return None;
+    }
+    Some(raw)
+}
+
+fn override_exists<T: crate::managed::Named>(
+    name: &str,
+    file_items: &[T],
+    ovr_items: &[(String, crate::managed::Ovr<T>)],
+) -> bool {
+    match ovr_items.iter().find(|(k, _)| k == name) {
+        Some((_, crate::managed::Ovr::Set(_))) => true,
+        Some((_, crate::managed::Ovr::Hidden)) => false,
+        None => file_items
+            .iter()
+            .any(|item| crate::managed::Named::name(item) == name),
+    }
+}
+
+/// REQ: API-004 (T36.3; ADR-1049 point 6) — determines whether the target entry of `w` currently
+/// exists on the primary under the config-write lock, so `PUT` chooses `Verb::Update` vs
+/// `Verb::Create`.
+fn managed_entry_exists(
+    src: &Sources,
+    state: &wrendns_store::state::State,
+    w: &ManagedWrite,
+) -> bool {
+    if wrendns_api::auth::roles::is_singleton_managed_kind(w.kind) {
+        return true;
+    }
+    let file = plan_files(src);
+    let entries = crate::managed::entries(state);
+    let trimmed = w.name.trim();
+    match w.kind {
+        ManagedKind::Record => {
+            let n = norm(&w.name);
+            file.record.iter().any(|r| norm(&r.name) == n)
+                || entries.records.iter().any(|(k, _)| norm(k) == n)
+        }
+        ManagedKind::Zone => {
+            let n = norm(&w.name);
+            file.zone.iter().any(|z| norm(&z.name) == n)
+                || entries.zones.iter().any(|(k, _)| norm(k) == n)
+        }
+        ManagedKind::Forward => {
+            let n = norm(&w.name);
+            file.route
+                .iter()
+                .any(|r| r.match_suffix.iter().any(|s| norm(s) == n))
+                || entries.forwards.iter().any(|(k, _)| norm(k) == n)
+        }
+        ManagedKind::Location => {
+            let n = norm(&w.name);
+            file.location.iter().any(|l| l.slug.as_str() == n)
+                || entries.locations.iter().any(|(k, _)| k.as_str() == n)
+        }
+        ManagedKind::Rule => {
+            let n = norm(&w.name);
+            file.rule.iter().any(|r| norm(&r.id) == n)
+                || entries.rules.iter().any(|r| norm(&r.id) == n)
+        }
+        ManagedKind::Upstream => override_exists(trimmed, &file.upstream, &entries.upstreams),
+        ManagedKind::UpstreamGroup => {
+            override_exists(trimmed, &file.upstream_group, &entries.upstream_groups)
+        }
+        ManagedKind::List => override_exists(trimmed, &file.list, &entries.lists),
+        ManagedKind::Group | ManagedKind::GroupSources => {
+            override_exists(trimmed, &file.group, &entries.groups)
+        }
+        ManagedKind::AlertDestination => override_exists(
+            trimmed,
+            &file.alerts.destination,
+            &entries.alert_destinations,
+        ),
+        ManagedKind::AlertRule => override_exists(trimmed, &file.alerts.rule, &entries.alert_rules),
+        ManagedKind::Schedule => override_exists(trimmed, &file.schedule, &entries.schedules),
+        ManagedKind::AnomalyMute => {
+            override_exists(trimmed, &file.anomaly_mute, &entries.anomaly_mutes)
+        }
+        ManagedKind::KubernetesMap => {
+            match entries.kubernetes_map.iter().find(|(k, _)| k == trimmed) {
+                Some((_, crate::managed::Ovr::Set(_))) => true,
+                Some((_, crate::managed::Ovr::Hidden)) => false,
+                None => file.kubernetes.map.iter().any(|r| r.key() == trimmed),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// REQ: API-004 (T36.3 AC 2, AC 4; ADR-1049 points 5, 6) — enforces exact `create` vs `update` vs
+/// `remove` for custom roles on the primary under `src.config_writes` and `If-Match`. Applies to
+/// both `dry_run = true` and `dry_run = false`.
+fn enforce_custom_role_managed(
+    src: &Sources,
+    state: &wrendns_store::state::State,
+    w: &ManagedWrite,
+    current: u64,
+) -> Result<(), Problem> {
+    let Some(role_name) = custom_role_name(w.role_name.as_deref()) else {
+        return Ok(());
+    };
+    if let Some(v) = w.expect
+        && v != current
+    {
+        return Err(version_conflict(current));
+    }
+    if wrendns_api::auth::roles::is_admin_only_managed_kind(w.kind)
+        || w.kind == ManagedKind::GroupSources
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{role_name}` cannot modify admin-only kind `{:?}`",
+                w.kind
+            ),
+        ));
+    }
+    let kind = wrendns_api::auth::roles::object_kind_of(w.kind);
+    let verb = if w.body.is_none() {
+        wrendns_api::auth::Verb::Remove
+    } else if managed_entry_exists(src, state, w) {
+        wrendns_api::auth::Verb::Update
+    } else {
+        wrendns_api::auth::Verb::Create
+    };
+    let auth = src
+        .auth
+        .get()
+        .ok_or_else(|| Problem::unavailable("the auth store isn't open yet"))?;
+    let resolved = auth.resolve_role(role_name)?;
+    if !resolved.permissions.contains(kind, verb) {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{}` lacks permission `{}:{}`",
+                resolved.name,
+                kind.as_str(),
+                verb.as_str()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// REQ: API-004 (T36.3 AC 2; ADR-1049 point 6) — enforces exact `clients:create` vs
+/// `clients:update` vs `clients:remove` for custom roles on the primary under `src.config_writes`
+/// and `If-Match`.
+fn enforce_custom_role_client(src: &Sources, w: &ClientWrite, current: u64) -> Result<(), Problem> {
+    let Some(role_name) = custom_role_name(w.role_name.as_deref()) else {
+        return Ok(());
+    };
+    if let Some(v) = w.expect
+        && v != current
+    {
+        return Err(version_conflict(current));
+    }
+    let verb = if w.input.is_none() {
+        wrendns_api::auth::Verb::Remove
+    } else {
+        let cfg = unheld_config(src);
+        if cfg.client.iter().any(|c| c.name.as_str() == w.name) {
+            wrendns_api::auth::Verb::Update
+        } else {
+            wrendns_api::auth::Verb::Create
+        }
+    };
+    let auth = src
+        .auth
+        .get()
+        .ok_or_else(|| Problem::unavailable("the auth store isn't open yet"))?;
+    let resolved = auth.resolve_role(role_name)?;
+    if !resolved
+        .permissions
+        .contains(wrendns_api::auth::ObjectKind::Clients, verb)
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{}` lacks permission `clients:{}`",
+                resolved.name,
+                verb.as_str()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// REQ: DSC-902 (T31.2) - the CMDB's reads are synchronous SQLite; they run on the blocking pool,

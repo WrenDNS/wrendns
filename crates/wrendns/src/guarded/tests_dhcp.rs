@@ -170,6 +170,7 @@ fn dhcp_config() -> Arc<Config> {
                 previous_mclt_secs: None,
                 exclusions: Vec::new(),
                 listen_only_min_secs: 600,
+                relay_agents: Vec::new(),
             }],
             reservation: Vec::new(),
         },
@@ -206,6 +207,7 @@ fn admin_caller() -> GuardedCaller {
             kind: "session",
             remote: Some("192.0.2.10".to_owned()),
             reason: None,
+            relay: None,
         },
         username: "admin".to_owned(),
         session: Some("sess-admin".to_owned()),
@@ -461,6 +463,7 @@ async fn ops_905_unreadable_gateway_policy() {
         tls_insecure_skip_verify: false,
         interval_secs: 60,
         offline_days: 0,
+        config_backup: false,
     }];
     let mut statuses = HashMap::new();
     statuses.insert(

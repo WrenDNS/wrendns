@@ -585,6 +585,22 @@ pub(crate) fn rpc_handler(
                     crate::guarded::prod::handle_entry(&src, &cluster, &peer, &body)
                 };
             }
+            if kind == crate::companions::KIND_WRITE {
+                // REQ: API-906 (T31.20; ADR-1121 point 3) — cluster-wide companion write forwarded
+                // from a replica to the primary.
+                if ephemeral {
+                    return Err("an ephemeral member can't write companions".into());
+                }
+                return crate::companions::handle_cluster_write(src, cluster, peer, body).await;
+            }
+            if kind == crate::companion_keys::KIND_KEYS {
+                // REQ: API-906 (T31.21; ADR-1121 point 6) — each full member answers with its own
+                // Ed25519 public JWKS, API addresses, TLS pins, and HTTPS shell origins.
+                if ephemeral {
+                    return Err("an ephemeral member holds no companion signing keys".into());
+                }
+                return crate::companion_keys::handle_keys_rpc(&src);
+            }
             if kind == crate::secrets::sync::KIND_FETCH {
                 // REQ: CLU-015 (ADR-903 §6) — a full member reads this node's stored secrets (the
                 // primary's rows, or a replica's for the primary's reverse heal). Over mTLS only.
@@ -601,6 +617,60 @@ pub(crate) fn rpc_handler(
             if kind == crate::secrets::sync::KIND_ADOPT {
                 // REQ: CLU-015 — a joining full member hands its own secrets to the primary.
                 return crate::secrets::sync::answer_adopt(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_BINDING_PUSH {
+                // REQ: CLD-902 (T36.5, ADR-1120 point 5) — the primary pushes its `cloud_binding`
+                // state to a full member outside the configuration manifest. Primary identity is
+                // verified inside via `current_primary_epoch` (works even before `registry.json`
+                // replicates to a newly joined member).
+                if cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("witness and ephemeral nodes hold no cloud binding".into());
+                }
+                return crate::cloud::sync::answer_push(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_BINDING_FETCH {
+                // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member pulls the primary's
+                // `cloud_binding` copy when behind or reconnecting.
+                if ephemeral || cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("an ephemeral member holds no cloud binding".into());
+                }
+                return crate::cloud::sync::answer_fetch(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
+                // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
+                // `move_applied` so the primary records the `slug_moved` unlink marker.
+                if ephemeral || cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("an ephemeral member cannot report a slug move".into());
+                }
+                return crate::cloud::sync::answer_slug_moved(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_KEY_QUERY {
+                // REQ: CLD-902 (T36.5, `spec/14` §4.4) — primary queries each full member's
+                // Ed25519 cloud SPKI (creating the key if absent) during device-code linking.
+                if cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("witness and ephemeral nodes do not hold cloud keys".into());
+                }
+                return crate::cloud::cluster_ops::answer_key_query(src, cluster, peer, body).await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_CERT_RELAY {
+                // REQ: CLD-902 (T36.5, `spec/14` §4, §4.1, §4.5) — full member sends its Ed25519
+                // PKCS#10 CSR to the primary for countersigning (`first` or `renew`) and relay.
+                if ephemeral || cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err(
+                        "witness and ephemeral nodes cannot request cloud certificates".into(),
+                    );
+                }
+                return crate::cloud::cluster_ops::answer_cert_relay(src, cluster, peer, body)
+                    .await;
+            }
+            if kind == wrendns_cluster::wire::CLOUD_NEEDS_NEW_KEY {
+                // REQ: CLD-902 (T36.5, `spec/14` §4.4) — primary tells a full member named in
+                // `needs_new_key` to rotate its cloud key and request `first`.
+                if cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("witness and ephemeral nodes do not hold cloud keys".into());
+                }
+                return crate::cloud::cluster_ops::answer_needs_new_key(src, cluster, peer, body)
+                    .await;
             }
             if kind == crate::secrets_api::KIND_PUT || kind == crate::secrets_api::KIND_DELETE {
                 // REQ: API-015 (ADR-903 §4) — a replica's secret write (a user acted there);
@@ -665,7 +735,11 @@ pub(crate) fn rpc_handler(
                 if ephemeral {
                     return Err("an ephemeral member can't remove cluster members".into());
                 }
-                return crate::node_removal::handle(src, cluster, peer, body).await;
+                let res = crate::node_removal::handle(Arc::clone(&src), cluster, peer, body).await;
+                if res.is_ok() {
+                    crate::companion_keys::on_member_removed(&src);
+                }
+                return res;
             }
             if kind == crate::devices::KIND {
                 // REQ: CLU-002 (ADR-125) — the device names this node's routers and mDNS know.
@@ -1029,6 +1103,9 @@ pub(crate) struct Federated {
     /// REQ: DSC-918 (T31.9b eleventh round) - this node's CMDB runtime, for the clear
     /// `[discovery] node` a forwarded feed read looks for (the status shows a label at level 1).
     cmdb: Arc<crate::cmdb::runtime::Runtime>,
+    /// REQ: CLD-902 (T36.5) — optional node sources so primary `remove_node` triggers
+    /// `MemberRemoved` on WrenDNS Cloud immediately after removing a full member.
+    sources: Option<Arc<crate::http::Sources>>,
 }
 
 /// When the primary was last asked for its router view, whom, and what it answered (`None`: it
@@ -1125,7 +1202,15 @@ impl Federated {
             router_view: Arc::new(Mutex::new(None)),
             secrets_since: Arc::new(Mutex::new(std::collections::HashMap::new())),
             cmdb,
+            sources: None,
         }
+    }
+
+    /// Attaches node [`crate::http::Sources`] so primary cluster mutations (such as full-member
+    /// removal) can notify the cloud runtime without changing DNS answering (`CLD-902`, `CLU-004`).
+    pub(crate) fn with_sources(mut self, sources: Arc<crate::http::Sources>) -> Self {
+        self.sources = Some(sources);
+        self
     }
 
     /// REQ: OPS-010 — the same reads without the nodes `ids` names (the alert task leaves
@@ -1148,6 +1233,7 @@ impl Federated {
             router_view: Arc::clone(&self.router_view),
             secrets_since: Arc::clone(&self.secrets_since),
             cmdb: Arc::clone(&self.cmdb),
+            sources: self.sources.clone(),
         }
     }
 
@@ -1627,6 +1713,7 @@ impl Backend for Federated {
             router_view: Arc::clone(&self.router_view),
             secrets_since: Arc::clone(&self.secrets_since),
             cmdb: Arc::clone(&self.cmdb),
+            sources: self.sources.clone(),
         }))
     }
     fn local(&self) -> Option<Shared> {
@@ -1650,6 +1737,7 @@ impl Backend for Federated {
             router_view: Arc::clone(&self.router_view),
             secrets_since: Arc::clone(&self.secrets_since),
             cmdb: Arc::clone(&self.cmdb),
+            sources: self.sources.clone(),
         }))
     }
     fn promote(&self, req: PromoteRequest, by: String) -> Result<ClusterView, Problem> {
@@ -3072,18 +3160,34 @@ impl Backend for Federated {
             crate::rollout::surface::Call::Command(w),
         ))
     }
-    // REQ: CLU-001 (ADR-155, GitHub issue #5) — the primary keeps the member list: a replica
-    // sends the request there.
+    // REQ: CLU-001 (ADR-155, GitHub issue #5), CLD-902 (T36.5) — the primary keeps the member
+    // list and notifies WrenDNS Cloud immediately on full-member removal: a replica sends the
+    // request to the primary.
     fn remove_node(
         &self,
         w: wrendns_api::NodeRemoveWrite,
     ) -> BoxFuture<Result<wrendns_api::model::NodeRemoval, Problem>> {
         let cluster = Arc::clone(&self.cluster);
+        let dry_run = w.dry_run;
+        let local = Arc::clone(&self.local);
         if cluster.is_primary() {
-            return Box::pin(crate::node_removal::remove(cluster, w));
+            let sources = self.sources.clone();
+            return Box::pin(async move {
+                let res = crate::node_removal::remove(sources, cluster, w).await?;
+                if !dry_run && res.removed {
+                    local.companion_member_removed();
+                }
+                Ok(res)
+            });
         }
         let primary = cluster.reachable_primary();
-        Box::pin(crate::node_removal::send(cluster, primary, w))
+        Box::pin(async move {
+            let res = crate::node_removal::send(cluster, primary, w).await?;
+            if !dry_run && res.removed {
+                local.companion_member_removed();
+            }
+            Ok(res)
+        })
     }
     // REQ: OBS-010 (T9.6) — alerts are evaluated here (the primary) or nowhere: this node's.
     fn alerts_status(&self) -> wrendns_api::model::AlertsStatus {
@@ -4048,6 +4152,11 @@ impl Backend for Federated {
     fn secrets_over_http_allowed(&self) -> bool {
         self.local.secrets_over_http_allowed()
     }
+    // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded actions run on this
+    // node's local cloud runtime (which enforces primary/member authority itself).
+    fn cloud_backend(&self) -> Option<&dyn wrendns_api::cloud_api::CloudBackend> {
+        self.local.cloud_backend()
+    }
     // REQ: API-902 (T27.13, ADR-956 §5) — guarded changes are node-local: the engine on this node
     // forwards a request for another node itself (only the primary does), over the cluster
     // channel with a signed assertion; nothing here gathers or fans out.
@@ -4110,6 +4219,146 @@ impl Backend for Federated {
     }
     fn guarded_pending_proxies(&self) -> Option<Vec<(std::net::IpAddr, u8)>> {
         self.local.guarded_pending_proxies()
+    }
+    fn companion_origins(&self) -> Vec<String> {
+        self.local.companion_origins()
+    }
+    fn companions(&self, is_admin: bool) -> wrendns_api::companions_api::CompanionsList {
+        self.local.companions(is_admin)
+    }
+    fn companion_discover(
+        &self,
+        req: wrendns_api::companions_api::CompanionDiscoverRequest,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionDiscovery, Problem>> {
+        self.local.companion_discover(req)
+    }
+    fn companion_patch(
+        &self,
+        id: String,
+        patch: wrendns_api::companions_api::CompanionPatch,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntry, Problem>> {
+        self.local.companion_patch(id, patch, by)
+    }
+    fn companion_delete(
+        &self,
+        id: String,
+        keep_record: bool,
+        by: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        self.local.companion_delete(id, keep_record, by)
+    }
+    fn companion_ticket_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+    ) -> Result<(), Problem> {
+        self.local.companion_ticket_precheck(id, role)
+    }
+    fn companion_sign_ticket(
+        &self,
+        req: wrendns_api::companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionTicketAnswer, Problem>> {
+        self.local.companion_sign_ticket(req)
+    }
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionSelf, Problem>> {
+        self.local.companion_self(id)
+    }
+    fn companion_introspect_precheck(&self, id: &str) -> Result<(), Problem> {
+        self.local.companion_introspect_precheck(id)
+    }
+    fn companion_self_entitlement(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionEntitlementAnswer, Problem>> {
+        self.local.companion_self_entitlement(id)
+    }
+    fn companion_keys(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        self.local.companion_keys()
+    }
+    fn companion_rotate_keys(
+        &self,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionKeys, Problem>> {
+        self.local.companion_rotate_keys(by)
+    }
+    fn companion_issue_token(
+        &self,
+        id: String,
+        by: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionPairingBundle, Problem>> {
+        self.local.companion_issue_token(id, by)
+    }
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        self.local.companion_registry_id()
+    }
+    fn companion_member_removed(&self) {
+        self.local.companion_member_removed();
+    }
+    fn companion_host_allowed(&self, host: &str, https: bool, relayed: bool) -> bool {
+        self.local.companion_host_allowed(host, https, relayed)
+    }
+    fn companion_pass_precheck(
+        &self,
+        id: &str,
+        role: wrendns_api::auth::Role,
+        relayed: bool,
+    ) -> Result<(), Problem> {
+        self.local.companion_pass_precheck(id, role, relayed)
+    }
+    fn companion_create_pass(
+        &self,
+        input: wrendns_api::companions_api::CompanionPassInput,
+    ) -> Result<wrendns_api::companions_api::CompanionPassAnswer, Problem> {
+        self.local.companion_create_pass(input)
+    }
+    fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
+        self.local.companion_delete_pass(id, session_id_hash);
+    }
+    fn companion_shell_origins_for_csp(
+        &self,
+        host: &str,
+        https: bool,
+        relayed: bool,
+        has_forwarding: bool,
+    ) -> Vec<String> {
+        self.local
+            .companion_shell_origins_for_csp(host, https, relayed, has_forwarding)
+    }
+    fn check_custom_roles_gate(&self) -> Result<(), Problem> {
+        self.local.check_custom_roles_gate()
+    }
+    // REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135) — UniFi device configuration
+    // backups are stored node-locally under this node's `secrets.key` (`state.db`).
+    fn list_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<wrendns_api::device_backups_api::DeviceBackupListResponse, Problem>> {
+        self.local.list_device_backups(router)
+    }
+    fn diff_device_backups(
+        &self,
+        router: &str,
+        device_key: &str,
+        from: u64,
+        to: u64,
+    ) -> BoxFuture<Result<wrendns_api::device_backups_api::DeviceBackupDiffResponse, Problem>> {
+        self.local.diff_device_backups(router, device_key, from, to)
+    }
+    fn snapshot_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<wrendns_api::device_backups_api::DeviceBackupSnapshotResponse, Problem>>
+    {
+        self.local.snapshot_device_backups(router)
+    }
+    fn delete_device_backups(&self, router: &str) -> BoxFuture<Result<u64, Problem>> {
+        self.local.delete_device_backups(router)
     }
 }
 

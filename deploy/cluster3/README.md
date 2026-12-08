@@ -173,3 +173,27 @@ The image builds with its own cache (`BUILD_CACHE_SCOPE=-cluster3`), apart from 
 worktree shares: a shared cache can hold a crate built from another worktree's sources and fail with a
 false compile error (`no method named ...`). Set `CLUSTER3_CACHE_SCOPE` (for example `-mybranch`) to keep
 one worktree's cache apart from the others.
+
+## Three-node WrenDNS Cloud acceptance test (`cloud_e2e.sh`, T36.5 AC 7)
+
+`deploy/cluster3/cloud_e2e.sh` overlays `compose-cloud.yaml` onto `compose.yaml` to run a throwaway
+local fake portal and fake broker (`Dockerfile.fake-cloud`, compiling the `wrendns-tunnel` example
+`e2e_fake_cloud` with `--features fake-broker`; `fake-broker` never enters the `wrendns` binary)
+alongside the three-node cluster:
+
+```sh
+deploy/cluster3/cloud_e2e.sh                          # builds wrendns:cluster3-test and fake-cloud
+WRENDNS_IMAGE=wrendns:cluster3-test deploy/cluster3/cloud_e2e.sh  # reuses a prebuilt e2e image
+```
+
+It verifies:
+1. Unlinked nodes emit zero `wrendns_cloud_*` metrics (`CLD-901`).
+2. One RFC 8628 device-code link on `primary` collects both replicas' Ed25519 key fingerprints,
+   completes on portal approval, and brings all three containers online (`wrendns_cloud_tunnel_up 1`),
+   with both replicas obtaining individual certificates through primary countersigning over mTLS and
+   all three publishing `NodeNames`.
+3. Pausing `fake-cloud` leaves DNS answering on all three containers (`CLU-004`), and unpausing
+   recovers all three tunnels.
+4. `POST /api/v1/cloud/unlink` closes all three tunnels within 5 s with broker `Disconnect`
+   confirmation while DNS keeps answering.
+

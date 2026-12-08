@@ -1,0 +1,12 @@
+# History hits that `check-private.py --history --known` accepts (DOC-006).
+# Each line is a report line exactly as printed: a commit, a path and a denylist pattern number,
+# never the matched text. These commits cannot be rewritten without a force-push of main, or are
+# held only by pull request refs that GitHub alone can remove. The tree is clean of all of them.
+# Accepted by the maintainer on 2026-12-08. Any other history hit still fails the nightly job.
+commit 602b83088ea3 crates/wrendns-api/src/dhcp_api.rs: pattern #5
+commit 602b83088ea3 docs/help/topics.json: pattern #5
+commit 7498a5b3ef5b crates/wrendns/src/dhcp/mod.rs: pattern #5
+commit 9967df41e9ea spec/14-cloud-protocol.md: pattern #5
+commit 5988c675565a spec/10-roadmap-and-tasks.md: pattern #31
+commit 022e6ba520b9 spec/10-roadmap-and-tasks.md: pattern #31
+commit 59da8ceefda0 crates/wrendns/src/access_settings_tests.rs: pattern #1

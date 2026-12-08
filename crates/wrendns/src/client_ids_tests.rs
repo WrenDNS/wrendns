@@ -875,6 +875,8 @@ async fn dsc_919_a_write_by_id_follows_the_id() {
         simulate: None,
         origin: None,
         id: Some(id.to_owned()),
+        role: None,
+        role_name: None,
     };
     backend.write_client(delete_by(&first_id)).await.unwrap();
     assert!(stored_row(&h, "old tv").is_none(), "the ID's device went");
@@ -923,6 +925,8 @@ async fn dsc_919_a_write_by_an_id_the_entry_node_did_not_know() {
             simulate: None,
             origin: None,
             id: Some(id.to_owned()),
+            role: None,
+            role_name: None,
         };
     let input: wrendns_api::model::ClientInput =
         serde_json::from_value(json!({ "match": ["192.0.2.90"], "groups": ["kids"] })).unwrap();

@@ -99,7 +99,18 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_dns_delegation(&v) {
         out.push(Feature::DnsProviderDelegation);
     }
+    if shared_uses_cloud(&v) {
+        out.push(Feature::Cloud);
+    }
     out
+}
+
+/// Whether a shared configuration (as JSON) has a non-empty `[cloud] lan_networks` list.
+fn shared_uses_cloud(v: &serde_json::Value) -> bool {
+    v.get("cloud")
+        .and_then(|c| c.get("lan_networks"))
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
 }
 
 /// Whether a shared configuration (as JSON) has a `delegated` `[[dns_provider]]` entry.
@@ -1009,6 +1020,11 @@ async fn import_identities(
     // ends its sessions here too (the import did) and drops cached Basic results.
     for id in &rep.signed_out {
         auth.forget_basic(*id);
+    }
+    // REQ: API-004, CLU-003 (T36.3) — a replicated custom-role change or user-role change
+    // clears cached HTTP Basic results so updated permissions take effect immediately.
+    if rep.roles_changed {
+        auth.clear_basic_cache();
     }
     if !rep.replaced_local.is_empty() {
         warn!(users = ?rep.replaced_local, "cluster: users made on this node now use the primary's account of the same name");

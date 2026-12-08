@@ -301,6 +301,36 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. Active DHCPv4 leases served by WrenDNS and per-pool lease counts (`active`, `total`, `state`, `rangeStart`, `rangeEnd`). At privacy level 0 returns clear host names; at privacy level 1 host names are hashed with the cluster privacy key (MACs and IPs stay clear); at privacy level 2 and above returns pool counts only (`rowsHidden: true`, no per-lease rows or host names). Needs the dhcp:read scope (never in default scopes).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_dhcp_leases"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read-only. DHCPv4 runtime status: whether DHCP is enabled, bind errors, serving refusal reason, section 1.1 service-impact summary, per-pool state (`off`, `listen_only`, `serving`), active/total lease counts, running safety waits (`W`/`Wl`), unanswered and renewed-in-wait counts, passive observations (foreign DHCP servers, router overlaps, and aggregate conflict/claim counts; per-device rows are hidden at privacy level 2 and above), and cluster DHCP serving record and replication state. There are no tools for guarded or typed DHCP actions (switch-on, Check now, lease release, end of Wl, removal statement, new record, store restored): an admin performs those in the web UI. Needs the dhcp:read scope (never in default scopes).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_dhcp_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. The network inventory: the LANs and VLANs the routers report (subnet, VLAN, gateway, DHCP pool, domain), and client groups' networks no router reported, each with the group that covers it, its host addresses, the known devices in it, how full it is, and how many devices sit outside the DHCP pool; then every device found by the routers, Home Assistant, and mDNS (MAC, IP, the name the router or Home Assistant gave it, which [[router]] named it, its name in WrenDNS, and with [local] device_domain the name it answers as in DNS). Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,
@@ -383,6 +413,21 @@
       "type": "object"
     },
     "name": "list_dns_providers"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read-only. The registered companion pages visible to this caller: each companion's id, label, section, pages, origin, health state, and open mode (never any companion token). There is no tool to discover, register, edit, or remove a companion: an administrator does that in Settings, Companions. Needs config:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "list_companions"
   },
   {
     "annotations": {
@@ -1297,6 +1342,41 @@
       "type": "object"
     },
     "name": "update_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "cloud_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read-only. Lists the built-in RBAC presets (viewer, operator, admin), every custom role stored on this node (with its permissions and assignee counts), and the catalog of object kinds and verbs. Pass `name` to read one role in detail. Creating, updating, and deleting custom roles are admin-only and have no MCP tool. Needs config:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Optional role name (built-in preset or custom slug) to fetch one role.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_roles"
   },
   {
     "annotations": {
@@ -2698,6 +2778,58 @@
       "type": "object"
     },
     "name": "plan_unpin"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Plans a change (nothing changes until apply_plan). Adds, updates, or removes a DHCPv4 reservation keyed by MAC address (`[[dhcp.reservation]]`). Give `mac` and `ip` (inside a configured pool) to add or update a reservation, with optional `hostname`, `client` (existing `[[client]]` id — never changes the client's group or writes the CMDB), and `note`; or set `remove: true` to plan removing the reservation for `mac`. File-defined reservations are read-only. Never changes DHCP pools, serving state, or guarded/typed DHCP actions. Needs the config:write:dhcp scope (admin-owned agent token only; never in default scopes or config:write:*).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "description": "Optional [[client]] registry id to link this reservation to; never changes the client's group.",
+          "type": "string"
+        },
+        "hostname": {
+          "description": "Optional host name sent in DHCP option 12 (one DNS label).",
+          "type": "string"
+        },
+        "ip": {
+          "description": "Reserved IPv4 address inside a configured pool (required unless remove is true).",
+          "type": "string"
+        },
+        "mac": {
+          "description": "Client MAC address (e.g. aa:bb:cc:dd:ee:ff).",
+          "type": "string"
+        },
+        "note": {
+          "description": "Optional operator note (at most 128 characters).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "remove": {
+          "description": "Set true to plan removing the reservation for `mac` instead of setting it.",
+          "type": "boolean"
+        },
+        "simulate": {
+          "description": "Optional: also replay the query log over this window (\"24h\", \"7d\"; at most 7 days) and show in preview.simulation what the change would have done to those queries: newly blocked, newly allowed, changed route, changed answer, by name, device, and group. Plans don't simulate unless you pass it (or an operator turned on plans_by_default). Takes seconds; needs the querylog:read scope.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mac",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "plan_set_dhcp_reservation"
   },
   {
     "annotations": {

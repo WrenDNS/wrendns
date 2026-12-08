@@ -4,7 +4,7 @@
   // the API; names are resolved when read, so the new name shows on past queries too.
   import { api, ApiError, type S } from '../api';
   import { href } from '../router.svelte';
-  import { session } from '../session.svelte';
+  import { can, canPerm, isCustomRole, permReason } from '../session.svelte';
   import Drawer from './Drawer.svelte';
   import HelpButton from './HelpButton.svelte';
   import ChangePreview from './ChangePreview.svelte';
@@ -78,7 +78,13 @@
   let error = $state('');
   let done = $state('');
 
-  const canEdit = $derived(session.user?.role === 'admin' || session.user?.role === 'operator');
+  const canEdit = $derived(can('operator'));
+  const custom = $derived(isCustomRole());
+  // REQ: API-004 (T36.3 AC 5) — custom role permissions on device/workload menu items.
+  const canWriteClient = $derived(canEdit || canPerm('clients', 'create') || canPerm('clients', 'update'));
+  const canWriteK8s = $derived(canEdit || canPerm('kubernetes', 'create') || canPerm('kubernetes', 'update'));
+  const clientWriteReason = $derived(custom && !canWriteClient ? permReason('clients', 'create', 'devices') : null);
+  const k8sWriteReason = $derived(custom && !canWriteK8s ? permReason('kubernetes', 'update', 'workloads') : null);
 
   function close() {
     open = false;
@@ -272,12 +278,12 @@
   >
   {#if open}
     <span class="menu" role="menu" aria-label={`Device ${ip}`}>
-      {#if canEdit && workload}
+      {#if (canEdit || custom) && workload}
         <button role="menuitem" disabled title="Kubernetes names workloads">Name this device… <span class="muted small">(named by Kubernetes)</span></button>
-        <button role="menuitem" onclick={editWorkload}>Add to group…</button>
-      {:else if canEdit}
-        <button role="menuitem" onclick={() => edit('name')}>Name this device…</button>
-        <button role="menuitem" onclick={() => edit('groups')}>Add to group…</button>
+        <button role="menuitem" disabled={!canWriteK8s} title={k8sWriteReason ?? undefined} onclick={editWorkload}>Add to group…</button>
+      {:else if canEdit || custom}
+        <button role="menuitem" disabled={!canWriteClient} title={clientWriteReason ?? undefined} onclick={() => edit('name')}>Name this device…</button>
+        <button role="menuitem" disabled={!canWriteClient} title={clientWriteReason ?? undefined} onclick={() => edit('groups')}>Add to group…</button>
       {/if}
       <a role="menuitem" href={href('/queries', { client: workload ? workload.name : ip })} onclick={close}>Show queries</a>
     </span>

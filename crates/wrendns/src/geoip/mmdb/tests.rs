@@ -939,7 +939,15 @@ fn obs_902_mmdb_lookup_not_resident() {
             .and_then(|x| x.parse().ok())
             .unwrap_or_else(|| panic!("no peak in {text}"))
     };
-    let (small, big) = (run(16 << 20, "small.mmdb"), run(1 << 36, "big.mmdb"));
+    let median3 = |pad: u64, file: &str| -> u64 {
+        let mut samples = [run(pad, file), run(pad, file), run(pad, file)];
+        samples.sort_unstable();
+        samples[1]
+    };
+    let (small, big) = (
+        median3(16 << 20, "small.mmdb"),
+        median3(1 << 36, "big.mmdb"),
+    );
     assert!(
         big <= small + 1024,
         "peak {small} KiB for 16 MiB, {big} KiB for 64 GiB"

@@ -39,9 +39,33 @@ pub struct PoolDef {
     pub t1_ms: Option<DurMs>,
     /// Optional explicit T2 rebind timer in milliseconds (default: 7/8 granted lease).
     pub t2_ms: Option<DurMs>,
+    /// REQ: OPS-008 (T51.8) — allowed DHCP relay agents `(network_addr, prefix)` for `giaddr`
+    /// matching. Empty: direct local LAN pool only.
+    pub relay_agents: Vec<(Ipv4Addr, u8)>,
 }
 
 impl PoolDef {
+    /// Whether this pool serves relayed clients (`giaddr`) rather than a direct local LAN.
+    #[must_use]
+    pub fn is_relayed(&self) -> bool {
+        !self.relay_agents.is_empty()
+    }
+
+    /// REQ: OPS-008 (T51.8) — whether `giaddr` matches one of this pool's configured relay agents.
+    #[must_use]
+    pub fn matches_relay(&self, giaddr: Ipv4Addr) -> bool {
+        if giaddr.is_unspecified() || self.relay_agents.is_empty() {
+            return false;
+        }
+        let v = u32::from(giaddr);
+        self.relay_agents.iter().any(|&(net, prefix)| {
+            if !(1..=32).contains(&prefix) {
+                return false;
+            }
+            let mask = u32::MAX << (32 - u32::from(prefix));
+            (v & mask) == (u32::from(net) & mask)
+        })
+    }
     /// Whether `addr` falls inside this pool's subnet (excluding network and broadcast addresses).
     pub fn in_network(&self, addr: Ipv4Addr) -> bool {
         if !(8..=30).contains(&self.prefix) {

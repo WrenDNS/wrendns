@@ -1232,6 +1232,7 @@ fn actor(peer: &str, o: Option<&Order>) -> wrendns_api::auth::Actor {
         kind: "cluster",
         remote: Some(format!("node {peer}")),
         reason: None,
+        relay: None,
     }
 }
 

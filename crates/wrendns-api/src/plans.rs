@@ -268,9 +268,17 @@ pub(crate) async fn list(State(auth): State<Arc<Auth>>, ext: axum::http::Extensi
         Err(e) => return e.into_response(),
     };
     let key = owner_key(&p);
-    // REQ: AGT-007 (review 06-09) — a plan holds the write, its preview, and its reason: for
-    // the people who decide on plans, not for viewers.
-    let own = (p.agent.is_some() || p.role < crate::auth::Role::Operator).then_some(key.as_str());
+    // REQ: AGT-007 (review 06-09), API-004 (T36.3) — a plan holds the write, its preview, and its
+    // reason: for the people who decide on plans, not for viewers.
+    let can_see_all = if p.is_custom_role {
+        p.permissions
+            .contains(crate::auth::ObjectKind::Plans, crate::auth::Verb::Read)
+            || p.permissions
+                .contains(crate::auth::ObjectKind::Plans, crate::auth::Verb::Update)
+    } else {
+        p.role >= crate::auth::Role::Operator
+    };
+    let own = (p.agent.is_some() || !can_see_all).then_some(key.as_str());
     Json(Items {
         items: auth.plans().list(own),
         missing_nodes: Vec::new(),

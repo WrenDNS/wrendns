@@ -14,6 +14,10 @@ workspace = true
 [features]
 # The fake broker is for tests only: compiled under cfg(test) and, for the e2e build, this feature.
 fake-broker = ["dep:rcgen", "dep:time", "dep:tempfile"]
+# Internal feature used ONLY by workspace crates' `[dev-dependencies]` so `cargo test --release`
+# and `cargo test --profile bench-fast` compile integration tests without enabling `fake-broker`
+# in any release binary (Cargo resolver = "3" never activates dev-dependencies on `cargo build`).
+fake-broker-dev = ["fake-broker"]
 
 [dependencies]
 # REQ: CLD-901 — every one of these is already linked by the cluster channel or the listeners.

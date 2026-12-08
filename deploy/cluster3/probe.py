@@ -4,6 +4,9 @@
   probe.py dns PORT NAME                    one A query on 127.0.0.1:PORT -> "STATUS IP" (STATUS: NOERROR, NXDOMAIN, SERVFAIL, ..., TIMEOUT)
   probe.py login BASE JAR PASSFILE         first admin (setup token on stdin) or sign-in -> JAR (cookies and CSRF)
   probe.py req BASE JAR METHOD PATH [JSONFILE]   one API call -> first line the HTTP status, then the body
+  probe.py ticket BASE JAR COMP_ID NONCE         companion handoff ticket over loopback HTTPS proxy headers
+  probe.py pass-mint BASE JAR COMP_ID            Stage 2 companion browser pass over loopback
+  probe.py pass-probe BASE PATH                  Stage 2 browser-path probe -> status + proxy-error header
   probe.py jq JSONFILE EXPR                 print EXPR evaluated over the JSON document (variable d)
   probe.py load PORT NAME SECS RATE         a steady query loop -> "sent ok servfail timeout other"
   probe.py regression ...                   the upstream #7 check (see main)
@@ -169,6 +172,82 @@ def req(base, jar_path, method, path, json_file=None):
         absorb_cookies(jar, headers)
         jar.save()
     return status, data
+
+
+def ticket(base, jar_path, companion_id, nonce):
+    """REQ: API-906 (T31.25) — request a companion handoff ticket over trusted HTTPS proxy headers."""
+    jar = Jar(jar_path)
+    sess = jar.data["cookies"].get("__Host-wrendns_session") or jar.data["cookies"].get("wrendns_session", "")
+    headers = {
+        "Host": "127.0.0.1:8053",
+        "content-type": "application/json",
+        "x-forwarded-proto": "https",
+        "origin": "https://127.0.0.1:8053",
+        "sec-fetch-site": "same-origin",
+        "cookie": f"__Host-wrendns_session={sess}",
+    }
+    if jar.data.get("csrf"):
+        headers["x-csrf-token"] = jar.data["csrf"]
+    body = json.dumps({"nonce": nonce, "purpose": "signin"}).encode()
+    r = urllib.request.Request(
+        f"{base}/api/v1/companions/{companion_id}/ticket", data=body, method="POST", headers=headers
+    )
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(r, timeout=20.0) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+    except (OSError, http.client.HTTPException, TimeoutError) as e:
+        return 0, str(e).encode()
+
+
+def pass_mint(base, jar_path, companion_id):
+    """REQ: API-906 (T31.29) — mint a Stage 2 browser pass over trusted HTTPS proxy headers."""
+    jar = Jar(jar_path)
+    sess = jar.data["cookies"].get("__Host-wrendns_session") or jar.data["cookies"].get("wrendns_session", "")
+    headers = {
+        "Host": "127.0.0.1:8053",
+        "content-type": "application/json",
+        "x-forwarded-proto": "https",
+        "origin": "https://127.0.0.1:8053",
+        "sec-fetch-site": "same-origin",
+        "cookie": f"__Host-wrendns_session={sess}",
+    }
+    if jar.data.get("csrf"):
+        headers["x-csrf-token"] = jar.data["csrf"]
+    body = json.dumps({"theme": "light"}).encode()
+    r = urllib.request.Request(
+        f"{base}/api/v1/companions/{companion_id}/pass", data=body, method="POST", headers=headers
+    )
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(r, timeout=20.0) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+    except (OSError, http.client.HTTPException, TimeoutError) as e:
+        return 0, str(e).encode()
+
+
+def pass_probe(base, path):
+    """REQ: API-906 (T31.29) — send a browser-path GET to /c/<id>/p/<pass>/ and return status,
+    WrenDNS-Proxy-Error header, and CSP header."""
+    headers = {
+        "Host": "127.0.0.1:8053",
+        "x-forwarded-proto": "https",
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-dest": "empty",
+    }
+    r = urllib.request.Request(f"{base}{path}", method="GET", headers=headers)
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(r, timeout=20.0) as resp:
+            return resp.status, resp.headers.get("wrendns-proxy-error", ""), resp.headers.get("content-security-policy", "")
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("wrendns-proxy-error", ""), e.headers.get("content-security-policy", "")
+    except (OSError, http.client.HTTPException, TimeoutError) as e:
+        return 0, str(e), ""
 
 
 # --- scenarios ----------------------------------------------------------------------------------
@@ -385,6 +464,26 @@ def main(argv):
         out.write(data)
         out.write(b"\n")
         out.flush()
+        return 0
+    if cmd == "ticket":
+        status, data = ticket(argv[2], argv[3], argv[4], argv[5])
+        out = sys.stdout.buffer
+        out.write(f"{status}\n".encode())
+        out.write(data)
+        out.write(b"\n")
+        out.flush()
+        return 0
+    if cmd == "pass-mint":
+        status, data = pass_mint(argv[2], argv[3], argv[4])
+        out = sys.stdout.buffer
+        out.write(f"{status}\n".encode())
+        out.write(data)
+        out.write(b"\n")
+        out.flush()
+        return 0
+    if cmd == "pass-probe":
+        status, err_hdr, csp_hdr = pass_probe(argv[2], argv[3])
+        print(f"{status}\n{err_hdr}\n{csp_hdr}")
         return 0
     if cmd == "jq":
         with open(argv[2]) as f:

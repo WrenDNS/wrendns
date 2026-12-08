@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1.7
+# REQ: CLD-901, CLD-902 (T36.5 Step B8) — builds the standalone fake portal + fake broker example
+# (`wrendns-tunnel --features fake-broker --example e2e_fake_cloud`) for deploy/cluster3/cloud_e2e.sh.
+# Never used for shipped images; keeps `fake-broker` strictly out of the `wrendns` binary.
+
+ARG WRENDNS_HUB=docker.io
+ARG RUST_VERSION=1.99.0
+
+FROM ${WRENDNS_HUB}/library/rust:${RUST_VERSION}-slim-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ crates/
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    cargo build --locked -p wrendns-tunnel --features fake-broker --example e2e_fake_cloud
+
+FROM ${WRENDNS_HUB}/library/debian:bookworm-slim
+RUN mkdir -p /shared && chown 65532:65532 /shared && chmod 0755 /shared
+COPY --from=build /src/target/debug/examples/e2e_fake_cloud /usr/local/bin/e2e_fake_cloud
+USER 65532:65532
+EXPOSE 8444 8445 8446
+ENTRYPOINT ["/usr/local/bin/e2e_fake_cloud"]

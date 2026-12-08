@@ -25,6 +25,7 @@
 pub(crate) mod appliers;
 pub(crate) mod assertion;
 pub(crate) mod cli;
+pub(crate) mod companions;
 pub(crate) mod dhcp;
 pub(crate) mod dns_proof;
 pub(crate) mod dnstap;

@@ -152,6 +152,7 @@
     if (p.domain) out.push(['Domain', p.domain]);
     if (p.dns?.length) out.push(['DNS', p.dns.join(', ')]);
     if (p.exclusions?.length) out.push(['Exclusions', p.exclusions.join(', ')]);
+    if (p.relay_agents?.length) out.push(['Relay agents', p.relay_agents.join(', '), 'dhcp-pool-relay-agents-row']);
     return out;
   }
 
@@ -196,6 +197,7 @@
       mclt: String(p?.mclt_secs ?? 900),
       listenOnlyMin: String(p?.listen_only_min_secs ?? 600),
       exclusions: (p?.exclusions ?? []).join('\n'),
+      relayAgents: (p?.relay_agents ?? []).join(', '),
     };
     preview = previewedWith = formError = null;
     drawer = 'pool';
@@ -242,6 +244,7 @@
             mclt_secs: optNum(f.mclt),
             exclusions: splitList(f.exclusions),
             listen_only_min_secs: optNum(f.listenOnlyMin),
+            relay_agents: splitList(f.relayAgents),
           },
           dryRun,
         );
@@ -690,6 +693,10 @@
         <label class="field">
           <span>Exclusions (one IP or start-end range per line)</span>
           <textarea rows="3" value={f.exclusions} oninput={(e) => (f.exclusions = e.currentTarget.value)} placeholder="192.0.2.110-192.0.2.120"></textarea>
+        </label>
+        <label class="field">
+          <span>Relay agents (optional IPv4 or CIDR, comma-separated; blank = direct LAN only)<HelpButton id="dhcp-relayed-pools" /></span>
+          <input type="text" data-testid="dhcp-pool-relay-agents" value={f.relayAgents} oninput={(e) => (f.relayAgents = e.currentTarget.value)} placeholder="10.20.0.1, 10.20.1.0/24" />
         </label>
       {:else}
         {#each RFIELDS as [k, label, ph, req] (k)}
