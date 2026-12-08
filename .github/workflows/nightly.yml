@@ -322,7 +322,7 @@ jobs:
       - name: The history of every ref
         env:
           WRENDNS_PRIVACY_DENYLIST_TEXT: ${{ secrets.PRIVACY_DENYLIST }}
-        run: python3 scripts/check-private.py --history --require
+        run: python3 scripts/check-private.py --history --require --known scripts/privacy-known-history.txt
       - name: The tree, with the built site
         env:
           WRENDNS_PRIVACY_DENYLIST_TEXT: ${{ secrets.PRIVACY_DENYLIST }}
