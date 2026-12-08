@@ -70,8 +70,10 @@
     const m = /^https:\/\/(\[[0-9a-f:.]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?\/?$/i.exec(v);
     return !!m && v.length <= 255 && (m[2] === undefined || (Number(m[2]) >= 1 && Number(m[2]) <= 65535));
   }
-  // The form the server stores: lower case, no final slash, port 443 left out.
-  const originNorm = (v: string) => v.trim().toLowerCase().replace(/\/$/, '').replace(/:443$/, '');
+  // The form the server stores, apart from IPv6 compression (the server checks that): lower case,
+  // no final slash, no final dot on the host, port 443 left out.
+  const originNorm = (v: string) =>
+    v.trim().toLowerCase().replace(/\/$/, '').replace(/:443$/, '').replace(/\.(?=(:\d+)?$)/, '');
   const originBad = $derived(originTyped.trim() !== '' && !originOk(originTyped.trim()));
   const originDup = $derived(originDraft.some((o) => originNorm(o) === originNorm(originTyped)));
   const originFull = $derived(originDraft.length >= MAX_ORIGINS);

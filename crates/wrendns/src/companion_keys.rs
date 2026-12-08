@@ -1070,6 +1070,9 @@ fn cert_sans_and_spki_pin(cert_path: &std::path::Path) -> CertFacts {
 /// 4. the rest of `launch`: names first (sorted), then IP origins (sorted), then `local_name` (the
 ///    `<node>.local` origin) last.
 ///
+/// `id_named` is a launch origin built from the cluster node ID, which has no record when the node's
+/// own name is known: it is left out of the list.
+///
 /// `launch` is the web UI's launch set and is not changed here: tiers 1 and 3's new names are API-call
 /// origins only.
 fn ordered_api_origins(
@@ -1078,6 +1081,7 @@ fn ordered_api_origins(
     derived: &[String],
     launch: &BTreeSet<String>,
     local_name: Option<&str>,
+    id_named: Option<&str>,
 ) -> Vec<String> {
     fn push(out: &mut Vec<String>, o: &str) {
         if out.len() < MAX_API_PER_MEMBER && !out.iter().any(|x| x == o) {
@@ -1093,7 +1097,10 @@ fn ordered_api_origins(
     }
     let is_ip = |o: &&String| origin_host(o).parse::<std::net::IpAddr>().is_ok();
     let (ips, names): (Vec<&String>, Vec<&String>) = launch.iter().partition(is_ip);
-    for o in names.into_iter().filter(|o| Some(o.as_str()) != local_name) {
+    for o in names
+        .into_iter()
+        .filter(|o| Some(o.as_str()) != local_name && Some(o.as_str()) != id_named)
+    {
         push(&mut out, o);
     }
     for o in ips {
@@ -1132,6 +1139,7 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
     let mut public_origin: Option<String> = None;
     let mut derived: Vec<String> = Vec::new();
     let mut local_name: Option<String> = None;
+    let mut id_named: Option<String> = None;
 
     if let Some(pub_url) = cfg.api.public_url.as_deref()
         && let Ok(parsed) = parse_upstream(pub_url.trim_end_matches('/'))
@@ -1161,7 +1169,10 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
         // cluster ID, which has no record): `https://<name>.<rest>[:port]`.
         if let Some(label) = effective_node_label(&cfg) {
             for rest in &facts.wildcard_suffixes {
-                if let Some(origin) = format_https_origin(&format!("{label}.{rest}"), port) {
+                // A host name is at most 253 bytes.
+                if label.len() + 1 + rest.len() <= 253
+                    && let Some(origin) = format_https_origin(&format!("{label}.{rest}"), port)
+                {
                     derived.push(origin);
                 }
             }
@@ -1181,9 +1192,20 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
             .filter(|d| !d.trim().is_empty())
         {
             let fqdn = format!("{node}.{}", dom.trim().trim_matches('.'));
-            if let Some(origin) = format_https_origin(&fqdn, port) {
+            let id_origin = format_https_origin(&fqdn, port);
+            if let Some(origin) = &id_origin {
                 launch_set.insert(origin.clone());
-                derived.push(origin);
+            }
+            // The API list takes the name the node has a record under (its own name), not the
+            // cluster ID; without a valid label the ID name stays in the last tier.
+            if let Some(label) = effective_node_label(&cfg) {
+                id_named = id_origin;
+                if let Some(origin) =
+                    format_https_origin(&format!("{label}.{}", dom.trim().trim_matches('.')), port)
+                {
+                    id_named = id_named.filter(|o| *o != origin);
+                    derived.push(origin);
+                }
             }
         }
         if !cfg.api.listen.ip().is_unspecified()
@@ -1206,6 +1228,7 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
         &derived,
         &launch_set,
         local_name.as_deref(),
+        id_named.as_deref(),
     );
     if api_list.is_empty() {
         let scheme = if cfg.api.tls.is_some() {

@@ -247,7 +247,7 @@ fn api_906_companion_origins_come_first_and_are_api_only() {
 }
 
 /// REQ: API-906 - under the cap of four the tiers keep their order: the node-local list, `public_url`,
-/// the derived names, then the rest, where the IP origin and `<name>.local` go first.
+/// the derived names, then the rest, where IP origins and `<name>.local` come last and are dropped first.
 #[test]
 fn api_906_the_cap_drops_the_last_tiers_first() {
     let dir = tempfile::tempdir().unwrap();
@@ -320,8 +320,10 @@ fn api_906_an_origin_from_two_tiers_is_listed_once() {
     );
 }
 
-/// REQ: API-906 - with nothing new configured and no wildcard the list is what it was: names, then
-/// IP origins, then `<name>.local` (T31.27).
+/// REQ: API-906 - with nothing new configured and no wildcard the same origins are listed as before,
+/// in the owner's tier order (issue 310): `<name>.<device_domain>`, the other names, then IP origins,
+/// then `<name>.local`. This differs from the earlier sorted order, in which IP origins came before
+/// names; under the cap of four names now rank before IP origins.
 #[test]
 fn api_906_nothing_configured_keeps_the_existing_origins() {
     let dir = tempfile::tempdir().unwrap();
@@ -345,4 +347,49 @@ fn api_906_nothing_configured_keeps_the_existing_origins() {
         snap.launch_origins
             .contains(&"https://node-a.local:8053".to_owned())
     );
+}
+
+/// REQ: API-906 - in a cluster the `<node>.<device_domain>` origin in the API list uses the node's own
+/// name, not the hex cluster node ID (which has no record); the ID name is not in the list.
+#[test]
+fn api_906_device_domain_origin_uses_the_name_not_the_cluster_node_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = node(
+        dir.path(),
+        &["*.example.com", "nas.example.com", "192.0.2.10"],
+        true,
+        |c| {
+            named(c, "pi-1");
+            c.api.public_url = Some(SafeString::new("https://dns.example.com").unwrap());
+            c.local.device_domain = Some(SafeString::new("home.arpa").unwrap());
+        },
+    );
+    let snap = local_node_snapshot(&src, NOW).unwrap();
+    assert_eq!(
+        snap.api,
+        strs(&[
+            "https://dns.example.com",
+            "https://pi-1.example.com",
+            "https://pi-1.home.arpa",
+            "https://nas.example.com",
+        ])
+    );
+    assert!(
+        !snap.api.iter().any(|o| o.contains(&snap.node)),
+        "{:?}",
+        snap.api
+    );
+}
+
+/// REQ: API-906 - a node-local origin is advertised even with no API certificate configured, and an
+/// IPv6 literal keeps its brackets and port; the empty-list fallback is not used.
+#[test]
+fn api_906_companion_origins_without_tls_and_with_ipv6() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = node(dir.path(), &["home.example"], false, |c| {
+        c.api.tls = None;
+        c.api.companion_origins = vec![SafeString::new("https://[2001:db8::7]:8443").unwrap()];
+    });
+    let snap = local_node_snapshot(&src, NOW).unwrap();
+    assert_eq!(snap.api, strs(&["https://[2001:db8::7]:8443"]));
 }

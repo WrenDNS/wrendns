@@ -1047,7 +1047,10 @@ pub(crate) fn api_info(cfg: &wrendns_config::Config) -> wrendns_api::model::ApiI
             .api
             .companion_origins
             .iter()
-            .map(|o| o.as_str().to_owned())
+            .map(|o| {
+                wrendns_config::normalize_companion_origin(o.as_str())
+                    .unwrap_or_else(|_| o.as_str().to_owned())
+            })
             .collect(),
     }
 }

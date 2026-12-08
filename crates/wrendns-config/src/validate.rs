@@ -3556,10 +3556,20 @@ pub fn normalize_companion_origin(origin: &str) -> Result<String, String> {
             .map_err(|_| "has a bracketed host that is not an IPv6 address".to_owned())?;
         (format!("[{ip}]"), after.strip_prefix(':'))
     } else {
-        match authority.split_once(':') {
-            Some((h, p)) => (h.trim_end_matches('.').to_owned(), Some(p)),
-            None => (authority.trim_end_matches('.').to_owned(), None),
-        }
+        let (h, p) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        let h = h.trim_end_matches('.');
+        // Digits and dots only is an IPv4 address in its plain form (no leading zeros).
+        let h = if !h.is_empty() && h.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+            h.parse::<std::net::Ipv4Addr>()
+                .map_err(|_| "has a host that is not a plain IPv4 address".to_owned())?
+                .to_string()
+        } else {
+            h.to_owned()
+        };
+        (h, p)
     };
     if host.is_empty() {
         return Err("needs a host after the scheme".to_owned());
@@ -3697,6 +3707,8 @@ mod tests {
             "https://[not-an-ip]",
             "https://2001:db8::7",
             "https://a b.example",
+            "https://192.0.2.010",
+            "https://192.0.2",
         ] {
             assert!(normalize_companion_origin(bad).is_err(), "{bad:?}");
         }

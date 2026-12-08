@@ -283,6 +283,11 @@ fn defs(key_fallback: bool) -> Vec<RowDef> {
                 applier: Arc::new(super::appliers::ApiPublicUrl),
             },
             RowDef {
+                row: *wrendns_config::guarded::row(wrendns_config::guarded::API_COMPANION_ORIGINS)
+                    .unwrap(),
+                applier: Arc::new(super::appliers::ApiCompanionOrigins),
+            },
+            RowDef {
                 row: *wrendns_config::guarded::row(wrendns_config::guarded::DNSTAP).unwrap(),
                 applier: Arc::new(super::dnstap::Dnstap),
             },

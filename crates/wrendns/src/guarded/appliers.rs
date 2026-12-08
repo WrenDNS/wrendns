@@ -223,7 +223,15 @@ impl ApiCompanionOrigins {
     /// The origins in a value, in their normal form.
     fn origins(v: &Value) -> Result<Vec<String>, Problem> {
         let bad = |why: String| Problem::new(Code::InvalidConfig, format!("`origins`: {why}"));
-        let list = match v.get("origins") {
+        let Value::Object(map) = v else {
+            return Err(bad(
+                "the value must be an object with an `origins` list".to_owned()
+            ));
+        };
+        if let Some(k) = map.keys().find(|k| k.as_str() != "origins") {
+            return Err(bad(format!("unknown field `{k}`")));
+        }
+        let list = match map.get("origins") {
             None | Some(Value::Null) => return Ok(Vec::new()),
             Some(Value::Array(a)) => a,
             Some(_) => return Err(bad("must be a list of origins".to_owned())),
@@ -244,7 +252,7 @@ impl ApiCompanionOrigins {
 
 impl Applier for ApiCompanionOrigins {
     fn current(&self, cfg: &Config) -> Value {
-        serde_json::json!({"origins": cfg.api.companion_origins.iter().map(|o| o.as_str().to_owned()).collect::<Vec<_>>()})
+        serde_json::json!({"origins": cfg.api.companion_origins.iter().map(|o| wrendns_config::normalize_companion_origin(o.as_str()).unwrap_or_else(|_| o.as_str().to_owned())).collect::<Vec<_>>()})
     }
     fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
         let list = Self::origins(cx.value)?;

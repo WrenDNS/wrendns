@@ -788,10 +788,10 @@ pub fn public_url_set(old: &Value, new: &Value) -> bool {
 /// does not have: an entry added, or one changed to another origin. Removing entries, reordering the
 /// ones listed and writing the same list again never weaken. Origins are compared in their normal form
 /// (`normalize_companion_origin`); an entry that does not normalise is compared as written (the
-/// applier's check refuses it). The value is `{"origins": [...]}` (or the bare list).
+/// applier's check refuses it). The value is `{"origins": [...]}`.
 pub fn companion_origins_added(old: &Value, new: &Value) -> bool {
     fn list(v: &Value) -> Vec<String> {
-        strings(v.get("origins").unwrap_or(v))
+        strings(v.get("origins").unwrap_or(&Value::Null))
             .into_iter()
             .map(|s| crate::normalize_companion_origin(s).unwrap_or_else(|_| s.trim().to_owned()))
             .collect()
