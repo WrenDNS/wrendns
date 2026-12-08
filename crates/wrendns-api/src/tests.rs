@@ -725,6 +725,7 @@ impl Backend for Fake {
                 trusted_proxies: vec!["10.0.0.0/8".into()],
                 http_redirect: Some("0.0.0.0:80".into()),
                 public_url: None,
+                companion_origins: Vec::new(),
             }),
             build: crate::model::BuildInfo {
                 version: "0.1.0-edge.60".into(),

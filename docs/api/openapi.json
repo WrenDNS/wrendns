@@ -22580,6 +22580,13 @@
             ],
             "description": "With HTTPS: `self-signed`, or the certificate file's name (never its path)."
           },
+          "companionOrigins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-906, API-902 (issue 310) - `[api] companion_origins` as in force now: the `https`\norigins listed first for this node in the companion pairing bundle, in their normal form."
+          },
           "httpRedirect": {
             "type": [
               "string",

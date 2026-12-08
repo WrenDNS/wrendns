@@ -1746,6 +1746,15 @@ fn auth(cfg: &Config, r: &mut Report<'_>) {
     {
         r.err("api.public_url", &why);
     }
+    // REQ: API-906, API-902 (issue 310) - the origins a companion calls this node's API at.
+    if let Err(why) = check_companion_origins(
+        cfg.api
+            .companion_origins
+            .iter()
+            .map(crate::SafeString::as_str),
+    ) {
+        r.err("api.companion_origins", &why);
+    }
     // REQ: API-902 (ADR-956 §3) — the confirmation window of a guarded address change.
     if !(30..=600).contains(&cfg.api.confirm_window_secs) {
         r.err("api.confirm_window_secs", "must be 30 to 600 seconds");
@@ -3522,6 +3531,71 @@ pub fn check_public_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The most `[api] companion_origins` entries (the pairing bundle's `members[].api` holds four).
+pub const MAX_COMPANION_ORIGINS: usize = 4;
+
+/// REQ: API-906 (issue 310) - the normal form of one `[api] companion_origins` entry: an `https://`
+/// origin with a name or an address (an IPv6 address in brackets) and an optional port, nothing else.
+/// The form is the one the pairing bundle carries: lower case, an IPv6 address written compressed, no
+/// final dot on the host, no trailing `/`, and the port left out when it is 443.
+///
+/// # Errors
+/// The reason, as a sentence that names the rule.
+pub fn normalize_companion_origin(origin: &str) -> Result<String, String> {
+    let origin = origin.trim();
+    check_public_url(origin)?;
+    let lower = origin.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://") else {
+        return Err("must start with https://".to_owned());
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (ip, after) = v6.split_once(']').unwrap_or((v6, ""));
+        let ip: std::net::Ipv6Addr = ip
+            .parse()
+            .map_err(|_| "has a bracketed host that is not an IPv6 address".to_owned())?;
+        (format!("[{ip}]"), after.strip_prefix(':'))
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => (h.trim_end_matches('.').to_owned(), Some(p)),
+            None => (authority.trim_end_matches('.').to_owned(), None),
+        }
+    };
+    if host.is_empty() {
+        return Err("needs a host after the scheme".to_owned());
+    }
+    let port: u16 = port.map_or(Ok(443), |p| {
+        p.parse()
+            .map_err(|_| "has a port that is not 1 to 65535".to_owned())
+    })?;
+    Ok(if port == 443 {
+        format!("https://{host}")
+    } else {
+        format!("https://{host}:{port}")
+    })
+}
+
+/// REQ: API-906 (issue 310) - why this list cannot be `[api] companion_origins`, or `Ok`: at most
+/// [`MAX_COMPANION_ORIGINS`] entries, each one [`normalize_companion_origin`] accepts, none twice once
+/// normalised. An empty list is fine (the node derives its origins).
+///
+/// # Errors
+/// The reason, as a sentence that names the entry.
+pub fn check_companion_origins<'a>(list: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut seen: Vec<String> = Vec::new();
+    for (i, e) in list.into_iter().enumerate() {
+        if i >= MAX_COMPANION_ORIGINS {
+            return Err(format!("lists more than {MAX_COMPANION_ORIGINS} origins"));
+        }
+        let n = normalize_companion_origin(e).map_err(|why| format!("entry {}: {why}", i + 1))?;
+        if seen.contains(&n) {
+            return Err(format!("entry {} repeats {n}", i + 1));
+        }
+        seen.push(n);
+    }
+    Ok(())
+}
+
 /// REQ: API-003 (T24.44) - two listen addresses clash when they share a port and either the
 /// addresses are equal or one is the unspecified address (0.0.0.0 or [::], which covers the
 /// other).
@@ -3535,7 +3609,10 @@ pub fn addrs_clash(a: std::net::SocketAddr, b: std::net::SocketAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_public_url, valid_domain_name, valid_pem_certificate};
+    use super::{
+        check_companion_origins, check_public_url, normalize_companion_origin, valid_domain_name,
+        valid_pem_certificate,
+    };
 
     // REQ: API-902, API-901 (T27.14g, ADR-1116) - `[api] public_url` is a plain web address: http or
     // https, a name or an address with an optional port, no credentials, no path, bounded.
@@ -3583,6 +3660,70 @@ mod tests {
         ] {
             assert!(check_public_url(bad).is_err(), "{bad:?} should be refused");
         }
+    }
+
+    // REQ: API-906 (issue 310) - `[api] companion_origins` takes https origins, IP literals included,
+    // at most four, none twice once written in the normal form.
+    #[test]
+    fn api_906_companion_origins_are_https_origins() {
+        for (given, normal) in [
+            ("https://192.0.2.11", "https://192.0.2.11"),
+            (
+                "https://Node-A.Example.com:443/",
+                "https://node-a.example.com",
+            ),
+            (
+                "https://node-a.example.com.:8443",
+                "https://node-a.example.com:8443",
+            ),
+            ("https://[2001:DB8:0::7]", "https://[2001:db8::7]"),
+            ("https://[2001:db8::7]:8443", "https://[2001:db8::7]:8443"),
+        ] {
+            assert_eq!(
+                normalize_companion_origin(given).as_deref(),
+                Ok(normal),
+                "{given}"
+            );
+        }
+        for bad in [
+            "http://192.0.2.11",
+            "192.0.2.11",
+            "https://",
+            "https://user@192.0.2.11",
+            "https://192.0.2.11/ui",
+            "https://192.0.2.11/?a=1",
+            "https://192.0.2.11:0",
+            "https://192.0.2.11:65536",
+            "https://[not-an-ip]",
+            "https://2001:db8::7",
+            "https://a b.example",
+        ] {
+            assert!(normalize_companion_origin(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(check_companion_origins([]), Ok(()));
+        assert_eq!(
+            check_companion_origins([
+                "https://192.0.2.11",
+                "https://a.example",
+                "https://b.example",
+                "https://c.example"
+            ]),
+            Ok(())
+        );
+        assert!(
+            check_companion_origins([
+                "https://a.example",
+                "https://b.example",
+                "https://c.example",
+                "https://d.example",
+                "https://e.example"
+            ])
+            .unwrap_err()
+            .contains("more than 4")
+        );
+        let dup =
+            check_companion_origins(["https://a.example", "https://A.example:443/"]).unwrap_err();
+        assert!(dup.contains("repeats"), "{dup}");
     }
 
     /// REQ: DNS-011 (T27.11) — negative trust anchors are domain names: a trailing dot is fine, a
