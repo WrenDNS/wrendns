@@ -681,10 +681,843 @@ fn clu_004_replicated_sink_meets_api_limits() {
             json!({"type": "webhook", "url": "https://u:p@c.example/in"}),
         ),
     ];
-    let (ok, bad) = node_managed::sinks(&entries);
+    let (ok, bad, _) = node_managed::sinks(&entries);
     let names: Vec<String> = ok.iter().map(|s| s.name.to_string()).collect();
     assert_eq!(names, vec!["ok"], "{bad:?}");
     assert_eq!(bad.len(), 5);
+}
+
+/// REQ: API-014, CLU-004 (review of 2026-12-01) - at upgrade, a sink an older version stored with
+/// a URL whose secret it did not count (`?secret=`, one of the names added in this version) is
+/// left out alone: the configuration still builds (the node starts, the other sinks run), and the
+/// reason names the field, shows the URL redacted and says what to do. A stored OTLP export whose
+/// endpoint holds such a credential (`?jwt=`) is held to the same rule and left out the same way.
+/// Both are shown, not running, with the reason: the sinks list and the export's page (which the
+/// UI shows), not only the log.
+#[tokio::test]
+async fn api_014_upgrade_leaves_out_a_stored_sink_with_a_newly_secret_url() {
+    let h = bare();
+    let state = h.auth.state();
+    for (kind, name, body) in [
+        (
+            SINK,
+            "old",
+            json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+        ),
+        (
+            SINK,
+            "fine",
+            json!({"type": "webhook", "url": "https://c.example/in"}),
+        ),
+        (
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+        ),
+    ] {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    let entries = crate::managed::entries(state);
+    let merged = crate::managed::merge(&Config::default(), &entries).unwrap();
+    let names: Vec<&str> = merged
+        .telemetry
+        .managed_sink
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["fine"]);
+    assert!(merged.telemetry.managed_otlp.is_none(), "left out too");
+    assert_eq!(merged.telemetry.managed_sink_left_out.len(), 1);
+    assert!(merged.telemetry.managed_otlp_left_out.is_some());
+    // Through the node: a change through the API reloads the configuration with the stored rows.
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/other"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let (s, _, list) = h.call("GET", SINKS, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let text = list.to_string();
+    assert!(!text.contains("PlantedS1nk"), "{text}");
+    let items = list["items"].as_array().unwrap();
+    let old = items.iter().find(|i| i["name"] == "old").unwrap();
+    assert_eq!(old["running"], false, "{old}");
+    let reason = old["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("left out at load")
+            && reason.contains("https://c.example/in?secret=<redacted>"),
+        "{reason}"
+    );
+    assert!(items.iter().any(|i| i["name"] == "fine"), "{text}");
+    let (s, _, otlp) = h.call("GET", OTLP_URL, None).await;
+    assert_eq!(s, StatusCode::OK, "{otlp}");
+    assert!(!otlp.to_string().contains("PlantedOtlp"), "{otlp}");
+    assert_eq!(otlp["active"], false, "{otlp}");
+    assert_eq!(otlp["source"], "api", "{otlp}");
+    let reason = otlp["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("left out at load") && reason.contains("`endpoint` carries a credential"),
+        "{reason}"
+    );
+    let old = entries.sinks.iter().find(|(n, _)| n == "old").unwrap();
+    let why = crate::sink_settings::stored_limits(&old.1).unwrap_err();
+    assert!(
+        why.contains("`url` carries a credential")
+            && why.contains("https://c.example/in?secret=<redacted>")
+            && why.contains("left out")
+            && !why.contains("PlantedS1nk"),
+        "{why}"
+    );
+}
+
+/// Plants, as an older version stored them, a webhook sink `old` (`?secret=`), a syslog sink
+/// `old2` (a password in its address) and an OTLP export (`?jwt=`), then reloads the node through
+/// one API write so that all three are left out at load.
+async fn plant_left_out(h: &Harness) {
+    let state = h.auth.state();
+    for (kind, name, body) in [
+        (
+            SINK,
+            "old",
+            json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+        ),
+        (
+            SINK,
+            "old2",
+            json!({"type": "syslog", "address": "tcp://u:PlantedSys9@c.example:514"}),
+        ),
+        (
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+        ),
+    ] {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/other"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let t = &h.src.config.load_full().telemetry;
+    assert_eq!(t.managed_sink_left_out.len(), 2);
+    assert!(t.managed_otlp_left_out.is_some());
+}
+
+/// Which of `planted` are in `state.db` or `state.db-wal` of the node's data directory.
+fn on_disk(h: &Harness, planted: &[&'static str]) -> Vec<String> {
+    let mut found = Vec::new();
+    for file in ["state.db", "state.db-wal"] {
+        let bytes = std::fs::read(h.dir_path().join(file)).unwrap_or_default();
+        for p in planted {
+            if bytes.windows(p.len()).any(|w| w == p.as_bytes()) {
+                found.push(format!("{p} in {file}"));
+            }
+        }
+    }
+    found
+}
+
+/// The stored rows [`plant_left_out`] wrote, copied into the main file as on a node that has
+/// restarted since (so a WAL the delete did not empty leaves them there).
+fn settle(h: &Harness) {
+    assert!(h.auth.state().checkpoint().unwrap(), "checkpointed");
+    let found = on_disk(h, &PLANTED);
+    let in_main = found.iter().filter(|f| f.ends_with("state.db")).count();
+    assert_eq!(in_main, 3, "{found:?}");
+}
+
+const PLANTED: [&str; 3] = ["PlantedS1nk", "PlantedSys9", "PlantedOtlp"];
+
+/// No planted secret in `text`.
+fn no_planted(text: &str) {
+    for p in PLANTED {
+        assert!(!text.contains(p), "{p} in {text}");
+    }
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - a sink or OTLP export left out at
+/// upgrade is listed, and so it can be removed: `DELETE` answers 200 with the entry before (its
+/// URL redacted), the stored row (which holds the credential) is gone, and the list no longer
+/// shows it. The answer and the audit hold no secret, and neither do `state.db` and its WAL
+/// afterwards (a truncating checkpoint after the delete; review of 2026-12-01).
+#[tokio::test]
+async fn api_014_a_left_out_sink_or_export_can_be_deleted() {
+    let h = bare();
+    plant_left_out(&h).await;
+    settle(&h);
+    let state = h.auth.state();
+    // The UI's sink editor lists it as made in the UI, so it offers Remove.
+    let entries_of = |v: &Value| -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["source"] == "added")
+            .filter_map(|e| e["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let (s, _, ed) = h
+        .call("GET", "/api/v1/config/entries?kind=sink", None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{ed}");
+    no_planted(&ed.to_string());
+    assert_eq!(entries_of(&ed), ["other", "old", "old2"], "{ed}");
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/old"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["url"], "https://c.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert!(out["after"].is_null(), "{out}");
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/old2"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["address"], "tcp://u:<redacted>@c.example:514",
+        "{out}"
+    );
+    let rows: Vec<String> = state
+        .managed(SINK)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(rows, ["other"], "the stored rows are gone");
+    let (s, _, list) = h.call("GET", SINKS, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["name"].as_str())
+        .collect();
+    assert_eq!(names, ["other"], "{list}");
+    let (_, _, ed) = h
+        .call("GET", "/api/v1/config/entries?kind=sink", None)
+        .await;
+    assert_eq!(entries_of(&ed), ["other"], "{ed}");
+    let (s, _, out) = h.call("DELETE", OTLP_PUT, None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["endpoint"], "http://c.example:4318/?jwt=<redacted>",
+        "{out}"
+    );
+    assert!(
+        state.managed(OTLP).unwrap().is_empty(),
+        "the stored row is gone"
+    );
+    let (s, _, otlp) = h.call("GET", OTLP_URL, None).await;
+    assert_eq!(s, StatusCode::OK, "{otlp}");
+    assert_eq!(otlp["source"], "none", "{otlp}");
+    assert!(otlp["reason"].is_null(), "{otlp}");
+    let audit = h.audit_text();
+    no_planted(&audit);
+    assert!(audit.contains("?secret=<redacted>"), "{audit}");
+    assert!(audit.contains("?jwt=<redacted>"), "{audit}");
+    let found = on_disk(&h, &PLANTED);
+    assert!(found.is_empty(), "the deleted rows' bytes stay: {found:?}");
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - a `PUT` with a clean URL replaces a
+/// sink or OTLP export left out at upgrade, and is seen to: the answer's `before` is the stored
+/// entry (its URL redacted), and the entry then runs. The replaced rows' bytes are gone from
+/// `state.db` and its WAL (review of 2026-12-01).
+#[tokio::test]
+async fn api_014_a_put_replaces_a_left_out_sink_or_export() {
+    let h = bare();
+    plant_left_out(&h).await;
+    settle(&h);
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/old"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["url"], "https://c.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert_eq!(out["after"]["url"], "https://collector.example/in", "{out}");
+    let (s, _, out) = h
+        .call(
+            "PUT",
+            OTLP_PUT,
+            Some(&json!({"endpoint": "http://c.example:4318/"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    no_planted(&out.to_string());
+    assert_eq!(
+        out["before"]["endpoint"], "http://c.example:4318/?jwt=<redacted>",
+        "{out}"
+    );
+    let t = &h.src.config.load_full().telemetry;
+    assert!(t.managed_sink.iter().any(|s| s.name.as_str() == "old"));
+    assert_eq!(
+        t.managed_sink_left_out.len(),
+        1,
+        "only old2 is still left out"
+    );
+    assert!(t.managed_otlp.is_some() && t.managed_otlp_left_out.is_none());
+    let (_, _, otlp) = h.call("GET", OTLP_URL, None).await;
+    assert_eq!(otlp["active"], true, "{otlp}");
+    let state = h.auth.state();
+    let stored = state.managed(SINK).unwrap();
+    let old = stored.iter().find(|m| m.name == "old").unwrap();
+    assert!(
+        !old.body.contains("PlantedS1nk"),
+        "the stored row was replaced"
+    );
+    no_planted(&h.audit_text());
+    // `old2` was neither removed nor replaced: only it is still there.
+    let found = on_disk(&h, &PLANTED);
+    assert!(
+        found.iter().all(|f| f.starts_with("PlantedSys9")),
+        "the replaced rows' bytes stay: {found:?}"
+    );
+}
+
+/// Asks the harness's reload loop to apply what is stored, as the server's reload does.
+async fn reload(h: &Harness) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    h.src.reload.send(tx).await.unwrap();
+    assert!(rx.await.unwrap(), "the reload applied");
+}
+
+/// The primary of a cluster whose configuration comes from Git (authority `gitops`, its own
+/// `config_source = "gitops"`), holding the three entries [`plant_left_out`] plants (left out at
+/// load) and a running stored sink `fine`; the rows are settled into `state.db`.
+async fn git_primary_with_left_out() -> (
+    Harness,
+    Arc<wrendns_cluster::net::Cluster>,
+    tempfile::TempDir,
+) {
+    let (h, c, d) = primary_with_rows(
+        "gitops",
+        "[cluster]\nconfig_source = \"gitops\"\n",
+        &[
+            (
+                SINK,
+                "old",
+                json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+            ),
+            (
+                SINK,
+                "old2",
+                json!({"type": "syslog", "address": "tcp://u:PlantedSys9@c.example:514"}),
+            ),
+            (
+                OTLP,
+                "default",
+                json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+            ),
+            (SINK, "fine", webhook()),
+        ],
+    )
+    .await;
+    let t = &h.src.config.load_full().telemetry;
+    assert_eq!(t.managed_sink_left_out.len(), 2);
+    assert!(t.managed_otlp_left_out.is_some());
+    assert!(t.managed_sink.iter().any(|s| s.name.as_str() == "fine"));
+    settle(&h);
+    (h, c, d)
+}
+
+/// The primary of a lone cluster with configuration authority `authority`, its own file `toml`,
+/// holding `rows` in `state.db`, reloaded once so that the rows are merged (or left out).
+async fn primary_with_rows(
+    authority: &str,
+    toml: &str,
+    rows: &[(&str, &str, Value)],
+) -> (
+    Harness,
+    Arc<wrendns_cluster::net::Cluster>,
+    tempfile::TempDir,
+) {
+    let (c, d) = crate::secrets_api_tests::lone_primary(authority);
+    let h = harness_toml(
+        toml,
+        Some(Arc::clone(&c)),
+        vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+        wrendns_api::auth::Settings::default(),
+    );
+    let state = h.auth.state();
+    for (kind, name, body) in rows {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    reload(&h).await;
+    (h, c, d)
+}
+
+/// `method target` answers 409 `gitops_managed`, as a dry run and as a real call.
+async fn assert_git_refused(h: &Harness, method: &str, target: &str, body: Option<&Value>) {
+    for t in [format!("{target}?dryRun=true"), target.to_owned()] {
+        let (s, _, v) = h.call(method, &t, body).await;
+        assert_eq!(
+            (s, v["code"].clone()),
+            (StatusCode::CONFLICT, json!("gitops_managed")),
+            "{method} {t}: {v}"
+        );
+    }
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - the exception is
+/// for an entry left out because its URL holds a credential, and no other: on the Git primary, a
+/// stored sink left out for another reason (over the limit of sinks; a webhook with no `url`) and
+/// an export left out for another reason (a bad header name) are refused on `DELETE` with 409
+/// `gitops_managed`, real and dry run, and their rows stay.
+#[tokio::test]
+async fn api_014_git_refuses_a_delete_of_an_entry_left_out_for_another_reason() {
+    let mut rows: Vec<(&str, String, Value)> = (0..17)
+        .map(|i| {
+            (
+                SINK,
+                format!("s{i:02}"),
+                json!({"type": "webhook", "url": format!("https://c.example/in{i}")}),
+            )
+        })
+        .collect();
+    rows.push((SINK, "nourl".to_owned(), json!({"type": "webhook"})));
+    rows.push((
+        OTLP,
+        "default".to_owned(),
+        json!({"endpoint": "http://c.example:4318/", "header_refs": {"bad header": "s1"}}),
+    ));
+    let rows: Vec<(&str, &str, Value)> = rows
+        .iter()
+        .map(|(k, n, b)| (*k, n.as_str(), b.clone()))
+        .collect();
+    let (h, _c, _d) =
+        primary_with_rows("gitops", "[cluster]\nconfig_source = \"gitops\"\n", &rows).await;
+    let t = &h.src.config.load_full().telemetry;
+    let mut left: Vec<&str> = t
+        .managed_sink_left_out
+        .iter()
+        .map(|(s, _)| s.name.as_str())
+        .collect();
+    left.sort_unstable();
+    assert_eq!(left, ["nourl", "s16"], "{:?}", t.managed_sink_left_out);
+    assert!(t.managed_otlp.is_none() && t.managed_otlp_left_out.is_some());
+    for name in left {
+        assert_git_refused(&h, "DELETE", &format!("{SINKS}/{name}"), None).await;
+    }
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, SINK).len(), 18, "no row is removed");
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - a running stored
+/// OTLP export (a clean endpoint) is not left out: on the Git primary its `DELETE` is 409
+/// `gitops_managed`, real and dry run, and its row stays.
+#[tokio::test]
+async fn api_014_git_refuses_a_delete_of_a_running_export() {
+    let (h, _c, _d) = primary_with_rows(
+        "gitops",
+        "[cluster]\nconfig_source = \"gitops\"\n",
+        &[(
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/"}),
+        )],
+    )
+    .await;
+    let t = &h.src.config.load_full().telemetry;
+    assert!(t.managed_otlp.is_some() && t.managed_otlp_left_out.is_none());
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - the exception is
+/// for the primary whose own configuration comes from Git: under the Git authority, a primary
+/// whose file names no Git source refuses the delete of a credential-holding left-out sink or
+/// export (409 `gitops_managed`, real and dry run).
+#[tokio::test]
+async fn api_014_git_left_out_delete_needs_a_git_capable_node() {
+    let (h, _c, _d) = primary_with_rows(
+        "gitops",
+        "",
+        &[
+            (
+                SINK,
+                "old",
+                json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+            ),
+            (
+                OTLP,
+                "default",
+                json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+            ),
+        ],
+    )
+    .await;
+    let t = &h.src.config.load_full().telemetry;
+    assert_eq!(t.managed_sink_left_out.len(), 1);
+    assert!(t.managed_otlp_left_out.is_some());
+    assert_git_refused(&h, "DELETE", &format!("{SINKS}/old"), None).await;
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, SINK), ["old"]);
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02, review of 2026-12-02) - the exception is
+/// decided again under the write lock, from the stored rows: a left-out row replaced by a clean
+/// one without a reload (the loaded configuration still lists it as left out) is refused, 409
+/// `gitops_managed`, real and dry run, and the clean rows stay.
+#[tokio::test]
+async fn api_014_git_left_out_delete_is_decided_again_from_the_stored_rows() {
+    let (h, _c, _d) = git_primary_with_left_out().await;
+    let state = h.auth.state();
+    state
+        .put_managed(SINK, "old2", &webhook().to_string(), None, None, 2, "test")
+        .unwrap();
+    state
+        .put_managed(
+            OTLP,
+            "default",
+            &json!({"endpoint": "http://c.example:4318/"}).to_string(),
+            None,
+            None,
+            2,
+            "test",
+        )
+        .unwrap();
+    let t = &h.src.config.load_full().telemetry;
+    assert_eq!(t.managed_sink_left_out.len(), 2, "not reloaded");
+    assert!(t.managed_otlp_left_out.is_some(), "not reloaded");
+    assert_git_refused(&h, "DELETE", &format!("{SINKS}/old2"), None).await;
+    assert_git_refused(&h, "DELETE", OTLP_PUT, None).await;
+    assert_eq!(stored(&h, SINK), ["fine", "old", "old2"]);
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - a checkpoint a reader kept from finishing is
+/// run at the next sink write even when that write replaces nothing (no `before`): the old bytes
+/// are then gone and nothing is owed.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_the_next_sink_write_runs_an_owed_checkpoint() {
+    let h = bare();
+    plant_left_out(&h).await;
+    settle(&h);
+    let reader = hold_a_read(&h);
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/old"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(h.auth.state().checkpoint_owed());
+    let held = on_disk(&h, &["PlantedS1nk"]);
+    assert!(!held.is_empty(), "the reader kept the old bytes on disk");
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/brand-new"), Some(&webhook()))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(out["before"].is_null(), "a new sink: {out}");
+    assert!(!h.auth.state().checkpoint_owed(), "the owed checkpoint ran");
+    let found = on_disk(&h, &["PlantedS1nk"]);
+    assert!(found.is_empty(), "the old bytes stay: {found:?}");
+}
+
+/// The names of the stored rows of `kind`.
+fn stored(h: &Harness, kind: &str) -> Vec<String> {
+    let mut v: Vec<String> = h
+        .auth
+        .state()
+        .managed(kind)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    v.sort();
+    v
+}
+
+/// REQ: API-014, CLU-003 (ADR-048 amended by the owner 2026-12-02) - on the primary of a cluster
+/// whose configuration comes from Git, a `DELETE` of a stored sink or OTLP export the node left
+/// out at load is allowed: a dry run answers 200 and changes nothing, the real call answers 200
+/// with nothing to keep in Git, the rows are gone and so are their bytes (in `state.db` and its
+/// WAL), and the audit log records each delete (redacted).
+#[tokio::test]
+async fn api_014_git_primary_deletes_a_left_out_sink_or_export() {
+    let (h, _c, _d) = git_primary_with_left_out().await;
+    for target in [format!("{SINKS}/old"), OTLP_PUT.to_owned()] {
+        let (s, _, out) = h
+            .call("DELETE", &format!("{target}?dryRun=true"), None)
+            .await;
+        assert_eq!(s, StatusCode::OK, "dry run {target}: {out}");
+        assert_eq!(out["applied"], false, "{out}");
+        no_planted(&out.to_string());
+    }
+    assert_eq!(
+        stored(&h, SINK),
+        ["fine", "old", "old2"],
+        "a dry run stores nothing"
+    );
+    assert_eq!(stored(&h, OTLP), ["default"]);
+    for target in [
+        format!("{SINKS}/old"),
+        format!("{SINKS}/old2"),
+        OTLP_PUT.to_owned(),
+    ] {
+        let (s, _, out) = h.call("DELETE", &target, None).await;
+        assert_eq!(s, StatusCode::OK, "{target}: {out}");
+        assert_eq!(out["applied"], true, "{out}");
+        assert!(out["keepInGit"].is_null(), "nothing to keep in Git: {out}");
+        no_planted(&out.to_string());
+    }
+    assert_eq!(stored(&h, SINK), ["fine"], "the left-out rows are gone");
+    assert!(stored(&h, OTLP).is_empty(), "the export's row is gone");
+    let t = &h.src.config.load_full().telemetry;
+    assert!(t.managed_sink_left_out.is_empty() && t.managed_otlp_left_out.is_none());
+    assert!(
+        t.managed_sink.iter().any(|s| s.name.as_str() == "fine"),
+        "fine still runs"
+    );
+    let found = on_disk(&h, &PLANTED);
+    assert!(found.is_empty(), "the deleted rows' bytes stay: {found:?}");
+    let audit = h.audit_text();
+    no_planted(&audit);
+    for line in [
+        "sink.delete old ",
+        "sink.delete old2 ",
+        "otlp.delete default ",
+    ] {
+        assert!(audit.contains(line), "{line:?} in {audit}");
+    }
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02) - the exception is that delete and no
+/// more: under the Git authority a `DELETE` of a running stored sink, a `PUT` replacing a left-out
+/// sink or the left-out export, a new sink and another kind's write all stay 409
+/// `gitops_managed`, a dry run included, and nothing is stored.
+#[tokio::test]
+async fn api_014_git_primary_refuses_every_other_write() {
+    let (h, _c, _d) = git_primary_with_left_out().await;
+    let clean_otlp = json!({"endpoint": "http://c.example:4318/"});
+    let upstream = json!({"url": "tls://9.9.9.9", "tls_server_name": "dns.quad9.net"});
+    let refused: [(&str, String, Option<&Value>); 6] = [
+        ("DELETE", format!("{SINKS}/fine"), None),
+        ("DELETE", format!("{SINKS}/nope"), None),
+        ("PUT", format!("{SINKS}/old"), Some(&webhook())),
+        ("PUT", OTLP_PUT.to_owned(), Some(&clean_otlp)),
+        ("PUT", format!("{SINKS}/new"), Some(&webhook())),
+        ("PUT", "/api/v1/upstreams/quad9".to_owned(), Some(&upstream)),
+    ];
+    for (method, target, body) in &refused {
+        for t in [format!("{target}?dryRun=true"), target.clone()] {
+            let (s, _, v) = h.call(method, &t, *body).await;
+            assert_eq!(
+                (s, v["code"].clone()),
+                (StatusCode::CONFLICT, json!("gitops_managed")),
+                "{method} {t}: {v}"
+            );
+        }
+    }
+    assert_eq!(stored(&h, SINK), ["fine", "old", "old2"]);
+    assert_eq!(stored(&h, OTLP), ["default"]);
+    let old = h
+        .auth
+        .state()
+        .managed(SINK)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.name == "old")
+        .unwrap();
+    assert!(old.body.contains("PlantedS1nk"), "the row was not replaced");
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (amended 2026-12-02) - the role needed is unchanged: an
+/// operator and a viewer are refused (403) the delete the exception allows, a dry run too; and
+/// the exception is the primary's: the same node as a replica or an emergency primary refuses it
+/// as before (409 `gitops_managed`).
+#[tokio::test]
+async fn api_014_git_left_out_delete_needs_an_admin_on_the_primary() {
+    let (h, c, _d) = git_primary_with_left_out().await;
+    let op = token(&h, "op", Role::Operator, None);
+    let viewer = token(&h, "viewer", Role::Viewer, None);
+    for bearer in [&op, &viewer] {
+        for target in [
+            format!("{SINKS}/old"),
+            format!("{SINKS}/old?dryRun=true"),
+            OTLP_PUT.to_owned(),
+        ] {
+            let (s, _, v) = call_as(&h, bearer, "DELETE", &target, None, &[]).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{target}: {v}");
+        }
+    }
+    let epoch = c.role().1;
+    for role in [
+        wrendns_cluster::node::Role::Replica,
+        wrendns_cluster::node::Role::Emergency,
+    ] {
+        c.set_role(role, epoch).unwrap();
+        for target in [format!("{SINKS}/old"), OTLP_PUT.to_owned()] {
+            let (s, _, v) = h.call("DELETE", &target, None).await;
+            assert_eq!(
+                (s, v["code"].clone()),
+                (StatusCode::CONFLICT, json!("gitops_managed")),
+                "{role:?} {target}: {v}"
+            );
+        }
+    }
+    assert_eq!(stored(&h, SINK), ["fine", "old", "old2"]);
+    assert_eq!(stored(&h, OTLP), ["default"]);
+}
+
+/// A second connection to `state.db` that holds a read transaction until it is dropped (or
+/// committed), as a `sqlite3` shell or a backup tool on the file would.
+fn hold_a_read(h: &Harness) -> rusqlite::Connection {
+    let reader = rusqlite::Connection::open(h.dir_path().join("state.db")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM managed;")
+        .unwrap();
+    reader
+}
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - with another connection holding a read on
+/// `state.db`, a sink delete still answers within a second (the checkpoint after it does not wait
+/// out the 5 s busy timeout) and a `GET` sent meanwhile is not held either; the checkpoint is then
+/// owed.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_a_reader_does_not_stall_a_sink_delete() {
+    let h = bare();
+    plant_left_out(&h).await;
+    settle(&h);
+    let reader = hold_a_read(&h);
+    let started = std::time::Instant::now();
+    let (del, get) = tokio::join!(
+        async {
+            let r = h.call("DELETE", &format!("{SINKS}/old"), None).await;
+            (r, started.elapsed())
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let at = std::time::Instant::now();
+            let r = h.call("GET", SINKS, None).await;
+            (r, at.elapsed())
+        }
+    );
+    let ((s, _, out), took) = del;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(took < Duration::from_secs(1), "the delete took {took:?}");
+    let ((s, _, list), took) = get;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert!(took < Duration::from_secs(1), "the GET took {took:?}");
+    assert!(h.auth.state().checkpoint_owed(), "the checkpoint is owed");
+    drop(reader);
+}
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - a checkpoint a reader kept from finishing is
+/// run again by the node's periodic tick, without another sink or OTLP write: with a read held,
+/// a left-out sink is deleted and its bytes are still on disk; once the reader is gone and the
+/// tick has run, they are not.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_the_periodic_tick_runs_an_owed_checkpoint() {
+    let h = bare();
+    plant_left_out(&h).await;
+    settle(&h);
+    let reader = hold_a_read(&h);
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/old"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let held = on_disk(&h, &["PlantedS1nk"]);
+    assert!(!held.is_empty(), "the reader kept the old bytes on disk");
+    assert!(h.auth.state().checkpoint_owed());
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    let ann_dir = tempfile::tempdir().unwrap();
+    let ann = Arc::new(crate::annotations::Annotations::open(ann_dir.path(), 1));
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    crate::annotations::spawn(Arc::clone(&h.src), ann, stop);
+    let mut found = held;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        found = on_disk(&h, &["PlantedS1nk"]);
+        if found.is_empty() {
+            break;
+        }
+    }
+    let _ = stop_tx.send(true);
+    assert!(found.is_empty(), "the tick did not clean: {found:?}");
+    assert!(!h.auth.state().checkpoint_owed());
+}
+
+/// The entries an older primary stored: a sink with `?secret=`, a clean sink, and an OTLP
+/// export with `?jwt=`.
+fn newly_secret_rows() -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            SINK,
+            "old",
+            json!({"type": "webhook", "url": "https://c.example/in?secret=PlantedS1nk"}),
+        ),
+        (
+            SINK,
+            "fine",
+            json!({"type": "webhook", "url": "https://c.example/in"}),
+        ),
+        (
+            OTLP,
+            "default",
+            json!({"endpoint": "http://c.example:4318/?jwt=PlantedOtlp"}),
+        ),
+    ]
+}
+
+/// What a replica or a Git-sourced primary built from [`newly_secret_rows`]: the sink and the
+/// export are left out (not run, not exported to), and noted with the redacted reason.
+fn assert_left_out(cfg: &Config) {
+    let t = &cfg.telemetry;
+    let names: Vec<&str> = t.managed_sink.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["fine"]);
+    assert!(t.managed_otlp.is_none(), "no export to a stored `?jwt=`");
+    assert_eq!(t.managed_sink_left_out.len(), 1);
+    let (s, why) = &t.managed_sink_left_out[0];
+    assert_eq!(s.name.as_str(), "old");
+    assert!(
+        why.contains("https://c.example/in?secret=<redacted>") && !why.contains("PlantedS1nk"),
+        "{why}"
+    );
+    let (_, why) = t
+        .managed_otlp_left_out
+        .as_ref()
+        .expect("the export is noted");
+    assert!(
+        why.contains("http://c.example:4318/?jwt=<redacted>") && !why.contains("PlantedOtlp"),
+        "{why}"
+    );
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - on a replica, a replicated blob from
+/// an older primary with a `?secret=` sink and a `?jwt=` export: both are left out and noted.
+#[test]
+fn api_014_replica_leaves_out_a_newly_secret_sink_and_export() {
+    let rows_in = newly_secret_rows();
+    let blob = node_managed::encode(&rows(&rows_in));
+    let mut cfg = Config::default();
+    node_managed::overlay_blob(&mut cfg, &blob);
+    assert_left_out(&cfg);
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) - on a Git-sourced primary, the same
+/// rows in its own `state.db` are left out and noted the same way.
+#[test]
+fn api_014_git_primary_leaves_out_a_newly_secret_sink_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let state = wrendns_store::state::State::open(&path).unwrap();
+    for (kind, name, body) in newly_secret_rows() {
+        state
+            .put_managed(kind, name, &body.to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    drop(state);
+    let mut cfg = Config::default();
+    node_managed::overlay_own(&mut cfg, &path);
+    assert_left_out(&cfg);
 }
 
 /// A cluster member with no planted settings (the OTLP export is not set by file).
@@ -984,4 +1817,365 @@ fn store_pem(h: &Harness, name: &str, pem: &str) {
 /// A throwaway CA certificate as PEM text.
 fn ca_pem_text() -> String {
     crate::otlp::receiver_tests::private_ca().0
+}
+
+/// A loopback address nothing listens on (a closed port), so that a webhook to it keeps its batches.
+fn dead_url() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = l.local_addr().unwrap();
+    drop(l);
+    format!("http://{a}/in")
+}
+
+/// A node whose files define the webhook sink `fromfile` (with kept batches on disk) and one
+/// more, `other`, plus a stored row named `fromfile` (so that the file's sink hides it). The node
+/// runs its sinks, and a kept batch of the file's sink is on disk. Returns the harness and the
+/// kept batches' file.
+async fn hidden_stored(stored: &Value) -> (Harness, std::path::PathBuf) {
+    let url = dead_url();
+    let h = with_toml(&format!(
+        "[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"{url}\"\nspill_max_bytes = \"1MiB\"\nflush_secs = 1\n\n[[telemetry.sink]]\nname = \"other\"\ntype = \"webhook\"\nurl = \"{url}\"\n"
+    ));
+    h.auth
+        .state()
+        .put_managed(SINK, "fromfile", &stored.to_string(), None, None, 1, "test")
+        .unwrap();
+    reload(&h).await;
+    let cfg = h.src.config.load_full();
+    let key = crate::sinks::spill_key(&cfg.telemetry.sink[0]).unwrap();
+    let dir = h.dir_path().join("sinks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let spill = dir.join(format!("{key}.spill"));
+    std::fs::write(&spill, "{\"kept\":1}\n").unwrap();
+    apply_sinks(&h).await;
+    (h, spill)
+}
+
+/// What the node's applier does after a change: makes the running sinks match the configuration.
+async fn apply_sinks(h: &Harness) {
+    let cfg = h.src.config.load_full();
+    let (m, store, rt) = (
+        Arc::clone(&h.src.sinks),
+        Arc::clone(&h.src.secrets),
+        tokio::runtime::Handle::current(),
+    );
+    tokio::task::spawn_blocking(move || m.apply(&cfg, &rt, Some(&store)))
+        .await
+        .unwrap();
+}
+
+fn running(h: &Harness, name: &str) -> bool {
+    h.src
+        .sinks
+        .states()
+        .iter()
+        .any(|s| s.name == name && s.running)
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - a stored sink that a file sink of the same name hides is
+/// listed as its own item: source `api`, not running, with why, `hiddenByFile`, its URL redacted.
+/// It is listed whether it is clean or was left out at load (a credential in its URL).
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_a_hidden_stored_sink_is_listed_with_the_reason() {
+    for (stored, shown) in [
+        (
+            json!({"type": "webhook", "url": "https://stored.example/in"}),
+            "https://stored.example/in",
+        ),
+        (
+            json!({"type": "webhook", "url": "https://stored.example/in?secret=PlantedHidden1"}),
+            "https://stored.example/in?secret=<redacted>",
+        ),
+    ] {
+        let (h, _) = hidden_stored(&stored).await;
+        let (s, _, list) = h.call("GET", SINKS, None).await;
+        assert_eq!(s, StatusCode::OK, "{list}");
+        assert!(!list.to_string().contains("PlantedHidden1"), "{list}");
+        let items = list["items"].as_array().unwrap();
+        let named: Vec<&Value> = items.iter().filter(|i| i["name"] == "fromfile").collect();
+        assert_eq!(named.len(), 2, "the file's and the hidden one: {list}");
+        assert_eq!(named[0]["source"], "file", "{list}");
+        assert_eq!(named[0]["running"], true, "{list}");
+        assert!(named[0]["hiddenByFile"].is_null(), "{list}");
+        let hid = named[1];
+        assert_eq!(hid["source"], "api", "{list}");
+        assert_eq!(hid["hiddenByFile"], true, "{list}");
+        assert_eq!(hid["running"], false, "{list}");
+        assert_eq!(
+            hid["reason"],
+            "hidden by the sink of the same name in the configuration file, not running",
+            "{list}"
+        );
+        assert_eq!(hid["location"], shown, "{list}");
+        assert_eq!(hid["definition"]["url"], shown, "{list}");
+        // The sink that has no stored row of its name has no such item.
+        assert_eq!(items.iter().filter(|i| i["name"] == "other").count(), 1);
+    }
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - `DELETE` of a sink the files define removes the stored row
+/// of that name and nothing else: a dry run changes nothing; the real call answers with the stored
+/// entry before (its URL redacted) and none after, and an impact that says the file's sink stays;
+/// the row and its bytes in `state.db` are gone; the file's sink still runs (listed, started) and
+/// its kept batches are still on disk; and the audit holds no secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_delete_removes_a_hidden_stored_sink_and_keeps_the_file_sink() {
+    let (h, spill) = hidden_stored(
+        &json!({"type": "webhook", "url": "https://stored.example/in?secret=PlantedHidden1"}),
+    )
+    .await;
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+    assert!(h.auth.state().checkpoint().unwrap(), "checkpointed");
+    assert!(
+        !on_disk(&h, &["PlantedHidden1"]).is_empty(),
+        "the row is on disk"
+    );
+    let kept = std::fs::read_to_string(&spill).unwrap();
+    let before_cfg = h.src.config.load_full();
+    let target = format!("{SINKS}/fromfile");
+    // A dry run: the plan, and no change.
+    let (s, _, out) = h
+        .call("DELETE", &format!("{target}?dryRun=true"), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert_eq!(out["applied"], false, "{out}");
+    assert_eq!(
+        out["before"]["url"], "https://stored.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert!(out["after"].is_null(), "{out}");
+    assert_eq!(stored(&h, SINK), ["fromfile"], "a dry run stores nothing");
+    // The real delete.
+    let (s, _, out) = h.call("DELETE", &target, None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert_eq!(out["applied"], true, "{out}");
+    assert!(!out.to_string().contains("PlantedHidden1"), "{out}");
+    assert_eq!(
+        out["before"]["url"], "https://stored.example/in?secret=<redacted>",
+        "{out}"
+    );
+    assert!(out["after"].is_null(), "{out}");
+    let impact = out["impact"].as_str().unwrap();
+    assert!(
+        impact.contains("sink defined in the file stays and keeps running"),
+        "{impact}"
+    );
+    assert!(!impact.contains("sends what it holds and ends"), "{impact}");
+    assert!(stored(&h, SINK).is_empty(), "the stored row is gone");
+    assert!(
+        on_disk(&h, &["PlantedHidden1"]).is_empty(),
+        "its bytes are gone from state.db and its WAL: {:?}",
+        on_disk(&h, &["PlantedHidden1"])
+    );
+    assert!(!h.audit_text().contains("PlantedHidden1"));
+    assert!(h.audit_text().contains("sink.delete"), "{}", h.audit_text());
+    // Nothing of the file's sink changed: the configuration it runs is the same one, it still
+    // runs after the applier has looked again, and its kept batches are still on disk.
+    let after_cfg = h.src.config.load_full();
+    assert_eq!(before_cfg.telemetry.sink, after_cfg.telemetry.sink);
+    apply_sinks(&h).await;
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+    assert_eq!(
+        std::fs::read_to_string(&spill).unwrap(),
+        kept,
+        "the file sink's kept batches stay"
+    );
+    let (_, _, list) = h.call("GET", SINKS, None).await;
+    let names: Vec<&str> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["name"].as_str())
+        .collect();
+    assert_eq!(names, ["fromfile", "other"], "{list}");
+    // A second DELETE finds no stored row: set by file, as before.
+    let (s, _, out) = h.call("DELETE", &target, None).await;
+    assert_eq!(
+        (s, out["code"].clone()),
+        (StatusCode::CONFLICT, json!("set_by_file")),
+        "{out}"
+    );
+}
+
+/// REQ: API-016, API-014 (ADR-1129, ADR-040) - what stays refused: a `DELETE` of a file's sink
+/// with no stored row (409 `set_by_file`, nothing stored, no hint about a stored copy), and a
+/// `PUT` to a file's sink, whether or not a stored row hides (409 `set_by_file`; with a row, the
+/// hint says the stored copy can be deleted). A dry run is refused the same way.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_a_file_sink_stays_read_only_for_put_and_for_delete_without_a_row() {
+    let (h, _) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let refused = |s: StatusCode, out: &Value, t: &str| {
+        assert_eq!(
+            (s, out["code"].clone()),
+            (StatusCode::CONFLICT, json!("set_by_file")),
+            "{t}: {out}"
+        );
+    };
+    // `other` has no stored row.
+    for t in [
+        format!("{SINKS}/other?dryRun=true"),
+        format!("{SINKS}/other"),
+    ] {
+        let (s, _, out) = h.call("DELETE", &t, None).await;
+        refused(s, &out, &t);
+        assert!(
+            !out["hint"].as_str().unwrap().contains("DELETE removes"),
+            "{out}"
+        );
+    }
+    let (s, _, out) = h
+        .call("PUT", &format!("{SINKS}/other"), Some(&webhook()))
+        .await;
+    refused(s, &out, "PUT other");
+    assert!(
+        !out["hint"].as_str().unwrap().contains("DELETE removes"),
+        "{out}"
+    );
+    // `fromfile` has a hidden row: still refused for a PUT, with the longer hint.
+    for t in [
+        format!("{SINKS}/fromfile?dryRun=true"),
+        format!("{SINKS}/fromfile"),
+    ] {
+        let (s, _, out) = h.call("PUT", &t, Some(&webhook())).await;
+        refused(s, &out, &t);
+        let hint = out["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("DELETE removes that copy and leaves the file's sink as it is"),
+            "{hint}"
+        );
+    }
+    assert_eq!(
+        stored(&h, SINK),
+        ["fromfile"],
+        "nothing was stored or removed"
+    );
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - only an admin deletes a hidden stored sink (an operator is
+/// 403, and the row stays).
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_an_operator_cannot_delete_a_hidden_stored_sink() {
+    let (h, _) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let op = token(&h, "ops", Role::Operator, None);
+    let (s, _, out) = call_as(&h, &op, "DELETE", &format!("{SINKS}/fromfile"), None, &[]).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{out}");
+    assert_eq!(stored(&h, SINK), ["fromfile"]);
+}
+
+/// REQ: API-014, CLU-003, ADR-048 (ADR-1129) - under the Git authority a hidden stored sink is not
+/// deletable: the left-out exception (a credential in the URL, for a sink that is left out and
+/// that no file defines) does not reach it, even when its URL holds a credential. 409
+/// `gitops_managed`, real and dry run, and the row stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_git_refuses_a_delete_of_a_hidden_stored_sink() {
+    let toml = "[cluster]\nconfig_source = \"gitops\"\n\n[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"https://f.example/in\"\n";
+    for row in [
+        json!({"type": "webhook", "url": "https://stored.example/in"}),
+        json!({"type": "webhook", "url": "https://stored.example/in?secret=PlantedHidden1"}),
+    ] {
+        let (h, _c, _d) = primary_with_rows("gitops", toml, &[(SINK, "fromfile", row)]).await;
+        let t = &h.src.config.load_full().telemetry;
+        assert_eq!(t.managed_sink_hidden.len(), 1, "the row is hidden");
+        assert_git_refused(&h, "DELETE", &format!("{SINKS}/fromfile"), None).await;
+        assert_eq!(stored(&h, SINK), ["fromfile"], "the row stays");
+    }
+}
+
+/// REQ: API-016, CLU-003 (ADR-1129) - the telemetry settings are node-local, so on a cluster the
+/// hidden row is hidden only on the nodes whose files define the name. The plan of the delete (a
+/// dry run too) says that a member whose files do not define it runs the stored sink and stops it;
+/// a standalone node has no such member and no such warning. The file sink's text is unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_a_cluster_delete_warns_that_members_without_the_file_sink_run_the_copy() {
+    let toml = "[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"https://f.example/in\"\n";
+    let row = json!({"type": "webhook", "url": "https://stored.example/in"});
+    let (h, _c, _d) = primary_with_rows("api", toml, &[(SINK, "fromfile", row)]).await;
+    let target = format!("{SINKS}/fromfile");
+    for t in [format!("{target}?dryRun=true"), target.clone()] {
+        let (s, _, out) = h.call("DELETE", &t, None).await;
+        assert_eq!(s, StatusCode::OK, "{t}: {out}");
+        let w = out["warnings"].to_string();
+        assert!(
+            w.contains("Members whose configuration files do not define `fromfile` run this stored sink: there it stops and its kept batches are deleted"),
+            "{out}"
+        );
+        let impact = out["impact"].as_str().unwrap();
+        assert!(
+            impact.contains("sink defined in the file stays and keeps running"),
+            "{out}"
+        );
+        assert!(
+            impact.contains("A member whose files do not define the name runs the stored copy"),
+            "{out}"
+        );
+    }
+    // A standalone node: no other member, so neither the impact nor the warning names one.
+    let (h, _) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let (_, _, out) = h
+        .call("DELETE", &format!("{SINKS}/fromfile?dryRun=true"), None)
+        .await;
+    assert!(
+        !out["warnings"].to_string().contains("Members whose"),
+        "{out}"
+    );
+    let impact = out["impact"].as_str().unwrap();
+    assert!(!impact.contains("member"), "{out}");
+    assert!(
+        impact.contains("sink defined in the file stays and keeps running"),
+        "{out}"
+    );
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - after the delete, a reload (the files and the stored rows read
+/// again, the sinks applied) leaves the file's sink running and its kept batches on disk, and the
+/// list has the one item of that name.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_016_reload_after_the_delete_keeps_the_file_sink_and_its_spill() {
+    let (h, spill) =
+        hidden_stored(&json!({"type": "webhook", "url": "https://stored.example/in"})).await;
+    let kept = std::fs::read_to_string(&spill).unwrap();
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/fromfile"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    reload(&h).await;
+    apply_sinks(&h).await;
+    assert!(running(&h, "fromfile") && running(&h, "other"));
+    assert_eq!(std::fs::read_to_string(&spill).unwrap(), kept);
+    let hidden = h.src.config.load_full().telemetry.managed_sink_hidden.len();
+    assert_eq!(hidden, 0, "no hidden row is left");
+    let (_, _, list) = h.call("GET", SINKS, None).await;
+    let n = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["name"] == "fromfile")
+        .count();
+    assert_eq!(n, 1, "{list}");
+}
+
+/// REQ: API-014 (ADR-1129) - the Git advice (`keepInGit`) is left out of the answer to a delete of a
+/// hidden stored sink, as the plan decided (the file's sink stays, Git holds nothing new), on a node
+/// whose own `config_source` is `gitops` and that has no cluster (so the delete is not refused). A
+/// delete of a stored sink no file defines still carries the advice.
+#[tokio::test(flavor = "multi_thread")]
+async fn api_014_a_hidden_delete_on_a_git_source_node_carries_no_git_advice() {
+    let h = with_toml(
+        "[cluster]\nconfig_source = \"gitops\"\n\n[[telemetry.sink]]\nname = \"fromfile\"\ntype = \"webhook\"\nurl = \"https://f.example/in\"\n",
+    );
+    let state = h.auth.state();
+    for n in ["fromfile", "plain"] {
+        state
+            .put_managed(SINK, n, &webhook().to_string(), None, None, 1, "test")
+            .unwrap();
+    }
+    reload(&h).await;
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/fromfile"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(out["keepInGit"].is_null(), "{out}");
+    let (s, _, out) = h.call("DELETE", &format!("{SINKS}/plain"), None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert!(out["keepInGit"].is_string(), "{out}");
 }

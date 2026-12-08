@@ -228,3 +228,282 @@ test('api_007 t35_1 the health panel names a file that holds a name with HTML co
     await page.unroute('**/api/v1/system/health');
   }
 });
+
+// REQ: DSC-925 (T44.0) — a device named from an administrator's session says so on the Devices tab, with
+// the help topic beside it; a later edit of its kind keeps the line.
+test('dsc_925 the devices tab shows when a name changed and who changed it', async () => {
+  const name = 'e2e-name-origin';
+  const r = page.request;
+  expect((await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: ['192.0.2.77'] } })).status()).toBe(200);
+  try {
+    expect((await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: ['192.0.2.77'], kind: 'printer' } })).status()).toBe(200);
+    await page.goto('/#/clients?tab=devices');
+    const row = page.getByRole('row').filter({ hasText: name });
+    const line = row.getByTestId('name-origin');
+    await expect(line).toContainText('by an administrator');
+    await expect(line).toContainText(/Name set .* ago/);
+    await expect(line.getByRole('button', { name: /help/i })).toBeVisible();
+  } finally {
+    await r.delete(`/api/v1/clients/${name}`, { headers: h() });
+  }
+});
+
+// REQ: DSC-925 (T44.0) — a name with a change time but no known origin (the node's own repair of
+// stored names) says when, and does not claim it predates the record. The server's answer is
+// altered for this one device; the rest is the real server's.
+test('dsc_925 a name changed by a path that does not say who shows the time alone', async () => {
+  const name = 'e2e-name-unknown';
+  const r = page.request;
+  expect((await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: ['192.0.2.78'] } })).status()).toBe(200);
+  await page.route(/\/api\/v1\/clients(\?.*)?$/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const c of body.items ?? []) {
+      if (c.name === name) c.nameOrigin = 'unknown';
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  try {
+    await page.goto('/#/clients?tab=devices');
+    // The test before this one leaves the page on this same address, so goto alone loads nothing.
+    await page.reload();
+    const line = page.getByRole('row').filter({ hasText: name }).getByTestId('name-origin');
+    await expect(line).toContainText(/Name set .* ago/);
+    await expect(line).not.toContainText('before WrenDNS recorded');
+    await expect(line).not.toContainText(' by ');
+  } finally {
+    await page.unroute(/\/api\/v1\/clients(\?.*)?$/);
+    await r.delete(`/api/v1/clients/${name}`, { headers: h() });
+  }
+});
+
+// REQ: DSC-919, API-909 (T42.1) — a device's registry ID is on the Devices tab with a copy button and
+// its help topic; renaming it in the UI says beforehand that the ID stays, and after the rename the same
+// ID names the renamed device (GET /api/v1/clients/{id} by ID and by name). A file device without `id`
+// (the server's answer altered for one device: the e2e server's files define none) is offered the line
+// that keeps its ID. The last-hour list is mocked so the device's address has a chip to open.
+test('dsc_919 device id is shown and kept across a rename', async () => {
+  const name = 'e2e-registry-id';
+  const renamed = 'e2e-registry-id-renamed';
+  const ip = '192.0.2.79';
+  const r = page.request;
+  const made = await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: [ip] } });
+  expect(made.status()).toBe(200);
+  const id = (await made.json()).after.id as string;
+  expect(id).toMatch(/^dev_[0-9a-f]{32}$/);
+  const top = /\/api\/v1\/stats\/top\?.*kind=clients/;
+  await page.route(top, async (route) => {
+    await route.fulfill({ json: { items: [{ key: ip, count: 3, name, groups: ['default'] }], missingNodes: [] } });
+  });
+  try {
+    // The Devices tab: the ID, its copy button and its help.
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: name });
+    const line = row.getByTestId('device-id');
+    await expect(line).toContainText(id);
+    await expect(line.getByRole('button', { name: `Copy the ID of ${name}` })).toBeVisible();
+    await expect(line.getByRole('button', { name: /help/i })).toBeVisible();
+    await expect(row.getByTestId('id-not-in-file')).toHaveCount(0);
+
+    // Rename it from its chip: the form says the ID stays before anything is saved.
+    await page.goto('/#/clients?tab=seen');
+    await page.getByRole('button', { name: ip, exact: true }).first().click();
+    await page.getByRole('menuitem', { name: 'Name this device…' }).click();
+    const input = page.locator('input[name="device-name"]');
+    await expect(input).toHaveValue(name);
+    await expect(page.getByTestId('rename-keeps-id')).toHaveCount(0);
+    await input.fill(renamed);
+    await expect(page.getByTestId('rename-keeps-id')).toContainText(id);
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+
+    // The same ID, now naming the renamed device.
+    const byId = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(byId.name).toBe(renamed);
+    expect(byId.id).toBe(id);
+    const byName = await (await r.get(`/api/v1/clients/${renamed}`)).json();
+    expect(byName).toEqual(byId);
+    expect((await r.get(`/api/v1/clients/${name}`)).status()).toBe(404);
+  } finally {
+    await page.unroute(top);
+  }
+
+  // A file device without `id` (mocked): the line that keeps its ID, with a copy button.
+  await page.route(/\/api\/v1\/clients(\?.*)?$/, async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    for (const c of body.items ?? []) {
+      if (c.name === renamed) {
+        c.source = 'file';
+        c.idFromNodeMap = true;
+      }
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+  try {
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: renamed });
+    const note = row.getByTestId('id-not-in-file');
+    await expect(note).toContainText('makes a new device');
+    await expect(note).toContainText(`id = "${id}"`);
+    await expect(note.getByRole('button', { name: `Copy the id line of ${renamed}` })).toBeVisible();
+  } finally {
+    await page.unroute(/\/api\/v1\/clients(\?.*)?$/);
+    await r.delete(`/api/v1/clients/${id}`, { headers: h() });
+  }
+});
+
+// REQ: DSC-919 (T31.10a) — the owner field of the naming form, and the CMDB companion's hint beside the
+// configured name with "from the CMDB" and "Use this name" (a rename by the person, through the usual
+// device write). The hint is written through the API as the companion would (an operator may too).
+test('dsc_919 the owner and the CMDB hint with its copy button', async () => {
+  const name = 'e2e-owner-hint';
+  const hinted = 'E2E office printer';
+  const ip = '192.0.2.81';
+  const r = page.request;
+  const made = await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: [ip] } });
+  expect(made.status()).toBe(200);
+  const id = (await made.json()).after.id as string;
+  const top = /\/api\/v1\/stats\/top\?.*kind=clients/;
+  await page.route(top, async (route) => {
+    await route.fulfill({ json: { items: [{ key: ip, count: 2, name, groups: ['default'] }], missingNodes: [] } });
+  });
+  try {
+    // The owner, set in the naming form.
+    await page.goto('/#/clients?tab=seen');
+    await page.reload();
+    await page.getByRole('button', { name: ip, exact: true }).first().click();
+    await page.getByRole('menuitem', { name: 'Name this device…' }).click();
+    const owner = page.locator('input[name="device-owner"]');
+    await expect(owner).toHaveValue('');
+    await owner.fill('Alex Example');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+    expect((await (await r.get(`/api/v1/clients/${id}`)).json()).owner).toBe('Alex Example');
+
+    // A hint for an ID no device holds is 404; for this device it is stored.
+    const missing = await r.put('/api/v1/clients/dev_ffffffffffffffffffffffffffffffff/cmdb-hint', {
+      headers: h(),
+      data: { uid: 'ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0', name: hinted },
+    });
+    expect(missing.status()).toBe(404);
+    const stored = await r.put(`/api/v1/clients/${id}/cmdb-hint`, {
+      headers: h(),
+      data: { uid: 'ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0', name: hinted, class: 'printer' },
+    });
+    expect(stored.status()).toBe(200);
+
+    // The Devices tab: the owner, the hint beside the name, its help, and "Use this name".
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: name });
+    await expect(row.getByTestId('device-owner')).toContainText('Alex Example');
+    await expect(row.getByTestId('device-owner').getByRole('button', { name: /help/i })).toBeVisible();
+    const hint = row.getByTestId('cmdb-hint');
+    await expect(hint).toContainText('from the CMDB');
+    await expect(hint).toContainText(hinted);
+    await expect(hint).toContainText('(printer)');
+    await expect(hint.getByTestId('cmdb-hint-stale')).toHaveCount(0);
+    await expect(hint.getByRole('button', { name: /help/i })).toBeVisible();
+    await hint.getByRole('button', { name: `Use the CMDB name for ${name}` }).click();
+    await expect(page.getByTestId('cmdb-hint-status')).toContainText(`Renamed to “${hinted}”.`);
+
+    // The same device, by its ID: renamed, the owner and the hint kept.
+    const after = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(after.name).toBe(hinted);
+    expect(after.owner).toBe('Alex Example');
+    expect(after.cmdbHint.name).toBe(hinted);
+    const renamedRow = page.getByRole('row').filter({ hasText: hinted }).first();
+    await expect(renamedRow.getByRole('button', { name: /Use the CMDB name/ })).toHaveCount(0);
+
+    // A stale hint (mocked: written 8 days ago) is marked.
+    await page.route(/\/api\/v1\/clients(\?.*)?$/, async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const c of body.items ?? []) {
+        if (c.id === id && c.cmdbHint) {
+          c.cmdbHint.stale = true;
+          c.cmdbHint.at = Math.floor(Date.now() / 1000) - 8 * 86_400;
+        }
+      }
+      await route.fulfill({ response: res, json: body });
+    });
+    try {
+      await page.reload();
+      await expect(page.getByRole('row').filter({ hasText: hinted }).first().getByTestId('cmdb-hint-stale')).toBeVisible();
+    } finally {
+      await page.unroute(/\/api\/v1\/clients(\?.*)?$/);
+    }
+  } finally {
+    await page.unroute(top);
+    await r.delete(`/api/v1/clients/${id}`, { headers: h() });
+  }
+});
+
+// REQ: DSC-919 (review of T31.10a) - the CMDB companion's token can be made from the UI: the agent
+// scope list has `cmdb:writeback`, unticked by default.
+test('dsc_919 the agent scope list has the CMDB hint scope', async () => {
+  await page.goto('/#/settings?tab=tokens');
+  await page.getByLabel('Kind', { exact: true }).selectOption('agent');
+  const scope = page.locator('fieldset.agent-scopes input[value="cmdb:writeback"]');
+  await expect(scope).toHaveCount(1);
+  await expect(scope).not.toBeChecked();
+  const label = page.locator('fieldset.agent-scopes label').filter({ has: page.locator('input[value="cmdb:writeback"]') });
+  await expect(label).toContainText('display hint');
+});
+
+// REQ: DSC-919, DSC-901 (review of T31.10a) - "Use this name" never undoes a change made after the
+// page loaded: it reads the device again and sends that read's version (If-Match). A write that
+// raced a change (a stale version) is refused and the page says so, with the device unchanged; a
+// matcher added meanwhile is kept by the rename.
+test('dsc_919 Use this name keeps a change made since the page loaded', async () => {
+  const name = 'e2e-hint-race';
+  const hinted = 'E2E hall camera';
+  const [ip, ip2] = ['192.0.2.82', '192.0.2.83'];
+  const r = page.request;
+  const made = await r.put(`/api/v1/clients/${name}`, { headers: h(), data: { match: [ip] } });
+  expect(made.status()).toBe(200);
+  const id = (await made.json()).after.id as string;
+  const uid = 'ci_00000000000000000000000000000082';
+  expect((await r.put(`/api/v1/clients/${id}/cmdb-hint`, { headers: h(), data: { uid, name: hinted } })).status()).toBe(200);
+  const one = new RegExp(`/api/v1/clients/${id}$`);
+  try {
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: name });
+    await expect(row.getByTestId('cmdb-hint')).toContainText(hinted);
+    // Someone else adds a matcher after this page loaded.
+    expect((await r.put(`/api/v1/clients/${id}`, { headers: h(), data: { match: [ip, ip2] } })).status()).toBe(200);
+
+    // A write that raced it: the read hands back an older version, so the server refuses (412).
+    await page.route(one, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({ response: res, headers: { ...res.headers(), etag: '"1"' } });
+    });
+    try {
+      await row.getByRole('button', { name: `Use the CMDB name for ${name}` }).click();
+      await expect(page.getByTestId('cmdb-hint-status')).toContainText('changed since this page loaded');
+    } finally {
+      await page.unroute(one);
+    }
+    let now = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(now.name).toBe(name);
+    expect(now.match).toEqual([ip, ip2]);
+
+    // Clicked again: read afresh, renamed, and the matcher added meanwhile is kept.
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    await page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: `Use the CMDB name for ${name}` }).click();
+    await expect(page.getByTestId('cmdb-hint-status')).toContainText(`Renamed to “${hinted}”.`);
+    now = await (await r.get(`/api/v1/clients/${id}`)).json();
+    expect(now.name).toBe(hinted);
+    expect(now.match).toEqual([ip, ip2]);
+  } finally {
+    // The refused write is logged by the browser as a 412: expected here.
+    for (let i = problems.length - 1; i >= 0; i--) if (/status of 412 \(/.test(problems[i])) problems.splice(i, 1);
+    await r.delete(`/api/v1/clients/${id}`, { headers: h() });
+  }
+});

@@ -102,6 +102,7 @@ wrendns cluster witness -c witness.toml        # run it as a service
 wrendns cluster set-failover auto</code></pre>
       <ul>
         <li>The primary holds a 15-second lease with a majority of voters. If it disappears, an eligible node is elected in a new epoch, typically within 15 to 25 seconds.</li>
+        <li>The primary names one replica as its fallback: the node that stands first if it fails. The Cluster page shows it with a Fallback badge. The primary picks it automatically, and the choice can change.</li>
         <li>There are never two primaries writing: a primary that loses its majority stops taking changes before anyone else can be elected. Clock jumps (a Pi setting its time after boot) don't matter.</li>
         <li>With fewer than three voters, <code>auto</code> acts as manual, and the Cluster page says so. <code>wrendns cluster set-failover manual</code> switches back.</li>
       </ul>

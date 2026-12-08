@@ -137,6 +137,24 @@
       "reqs": ["CLU-001", "CLU-003", "CLU-004", "CLU-005", "CLU-010"],
       "code": "crates/wrendns-cluster/src"
     },
+    "wrendns-dhcp": {
+      "layer": "control",
+      "summary": "The pure DHCP library: lease rows, waits, the serving record, the wire code and the rule transitions.",
+      "detail": "A library with no async runtime, no sockets, no clock and no third-party crate. It holds the shared types of the lease store (the lease row and its states, generations and write order, the waits W and Wl with their causes, the node's serving record), the status snapshot and the commands the node sends to the DHCP thread, and later the wire parser and the rule transitions of the DHCP design note. The simulator and the node call the same functions.",
+      "types": ["LeaseRow", "LeaseState", "Wait", "WaitCause", "NodeRecord", "Command", "Status"],
+      "adrs": ["ADR-1132"],
+      "reqs": ["OPS-008", "OPS-905", "CLU-903"],
+      "code": "crates/wrendns-dhcp/src"
+    },
+    "wrendns-dhcp-sim": {
+      "layer": "control",
+      "summary": "A test-only simulator of the DHCP failover rules: random and fixed schedules that look for one address held by two clients.",
+      "detail": "A model of the rules of the DHCP design note's section 4.5 (the serving record, the wait after a lost or restored store, the right to grant), with nodes, clocks, an election abstraction, a network, clients and fault events. It checks the safety property and its five companions over seeded random schedules, and each rule has a mutation that must make a property fail. It is not product code and is not linked into the binary.",
+      "types": ["World", "WorldCfg", "Params", "Mutation"],
+      "adrs": ["ADR-1132"],
+      "reqs": ["CLU-903", "OPS-008"],
+      "code": "crates/wrendns-dhcp-sim/src"
+    },
     "wrendns-tunnel": {
       "layer": "control",
       "summary": "The node's outbound tunnel to WrenDNS Cloud: pinned TLS, the control protocol, relayed streams.",
@@ -145,6 +163,15 @@
       "adrs": ["ADR-044", "ADR-1047", "ADR-1048", "ADR-1099", "ADR-1117", "ADR-1119"],
       "reqs": ["CLD-901"],
       "code": "crates/wrendns-tunnel/src"
+    },
+    "wrendns-platform": {
+      "layer": "control",
+      "summary": "Pure verifier for the ADR-1062 platform channel (key manifests, timestamps, content envelopes) and licensed companion entitlements.",
+      "detail": "Verifies offline-root-signed yearly key manifests (Ed25519), hourly freshness timestamps with an authenticated clock floor, scoped content envelopes (ECDSA P-256 and Ed25519 over strict RFC 8785 JCS) with compromised_after revocation rollback and freeze-on-expiry rules, and per-tenant companion entitlements with capped billing and offline graces. Completely pure with no I/O, locks, or unsafe code, and never on the DNS query path.",
+      "types": ["ManifestStore", "TimestampStore", "ContentStore", "EntitlementStore", "KeyManifest", "SignedEnvelope", "EntitlementStatus"],
+      "adrs": ["ADR-1062", "ADR-1121"],
+      "reqs": ["API-906", "CLU-004"],
+      "code": "crates/wrendns-platform/src"
     },
     "wrendns-config": {
       "layer": "control",
@@ -163,6 +190,15 @@
       "adrs": ["ADR-049"],
       "reqs": [],
       "code": "crates/wrendns-git/src"
+    },
+    "wrendns-observation": {
+      "layer": "control",
+      "summary": "The observation record the node sends to the CMDB companion, and its normalisers.",
+      "detail": "One small library that the node and the CMDB companion both link, so a record from any source meets the same rules: serials upper case and alphanumeric with placeholders refused, MACs as 12 lower hex digits with virtual-router and multicast addresses refused, FQDNs as lower-case A-labels, status mapped per source, and device text cleaned and cut. It also computes each observation's id and body hash, keeps the desktop app's claimed report at the lowest rank, and holds the configuration's SafeString. It depends on nothing on the DNS path.",
+      "types": ["Observation", "ObsId", "Mac", "Status", "NameKind", "SafeString"],
+      "adrs": ["ADR-1118"],
+      "reqs": ["DSC-918", "DSC-015"],
+      "code": "crates/wrendns-observation/src"
     },
     "wrendns-support": {
       "layer": "control",

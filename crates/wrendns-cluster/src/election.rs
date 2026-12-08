@@ -34,6 +34,58 @@ pub const RENEW_MS: u64 = 5_000;
 pub const MARGIN_MS: u64 = 2_000;
 /// How long a (pre-)election round may take before it's abandoned.
 pub const ROUND_MS: u64 = 2_000;
+/// REQ: CLU-005 (ADR-1130, `docs/design/election-fallback.md` 3d) — D: how long a replica that is not
+/// the fallback waits, after it could first grant the fallback, before a try of its own. It lets a
+/// live fallback finish one round with this node first: the reply, the fallback's stored self-vote
+/// and its real ask (under [`ROUND_MS`]), plus two ticks for a slow host.
+pub const FALLBACK_WAIT_MS: u64 = 2_500;
+/// REQ: CLU-005 (ADR-1130, 3d) — the fallback's ask window after its own lease lapsed: it asks again
+/// each tick for this long, which outlasts the latest lease end at the other replica (one lease, two
+/// ask deadlines, one tick and the clock rates after its own lapse).
+pub const FALLBACK_ASK_MS: u64 = LEASE_MS + RENEW_MS;
+/// REQ: CLU-005 (ADR-1130, 3d) — the spread of `j`, drawn when a naming is taken, that keeps two
+/// replicas that are not the fallback apart.
+pub const FALLBACK_JITTER_MS: u64 = 1_000;
+
+/// REQ: CLU-005 (ADR-1130, section 7) — test-only switches that break one rule each, so that the
+/// simulator can show that it notices. They exist only with the `sim-mutations` feature, which the
+/// crate's own tests turn on and no build of the server does.
+#[cfg(feature = "sim-mutations")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mutation {
+    /// 1: a failed candidate releases a lease granted to another node (no `candidate == self` test).
+    ReleaseAnyLease,
+    /// 2: the fallback becomes leader at its own lapse, with no round.
+    FallbackSkipsVote,
+    /// 3: a failed candidate does not release its own lease.
+    NoRelease,
+    /// 4: a replica that is not the fallback does not wait.
+    NoGate,
+    /// 5: the fallback has no ask window and retries with jitter.
+    NoWindow,
+    /// 6: the window ends [`ROUND_MS`] after the fallback's own lapse.
+    WindowFromOwnLapse,
+    /// 7: the gate counts from the node's own lapse, with `D` = [`RENEW_MS`].
+    GateFromOwnLapse,
+    /// Not a broken rule but a node of the version before ADR-1130: it ignores the naming in an
+    /// ask (so it never waits and has no window) and has no backstop. For the mixed-version runs.
+    LegacyNode,
+}
+
+/// Whether the switch `$m` is on. Always false without the `sim-mutations` feature.
+#[cfg(feature = "sim-mutations")]
+macro_rules! mutated {
+    ($s:expr, $m:ident) => {
+        $s.mutation == Some(Mutation::$m)
+    };
+}
+#[cfg(not(feature = "sim-mutations"))]
+macro_rules! mutated {
+    ($s:expr, $m:ident) => {{
+        let _ = &$s;
+        false
+    }};
+}
 
 /// A configuration version: `(epoch, seq)`, ordered.
 pub type Version = (u64, u64);
@@ -48,6 +100,11 @@ pub struct Ask {
     pub pre: bool,
     /// The newest version the candidate has applied; voters refuse candidates behind them.
     pub applied: Version,
+    /// REQ: CLU-005 (ADR-1130) — the replica the primary names as its fallback; only in renewals.
+    /// Absent from an older primary, and ignored by an older voter (the ask has no
+    /// `deny_unknown_fields`), so the protocol stays 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 /// A voter's answer.
@@ -175,6 +232,171 @@ pub enum Phase {
     },
 }
 
+/// REQ: CLU-903, CLU-005 (T51.7, `docs/design/dhcp.md` §4.5 rule 3(b)) — deterministic hash of a
+/// voter set (sorted, deduplicated, length-prefixed BLAKE3), so the DHCP thread compares the
+/// elector's voter set with the serving record's voter set without heap allocation.
+#[must_use]
+pub fn voters_hash<S: AsRef<str>>(voters: impl IntoIterator<Item = S>) -> [u8; 32] {
+    let mut sorted: Vec<String> = voters.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    sorted.sort();
+    sorted.dedup();
+    let mut h = blake3::Hasher::new();
+    h.update(b"wrendns:elect-voters:v1\0");
+    for v in &sorted {
+        let len = u32::try_from(v.len()).unwrap_or(u32::MAX);
+        h.update(&len.to_le_bytes());
+        h.update(v.as_bytes());
+    }
+    *h.finalize().as_bytes()
+}
+
+/// REQ: CLU-903, CLU-005 (T51.7, `docs/design/dhcp.md` §4.5 rule 3(b)) — the elector's lease
+/// snapshot written under the election lock after every turn and cleared (`lease_until_ms = 0`)
+/// whenever the phase is not `Leader` (a step-down in `observe_epoch`, a dropped or rebuilt
+/// elector in `failover.rs`, a `resume`, or leaving the primary role).
+///
+/// The DHCP thread reads this directly and compares `lease_until_ms` with `clock::now_ms()` just
+/// before each send — never `may_publish()` or `FailoverView`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeaseSnapshot {
+    /// Process election-clock ID (`crate::clock::id()`).
+    pub clock_id: u64,
+    /// Epoch of the active leadership lease (`0` when cleared).
+    pub epoch: u64,
+    /// BLAKE3 hash of the sorted voter set (`[0; 32]` when cleared).
+    pub voters_hash: [u8; 32],
+    /// Boot-clock deadline (`LEASE_MS - MARGIN_MS` after the sending of the granted round);
+    /// `0` whenever the phase is not `Leader` or no majority has granted yet.
+    pub lease_until_ms: u64,
+}
+
+impl LeaseSnapshot {
+    /// An empty/cleared snapshot (`lease_until_ms == 0`).
+    pub const CLEARED: Self = Self {
+        clock_id: 0,
+        epoch: 0,
+        voters_hash: [0u8; 32],
+        lease_until_ms: 0,
+    };
+
+    /// Whether this snapshot grants a live election lease for `(clock_id, epoch, voters_hash)` at
+    /// `now_ms`.
+    #[must_use]
+    pub const fn is_live(
+        &self,
+        clock_id: u64,
+        epoch: u64,
+        voters_hash: [u8; 32],
+        now_ms: u64,
+    ) -> bool {
+        if self.lease_until_ms == 0 || now_ms >= self.lease_until_ms {
+            return false;
+        }
+        if self.clock_id != clock_id || self.epoch != epoch {
+            return false;
+        }
+        let mut i = 0;
+        while i < 32 {
+            if self.voters_hash[i] != voters_hash[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+/// REQ: CLU-005 (ADR-1130, 3a) - what a voter last heard in a renewal it granted: who the primary
+/// is and which replica it named as its fallback. In memory only. It counts only while it matches
+/// the voter's ballot ([`Elector::valid_naming`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Naming {
+    pub epoch: u64,
+    pub primary: String,
+    /// The replica named; `None` when the renewal named none (or an older primary sent none).
+    pub fallback: Option<String>,
+    /// When this voter first heard this naming (its election clock).
+    pub heard_ms: u64,
+    /// When this voter first granted a pre-vote or a vote to the fallback (0 before that).
+    pub granted_ms: u64,
+    /// An ask of the fallback showed it behind this voter: its wait only costs time.
+    pub fallback_behind: bool,
+    /// `j`, 0 to [`FALLBACK_JITTER_MS`], drawn when the naming was taken.
+    pub gate_jitter_ms: u64,
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - a replica the primary may name. The caller has already left out
+/// this node, witnesses, replicas that are not eligible, down or in maintenance, and (under
+/// automatic failover) those that granted nothing for a lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contender {
+    pub id: String,
+    /// `(applied_epoch, applied_seq)` as the replica last reported it: the pair the vote check uses.
+    pub applied: Version,
+    /// Under a `gitops` authority, whether the replica is Git-managed (it ranks first).
+    pub git_first: bool,
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - the primary's current choice, kept between ticks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Choice {
+    pub fallback: Option<String>,
+    /// When the name last changed (the caller's clock).
+    pub since_ms: u64,
+    /// Since when the holder has been behind the best contender.
+    pub behind_since_ms: Option<u64>,
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - whom the primary names as its fallback. Pure, so the simulator
+/// calls the code the server runs. Rank, highest first: Git-managed under a `gitops` authority,
+/// then the higher `(applied_epoch, applied_seq)`, then the lower node ID. The holder keeps the name
+/// while it is a contender and was not behind the best one for longer than [`LEASE_MS`]; a holder
+/// that is not Git-managed gives way to a Git-managed contender at once.
+pub fn choose_fallback(current: &Choice, contenders: &[Contender], now_ms: u64) -> Choice {
+    let best = contenders.iter().max_by(|a, b| {
+        (a.git_first, a.applied)
+            .cmp(&(b.git_first, b.applied))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let Some(best) = best else {
+        return Choice {
+            fallback: None,
+            since_ms: if current.fallback.is_some() {
+                now_ms
+            } else {
+                current.since_ms
+            },
+            behind_since_ms: None,
+        };
+    };
+    let holder = current
+        .fallback
+        .as_ref()
+        .and_then(|f| contenders.iter().find(|c| c.id == *f));
+    if let Some(h) = holder {
+        let outranked_by_git = best.git_first && !h.git_first;
+        let behind = h.applied < best.applied;
+        let behind_since = behind.then(|| current.behind_since_ms.unwrap_or(now_ms));
+        let too_long = behind_since.is_some_and(|t| now_ms.saturating_sub(t) > LEASE_MS);
+        if !outranked_by_git && !too_long {
+            return Choice {
+                fallback: current.fallback.clone(),
+                since_ms: current.since_ms,
+                behind_since_ms: behind_since,
+            };
+        }
+    }
+    Choice {
+        fallback: Some(best.id.clone()),
+        since_ms: if current.fallback.as_deref() == Some(best.id.as_str()) {
+            current.since_ms
+        } else {
+            now_ms
+        },
+        behind_since_ms: None,
+    }
+}
+
 /// What the caller should do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Out {
@@ -221,6 +443,18 @@ pub struct Elector {
     /// REQ: CLU-005 (ADR-960) — a primary that took the role without an election (it adopted
     /// automatic failover while running) renews at its next tick, not after a full interval.
     renew_now: bool,
+    /// REQ: CLU-005 (ADR-1130, 3a) - on the primary: the replica it names in each renewal. Set by the
+    /// caller from [`choose_fallback`] once per tick.
+    pub fallback: Option<String>,
+    /// REQ: CLU-005 (ADR-1130, 3a) - on a voter: the naming of its last granted renewal.
+    pub naming: Option<Naming>,
+    /// REQ: CLU-005 (ADR-1130, 3d) - the end of the fallback's ask window; 0 when none runs.
+    fallback_until_ms: u64,
+    /// Whether the window of the current lapse was opened already (a renewal granted resets it).
+    window_spent: bool,
+    /// A test-only switch that breaks one rule (see [`Mutation`]).
+    #[cfg(feature = "sim-mutations")]
+    pub mutation: Option<Mutation>,
 }
 
 impl Elector {
@@ -248,6 +482,152 @@ impl Elector {
             lease_seen: false,
             lease_gate: false,
             renew_now: false,
+            fallback: None,
+            naming: None,
+            fallback_until_ms: 0,
+            window_spent: false,
+            #[cfg(feature = "sim-mutations")]
+            mutation: None,
+        }
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3a) - the naming, while it matches this voter's ballot: the same
+    /// epoch and the same primary. Once the voter votes in a newer epoch it is void.
+    pub fn valid_naming(&self) -> Option<&Naming> {
+        self.naming
+            .as_ref()
+            .filter(|n| n.epoch == self.ballot.epoch && n.primary == self.ballot.candidate)
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3d) - whether this node's valid naming names it as the fallback.
+    pub fn is_fallback(&self) -> bool {
+        self.valid_naming()
+            .is_some_and(|n| n.fallback.as_deref() == Some(self.id.as_str()))
+    }
+
+    /// When the fallback's ask window ends (0: none runs).
+    pub fn fallback_window_until_ms(&self) -> u64 {
+        self.fallback_until_ms
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3d) - `j`: this module has no random source (the caller's jitter is a
+    /// tick argument), so a naming's draw mixes this node's ID, the epoch and the time it is taken.
+    fn draw_gate_jitter(&self, epoch: u64, now_ms: u64) -> u64 {
+        let mut x = 0xcbf2_9ce4_8422_2325_u64;
+        for b in self.id.bytes() {
+            x = (x ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        x ^= epoch.rotate_left(17) ^ now_ms.rotate_left(29);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^= x >> 31;
+        x % (FALLBACK_JITTER_MS + 1)
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3d) - the gate on every try of a replica that is not the fallback
+    /// while its naming is valid: `now >= max(lease end, first grant to the fallback) + D + j`. A
+    /// fallback that is behind this node opens it; no valid naming (or none for a fallback) means
+    /// no wait.
+    fn gate_open(&self, now_ms: u64) -> bool {
+        if mutated!(self, NoGate) {
+            return true;
+        }
+        let Some(n) = self.valid_naming() else {
+            return true;
+        };
+        match n.fallback.as_deref() {
+            None => return true,
+            Some(f) if f == self.id => return true,
+            Some(_) => {}
+        }
+        if n.fallback_behind {
+            return true;
+        }
+        let (anchor, wait) = if mutated!(self, GateFromOwnLapse) {
+            (self.ballot.lease_until_ms, RENEW_MS)
+        } else {
+            (
+                self.ballot.lease_until_ms.max(n.granted_ms),
+                FALLBACK_WAIT_MS,
+            )
+        };
+        now_ms >= anchor + wait + n.gate_jitter_ms
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 4) - the backstop. A node that leaves `Phase::Candidate { E }` without
+    /// winning, whose ballot is for epoch `E` with itself as the candidate, ends that lease now:
+    /// `min(lease, now)`. Epoch and candidate stay (one vote per epoch holds); nothing is stored. A
+    /// lease granted to another node is never touched. Call it before the phase is changed.
+    fn leave_candidacy(&mut self, now_ms: u64) {
+        let Phase::Candidate { epoch, .. } = self.phase else {
+            return;
+        };
+        self.fallback_until_ms = 0;
+        if mutated!(self, NoRelease) || mutated!(self, LegacyNode) {
+            return;
+        }
+        if self.ballot.epoch == epoch
+            && (self.ballot.candidate == self.id || mutated!(self, ReleaseAnyLease))
+        {
+            self.ballot.lease_until_ms = self.ballot.lease_until_ms.min(now_ms);
+        }
+    }
+
+    /// REQ: CLU-005 (fork #264) - a node whose ballot could not be stored gives up a pre-vote or a
+    /// real round it just started: it asks nobody, and tries again after `retry_ms`. A leader stays
+    /// as it is (its lease comes only from rounds that went out; none did).
+    pub fn give_up_round(&mut self, now_ms: u64, retry_ms: u64) {
+        if matches!(
+            self.phase,
+            Phase::PreCandidate { .. } | Phase::Candidate { .. }
+        ) {
+            // REQ: CLU-005 (ADR-1130, 3d) - a fallback inside its ask window keeps it and tries again
+            // at the next tick: a store that failed is no failed round, and the window is spent
+            // once per lapse (it would not open again).
+            let in_window = self.may_stand() && now_ms < self.fallback_until_ms;
+            if !in_window {
+                self.fallback_until_ms = 0;
+            }
+            self.phase = Phase::Follower;
+            self.next_try_ms = if in_window { now_ms } else { now_ms + retry_ms };
+        }
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3a) - takes the naming of a real ask this node granted.
+    fn take_naming(&mut self, ask: &Ask, now_ms: u64) {
+        if mutated!(self, LegacyNode) {
+            return;
+        }
+        let same = self.naming.as_ref().is_some_and(|n| {
+            n.epoch == ask.epoch && n.primary == ask.candidate && n.fallback == ask.fallback
+        });
+        if !same {
+            self.naming = Some(Naming {
+                epoch: ask.epoch,
+                primary: ask.candidate.clone(),
+                fallback: ask.fallback.clone(),
+                heard_ms: now_ms,
+                granted_ms: 0,
+                fallback_behind: false,
+                gate_jitter_ms: self.draw_gate_jitter(ask.epoch, now_ms),
+            });
+        }
+    }
+
+    /// REQ: CLU-005 (ADR-1130, 3d) - what an ask of the named fallback tells this voter: it is
+    /// behind (the gate opens), and when this node first granted it.
+    fn note_fallback_ask(&mut self, ask: &Ask, granted: bool, now_ms: u64) {
+        let me = self.applied;
+        let valid = self.valid_naming().is_some();
+        if let (true, Some(n)) = (valid, self.naming.as_mut())
+            && n.fallback.as_deref() == Some(ask.candidate.as_str())
+        {
+            if ask.applied < me {
+                n.fallback_behind = true;
+            }
+            if granted && n.granted_ms == 0 {
+                n.granted_ms = now_ms;
+            }
         }
     }
 
@@ -325,6 +705,27 @@ impl Elector {
         }
     }
 
+    /// REQ: CLU-903, CLU-005 (T51.7, `docs/design/dhcp.md` §4.5 rule 3(b)) — builds the
+    /// DHCP-readable lease snapshot from the elector's current phase. Always returns
+    /// [`LeaseSnapshot::CLEARED`] (`lease_until_ms == 0`) whenever `self.phase` is not
+    /// `Phase::Leader` or `lease_until_ms == 0` (such as right after [`Elector::resume`]).
+    #[must_use]
+    pub fn lease_snapshot(&self, clock_id: u64) -> LeaseSnapshot {
+        match self.phase {
+            Phase::Leader {
+                epoch,
+                lease_until_ms,
+                ..
+            } if lease_until_ms > 0 => LeaseSnapshot {
+                clock_id,
+                epoch,
+                voters_hash: voters_hash(&self.voters),
+                lease_until_ms,
+            },
+            _ => LeaseSnapshot::CLEARED,
+        }
+    }
+
     /// Asks every other voter, and itself (returned grants count).
     fn ask_all(&mut self, ask: &Ask, now_ms: u64, out: &mut Vec<Out>) -> BTreeSet<String> {
         let mut grants = BTreeSet::new();
@@ -377,6 +778,7 @@ impl Elector {
                         round,
                         pre: false,
                         applied: self.applied,
+                        fallback: self.fallback.clone(),
                     };
                     let grants = self.ask_all(&ask, now_ms, &mut out);
                     let lease = if grants.len() >= self.majority() {
@@ -396,37 +798,114 @@ impl Elector {
             Phase::PreCandidate { started_ms, .. } | Phase::Candidate { started_ms, .. }
                 if !self.may_stand() || now_ms.saturating_sub(started_ms) >= ROUND_MS =>
             {
+                // REQ: CLU-005 (ADR-1130, 3d) - a pre-vote round of the fallback's window that ends
+                // without a majority is tried again at the next tick; a failed real round ends the
+                // window (two candidates crossed: the jitter keeps them apart).
+                let window = self.may_stand()
+                    && matches!(self.phase, Phase::PreCandidate { .. })
+                    && now_ms < self.fallback_until_ms;
+                if !self.may_stand() {
+                    self.fallback_until_ms = 0;
+                }
+                // REQ: CLU-005 (ADR-1130, 4) - the exit that releases a candidate's own lease.
+                self.leave_candidacy(now_ms);
                 self.phase = Phase::Follower;
-                self.next_try_ms = now_ms + jitter_ms;
+                self.next_try_ms = if window { now_ms } else { now_ms + jitter_ms };
+            }
+            // REQ: CLU-005 (ADR-1130, 3d) - inside its window the fallback asks again each tick,
+            // same round, every voter that has not granted. A copy of an ask it sent: it goes through
+            // the voter's `decide` like the first.
+            Phase::PreCandidate {
+                epoch,
+                round,
+                grants,
+                ..
+            }
+            | Phase::Candidate {
+                epoch,
+                round,
+                grants,
+                ..
+            } if now_ms < self.fallback_until_ms => {
+                let ask = Ask {
+                    epoch,
+                    candidate: self.id.clone(),
+                    round,
+                    pre: matches!(self.phase, Phase::PreCandidate { .. }),
+                    applied: self.applied,
+                    fallback: None,
+                };
+                for v in &self.voters {
+                    if *v != self.id && !grants.contains(v) {
+                        out.push(Out::Send {
+                            to: v.clone(),
+                            ask: ask.clone(),
+                        });
+                    }
+                }
             }
             Phase::Follower
                 if self.may_stand()
                     && self.has_seen_a_lease()
                     && now_ms >= self.next_try_ms
-                    && !self.ballot.lease_held_by_other(&self.id, now_ms) =>
+                    && !self.ballot.lease_held_by_other(&self.id, now_ms)
+                    && self.gate_open(now_ms) =>
             {
-                let epoch = self.max_epoch.max(self.ballot.epoch) + 1;
-                let round = self.round();
-                let ask = Ask {
-                    epoch,
-                    candidate: self.id.clone(),
-                    round,
-                    pre: true,
-                    applied: self.applied,
-                };
-                let grants = self.ask_all(&ask, now_ms, &mut out);
-                self.next_try_ms = now_ms + LEASE_MS / 3 + jitter_ms;
-                self.phase = Phase::PreCandidate {
-                    epoch,
-                    round,
-                    started_ms: now_ms,
-                    grants,
-                };
-                self.check_won(now_ms, &mut out);
+                self.stand(now_ms, jitter_ms, &mut out);
             }
             _ => {}
         }
         out
+    }
+
+    /// Starts a try: a pre-vote for the next epoch (REQ: CLU-005; ADR-1130, 3d: the fallback opens
+    /// its ask window here, once per lapse).
+    fn stand(&mut self, now_ms: u64, jitter_ms: u64, out: &mut Vec<Out>) {
+        let epoch = self.max_epoch.max(self.ballot.epoch) + 1;
+        // REQ: CLU-005 (ADR-1130, 3d) - the fallback opens its ask window once per lapse: its
+        // own lapse plus FALLBACK_ASK_MS.
+        if self.is_fallback() && !self.window_spent {
+            self.window_spent = true;
+            if mutated!(self, FallbackSkipsVote) {
+                let round = self.round();
+                self.phase = Phase::Leader {
+                    epoch,
+                    round,
+                    round_started_ms: now_ms,
+                    grants: BTreeSet::from([self.id.clone()]),
+                    lease_until_ms: now_ms + LEASE_MS - MARGIN_MS,
+                };
+                self.max_epoch = self.max_epoch.max(epoch);
+                out.push(Out::Elected { epoch });
+                return;
+            }
+            if !mutated!(self, NoWindow) {
+                let span = if mutated!(self, WindowFromOwnLapse) {
+                    ROUND_MS
+                } else {
+                    FALLBACK_ASK_MS
+                };
+                self.fallback_until_ms = self.ballot.lease_until_ms + span;
+            }
+        }
+        let round = self.round();
+        let ask = Ask {
+            epoch,
+            candidate: self.id.clone(),
+            round,
+            pre: true,
+            applied: self.applied,
+            fallback: None,
+        };
+        let grants = self.ask_all(&ask, now_ms, out);
+        self.next_try_ms = now_ms + LEASE_MS / 3 + jitter_ms;
+        self.phase = Phase::PreCandidate {
+            epoch,
+            round,
+            started_ms: now_ms,
+            grants,
+        };
+        self.check_won(now_ms, out);
     }
 
     /// Answers a peer's ask.
@@ -440,22 +919,34 @@ impl Elector {
         // REQ: CLU-005 (ADR-960) — a lease granted to another candidate is a lease seen.
         if reply.granted && !ask.pre && ask.candidate != self.id {
             self.lease_seen = true;
+            // A renewal granted: the old primary lives, so a window of the last lapse is over.
+            self.window_spent = false;
+            self.fallback_until_ms = 0;
+            // REQ: CLU-005 (ADR-1130, 3a) - a naming only from a real ask this voter granted.
+            self.take_naming(ask, now_ms);
+            // The flags below describe the current lapse only: a renewal granted ends it.
+            if let Some(n) = self.naming.as_mut() {
+                n.fallback_behind = false;
+                n.granted_ms = 0;
+            }
+        } else {
+            self.note_fallback_ask(ask, reply.granted, now_ms);
         }
         if !ask.pre && reply.granted {
-            self.observe_epoch(ask.epoch, &mut out);
+            self.observe_epoch(ask.epoch, now_ms, &mut out);
         }
         (reply, out)
     }
 
     /// Notes an epoch seen anywhere (a vote, a heartbeat, a manifest): a primary of an older
     /// epoch steps down.
-    pub fn observe(&mut self, epoch: u64) -> Vec<Out> {
+    pub fn observe(&mut self, epoch: u64, now_ms: u64) -> Vec<Out> {
         let mut out = Vec::new();
-        self.observe_epoch(epoch, &mut out);
+        self.observe_epoch(epoch, now_ms, &mut out);
         out
     }
 
-    fn observe_epoch(&mut self, epoch: u64, out: &mut Vec<Out>) {
+    fn observe_epoch(&mut self, epoch: u64, now_ms: u64, out: &mut Vec<Out>) {
         self.max_epoch = self.max_epoch.max(epoch);
         let mine = match &self.phase {
             Phase::Leader { epoch: e, .. } | Phase::Candidate { epoch: e, .. } => Some(*e),
@@ -466,7 +957,11 @@ impl Elector {
         {
             if matches!(self.phase, Phase::Leader { .. }) {
                 out.push(Out::StepDown { epoch: e });
+                // A deposed leader is no fallback with a window running.
+                self.fallback_until_ms = 0;
             }
+            // REQ: CLU-005 (ADR-1130, 4) - a newer epoch seen by a candidate: it releases its own lease.
+            self.leave_candidacy(now_ms);
             self.phase = Phase::Follower;
         }
     }
@@ -475,7 +970,7 @@ impl Elector {
     pub fn on_reply(&mut self, from: &str, r: &Reply, now_ms: u64) -> Vec<Out> {
         let mut out = Vec::new();
         if !r.granted {
-            self.observe_epoch(r.epoch, &mut out);
+            self.observe_epoch(r.epoch, now_ms, &mut out);
             return out;
         }
         match &mut self.phase {
@@ -515,6 +1010,8 @@ impl Elector {
                 Phase::PreCandidate { .. } | Phase::Candidate { .. }
             )
         {
+            self.fallback_until_ms = 0;
+            self.leave_candidacy(now_ms);
             self.phase = Phase::Follower;
             return;
         }
@@ -527,6 +1024,7 @@ impl Elector {
                     round,
                     pre: false,
                     applied: self.applied,
+                    fallback: None,
                 };
                 let grants = self.ask_all(&ask, now_ms, out);
                 self.phase = Phase::Candidate {
@@ -544,6 +1042,8 @@ impl Elector {
                 grants,
             } if grants.len() >= majority => {
                 self.max_epoch = self.max_epoch.max(epoch);
+                // The window of the fallback ends with its win.
+                self.fallback_until_ms = 0;
                 self.phase = Phase::Leader {
                     epoch,
                     round,
@@ -574,6 +1074,7 @@ mod tests {
             round,
             pre: false,
             applied: (0, 0),
+            fallback: None,
         };
         let (r, outs) = v.on_ask(&ask(1), 1_000);
         assert!(r.granted);
@@ -653,6 +1154,7 @@ mod tests {
             round: 1,
             pre,
             applied: (0, 0),
+            fallback: None,
         }
     }
 
@@ -1163,9 +1665,728 @@ mod tests {
         let mut e = Elector::new("b", ids.clone(), true, ballot("b", 5_000));
         e.stand_only_after_a_lease();
         assert!(!e.has_seen_a_lease());
-        e.observe(1);
+        e.observe(1, 0);
         assert!(!e.has_seen_a_lease(), "its own epoch is not a newer one");
-        e.observe(2);
+        e.observe(2, 0);
         assert!(e.has_seen_a_lease());
+    }
+
+    // ---- REQ: CLU-005 (ADR-1130, docs/design/election-fallback.md section 8): the fallback role and
+    // the backstop ----
+
+    fn cont(id: &str, epoch: u64, seq: u64, git_first: bool) -> Contender {
+        Contender {
+            id: id.into(),
+            applied: (epoch, seq),
+            git_first,
+        }
+    }
+
+    fn named(c: &Choice) -> Option<&str> {
+        c.fallback.as_deref()
+    }
+
+    #[test]
+    fn clu_005_fallback_the_most_caught_up_eligible_replica_is_named() {
+        let c = [cont("b", 1, 5, false), cont("c", 1, 7, false)];
+        let ch = choose_fallback(&Choice::default(), &c, 1_000);
+        assert_eq!(named(&ch), Some("c"));
+        assert_eq!(ch.since_ms, 1_000);
+        // No contender: no name.
+        let none = choose_fallback(&ch, &[], 2_000);
+        assert_eq!(named(&none), None);
+        assert_eq!(none.since_ms, 2_000, "the change is stamped");
+    }
+
+    #[test]
+    fn clu_005_fallback_a_tie_goes_to_the_lower_node_id() {
+        let c = [cont("c", 1, 5, false), cont("b", 1, 5, false)];
+        assert_eq!(
+            named(&choose_fallback(&Choice::default(), &c, 0)),
+            Some("b")
+        );
+    }
+
+    #[test]
+    fn clu_005_fallback_the_name_holds_while_a_replica_lags_less_than_a_lease() {
+        let behind = [cont("b", 1, 5, false), cont("c", 1, 9, false)];
+        let mut ch = Choice {
+            fallback: Some("b".into()),
+            since_ms: 10,
+            behind_since_ms: None,
+        };
+        // b lags: the name stays for one lease.
+        ch = choose_fallback(&ch, &behind, 1_000);
+        assert_eq!((named(&ch), ch.since_ms), (Some("b"), 10));
+        ch = choose_fallback(&ch, &behind, 1_000 + LEASE_MS);
+        assert_eq!(
+            named(&ch),
+            Some("b"),
+            "exactly one lease is still within it"
+        );
+        // b catches up: the clock of its lag is forgotten.
+        let level = [cont("b", 1, 9, false), cont("c", 1, 9, false)];
+        ch = choose_fallback(&ch, &level, 1_000 + LEASE_MS + 100);
+        assert_eq!((named(&ch), ch.behind_since_ms), (Some("b"), None));
+        // Behind for longer than a lease: renamed, at the next call.
+        ch = choose_fallback(&ch, &behind, 50_000);
+        ch = choose_fallback(&ch, &behind, 50_000 + LEASE_MS + 1);
+        assert_eq!(named(&ch), Some("c"));
+        assert_eq!(ch.since_ms, 50_000 + LEASE_MS + 1);
+        // The better node ID alone moves nothing.
+        let level = [cont("a", 1, 9, false), cont("c", 1, 9, false)];
+        let ch2 = choose_fallback(&ch, &level, 90_000);
+        assert_eq!(named(&ch2), Some("c"));
+        // A holder that is no longer a contender is replaced at once.
+        let gone = [cont("b", 1, 9, false)];
+        assert_eq!(named(&choose_fallback(&ch, &gone, 91_000)), Some("b"));
+    }
+
+    #[test]
+    fn clu_005_fallback_under_gitops_a_git_managed_replica_comes_first() {
+        let c = [cont("b", 1, 9, false), cont("c", 1, 2, true)];
+        let ch = choose_fallback(&Choice::default(), &c, 0);
+        assert_eq!(named(&ch), Some("c"), "Git-managed before more caught up");
+        // A holder that is not Git-managed gives way at once, without a lease of lag.
+        let held = Choice {
+            fallback: Some("b".into()),
+            since_ms: 0,
+            behind_since_ms: None,
+        };
+        assert_eq!(named(&choose_fallback(&held, &c, 5)), Some("c"));
+    }
+
+    /// A voter that granted the renewals of `a` (epoch 1) up to `last_ms`, each naming `named`.
+    fn follower(id: &str, named: Option<&str>, last_ms: u64) -> Elector {
+        let ids: Vec<String> = ["a", "b", "c"].iter().map(|v| (*v).to_owned()).collect();
+        let mut e = Elector::new(id, ids, true, Ballot::default());
+        for t in (0..=last_ms).step_by(usize::try_from(RENEW_MS).unwrap_or(5_000)) {
+            let (r, _) = e.on_ask(&renewal(1, "a", named), t);
+            assert!(r.granted);
+        }
+        e
+    }
+
+    fn renewal(epoch: u64, who: &str, named: Option<&str>) -> Ask {
+        Ask {
+            fallback: named.map(str::to_owned),
+            ..ask(epoch, who, false)
+        }
+    }
+
+    #[test]
+    fn clu_005_fallback_a_naming_counts_only_from_a_granted_real_ask() {
+        let ids: Vec<String> = ["a", "b", "c"].iter().map(|v| (*v).to_owned()).collect();
+        let mut v = Elector::new("c", ids, true, Ballot::default());
+        // A pre-vote that names someone (it never does) changes nothing.
+        let (r, _) = v.on_ask(&renewal_pre("a", "b"), 0);
+        assert!(r.granted && v.naming.is_none());
+        // A real ask that is granted: the naming is taken.
+        let (r, _) = v.on_ask(&renewal(1, "a", Some("b")), 10);
+        assert!(r.granted);
+        let n = v.valid_naming().expect("a naming");
+        assert_eq!(
+            (
+                n.epoch,
+                n.primary.as_str(),
+                n.fallback.as_deref(),
+                n.heard_ms
+            ),
+            (1, "a", Some("b"), 10)
+        );
+        // A real ask that is refused (another candidate, same epoch) changes nothing.
+        let (r, _) = v.on_ask(&renewal(1, "b", Some("c")), 20);
+        assert!(!r.granted);
+        assert_eq!(v.valid_naming().map(|n| n.primary.as_str()), Some("a"));
+        // An older epoch is refused and stores nothing.
+        let (r, _) = v.on_ask(&renewal(0, "b", Some("c")), 30);
+        assert!(!r.granted);
+        assert_eq!(v.naming.as_ref().map(|n| n.epoch), Some(1));
+        // The same naming renewed keeps when it was first heard; an ask with no name clears it.
+        let _ = v.on_ask(&renewal(1, "a", Some("b")), 5_010);
+        assert_eq!(v.valid_naming().map(|n| n.heard_ms), Some(10));
+        let _ = v.on_ask(&renewal(1, "a", None), 10_010);
+        assert_eq!(v.valid_naming().map(|n| n.fallback.clone()), Some(None));
+        // A vote in a newer epoch voids the old naming.
+        let (r, _) = v.on_ask(&renewal(2, "b", None), 10_010 + LEASE_MS + 1);
+        assert!(r.granted);
+        assert_eq!(v.valid_naming().map(|n| n.primary.as_str()), Some("b"));
+        let (_, _) = v.on_ask(&ask(3, "b", false), 10_010 + LEASE_MS + 2);
+        assert!(
+            v.valid_naming().is_some_and(|n| n.epoch == 3),
+            "a vote of b in epoch 3 is a naming of epoch 3"
+        );
+        // A naming that no longer matches the ballot is void.
+        v.ballot.epoch = 9;
+        assert!(v.valid_naming().is_none());
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3d) - the "fallback is behind" flag describes the lapse it was set in:
+    // a renewal granted afterwards (the primary lives) clears it, so the gate is not open for good.
+    #[test]
+    fn clu_005_fallback_a_granted_renewal_clears_the_behind_flag_and_the_grant_time() {
+        let mut c = follower("c", Some("b"), 25_000);
+        c.applied = (1, 10);
+        let behind = Ask {
+            epoch: 2,
+            candidate: "b".into(),
+            round: 7,
+            pre: true,
+            applied: (1, 5),
+            fallback: None,
+        };
+        let _ = c.on_ask(&behind, 40_100);
+        assert!(c.valid_naming().is_some_and(|n| n.fallback_behind));
+        // The link heals: the primary's next renewal is granted, naming the same fallback.
+        let (r, _) = c.on_ask(&renewal(1, "a", Some("b")), 40_200);
+        assert!(r.granted);
+        let n = c.valid_naming().expect("the same naming");
+        assert!(!n.fallback_behind && n.granted_ms == 0, "{n:?}");
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3d) - the window belongs to the fallback that is standing: a win ends
+    // it, and so does the step-down of that leader.
+    #[test]
+    fn clu_005_fallback_a_win_and_a_step_down_end_the_window() {
+        let win = |b: &mut Elector| {
+            let _ = b.tick(40_000, 4_000);
+            let Phase::PreCandidate { round, .. } = b.phase else {
+                panic!("a pre-vote")
+            };
+            let _ = b.on_reply(
+                "c",
+                &Reply {
+                    round,
+                    granted: true,
+                    epoch: 1,
+                },
+                40_100,
+            );
+            let Phase::Candidate { round, .. } = b.phase else {
+                panic!("a real round")
+            };
+            assert!(b.fallback_window_until_ms() > 0);
+            let _ = b.on_reply(
+                "c",
+                &Reply {
+                    round,
+                    granted: true,
+                    epoch: 2,
+                },
+                40_200,
+            );
+        };
+        let mut b = follower("b", Some("b"), 25_000);
+        win(&mut b);
+        assert!(matches!(b.phase, Phase::Leader { .. }));
+        assert_eq!(b.fallback_window_until_ms(), 0, "ended by the win");
+        // A window that a leader still held (a step-down before any win cleared it) is gone too.
+        let mut b = follower("b", Some("b"), 25_000);
+        win(&mut b);
+        b.fallback_until_ms = 60_000;
+        let outs = b.observe(9, 41_000);
+        assert!(outs.contains(&Out::StepDown { epoch: 2 }));
+        assert_eq!(b.fallback_window_until_ms(), 0, "ended by the step-down");
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3d) - a pre-vote round given up because the ballot could not be stored
+    // is no failed round: the fallback keeps its window, tries again at the next tick, and the
+    // window does not open a second time.
+    #[test]
+    fn clu_005_fallback_an_unstored_round_keeps_the_window() {
+        let mut b = follower("b", Some("b"), 25_000);
+        let _ = b.tick(40_000, 4_000);
+        let until = b.fallback_window_until_ms();
+        assert_eq!(until, 40_000 + FALLBACK_ASK_MS);
+        b.give_up_round(40_000, 4_000);
+        assert_eq!(b.phase, Phase::Follower);
+        assert_eq!(b.fallback_window_until_ms(), until, "the window stays");
+        let outs = b.tick(40_250, 4_000);
+        assert!(matches!(b.phase, Phase::PreCandidate { .. }), "{outs:?}");
+        assert_eq!(b.fallback_window_until_ms(), until, "not opened again");
+        // A replica that is not the fallback has no window to keep: today's retry after `retry_ms`.
+        let mut c = follower("c", Some("b"), 25_000);
+        let _ = c.tick(40_000 + FALLBACK_WAIT_MS + 1_000, 4_000);
+        c.give_up_round(44_000, 4_000);
+        assert!(c.tick(44_250, 4_000).is_empty(), "waits its retry");
+    }
+
+    fn renewal_pre(who: &str, named: &str) -> Ask {
+        Ask {
+            pre: true,
+            fallback: Some(named.into()),
+            ..ask(1, who, true)
+        }
+    }
+
+    #[test]
+    fn clu_005_fallback_the_fallback_stands_at_once_and_the_other_waits_d() {
+        let mut b = follower("b", Some("b"), 25_000);
+        let mut c = follower("c", Some("b"), 25_000);
+        assert!(b.is_fallback() && !c.is_fallback());
+        assert!(b.tick(39_999, 0).is_empty(), "its lease still runs");
+        let outs = b.tick(40_000, 0);
+        assert!(
+            matches!(b.phase, Phase::PreCandidate { .. }),
+            "the fallback stands at its own lapse: {outs:?}"
+        );
+        // The other replica, lapsed at the same instant, waits D (+ j) after it.
+        let j = c.naming.as_ref().map_or(0, |n| n.gate_jitter_ms);
+        assert!(j <= FALLBACK_JITTER_MS);
+        assert!(
+            c.tick(40_000 + FALLBACK_WAIT_MS + j - 1, 0).is_empty(),
+            "the outs of the tick"
+        );
+        assert_eq!(c.phase, Phase::Follower);
+        let outs = c.tick(40_000 + FALLBACK_WAIT_MS + j, 0);
+        assert!(matches!(c.phase, Phase::PreCandidate { .. }), "{outs:?}");
+        // A replica with no valid naming waits for nothing.
+        let mut d = follower("c", None, 25_000);
+        assert!(!d.tick(40_000, 0).is_empty(), "the outs of the tick");
+    }
+
+    #[test]
+    fn clu_005_fallback_crossing_pre_votes_elect_the_fallback() {
+        let mut b = follower("b", Some("b"), 25_000);
+        let mut c = follower("c", Some("b"), 25_000);
+        // Both lapsed at 40,000 ms: only b stands, so there is nothing to cross.
+        let outs = b.tick(40_000, 0);
+        let outs_c = c.tick(40_000, 0);
+        assert!(outs_c.is_empty(), "the outs of the tick");
+        let (ev, theirs) = exchange(&mut b, outs, &mut [&mut c], 40_000);
+        assert!(ev.contains(&Out::Elected { epoch: 2 }), "{ev:?}");
+        assert!(theirs.contains(&("c".to_owned(), Out::Persist)));
+        assert_eq!(c.ballot.candidate, "b");
+        assert_eq!(c.phase, Phase::Follower, "c never stood");
+        assert!(b.writable(40_001));
+    }
+
+    #[test]
+    fn clu_005_fallback_a_refused_fallback_asks_again_each_tick_in_its_window() {
+        // b's lease from a ends at 40,000 ms, c's at 45,000 ms (c processed a later renewal).
+        let mut b = follower("b", Some("b"), 25_000);
+        let mut c = follower("c", Some("b"), 30_000);
+        let outs = b.tick(40_000, 5_000);
+        assert_eq!(b.fallback_window_until_ms(), 40_000 + FALLBACK_ASK_MS);
+        let (_, _) = exchange(&mut b, outs, &mut [&mut c], 40_000);
+        assert!(matches!(b.phase, Phase::PreCandidate { .. }), "c refused");
+        let mut rounds = BTreeSet::new();
+        let mut elected_at = None;
+        for t in (40_250..=47_000).step_by(250) {
+            let outs = b.tick(t, 5_000);
+            if let Phase::PreCandidate { round, .. } | Phase::Candidate { round, .. } = b.phase {
+                rounds.insert(round);
+            }
+            if t < 42_000 {
+                assert!(
+                    outs.iter()
+                        .any(|o| matches!(o, Out::Send { to, .. } if to == "c")),
+                    "b asked c again at {t} ms: {outs:?}"
+                );
+            }
+            let (ev, _) = exchange(&mut b, outs, &mut [&mut c], t);
+            assert!(
+                c.tick(t, 0).iter().all(|o| !matches!(o, Out::Send { .. })),
+                "c stood at {t}"
+            );
+            if ev.contains(&Out::Elected { epoch: 2 }) {
+                elected_at = Some(t);
+                break;
+            }
+        }
+        let at = elected_at.expect("b was elected");
+        assert!(
+            (45_000..=45_500).contains(&at),
+            "elected {at} ms: the first re-ask after c's lease ended"
+        );
+        // The pre-vote round that ended without a majority was tried again at the very next
+        // tick, with no jitter (5,000 ms was offered): more than one round ran before 45,000.
+        assert!(rounds.len() >= 2, "{rounds:?}");
+    }
+
+    #[test]
+    fn clu_005_fallback_the_window_ends_at_a_failed_real_round() {
+        let mut b = follower("b", Some("b"), 25_000);
+        let outs = b.tick(40_000, 4_000);
+        let Phase::PreCandidate { round, .. } = b.phase else {
+            panic!("{outs:?}")
+        };
+        // A majority of pre-votes: the real round starts.
+        let r = Reply {
+            round,
+            granted: true,
+            epoch: 1,
+        };
+        let _ = b.on_reply("c", &r, 40_100);
+        assert!(matches!(b.phase, Phase::Candidate { .. }));
+        assert!(b.fallback_window_until_ms() > 0);
+        // Nobody answers the real round: after ROUND_MS it ends, and so does the window.
+        let _ = b.tick(40_100 + ROUND_MS, 4_000);
+        assert_eq!(b.phase, Phase::Follower);
+        assert_eq!(b.fallback_window_until_ms(), 0);
+        // The retry is today's: after the jitter.
+        assert!(
+            b.tick(40_100 + ROUND_MS + 250, 4_000).is_empty(),
+            "the outs of the tick"
+        );
+        assert!(
+            b.tick(40_100 + ROUND_MS + 3_999, 4_000).is_empty(),
+            "the outs of the tick"
+        );
+        // (its own vote for the failed epoch is released: the backstop; see below)
+    }
+
+    #[test]
+    fn clu_005_fallback_the_other_replica_waits_d_after_its_first_grant_to_the_fallback() {
+        // c's lease lapsed at 40,000 ms; the fallback's first ask reaches it at 41,000 ms.
+        let mut c = follower("c", Some("b"), 25_000);
+        let first = Ask {
+            epoch: 2,
+            candidate: "b".into(),
+            round: 7,
+            pre: true,
+            applied: (0, 0),
+            fallback: None,
+        };
+        let (r, _) = c.on_ask(&first, 41_000);
+        assert!(r.granted);
+        let n = c.valid_naming().expect("naming");
+        assert_eq!(n.granted_ms, 41_000);
+        let gate = 41_000 + FALLBACK_WAIT_MS + n.gate_jitter_ms;
+        // Its own gate counted from its lapse alone (<= 43,500 ms) would have opened sooner.
+        assert!(
+            c.tick(gate - 1, 0).is_empty(),
+            "the wait counts from the first grant"
+        );
+        assert!(!c.tick(gate, 0).is_empty(), "the outs of the tick");
+        // A second ask does not move the anchor.
+        let mut c = follower("c", Some("b"), 25_000);
+        let _ = c.on_ask(&first, 41_000);
+        let _ = c.on_ask(&first, 42_000);
+        assert_eq!(c.valid_naming().map(|n| n.granted_ms), Some(41_000));
+    }
+
+    #[test]
+    fn clu_005_fallback_a_fallback_behind_this_node_opens_the_gate() {
+        let mut c = follower("c", Some("b"), 25_000);
+        c.applied = (1, 10);
+        let behind = Ask {
+            epoch: 2,
+            candidate: "b".into(),
+            round: 7,
+            pre: true,
+            applied: (1, 5),
+            fallback: None,
+        };
+        let (r, _) = c.on_ask(&behind, 40_100);
+        assert!(
+            !r.granted,
+            "the vote check refuses a candidate that is behind"
+        );
+        assert!(c.valid_naming().is_some_and(|n| n.fallback_behind));
+        // The wait was only cost: c stands at its next tick.
+        assert!(!c.tick(40_250, 0).is_empty(), "the outs of the tick");
+    }
+
+    #[test]
+    fn clu_005_fallback_a_rebuilt_elector_forgets_the_naming_until_the_next_renewal() {
+        let old = follower("c", Some("b"), 25_000);
+        // `step` rebuilds an elector with the ballot only.
+        let ids = old.voters.clone();
+        let mut fresh = Elector::new("c", ids, true, old.ballot.clone());
+        assert!(fresh.naming.is_none() && fresh.valid_naming().is_none());
+        assert!(
+            fresh
+                .tick(40_000, 0)
+                .iter()
+                .any(|o| matches!(o, Out::Send { .. }))
+        );
+        let mut fresh = Elector::new("c", old.voters.clone(), true, old.ballot.clone());
+        let (r, _) = fresh.on_ask(&renewal(1, "a", Some("b")), 30_000);
+        assert!(r.granted);
+        assert!(
+            fresh
+                .valid_naming()
+                .is_some_and(|n| n.fallback.as_deref() == Some("b"))
+        );
+    }
+
+    #[test]
+    fn clu_005_fallback_an_ask_decodes_with_and_without_the_field() {
+        // The ask as an older build wrote it: no `fallback`, and no `deny_unknown_fields`.
+        #[derive(Serialize, Deserialize)]
+        struct OldAsk {
+            epoch: u64,
+            candidate: String,
+            round: u64,
+            pre: bool,
+            applied: Version,
+        }
+        let old = OldAsk {
+            epoch: 3,
+            candidate: "a".into(),
+            round: 9,
+            pre: false,
+            applied: (1, 2),
+        };
+        let old_bytes = serde_json::to_vec(&old).unwrap();
+        let got: Ask = serde_json::from_slice(&old_bytes).unwrap();
+        assert_eq!(got.fallback, None, "an old primary names nobody");
+        assert_eq!((got.epoch, got.candidate.as_str(), got.round), (3, "a", 9));
+        // An ask with no name is byte for byte the old one.
+        assert_eq!(serde_json::to_vec(&got).unwrap(), old_bytes);
+        // An ask with a name decodes in an old node (it ignores the field).
+        let named = Ask {
+            fallback: Some("b".into()),
+            ..got.clone()
+        };
+        let bytes = serde_json::to_vec(&named).unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("\"fallback\":\"b\""));
+        let seen_by_old: OldAsk = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!((seen_by_old.epoch, seen_by_old.round), (3, 9));
+        assert_eq!(serde_json::from_slice::<Ask>(&bytes).unwrap(), named);
+        // A field that no build knows yet is ignored too.
+        let future = br#"{"epoch":3,"candidate":"a","round":9,"pre":false,"applied":[1,2],"fallback":"b","hint":{"x":1}}"#;
+        assert_eq!(serde_json::from_slice::<Ask>(future).unwrap(), named);
+    }
+
+    // The backstop (section 4) -------------------------------------------------------------------
+
+    /// `x` of voters x, y, z, in a real round (epoch 1) that nobody answers: its own vote is
+    /// granted, so its ballot is (1, x) with a lease to `t0 + LEASE_MS`.
+    fn candidate_x(t0: u64) -> Elector {
+        let ids: Vec<String> = ["x", "y", "z"].iter().map(|v| (*v).to_owned()).collect();
+        let mut x = Elector::new("x", ids, true, Ballot::default());
+        let _ = x.tick(t0, 0);
+        let Phase::PreCandidate { round, .. } = x.phase else {
+            panic!("a pre-vote")
+        };
+        let r = Reply {
+            round,
+            granted: true,
+            epoch: 0,
+        };
+        let _ = x.on_reply("y", &r, t0);
+        assert!(matches!(x.phase, Phase::Candidate { epoch: 1, .. }));
+        assert_eq!(x.ballot.candidate, "x");
+        x
+    }
+
+    #[test]
+    fn clu_005_backstop_a_failed_candidate_releases_only_its_own_lease() {
+        // Exit 1: the round is abandoned.
+        let mut x = candidate_x(0);
+        assert_eq!(x.ballot.lease_until_ms, LEASE_MS);
+        let outs = x.tick(ROUND_MS, 7_000);
+        assert!(!outs.contains(&Out::Persist), "nothing is stored");
+        assert_eq!(x.phase, Phase::Follower);
+        assert_eq!(
+            (
+                x.ballot.epoch,
+                x.ballot.candidate.as_str(),
+                x.ballot.lease_until_ms
+            ),
+            (1, "x", ROUND_MS),
+            "epoch and candidate stay, the lease ends now"
+        );
+        // Exit 2: maintenance during the round.
+        let mut x = candidate_x(0);
+        x.standing = false;
+        let _ = x.tick(300, 0);
+        assert_eq!(x.phase, Phase::Follower);
+        assert_eq!(x.ballot.lease_until_ms, 300);
+        // Exit 2b: maintenance seen while a reply arrives (`check_won`).
+        let mut x = candidate_x(0);
+        let Phase::Candidate { round, .. } = x.phase else {
+            panic!("a round")
+        };
+        x.standing = false;
+        let r = Reply {
+            round,
+            granted: true,
+            epoch: 1,
+        };
+        let _ = x.on_reply("y", &r, 400);
+        assert_eq!(x.phase, Phase::Follower);
+        assert_eq!(x.ballot.lease_until_ms, 400);
+        // Exit 3: a newer epoch seen (`observe`), and a refused reply that carries one.
+        let mut x = candidate_x(0);
+        let _ = x.observe(2, 500);
+        assert_eq!(x.phase, Phase::Follower);
+        assert_eq!(x.ballot.lease_until_ms, 500);
+        let mut x = candidate_x(0);
+        let Phase::Candidate { round, .. } = x.phase else {
+            panic!("a round")
+        };
+        let refused = Reply {
+            round,
+            granted: false,
+            epoch: 2,
+        };
+        let _ = x.on_reply("z", &refused, 600);
+        assert_eq!(x.phase, Phase::Follower);
+        assert_eq!(x.ballot.lease_until_ms, 600);
+        // A pre-vote that fails has nothing to release.
+        let ids: Vec<String> = ["x", "y", "z"].iter().map(|v| (*v).to_owned()).collect();
+        let mut p = Elector::new("x", ids, true, Ballot::default());
+        let _ = p.tick(0, 0);
+        let _ = p.tick(ROUND_MS, 0);
+        assert_eq!(p.ballot, Ballot::default());
+    }
+
+    #[test]
+    fn clu_005_backstop_a_lease_granted_to_another_is_never_released() {
+        // x is a pre-candidate for epoch 1 when z's real ask for epoch 1 arrives and is granted:
+        // its ballot is (1, z). Then x enters its own real round and loses it.
+        let ids: Vec<String> = ["x", "y", "z"].iter().map(|v| (*v).to_owned()).collect();
+        let mut x = Elector::new("x", ids, true, Ballot::default());
+        let _ = x.tick(0, 0);
+        let Phase::PreCandidate { round, .. } = x.phase else {
+            panic!("a pre-vote")
+        };
+        let (r, _) = x.on_ask(&ask(1, "z", false), 5);
+        assert!(r.granted);
+        assert_eq!(x.ballot.candidate, "z");
+        let g = Reply {
+            round,
+            granted: true,
+            epoch: 0,
+        };
+        let _ = x.on_reply("y", &g, 10);
+        assert!(
+            matches!(x.phase, Phase::Candidate { epoch: 1, .. }),
+            "its own round"
+        );
+        assert_eq!(x.ballot.candidate, "z", "its own vote was refused");
+        let lease = x.ballot.lease_until_ms;
+        let _ = x.tick(10 + ROUND_MS, 0);
+        assert_eq!(x.phase, Phase::Follower);
+        assert_eq!(
+            x.ballot.lease_until_ms, lease,
+            "z's lease is kept: x still refuses epoch 2 before it ends"
+        );
+        assert!(x.ballot.lease_held_by_other("x", 20_00));
+        // And through a newer epoch seen.
+        let ids: Vec<String> = ["x", "y", "z"].iter().map(|v| (*v).to_owned()).collect();
+        let mut x = Elector::new("x", ids, true, Ballot::default());
+        let _ = x.tick(0, 0);
+        let Phase::PreCandidate { round, .. } = x.phase else {
+            panic!("a pre-vote")
+        };
+        let _ = x.on_ask(&ask(1, "z", false), 5);
+        let g = Reply {
+            round,
+            granted: true,
+            epoch: 0,
+        };
+        let _ = x.on_reply("y", &g, 10);
+        let lease = x.ballot.lease_until_ms;
+        let _ = x.observe(2, 100);
+        assert_eq!(x.ballot.lease_until_ms, lease);
+    }
+
+    #[test]
+    fn clu_005_backstop_a_late_reply_after_the_release_counts_nothing() {
+        let mut x = candidate_x(0);
+        let Phase::Candidate { round, .. } = x.phase else {
+            panic!("a round")
+        };
+        let _ = x.tick(ROUND_MS, 0);
+        assert_eq!(x.phase, Phase::Follower);
+        // y's grant of the failed round arrives late: no phase has that round.
+        let late = Reply {
+            round,
+            granted: true,
+            epoch: 1,
+        };
+        let outs = x.on_reply("y", &late, ROUND_MS + 50);
+        assert!(outs.is_empty(), "{outs:?}");
+        assert_eq!(x.phase, Phase::Follower);
+        assert!(!x.writable(ROUND_MS + 51));
+        // The next round is for a newer epoch, so the late grant for epoch 1 can't count there.
+        let _ = x.tick(ROUND_MS + 250, 0);
+        if let Phase::PreCandidate {
+            epoch, round: r2, ..
+        } = x.phase
+        {
+            assert_eq!(epoch, 2);
+            assert_ne!(r2, round);
+        }
+    }
+
+    #[test]
+    fn clu_005_backstop_a_restart_restores_the_full_lease() {
+        let mut x = candidate_x(0);
+        let stored = x.ballot.clone(); // what `Persist` stored at the self-vote
+        let _ = x.tick(ROUND_MS, 0);
+        assert_eq!(x.ballot.lease_until_ms, ROUND_MS, "released in memory");
+        // A restarted node builds its ballot from the stored one: a full lease from now.
+        let b = Ballot::for_new_elector(None, stored, 3_000);
+        assert_eq!(b.lease_until_ms, 3_000 + LEASE_MS);
+        let ids: Vec<String> = ["x", "y", "z"].iter().map(|v| (*v).to_owned()).collect();
+        let mut again = Elector::new("x", ids, true, b);
+        let (r, _) = again.on_ask(&ask(2, "y", false), 3_000 + LEASE_MS - 1);
+        assert!(
+            !r.granted,
+            "it refuses other candidates for a lease, as today"
+        );
+        let (r, _) = again.on_ask(&ask(2, "y", false), 3_000 + LEASE_MS);
+        assert!(r.granted);
+    }
+
+    // The issue-260 split, with no naming: both replicas stand within a few ms, cross, fail,
+    // release, and the first to retry is granted by the other.
+    #[test]
+    fn clu_005_backstop_a_split_costs_one_retry_not_a_lease() {
+        let ids: Vec<String> = ["a", "b", "c"].iter().map(|v| (*v).to_owned()).collect();
+        let mk = |id: &str| {
+            let mut e = Elector::new(id, ids.clone(), true, Ballot::default());
+            for t in (0..=25_000).step_by(5_000) {
+                let (r, _) = e.on_ask(&renewal(1, "a", None), t);
+                assert!(r.granted);
+            }
+            e
+        };
+        let (mut b, mut c) = (mk("b"), mk("c"));
+        let t = 40_000;
+        let (ob, oc) = (b.tick(t, 1_000), c.tick(t, 3_000));
+        // Crossing pre-votes: each grants the other's pre-vote before either has voted.
+        let pre_b: Vec<Ask> = sends(&ob, "c");
+        let pre_c: Vec<Ask> = sends(&oc, "b");
+        let (rc, _) = c.on_ask(&pre_b[0], t + 1);
+        let (rb, _) = b.on_ask(&pre_c[0], t + 1);
+        assert!(rc.granted && rb.granted);
+        let real_from_b = b.on_reply("c", &rc, t + 2);
+        let real_from_c = c.on_reply("b", &rb, t + 2);
+        // Each has voted for itself now, so each refuses the other's real ask.
+        let (rc, _) = c.on_ask(&sends(&real_from_b, "c")[0], t + 3);
+        let (rb, _) = b.on_ask(&sends(&real_from_c, "b")[0], t + 3);
+        assert!(!rc.granted && !rb.granted);
+        let _ = b.on_reply("c", &rc, t + 4);
+        let _ = c.on_reply("b", &rb, t + 4);
+        // Both rounds end after ROUND_MS and release their own leases.
+        let _ = b.tick(t + 2 + ROUND_MS, 1_000);
+        let _ = c.tick(t + 2 + ROUND_MS, 3_000);
+        assert!(b.ballot.lease_until_ms <= t + 2 + ROUND_MS);
+        assert!(c.ballot.lease_until_ms <= t + 2 + ROUND_MS);
+        // b retries first (1,000 ms of jitter): c grants it, and b leads at once.
+        let at = t + 2 + ROUND_MS + 1_000;
+        let outs = b.tick(at, 1_000);
+        let (ev, _) = exchange(&mut b, outs, &mut [&mut c], at);
+        assert!(
+            ev.iter().any(|o| matches!(o, Out::Elected { .. })),
+            "the split cost {} ms, not a lease: {ev:?}",
+            at - t
+        );
+        assert!(at - t < LEASE_MS);
+    }
+
+    fn sends(outs: &[Out], to: &str) -> Vec<Ask> {
+        outs.iter()
+            .filter_map(|o| match o {
+                Out::Send { to: t, ask } if t == to => Some(ask.clone()),
+                _ => None,
+            })
+            .collect()
     }
 }

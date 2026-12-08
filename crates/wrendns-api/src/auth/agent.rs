@@ -12,6 +12,7 @@ use std::sync::{Mutex, PoisonError};
 use axum::http::Method;
 
 use super::Role;
+use super::roles::{ObjectKind, PermissionSet, Verb};
 use crate::problem::{Code, Problem};
 
 /// Every scope an agent token can hold, with what it allows.
@@ -92,6 +93,16 @@ pub const SCOPES: &[(&str, &str)] = &[
         "config:write:local",
         "change the device-name settings (device domain, TTLs, auto PTR, device mDNS names)",
     ),
+    // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — DHCPv4 reads (non-default, named after
+    // `discovery:read`) and plan-only reservations (admin owner only, never in default or wildcard).
+    (
+        "dhcp:read",
+        "read DHCPv4 pool status, active leases (shaped by privacy level), reservations, observations, and cluster serving state",
+    ),
+    (
+        "config:write:dhcp",
+        "plan adding, changing, or removing DHCPv4 reservations (admin owner only; never pools or guarded DHCP actions)",
+    ),
     ("ops:pause", "pause and resume blocking"),
     ("ops:cache", "flush the cache"),
     (
@@ -116,6 +127,25 @@ pub const SCOPES: &[(&str, &str)] = &[
         "ops:discovery_test",
         "test a configured SNMP agent of the network inventory (a short read-only probe, once a minute)",
     ),
+    // REQ: DSC-918 (T31.9b, ADR-1118 point 4) - the CMDB companion's pull of the observation feed: the
+    // network's devices, names and addresses. Operators; in no default or wildcard grant.
+    (
+        "cmdb:observe",
+        "read the observation feed the CMDB companion pulls (the network's devices, their names and addresses)",
+    ),
+    // REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint: shown only,
+    // never a DNS name, a matcher or a group. In no default or wildcard grant.
+    (
+        "cmdb:writeback",
+        "write the CMDB companion's display hint for a device (its confirmed name and class, shown beside the configured name)",
+    ),
+    // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1, §3.2) — read-only WrenDNS Cloud
+    // status (link state, tunnel health, grouped fingerprint, certificate validity, removals, node
+    // names); never keys or tokens, and no write scope exists for agents.
+    (
+        "cloud:read",
+        "read WrenDNS Cloud link, tunnel, certificate, removal, and node-name status (never keys or tokens)",
+    ),
     (
         "cluster:admin",
         "promote a node to primary; change the staged-rollout settings; promote or abort a rollout; pin and unpin the cluster",
@@ -125,39 +155,86 @@ pub const SCOPES: &[(&str, &str)] = &[
 /// What an agent token gets when none are named: read-only, without the query log.
 pub const DEFAULT_SCOPES: &[&str] = &["analytics:read", "config:read"];
 
+/// REQ: DSC-918 (design section 3.3, ADR-1118 note (m)) - scopes only a token this node issued can
+/// hold: OAuth for MCP neither offers them (`scopes_supported`) nor takes them from an access
+/// token's claims.
+pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe"];
+
+/// REQ: API-906 (T31.21, §7.13, §8.12, Q8) — parses a companion API-client scope of the form
+/// `companion:<id>:<role>` (`viewer`, `operator`, or `admin`). Such a scope must be the sole scope
+/// of its token and is refused on every WrenDNS node route (verified only via
+/// `POST /api/v1/companions/self/introspect`).
+#[must_use]
+pub fn parse_companion_scope(scope: &str) -> Option<(&str, Role)> {
+    let rest = scope.strip_prefix("companion:")?;
+    let (id, role_str) = rest.split_once(':')?;
+    if !wrendns_config::companion::valid_companion_id(id) {
+        return None;
+    }
+    let role = Role::parse(role_str)?;
+    Some((id, role))
+}
+
 /// The role a scope needs from the token's owner (a token never exceeds its owner).
 fn scope_role(scope: &str) -> Role {
-    if scope == "cluster:admin" || scope == "ops:discovery_test" {
+    if let Some((_, role)) = parse_companion_scope(scope) {
+        return role;
+    }
+    if scope == "cluster:admin" || scope == "ops:discovery_test" || scope == "config:write:dhcp" {
         Role::Admin
-    } else if scope.starts_with("config:write:") || scope.starts_with("ops:") {
+    } else if scope.starts_with("config:write:")
+        || scope.starts_with("ops:")
+        // REQ: DSC-918 (design section 3.3) - a token whose owner is at least Operator.
+        || scope == "cmdb:observe"
+        // REQ: DSC-919 (T31.10a) - an operator's write, as the design gives it.
+        || scope == "cmdb:writeback"
+    {
         Role::Operator
     } else {
         Role::Viewer
     }
 }
 
-/// Parses requested scopes: known names only; `config:write:*` means every write area.
+/// Parses requested scopes: known names only; `config:write:*` means every operator write area
+/// (excluding admin-only `config:write:dhcp`, REQ: OPS-008, T51.9); `companion:<id>:<role>` is
+/// allowed only as the token's sole scope (REQ: API-906, Q8).
 pub fn parse_scopes(list: &[String]) -> Result<BTreeSet<String>, Problem> {
     let mut out = BTreeSet::new();
+    let mut has_companion = false;
     for s in list {
         let s = s.trim();
         if s == "config:write:*" {
             out.extend(
                 SCOPES
                     .iter()
-                    .filter(|(n, _)| n.starts_with("config:write:"))
+                    .filter(|(n, _)| n.starts_with("config:write:") && *n != "config:write:dhcp")
                     .map(|(n, _)| (*n).to_owned()),
             );
+        } else if parse_companion_scope(s).is_some() {
+            has_companion = true;
+            out.insert(s.to_owned());
         } else if SCOPES.iter().any(|(n, _)| *n == s) {
             out.insert(s.to_owned());
         } else {
             let known: Vec<&str> = SCOPES.iter().map(|(n, _)| *n).collect();
-            return Err(Problem::invalid(format!("unknown scope `{s}`"))
-                .hint(format!("Scopes: {}.", known.join(", "))));
+            return Err(
+                Problem::invalid(format!("unknown scope `{s}`")).hint(format!(
+                    "Scopes: {}, or companion:<id>:<viewer|operator|admin>.",
+                    known.join(", ")
+                )),
+            );
         }
     }
     if out.is_empty() {
         return Err(Problem::invalid("an agent token needs at least one scope"));
+    }
+    if has_companion && out.len() > 1 {
+        return Err(Problem::invalid(
+            "a `companion:<id>:<role>` scope cannot be combined with any other scope",
+        )
+        .hint(
+            "Create a dedicated token with only `companion:<id>:<role>` for companion API clients.",
+        ));
     }
     Ok(out)
 }
@@ -171,12 +248,169 @@ pub fn implied_role(scopes: &BTreeSet<String>) -> Role {
         .unwrap_or(Role::Viewer)
 }
 
+/// REQ: API-004 (T36.3; ADR-1049 point 5) — true for agent scopes that require the built-in
+/// `admin` role and can never be granted to a custom role's agent token.
+#[must_use]
+pub fn is_admin_only_scope(scope: &str) -> bool {
+    matches!(
+        scope,
+        "cluster:admin" | "ops:discovery_test" | "config:write:dhcp"
+    ) || parse_companion_scope(scope).is_some_and(|(_, r)| r == Role::Admin)
+}
+
+/// REQ: API-004 (T36.3; ADR-1049 point 5) — maps one agent scope name to the `(ObjectKind, Verb)`
+/// permissions it covers, for live intersection with a custom-role owner's permissions.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn scope_permissions(scope: &str) -> PermissionSet {
+    use ObjectKind as K;
+    use Verb::{Create, Read, Remove, Update};
+    let mut set = PermissionSet::empty();
+    let add_crud = |set: &mut PermissionSet, kind: K| {
+        set.insert(kind, Create);
+        set.insert(kind, Update);
+        set.insert(kind, Remove);
+    };
+    match scope {
+        "analytics:read" => {
+            for k in [
+                K::Analytics,
+                K::Anomalies,
+                K::Cache,
+                K::Blocking,
+                K::Map,
+                K::Annotations,
+                K::Drills,
+                K::Dhcp,
+            ] {
+                set.insert(k, Read);
+            }
+        }
+        "querylog:read" => {
+            set.insert(K::Querylog, Read);
+            set.insert(K::Simulate, Read);
+        }
+        "config:read" => {
+            for k in [
+                K::Clients,
+                K::Records,
+                K::Zones,
+                K::Forwards,
+                K::Locations,
+                K::Rules,
+                K::Upstreams,
+                K::Lists,
+                K::Groups,
+                K::Schedules,
+                K::Alerts,
+                K::Anomalies,
+                K::Ratelimit,
+                K::Exclusions,
+                K::Simulate,
+                K::Map,
+                K::Special,
+                K::Local,
+                K::Kubernetes,
+                K::Tuning,
+                K::Roles,
+                K::Secrets,
+                K::Routers,
+                K::DnsProviders,
+                K::Companions,
+                K::Telemetry,
+                K::Pihole,
+                K::Updates,
+                K::Dhcp,
+            ] {
+                set.insert(k, Read);
+            }
+        }
+        "config:write:clients" => add_crud(&mut set, K::Clients),
+        "config:write:records" => {
+            add_crud(&mut set, K::Records);
+            add_crud(&mut set, K::Zones);
+        }
+        "config:write:locations" => add_crud(&mut set, K::Locations),
+        "config:write:forwards" => add_crud(&mut set, K::Forwards),
+        "config:write:rules" => add_crud(&mut set, K::Rules),
+        "config:write:upstreams" => add_crud(&mut set, K::Upstreams),
+        "config:write:lists" => add_crud(&mut set, K::Lists),
+        "config:write:alerts" => add_crud(&mut set, K::Alerts),
+        "config:write:groups" => {
+            add_crud(&mut set, K::Groups);
+            add_crud(&mut set, K::Schedules);
+        }
+        "config:write:ratelimit" => {
+            set.insert(K::Ratelimit, Update);
+            set.insert(K::Ratelimit, Remove);
+        }
+        "config:write:anomalies" => add_crud(&mut set, K::Anomalies),
+        "config:write:exclusions" => {
+            set.insert(K::Exclusions, Update);
+            set.insert(K::Exclusions, Remove);
+        }
+        "config:write:simulate" => {
+            set.insert(K::Simulate, Update);
+            set.insert(K::Simulate, Remove);
+        }
+        "config:write:map" => {
+            set.insert(K::Map, Update);
+            set.insert(K::Map, Remove);
+        }
+        "config:write:special" => {
+            set.insert(K::Special, Update);
+            set.insert(K::Special, Remove);
+        }
+        "config:write:local" => {
+            set.insert(K::Local, Update);
+            set.insert(K::Local, Remove);
+        }
+        "dhcp:read" => set.insert(K::Dhcp, Read),
+        "config:write:dhcp" => add_crud(&mut set, K::Dhcp),
+        "ops:pause" => set.insert(K::Blocking, Update),
+        "ops:cache" => set.insert(K::Cache, Update),
+        "ops:anomalies" => set.insert(K::Anomalies, Update),
+        "ops:maintenance" => {
+            set.insert(K::Maintenance, Create);
+            set.insert(K::Maintenance, Remove);
+        }
+        "ops:annotate" => set.insert(K::Annotations, Create),
+        "ops:drill" => {
+            set.insert(K::Drills, Create);
+            set.insert(K::Drills, Remove);
+        }
+        "ops:discovery_test" => set.insert(K::Discovery, Update),
+        "cmdb:observe" => set.insert(K::Cmdb, Read),
+        "cmdb:writeback" => set.insert(K::Clients, Update),
+        "cloud:read" => set.insert(K::Cloud, Read),
+        "cluster:admin" => add_crud(&mut set, K::Cluster),
+        other => {
+            if let Some((_, role)) = parse_companion_scope(other) {
+                return PermissionSet::preset(role);
+            }
+        }
+    }
+    set
+}
+
+/// Union of [`scope_permissions`] across all scopes of an agent grant.
+#[must_use]
+pub fn scopes_permissions(scopes: &BTreeSet<String>) -> PermissionSet {
+    let mut out = PermissionSet::empty();
+    for s in scopes {
+        out = out.union(&scope_permissions(s));
+    }
+    out
+}
+
 /// What a route needs from an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Need {
     /// Any agent (its own identity).
     Any,
     Scope(&'static str),
+    /// Any one of the listed scopes suffices (e.g. `dhcp:read` or `config:read` for `/api/v1/dhcp/leases`).
+    AnyOf(&'static [&'static str]),
     /// Not for agents: users, tokens, passwords, backups, the audit log.
     Forbidden,
 }
@@ -245,6 +479,9 @@ pub fn required(method: &Method, path: &str) -> Need {
             // REQ: CLD-904 (T36.10b) - the DNS providers' status and settings (the credential as a
             // name only). Every change is refused (`never_for_agents`).
             | "/api/v1/dns-providers"
+            // REQ: API-906 (T31.20, ADR-1121) - registered companion pages (no tokens). Every
+            // write and discovery route is refused (`never_for_agents`).
+            | "/api/v1/companions"
             | "/api/v1/alerts"
             | "/api/v1/forwards"
             | "/api/v1/rules"
@@ -253,8 +490,7 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/map-settings/default"
             // REQ: OBS-902 (T26.4) - the GeoIP database's status (no setting, no URL).
             | "/api/v1/map/geoip"
-            // REQ: API-013 (T22.2) — the device inventory and the networks it sits in.
-            | "/api/v1/dhcp/leases"
+            // REQ: API-013 (T22.2) — the networks inventory.
             | "/api/v1/networks"
             // REQ: API-015, AGT-001 (ADR-903 §5) — stored secrets' metadata, never a value.
             // REQ: API-016 (T23.7) — router settings and status (secrets as names only).
@@ -267,8 +503,42 @@ pub fn required(method: &Method, path: &str) -> Need {
             // value, a preview ID or a token. Every change is refused (`never_for_agents`).
             | "/api/v1/guarded"
             // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's status (no token).
-            | "/api/v1/pihole-api" => {
+            | "/api/v1/pihole-api"
+            // REQ: API-004 (T36.3) — custom RBAC roles listing (read-only; writes stay admin-only).
+            | "/api/v1/roles"
+            // REQ: API-910 (T43.6, ADR-1124 point 19) — every member's build, helper and the
+            // rollout (MCP `update_status`).
+            | "/api/v1/updates" => {
                 return Need::Scope("config:read");
+            }
+            // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1) — WrenDNS Cloud status read
+            // (MCP `cloud_status`). Every other `/api/v1/cloud/*` route is refused (`never_for_agents`).
+            "/api/v1/cloud/status" => {
+                return Need::Scope("cloud:read");
+            }
+            // REQ: DSC-918 (T31.9b, ADR-1118) - the observation feed (no default or wildcard grant).
+            "/api/v1/observations"
+            | "/api/v1/observations/snapshot"
+            | "/api/v1/observations/status" => {
+                return Need::Scope("cmdb:observe");
+            }
+            // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — DHCPv4 read routes (`dhcp:read`, non-default).
+            // `/api/v1/dhcp/leases` also accepts `config:read` (for `list_networks`), and
+            // `/api/v1/dhcp/cluster` also accepts `analytics:read` (T51.6).
+            "/api/v1/dhcp/leases" => {
+                return Need::AnyOf(&["dhcp:read", "config:read"]);
+            }
+            "/api/v1/dhcp/cluster" => {
+                return Need::AnyOf(&["dhcp:read", "analytics:read"]);
+            }
+            "/api/v1/dhcp/status"
+            | "/api/v1/dhcp/observations"
+            | "/api/v1/dhcp/pools"
+            | "/api/v1/dhcp/reservations" => {
+                return Need::Scope("dhcp:read");
+            }
+            _ if under("/api/v1/dhcp/pools") || under("/api/v1/dhcp/reservations") => {
+                return Need::Scope("dhcp:read");
             }
             // REQ: OBS-034 — a device's names bin by bin reads like its query log.
             _ if timeline_path(p) => return Need::Scope("querylog:read"),
@@ -276,12 +546,16 @@ pub fn required(method: &Method, path: &str) -> Need {
             _ if secret_path(p) => return Need::Scope("config:read"),
             // REQ: FLT-006, API-010 (T24.30) — a device's effective policy is configuration.
             _ if policy_path(p) => return Need::Scope("config:read"),
+            // REQ: DSC-919, API-909 (T42.1) - one configured device, by its registry ID or name.
+            _ if client_path(p) => return Need::Scope("config:read"),
             // REQ: FLT-902 (T24.29) - a group's content.
             _ if content_path(p) => return Need::Scope("config:read"),
             // REQ: DSC-913 (T36.10a) - one location.
             _ if location_path(p) => return Need::Scope("config:read"),
             // REQ: CLD-904 (T36.10b) - one DNS provider.
             _ if dns_provider_path(p) => return Need::Scope("config:read"),
+            // REQ: API-004 (T36.3) — one role definition (read-only).
+            _ if role_path(p) => return Need::Scope("config:read"),
             _ if under("/api/v1/stats") || under("/api/v1/analytics") => {
                 return Need::Scope("analytics:read");
             }
@@ -290,6 +564,14 @@ pub fn required(method: &Method, path: &str) -> Need {
         }
     }
     if write {
+        // REQ: DSC-919 (T31.10a) - the CMDB hint has its own scope, before the devices' writes.
+        if cmdb_hint_path(p) {
+            return if *method == Method::PUT {
+                Need::Scope("cmdb:writeback")
+            } else {
+                Need::Forbidden
+            };
+        }
         if under("/api/v1/clients") {
             return Need::Scope("config:write:clients");
         }
@@ -375,6 +657,15 @@ pub fn required(method: &Method, path: &str) -> Need {
         if under("/api/v1/local-settings") {
             return Need::Scope("config:write:local");
         }
+        // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — plan-only DHCPv4 reservation writes need
+        // `config:write:dhcp` (admin owner only, never default or wildcard). Pools stay forbidden
+        // (`never_for_agents`, 403 `agent_not_allowed`).
+        if under("/api/v1/dhcp/reservations") {
+            return Need::Scope("config:write:dhcp");
+        }
+        if under("/api/v1/dhcp/pools") {
+            return Need::Forbidden;
+        }
         // REQ: CLU-013 (T13.2) — what every node serves.
         if under("/api/v1/cluster/rollout-settings") {
             return Need::Scope("cluster:admin");
@@ -427,7 +718,45 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     let provider_records = p
         .strip_prefix("/api/v1/dns-providers/")
         .is_some_and(|r| r.contains('/'));
+    // REQ: API-910 (T43.6, ADR-1124 point 18) — an update's start, Retry, Continue, Cancel and the
+    // proof routes: an admin's click with a proof, never an agent's, whatever its scopes.
+    let updates =
+        p.starts_with("/api/v1/updates/rollout") || p.starts_with("/api/v1/updates/proof");
+    // REQ: OPS-905, OPS-008 (T51.3 stage 3, T51.9) — active DHCP Check now probe, lease release,
+    // and pool writes: admin only, never agent tokens whatever their scopes.
+    let dhcp_actions = p == "/api/v1/dhcp/check"
+        || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
+        || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
+    // REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — encrypted device configuration backups hold
+    // device secrets: admin only, never agent tokens whatever their scopes or HTTP method.
+    let device_backups = p.starts_with("/api/v1/routers/") && p.contains("/config-backups");
+    // REQ: CLD-901, CLD-902 (T36.5; ADR-1048 point 5, `spec/13` §3.2) — WrenDNS Cloud Link,
+    // Unlink, Make a new cloud key, MoveSlugConfirm, Retry, and `[cloud]` guarded settings are
+    // admin-only, LAN-only, and never for agent tokens whatever their scopes; only
+    // `GET /api/v1/cloud/status` is readable with `cloud:read`.
+    let cloud_non_status = p == "/api/v1/cloud"
+        || (p.starts_with("/api/v1/cloud/")
+            && !(p == "/api/v1/cloud/status"
+                && (*method == Method::GET || *method == Method::HEAD)))
+        || p.starts_with("/api/v1/auth/hosted/");
+    // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions
+    // only, never agent tokens whatever their scopes (`GET /api/v1/companions` is read-only).
+    let companion_writes = p.starts_with("/api/v1/companions/")
+        || (p == "/api/v1/companions" && *method != Method::GET && *method != Method::HEAD);
+    // REQ: API-004 (T36.3; ADR-1049 point 5) — custom RBAC role changes are admin-only, never
+    // for agent tokens whatever their scopes (`GET /api/v1/roles*` is read-only with `config:read`).
+    let role_writes = (p == "/api/v1/roles" || p.starts_with("/api/v1/roles/"))
+        && matches!(
+            *method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        );
     ((secret || pihole || providers) && write)
+        || updates
+        || dhcp_actions
+        || device_backups
+        || cloud_non_status
+        || companion_writes
+        || role_writes
         || provider_records
         || (guarded && *method != Method::GET && *method != Method::HEAD)
         // The read of one pending change (T27.14b) names the staged addresses and probe errors.
@@ -467,10 +796,30 @@ fn dns_provider_path(p: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && !n.contains('/'))
 }
 
+/// REQ: API-004 (T36.3) — `/api/v1/roles/{name}`.
+fn role_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/roles/")
+        .is_some_and(|n| !n.is_empty() && !n.contains('/'))
+}
+
 /// REQ: FLT-006, API-010 (T24.30) — `/api/v1/clients/{id}/policy`.
 fn policy_path(p: &str) -> bool {
     p.strip_prefix("/api/v1/clients/")
         .and_then(|r| r.strip_suffix("/policy"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// REQ: DSC-919, API-909 (T42.1) - `/api/v1/clients/{id}`, one configured device (the fixed
+/// reads under `/api/v1/clients/` are matched before this).
+fn client_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .is_some_and(|n| !n.is_empty() && !n.contains('/') && n != "identities" && n != "affinity")
+}
+
+/// REQ: DSC-919 (T31.10a) - `/api/v1/clients/{id}/cmdb-hint`.
+fn cmdb_hint_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .and_then(|r| r.strip_suffix("/cmdb-hint"))
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
@@ -576,6 +925,9 @@ fn post_need(p: &str) -> Option<Need> {
         // REQ: OBS-024 — a simulation reads the query log (and, for a whole configuration,
         // `config:read`: checked by the route).
         "/api/v1/simulate" => Need::Scope("querylog:read"),
+        // REQ: API-910 (T43.6, ADR-1124 point 19) — the update plan changes nothing (MCP
+        // `plan_update_cluster`); applying it is an admin's click.
+        "/api/v1/updates/plan" => Need::Scope("config:read"),
         _ => return None,
     })
 }
@@ -593,6 +945,10 @@ pub fn group_aware(method: &Method, path: &str) -> bool {
         "/mcp" => true,
         // REQ: FLT-006, API-010 (T24.30) — a device's policy: the handler narrows to the group.
         _ if read && policy_path(p) => true,
+        // REQ: DSC-919 (T42.1) - one device: the handler answers 404 outside the group.
+        _ if read && client_path(p) => true,
+        // REQ: DSC-919 (T31.10a) - the CMDB hint is the companion's, never a group's.
+        _ if cmdb_hint_path(p) => false,
         _ => {
             (*method == Method::PUT || *method == Method::DELETE)
                 && p.strip_prefix("/api/v1/clients/")
@@ -681,6 +1037,19 @@ pub fn check(
     reason: Option<&str>,
     charge_at_ms: Option<u64>,
 ) -> Result<(), Problem> {
+    // REQ: API-906 (T31.21, §7.13, Q8) — a token scoped to `companion:<id>:<role>` is exclusively
+    // for companion API-client introspection and is refused on every route of the node itself.
+    if grant
+        .scopes
+        .iter()
+        .any(|s| parse_companion_scope(s).is_some())
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            "companion-scoped tokens cannot call WrenDNS routes",
+        )
+        .hint("Present this token to the companion's own API; the companion verifies it via introspection."));
+    }
     if !policy.enabled() {
         return Err(
             Problem::new(Code::Forbidden, "agents are switched off on this cluster")
@@ -718,7 +1087,14 @@ pub fn check(
             )
             .hint("Create an agent token with that scope (POST /api/v1/tokens with kind = agent)."));
         }
-        Need::Any | Need::Scope(_) => {}
+        Need::AnyOf(scopes) if !scopes.iter().any(|s| grant.scopes.contains(*s)) => {
+            return Err(Problem::new(
+                Code::Forbidden,
+                format!("this needs one of these scopes: {}", scopes.join(", ")),
+            )
+            .hint("Create an agent token with one of those scopes (POST /api/v1/tokens with kind = agent)."));
+        }
+        Need::Any | Need::Scope(_) | Need::AnyOf(_) => {}
     }
     if let Some(g) = &grant.group
         && !group_aware(method, path)
@@ -732,7 +1108,10 @@ pub fn check(
     // MCP messages are POSTs, but the tools are read-only (their REST calls are GETs).
     // REQ: OBS-024 — nor does a simulation change anything.
     let changes = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-        && !matches!(path.trim_end_matches('/'), "/mcp" | "/api/v1/simulate");
+        && !matches!(
+            path.trim_end_matches('/'),
+            "/mcp" | "/api/v1/simulate" | "/api/v1/updates/plan"
+        );
     if changes && reason.is_none_or(|r| r.trim().is_empty()) {
         return Err(
             Problem::invalid("agents must say why they change something").hint(
@@ -1215,6 +1594,37 @@ mod tests {
         }
     }
 
+    /// REQ: DSC-918 (T31.9b; `dsc_918_cmdb_observe_in_no_default_or_wildcard_grant`) - the
+    /// observation routes need `cmdb:observe`; no default grant and no wildcard holds it; it needs an
+    /// operator; a write to the feed's settings is no agent's.
+    #[test]
+    fn dsc_918_cmdb_observe_in_no_default_or_wildcard_grant() {
+        for p in [
+            "/api/v1/observations",
+            "/api/v1/observations/snapshot",
+            "/api/v1/observations/status",
+        ] {
+            assert_eq!(
+                required(&Method::GET, p),
+                Need::Scope("cmdb:observe"),
+                "{p}"
+            );
+            assert_eq!(required(&Method::PUT, p), Need::Forbidden, "{p}");
+            assert_eq!(required(&Method::POST, p), Need::Forbidden, "{p}");
+        }
+        assert!(!DEFAULT_SCOPES.contains(&"cmdb:observe"));
+        let wild = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!wild.contains("cmdb:observe"));
+        let s = parse_scopes(&["cmdb:observe".into()]).unwrap();
+        assert_eq!(implied_role(&s), Role::Operator);
+        for m in [Method::PUT, Method::DELETE] {
+            assert_eq!(
+                required(&m, "/api/v1/cmdb-feed-settings/default"),
+                Need::Forbidden
+            );
+        }
+    }
+
     #[test]
     fn agt_004_scopes_parse_and_imply_roles() {
         let s = parse_scopes(&["config:write:*".into(), "analytics:read".into()]).unwrap();
@@ -1306,5 +1716,180 @@ mod tests {
             rr("/api/v1/analytics/vqlog").is_err(),
             "vqlog has no group view"
         );
+    }
+
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the CMDB hint needs `cmdb:writeback`, an
+    /// operator's scope in no default or wildcard grant; `config:write:clients` does not reach it,
+    /// and a token restricted to a group cannot write one.
+    #[test]
+    fn dsc_919_cmdb_hint_needs_its_own_scope() {
+        let path = "/api/v1/clients/dev_0123456789abcdef0123456789abcdef/cmdb-hint";
+        assert_eq!(required(&Method::PUT, path), Need::Scope("cmdb:writeback"));
+        assert_eq!(required(&Method::GET, path), Need::Forbidden);
+        assert_eq!(required(&Method::DELETE, path), Need::Forbidden);
+        assert_eq!(
+            required(&Method::PUT, "/api/v1/clients/tv"),
+            Need::Scope("config:write:clients")
+        );
+        assert!(!DEFAULT_SCOPES.contains(&"cmdb:writeback"));
+        let wild = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!wild.contains("cmdb:writeback"));
+        let own = parse_scopes(&["cmdb:writeback".into()]).unwrap();
+        assert_eq!(implied_role(&own), Role::Operator);
+        let p = Policy::default();
+        let put = |g: &super::super::AgentGrant| {
+            check(
+                &p,
+                g,
+                "t",
+                &Method::PUT,
+                path,
+                Some("CI confirmed"),
+                Some(0),
+            )
+        };
+        assert!(put(&grant(&["cmdb:writeback"], None)).is_ok());
+        assert!(put(&grant(&["config:write:clients"], None)).is_err());
+        assert!(put(&grant(&["cmdb:writeback"], Some("kids"))).is_err());
+        assert!(!group_aware(&Method::PUT, path));
+    }
+
+    /// REQ: OPS-008, AGT-007 (T51.9 AC1, ADR-1132) — `dhcp:read` (Viewer, non-default) and
+    /// `config:write:dhcp` (Admin, non-default, excluded from `config:write:*`) gate DHCP reads
+    /// and reservation plans; every guarded/typed DHCP route and pool write returns
+    /// `agent_not_allowed` even for an agent holding every scope.
+    #[test]
+    #[allow(clippy::too_many_lines)] // checks dhcp:read, config:write:dhcp, and every guarded DHCP route
+    fn ops_008_agt_007_dhcp_scopes_and_guarded_routes_refuse_agents() {
+        assert!(!DEFAULT_SCOPES.contains(&"dhcp:read"));
+        assert!(!DEFAULT_SCOPES.contains(&"config:write:dhcp"));
+        let wild = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!wild.contains("config:write:dhcp"));
+        assert!(!wild.contains("dhcp:read"));
+        assert_eq!(
+            implied_role(&parse_scopes(&["dhcp:read".into()]).unwrap()),
+            Role::Viewer
+        );
+        assert_eq!(
+            implied_role(&parse_scopes(&["config:write:dhcp".into()]).unwrap()),
+            Role::Admin
+        );
+
+        let p = Policy::default();
+        let all_scopes: Vec<&str> = SCOPES.iter().map(|(n, _)| *n).collect();
+        let all = grant(&all_scopes, None);
+        let dhcp_read = grant(&["dhcp:read"], None);
+        let dhcp_write = grant(&["config:write:dhcp"], None);
+        let config_read = grant(&["config:read"], None);
+
+        // Read routes with dhcp:read (and backwards-compatible scopes for leases/cluster).
+        for path in [
+            "/api/v1/dhcp/status",
+            "/api/v1/dhcp/observations",
+            "/api/v1/dhcp/pools",
+            "/api/v1/dhcp/pools/lan",
+            "/api/v1/dhcp/reservations",
+            "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:01",
+            "/api/v1/dhcp/leases",
+            "/api/v1/dhcp/cluster",
+        ] {
+            assert!(
+                check(&p, &dhcp_read, "t", &Method::GET, path, None, Some(0)).is_ok(),
+                "dhcp:read should allow GET {path}"
+            );
+        }
+        assert!(
+            check(
+                &p,
+                &config_read,
+                "t",
+                &Method::GET,
+                "/api/v1/dhcp/leases",
+                None,
+                Some(0)
+            )
+            .is_ok(),
+            "list_networks keeps config:read access to /api/v1/dhcp/leases"
+        );
+        assert!(
+            check(
+                &p,
+                &config_read,
+                "t",
+                &Method::GET,
+                "/api/v1/dhcp/status",
+                None,
+                Some(0)
+            )
+            .is_err(),
+            "config:read alone must not reach /api/v1/dhcp/status"
+        );
+
+        // Reservation writes require config:write:dhcp + reason.
+        for m in [Method::PUT, Method::DELETE] {
+            let path = "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:01";
+            assert!(
+                check(
+                    &p,
+                    &dhcp_write,
+                    "t",
+                    &m,
+                    path,
+                    Some("reserve printer"),
+                    Some(0)
+                )
+                .is_ok()
+            );
+            assert!(
+                check(
+                    &p,
+                    &dhcp_read,
+                    "t",
+                    &m,
+                    path,
+                    Some("reserve printer"),
+                    Some(0)
+                )
+                .is_err()
+            );
+            assert!(check(&p, &dhcp_write, "t", &m, path, None, Some(0)).is_err());
+        }
+
+        // AC1: EVERY guarded/typed DHCP route and pool write returns `agent_not_allowed`,
+        // even for a token holding every scope.
+        let forbidden_for_agents: &[(Method, &str)] = &[
+            (Method::POST, "/api/v1/dhcp/check"),
+            (
+                Method::POST,
+                "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
+            ),
+            (Method::PUT, "/api/v1/dhcp/pools/lan"),
+            (Method::DELETE, "/api/v1/dhcp/pools/lan"),
+            (Method::POST, "/api/v1/guarded/dhcp-serve/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-serve"),
+            (Method::POST, "/api/v1/guarded/dhcp-store-restored/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-store-restored"),
+            (Method::POST, "/api/v1/guarded/dhcp-wait-end/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-wait-end"),
+            (
+                Method::POST,
+                "/api/v1/guarded/dhcp-member-remove-statement/preview",
+            ),
+            (Method::POST, "/api/v1/guarded/dhcp-member-remove-statement"),
+            (Method::POST, "/api/v1/guarded/dhcp-record-new/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-record-new"),
+            (Method::POST, "/api/v1/guarded/pending/p1/cancel"),
+            (Method::GET, "/api/v1/guarded/pending/p1"),
+        ];
+        for (method, path) in forbidden_for_agents {
+            let err = check(&p, &all, "t", method, path, Some("reason"), Some(0))
+                .expect_err(&format!("{method} {path} must refuse agent tokens"));
+            assert_eq!(
+                err.code,
+                Code::AgentNotAllowed,
+                "{method} {path} should return agent_not_allowed, got {:?}",
+                err.code
+            );
+        }
     }
 }

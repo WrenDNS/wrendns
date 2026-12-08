@@ -173,5 +173,6 @@ pub(crate) fn plan(
         candidate: merged,
         redirect,
         node: None,
+        hidden_by_file: false,
     })
 }

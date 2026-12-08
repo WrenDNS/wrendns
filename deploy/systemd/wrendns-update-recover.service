@@ -3,7 +3,7 @@
 # while a job is open: it finishes or undoes an interrupted swap, completes a start check, and
 # judges the service during the probation from systemd's own view (restoring with
 # service_failed). With no open job, or no previous binary, the conditions skip it. The command
-# line is fixed for every units version. Embedded in the binary (units version 1); @PREFIX@ is
+# line is fixed for every units version. Embedded in the binary (units version 3); @PREFIX@ is
 # the install prefix.
 [Unit]
 Description=WrenDNS update helper recovery
@@ -17,8 +17,10 @@ ExecStart=@PREFIX@/bin/wrendns.prev update-helper recover
 StandardInput=null
 StandardOutput=journal
 StandardError=journal
-User=root
-Group=root
+# Root is systemd's default for a system service: no User= or Group= line. With User= set
+# (even User=root), NoNewPrivileges=yes and a seccomp filter, systemd 255 and 257 start the
+# service without CAP_SETUID in its permitted and effective sets, and no child could drop to
+# wrendns-upd (ADR-1125 point 26a; ops_903_embedded_units_are_fixed).
 # A oneshot's run time is bounded by its start timeout (RuntimeMaxSec does not apply to it):
 # the same 30 minutes as the socket services.
 TimeoutStartSec=30min
@@ -28,6 +30,10 @@ NoNewPrivileges=yes
 
 ProtectSystem=strict
 ReadWritePaths=@PREFIX@/bin
+# Nothing under /run, nor /dev/shm, /dev/mqueue or /dev/hugepages, which ProtectSystem=strict
+# and PrivateDevices=yes leave writable and shared with the host: the helper only connects to
+# systemd's sockets there (ADR-1125 point 26c).
+ReadOnlyPaths=/run -/dev/shm -/dev/mqueue -/dev/hugepages
 StateDirectory=wrendns-update
 StateDirectoryMode=0755
 ProtectHome=yes

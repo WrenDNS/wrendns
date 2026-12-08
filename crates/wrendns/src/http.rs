@@ -145,6 +145,15 @@ pub(crate) struct Sources {
     /// REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database on this node: fetched only when an
     /// admin turned `[map.geoip]` on, never on the query path.
     pub(crate) geoip: Arc<crate::geoip::GeoIp>,
+    /// REQ: CLD-901, CLD-902 (T36.4, T36.5) — outbound WrenDNS Cloud tunnel runtime; started
+    /// lazily only when linked, zero cost when unlinked, never on the DNS query path.
+    pub(crate) cloud: Arc<crate::cloud::runtime::CloudRuntime>,
+    /// REQ: CLD-912, API-906 (T36.18, ADR-1062, ADR-1121 point 17) — verified platform key
+    /// manifest, timestamp freshness, content store, and companion entitlements; off the DNS path.
+    pub(crate) platform: Arc<crate::cloud::platform::PlatformService>,
+    /// REQ: API-906 (T31.20; ADR-1121) - the companion pages runtime (`wrendns-companion` thread),
+    /// started only while at least one companion is enabled, never on the DNS query path.
+    pub(crate) companions: Arc<crate::companions::Runtime>,
 }
 
 impl Sources {
@@ -195,7 +204,10 @@ pub(crate) fn api_router(src: Arc<Sources>, auth: Arc<wrendns_api::auth::Auth>) 
     // REQ: CLU-002 — in a cluster, reads cover every node (peers are answered by the
     // handler `serve_peers` installs, API or not).
     let backend: wrendns_api::Shared = match &src.cluster {
-        Some(c) => Arc::new(crate::federated::Federated::new(local, Arc::clone(c))),
+        Some(c) => Arc::new(
+            crate::federated::Federated::new(local, Arc::clone(c), Arc::clone(&src.cmdb))
+                .with_sources(Arc::clone(&src)),
+        ),
         None => local,
     };
     let metrics = HttpRouter::new()
@@ -214,19 +226,95 @@ pub(crate) fn api_router(src: Arc<Sources>, auth: Arc<wrendns_api::auth::Auth>) 
         .layer(middleware::from_fn_with_state(src, only_allowed))
 }
 
-/// Serves `app` until `shutdown` resolves.
+/// Builds the authenticated API + `/metrics` router without `[access] allowed_networks` or
+/// unauthenticated health probes, for relayed UI/API/MCP streams arriving through the WrenDNS
+/// Cloud tunnel (REQ: CLD-901, `spec/14` §6.1, §12.2). Every request carries `RelayContext`,
+/// `ThroughTunnel`, and `TlsConnection` injected by `cloud::runtime`.
+pub(crate) fn relayed_api_router(
+    src: Arc<Sources>,
+    auth: Arc<wrendns_api::auth::Auth>,
+) -> HttpRouter {
+    use wrendns_api::auth::routes::{authenticate, require_viewer};
+    let local: wrendns_api::Shared = Arc::new(crate::api_backend::ApiBackend {
+        src: Arc::clone(&src),
+    });
+    let backend: wrendns_api::Shared = match &src.cluster {
+        Some(c) => Arc::new(
+            crate::federated::Federated::new(local, Arc::clone(c), Arc::clone(&src.cmdb))
+                .with_sources(Arc::clone(&src)),
+        ),
+        None => local,
+    };
+    let metrics = HttpRouter::new()
+        .route("/metrics", get(metrics))
+        .with_state(src)
+        .route_layer(middleware::from_fn(require_viewer))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&auth),
+            authenticate,
+        ));
+    wrendns_api::router(backend, auth).merge(metrics)
+}
+
+/// Serves `app` until `shutdown` resolves, intercepting `/c/` before the router with a sealed 404.
 pub(crate) async fn serve(
     addr: SocketAddr,
     app: HttpRouter,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<SocketAddr> {
+    serve_plain_inner(addr, app, None, shutdown).await
+}
+
+/// REQ: API-906 (T31.27, §8.6) — serves the plain-HTTP API listener through the shared pre-router
+/// `/c/` companion choke point (`api_tls::serve_http1`).
+pub(crate) async fn serve_api(
+    addr: SocketAddr,
+    app: HttpRouter,
+    companions: Arc<Sources>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<SocketAddr> {
+    serve_plain_inner(addr, app, Some(companions), shutdown).await
+}
+
+async fn serve_plain_inner(
+    addr: SocketAddr,
+    app: HttpRouter,
+    companions: Option<Arc<Sources>>,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<SocketAddr> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
-    let app = app.into_make_service_with_connect_info::<SocketAddr>();
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await;
+        shutdown.await;
+        let _ = stop_tx.send(true);
+    });
+    tokio::spawn(async move {
+        let mut stopping = stop.clone();
+        loop {
+            let accepted = tokio::select! {
+                r = listener.accept() => r,
+                _ = stopping.wait_for(|s| *s) => return,
+            };
+            let Ok((tcp, peer)) = accepted else {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                continue;
+            };
+            let (app, stop, comp) = (app.clone(), stop.clone(), companions.clone());
+            tokio::spawn(async move {
+                crate::api_tls::serve_http1(
+                    hyper_util::rt::TokioIo::new(tcp),
+                    peer,
+                    app,
+                    false,
+                    false,
+                    false,
+                    comp,
+                    stop,
+                )
+                .await;
+            });
+        }
     });
     Ok(bound)
 }
@@ -234,9 +322,26 @@ pub(crate) async fn serve(
 pub(crate) async fn only_allowed(
     State(src): State<Arc<Sources>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: Next,
 ) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2) — a relayed request is always remote and never admitted
+    // through LAN `allowed_networks`.
+    if wrendns_api::auth::is_relayed(req.extensions()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if req
+        .extensions()
+        .get::<wrendns_api::auth::ListenerMeta>()
+        .is_none()
+    {
+        let listen_ip = src.config.load().api.listen.ip();
+        req.extensions_mut()
+            .insert(wrendns_api::auth::ListenerMeta {
+                public: wrendns_config::is_public_address(listen_ip),
+                proxy_protocol: false,
+            });
+    }
     if wrendns_policy::is_allowed(&src.allowed.load(), peer.ip()) {
         next.run(req).await
     } else {
@@ -537,6 +642,69 @@ fn rollout_metrics(src: &Sources, w: &mut PromWriter) {
     }
 }
 
+/// REQ: API-910, CLU-902, OPS-903 (T43.6, design 8.2) — updates from the web UI: the rollouts and
+/// steps this node drove to an end since its process started, by outcome (the primary's; zero on
+/// the others, so the cluster's sums count each once), and this node's update helper by state. No
+/// label names another node.
+#[cfg(unix)]
+fn update_metrics(src: &Sources, w: &mut PromWriter) {
+    use crate::update_rollout::signals::{ROLLOUT_OUTCOMES, STEP_OUTCOMES};
+    let (rollouts, steps) = {
+        let hub = crate::update_rollout::hub(src);
+        let s = hub
+            .signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (s.rollouts.clone(), s.steps.clone())
+    };
+    w.family(
+        "wrendns_update_rollouts_total",
+        "counter",
+        "Update rollouts this node drove to an end as primary since its process started, by outcome (finished, finished_with_skips, stopped, cancelled).",
+    );
+    for o in ROLLOUT_OUTCOMES {
+        w.sample(
+            "wrendns_update_rollouts_total",
+            &[("outcome", o)],
+            rollouts.get(o).copied().unwrap_or(0),
+        );
+    }
+    w.family(
+        "wrendns_update_steps_total",
+        "counter",
+        "Update rollout steps this node judged as primary since its process started, by outcome (updated, restored, failed, skipped, refused).",
+    );
+    for o in STEP_OUTCOMES {
+        w.sample(
+            "wrendns_update_steps_total",
+            &[("outcome", o)],
+            steps.get(o).copied().unwrap_or(0),
+        );
+    }
+    let state = crate::update_node::current().map(|h| match h.state.as_str() {
+        "off" => "disabled",
+        s => s,
+    });
+    w.family(
+        "wrendns_update_helper",
+        "gauge",
+        "1 for this node's update helper state (absent, present, unreachable, disabled, units_outdated); none before the node first looked.",
+    );
+    for s in [
+        "absent",
+        "present",
+        "unreachable",
+        "disabled",
+        "units_outdated",
+    ] {
+        w.sample(
+            "wrendns_update_helper",
+            &[("state", s)],
+            u8::from(state == Some(s)),
+        );
+    }
+}
+
 /// REQ: OPS-010 — this node's maintenance: whether it's in it, until when, how many windows
 /// were started since this process did.
 fn render_maintenance(src: &Sources, w: &mut PromWriter) {
@@ -712,6 +880,7 @@ fn cluster_metrics(src: &Sources, w: &mut PromWriter) {
     }
 }
 
+#[allow(clippy::too_many_lines)] // one call or family per subsystem
 pub(crate) fn render(src: &Sources) -> String {
     let mut w = PromWriter::new();
     render_process(&mut w, src);
@@ -800,14 +969,24 @@ pub(crate) fn render(src: &Sources) -> String {
     );
     cluster_metrics(src, &mut w);
     render_maintenance(src, &mut w);
+    #[cfg(unix)]
+    update_metrics(src, &mut w);
     // REQ: DSC-014 (T25.3) — the discovery workers, when this node runs them.
     src.discovery.render_metrics(&mut w);
     // REQ: DSC-906 (T31.2) — the CMDB's series, when this node runs it.
     src.cmdb.render_metrics(&mut w);
+    // REQ: DSC-918 (T31.9b) — the observation feed's ring and pulls, while it runs here.
+    src.cmdb.feed().render_metrics(&mut w);
+    // REQ: OPS-008, OPS-905 (T51.3 stage 2) — DHCP listen-only & safety wait gauges, when on.
+    crate::dhcp::metrics::render(&mut w);
+    // REQ: API-906 (T31.20, §8.8) — per-companion health gauge, when configured.
+    src.companions.render_metrics(&src.config.load(), &mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.
     src.pipeline.kube.render(&mut w, crate::kubernetes::now_s());
+    // REQ: CLD-901 (`spec/14` §13) — cloud tunnel metrics, emitted ONLY when linked.
+    src.cloud.render_metrics(&mut w);
     // REQ: CLU-014 — drills: running, dropped, and the last report's numbers.
     crate::drill::render(src, &mut w);
     render_slo(&mut w, &src.config.load().slo);

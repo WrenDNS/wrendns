@@ -1299,6 +1299,7 @@ fn clu_005_an_unknown_member_is_trusted_with_nothing() {
         round: 1,
         pre: false,
         applied: Default::default(),
+        fallback: None,
     };
     let err =
         crate::failover::answer(&primary, &pod, &serde_json::to_vec(&ask).unwrap()).unwrap_err();
@@ -2978,6 +2979,8 @@ mod voters_linked {
             .iter()
             .position(|n| n.c().is_primary())
             .expect("one node is the primary");
+        // REQ: CLU-005 (ADR-1130) - the replica the primary names as its fallback, before the kill.
+        let named = nodes[primary].c().failover_view().fallback;
         nodes[primary].stop();
         let survivors: Vec<usize> = (0..3).filter(|i| *i != primary).collect();
         let started = std::time::Instant::now();
@@ -2999,9 +3002,27 @@ mod voters_linked {
         }
         let took = started.elapsed();
         eprintln!("elected after {took:?}");
-        assert!(
-            took < Duration::from_millis(crate::election::LEASE_MS) + Duration::from_secs(20),
-            "the election took {took:?}"
+        // REQ: CLU-005 (ADR-1130) - the bound is derived from the election's constants: the kill to
+        // the lapse (at most one lease), one second for the poll and the tick, a fallback that
+        // cannot win (a slow runner) adding D (the other replica's wait, here with its `j` of up to
+        // 1 s inside the second), then a pre-vote and a vote on loopback (two rounds at most), and
+        // one second for the poll. 15 + 2.5 + 1 + 4 + 1 = 23.5 s. It catches a return of the
+        // split that issue 260 reported, which the earlier bound (lease + 20 s) hid.
+        let bound = Duration::from_millis(
+            crate::election::LEASE_MS
+                + crate::election::FALLBACK_WAIT_MS
+                + 1_000
+                + 2 * crate::election::ROUND_MS
+                + 1_000,
+        );
+        assert!(took < bound, "the election took {took:?}, bound {bound:?}");
+        // The winner is normally the node the primary named; on a slow runner the other replica
+        // can win in its own right, so this only logs.
+        let winner = survivors.iter().find(|i| nodes[**i].c().is_primary());
+        eprintln!(
+            "the primary named {named:?}; the winner was {:?} (node ids of the winner: {:?})",
+            winner,
+            winner.map(|i| nodes[*i].c().identity.meta.node_id.clone())
         );
         let r = watch_for_two(&nodes, &survivors, 15).await;
         eprintln!("after the election (main-link moves): {r:?}");
@@ -3223,21 +3244,8 @@ mod voters_linked {
         .unwrap();
         assert!(c.members().iter().all(|m| m.connected));
         let listed = |c: &Arc<Cluster>| {
-            let (tx, rx) = tokio::sync::mpsc::channel::<Frame>(4);
-            c.outbox
-                .lock()
-                .unwrap()
-                .entry("peer".into())
-                .or_default()
-                .push(tx.clone());
-            (
-                Listed {
-                    cluster: Arc::clone(c),
-                    peer: "peer".into(),
-                    tx,
-                },
-                rx,
-            )
+            let (l, rx, drx) = register_stream_lanes(c, Some("peer"));
+            (l.unwrap(), (rx, drx))
         };
         let ((a, _ra), (b, _rb)) = (listed(&c), listed(&c));
         let mut ca = StreamCount::new(&c);
@@ -3554,4 +3562,397 @@ async fn clu_001_only_a_name_mismatch_is_retried_with_the_other_spelling() {
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+async fn join_eligible_peer(
+    primary: &Cluster,
+    token: &Token,
+    dir: &std::path::Path,
+    advertise: Vec<String>,
+) -> Arc<Cluster> {
+    let key = pki::new_node_key().unwrap();
+    let req = JoinRequest {
+        witness: false,
+        ephemeral: false,
+        secret: token.secret.clone(),
+        csr_pem: key.csr_pem.clone(),
+        advertise: advertise.clone(),
+        site: "lan".into(),
+        eligible: true,
+        version: "0.1.0".into(),
+    };
+    let resp = join(token, &req).await.unwrap();
+    let id = Identity::save_joined(dir, &key.key_pem, &resp, "lan", true, advertise).unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    // Copy the primary's updated registry so peers see each other in manual mode too.
+    c.identity
+        .save_registry(&primary.identity.registry())
+        .unwrap();
+    c
+}
+
+async fn next_dhcp_frame(rx: &mut tokio::sync::mpsc::Receiver<InboundDhcp>) -> (String, DhcpFrame) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.recv().await {
+                Some(InboundDhcp::Frame { peer, frame }) => return (peer, frame),
+                Some(InboundDhcp::PeerConnected { .. }) => {}
+                None => panic!("dhcp inbox closed"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for DHCP frame")
+}
+
+// REQ: CLU-903 (T51.6; ADR-1132) — a DHCP replication frame carrying a higher epoch from an
+// eligible voter fences a stale primary BEFORE the frame is delivered to the DHCP inbox, while a
+// non-voter cannot fence the primary.
+#[tokio::test(flavor = "multi_thread")]
+async fn clu_903_dhcp_frame_fences_primary_before_delivery() {
+    let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (addr_l, addr) = bound_port().await;
+    let url = format!("https://{addr}");
+    let primary_id = Identity::init(pdir.path(), "home", vec![url.clone()], "lan").unwrap();
+    let token = primary_id
+        .create_token_for(
+            600,
+            Some(vec![url.clone()]),
+            crate::node::TokenGrants {
+                eligible: true,
+                witness: false,
+            },
+        )
+        .unwrap();
+    let primary = Cluster::new(primary_id, "0.1.0");
+    primary.set_role(Role::Primary, 2).unwrap();
+    let (stop_tx, stop) = watch::channel(false);
+    tokio::spawn(serve_on(Arc::clone(&primary), addr_l, stop.clone()));
+    listening(addr).await;
+
+    let replica = join_eligible_peer(&primary, &token, rdir.path(), vec![]).await;
+    let (in_tx, mut in_rx) = tokio::sync::mpsc::channel(16);
+    primary.set_dhcp_inbox(Some(in_tx));
+    tokio::spawn(dial(Arc::clone(&replica), stop.clone()));
+
+    let pid = primary.identity.meta.node_id.clone();
+    let rid = replica.identity.meta.node_id.clone();
+    let (p, r) = (Arc::clone(&primary), Arc::clone(&replica));
+    wait_until("pair linked", || {
+        p.reachable_peers().contains(&rid) && r.reachable_peers().contains(&pid)
+    })
+    .await;
+
+    // A non-voter (unknown / resolver pod) cannot fence the primary via `observe_peer_epoch`.
+    assert!(!primary.observe_peer_epoch("ephemeral-pod", 99));
+    assert_eq!(primary.role(), (Role::Primary, 2));
+    assert!(primary.is_primary());
+
+    // A DHCP frame at higher epoch 5 from the eligible replica fences the primary before delivery.
+    let frame = DhcpFrame {
+        epoch: 5,
+        kind: "dhcp.lease".into(),
+        payload: b"row-1".to_vec(),
+    };
+    assert!(replica.send_dhcp(&pid, frame.clone()));
+
+    let received = next_dhcp_frame(&mut in_rx).await;
+
+    assert_eq!(received.0, rid);
+    assert_eq!(received.1, frame);
+    // Already fenced before the DHCP thread even saw the frame.
+    assert_eq!(primary.role(), (Role::Replica, 5));
+    assert!(!primary.is_primary());
+    assert!(primary.events().iter().any(|e| e.kind == "fenced"));
+
+    let _ = stop_tx.send(true);
+}
+
+// REQ: CLU-903, CLU-005 (T51.6 AC5; ADR-1132) — DHCP replication uses its own bounded per-peer
+// lane (`DHCP_LANE_CAP`) and yields to control traffic, so a DHCP burst drops excess DHCP frames
+// without ever blocking or starving `elect.ask` RPCs.
+#[tokio::test(flavor = "multi_thread")]
+async fn clu_903_dhcp_lane_cap_never_starves_rpc_or_elect_ask() {
+    let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (addr_l, addr) = bound_port().await;
+    let url = format!("https://{addr}");
+    let primary_id = Identity::init(pdir.path(), "home", vec![url.clone()], "lan").unwrap();
+    let token = primary_id
+        .create_token_for(
+            600,
+            Some(vec![url.clone()]),
+            crate::node::TokenGrants {
+                eligible: true,
+                witness: false,
+            },
+        )
+        .unwrap();
+    let primary = Cluster::new(primary_id, "0.1.0");
+    let (stop_tx, stop) = watch::channel(false);
+    tokio::spawn(serve_on(Arc::clone(&primary), addr_l, stop.clone()));
+    listening(addr).await;
+
+    let replica = join_eligible_peer(&primary, &token, rdir.path(), vec![]).await;
+    replica.set_rpc_handler(Arc::new(|_peer, kind, body| {
+        Box::pin(async move {
+            assert_eq!(kind, crate::failover::KIND);
+            Ok(body)
+        })
+    }));
+    tokio::spawn(dial(Arc::clone(&replica), stop.clone()));
+
+    let pid = primary.identity.meta.node_id.clone();
+    let rid = replica.identity.meta.node_id.clone();
+    let (p, r) = (Arc::clone(&primary), Arc::clone(&replica));
+    wait_until("pair linked", || {
+        p.reachable_peers().contains(&rid) && r.reachable_peers().contains(&pid)
+    })
+    .await;
+
+    // Oversize payloads are rejected immediately without touching the wire.
+    let before = primary.dhcp_outbox_dropped();
+    assert!(!primary.send_dhcp(
+        &rid,
+        DhcpFrame {
+            epoch: 1,
+            kind: "dhcp.pull".into(),
+            payload: vec![0u8; MAX_DHCP_FRAME_PAYLOAD + 1],
+        },
+    ));
+    assert_eq!(primary.dhcp_outbox_dropped(), before + 1);
+
+    // Flood the dedicated DHCP lane from a background task while sending `elect.ask` RPCs.
+    let p_flood = Arc::clone(&primary);
+    let rid_flood = rid.clone();
+    let flood = tokio::spawn(async move {
+        let payload = vec![0xABu8; 8 * 1024];
+        let mut dropped = 0u64;
+        for seq in 0..400u32 {
+            if !p_flood.send_dhcp(
+                &rid_flood,
+                DhcpFrame {
+                    epoch: 1,
+                    kind: format!("dhcp.lease.{seq}"),
+                    payload: payload.clone(),
+                },
+            ) {
+                dropped += 1;
+            }
+            if seq % 32 == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        dropped
+    });
+
+    for round in 0..10u32 {
+        let started = std::time::Instant::now();
+        let req = format!("round-{round}").into_bytes();
+        let resp = primary
+            .call(
+                &rid,
+                crate::failover::KIND,
+                req.clone(),
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("elect.ask RPC must not be starved by DHCP lane flood");
+        assert_eq!(resp, req);
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "elect.ask took too long under DHCP flood: {:?}",
+            started.elapsed()
+        );
+    }
+
+    let _ = flood.await.unwrap();
+    let _ = stop_tx.send(true);
+}
+
+// REQ: CLU-903 (T51.6; ADR-1132) — when the DHCP thread's bounded inbox is full, inbound DHCP
+// frames are dropped non-blockingly (`dhcp_inbox_dropped` increments) and stream control traffic
+// keeps flowing normally.
+#[tokio::test(flavor = "multi_thread")]
+async fn clu_903_dhcp_inbox_full_drops_without_blocking() {
+    let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (addr_l, addr) = bound_port().await;
+    let url = format!("https://{addr}");
+    let primary_id = Identity::init(pdir.path(), "home", vec![url.clone()], "lan").unwrap();
+    let token = primary_id
+        .create_token_for(
+            600,
+            Some(vec![url.clone()]),
+            crate::node::TokenGrants {
+                eligible: true,
+                witness: false,
+            },
+        )
+        .unwrap();
+    let primary = Cluster::new(primary_id, "0.1.0");
+    primary.set_rpc_handler(Arc::new(|_peer, _kind, body| {
+        Box::pin(async move { Ok(body) })
+    }));
+    // Deliberately tiny inbox that is NOT drained so overflow must drop cleanly.
+    let (in_tx, _in_rx) = tokio::sync::mpsc::channel(2);
+    primary.set_dhcp_inbox(Some(in_tx));
+    let (stop_tx, stop) = watch::channel(false);
+    tokio::spawn(serve_on(Arc::clone(&primary), addr_l, stop.clone()));
+    listening(addr).await;
+
+    let replica = join_eligible_peer(&primary, &token, rdir.path(), vec![]).await;
+    tokio::spawn(dial(Arc::clone(&replica), stop.clone()));
+
+    let pid = primary.identity.meta.node_id.clone();
+    let rid = replica.identity.meta.node_id.clone();
+    let (p, r) = (Arc::clone(&primary), Arc::clone(&replica));
+    wait_until("pair linked", || {
+        p.reachable_peers().contains(&rid) && r.reachable_peers().contains(&pid)
+    })
+    .await;
+
+    for i in 0..24u32 {
+        let _ = replica.send_dhcp(
+            &pid,
+            DhcpFrame {
+                epoch: 1,
+                kind: "dhcp.lease".into(),
+                payload: i.to_be_bytes().to_vec(),
+            },
+        );
+    }
+
+    let p2 = Arc::clone(&primary);
+    wait_until("inbox drop counted", || p2.dhcp_inbox_dropped() > 0).await;
+
+    // Even with the DHCP inbox completely full, RPCs on the same stream answer promptly.
+    let resp = replica
+        .call(&pid, "ping", b"ok".to_vec(), Duration::from_secs(2))
+        .await
+        .expect("RPC must succeed even when DHCP inbox is full");
+    assert_eq!(resp, b"ok");
+
+    let _ = stop_tx.send(true);
+}
+
+// REQ: CLU-903 (T51.6; rule 6) — `mesh` runs in manual mode too once `set_dhcp_mesh(true)` is
+// set on eligible non-witness members, linking replicas directly so they can compare heads and
+// replicate without automatic failover; witnesses and ephemeral nodes stay out of the DHCP mesh.
+#[tokio::test(flavor = "multi_thread")]
+async fn clu_903_mesh_connects_manual_eligible_peers_when_dhcp_mesh_on() {
+    let (pdir, adir, bdir) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let (pl, paddr) = bound_port().await;
+    let (al, aaddr) = bound_port().await;
+    let (bl, baddr) = bound_port().await;
+    let (purl, aurl, burl) = (
+        format!("https://{paddr}"),
+        format!("https://{aaddr}"),
+        format!("https://{baddr}"),
+    );
+
+    let primary_id = Identity::init(pdir.path(), "home", vec![purl.clone()], "lan").unwrap();
+    assert_eq!(primary_id.meta.failover, "manual");
+    let token = primary_id
+        .create_token_for(
+            600,
+            Some(vec![purl.clone()]),
+            crate::node::TokenGrants {
+                eligible: true,
+                witness: false,
+            },
+        )
+        .unwrap();
+    let primary = Cluster::new(primary_id, "0.1.0");
+    let (stop_tx, stop) = watch::channel(false);
+    tokio::spawn(serve_on(Arc::clone(&primary), pl, stop.clone()));
+    listening(paddr).await;
+
+    let rep_a = join_eligible_peer(&primary, &token, adir.path(), vec![aurl.clone()]).await;
+    let rep_b = join_eligible_peer(&primary, &token, bdir.path(), vec![burl.clone()]).await;
+    // Share the complete 3-node manual registry with both replicas (as manifest sync does).
+    let reg = primary.identity.registry();
+    rep_a.identity.save_registry(&reg).unwrap();
+    rep_b.identity.save_registry(&reg).unwrap();
+
+    // Unit check of `should_mesh_peer`: off in manual mode without dhcp_mesh, on for eligible
+    // non-witness peers with higher node_id when dhcp_mesh is true, never for witness/ephemeral.
+    let witness_rec = crate::node::NodeRecord {
+        node_id: "zzzz-witness".into(),
+        site: "lan".into(),
+        eligible: false,
+        witness: true,
+        ephemeral: false,
+        advertise: vec![],
+        joined: 0,
+    };
+    let pod_rec = crate::node::NodeRecord {
+        node_id: "zzzz-pod".into(),
+        site: "lan".into(),
+        eligible: false,
+        witness: false,
+        ephemeral: true,
+        advertise: vec![],
+        joined: 0,
+    };
+    let peer_rec = crate::node::NodeRecord {
+        node_id: "zzzz-eligible".into(),
+        site: "lan".into(),
+        eligible: true,
+        witness: false,
+        ephemeral: false,
+        advertise: vec![],
+        joined: 0,
+    };
+    assert!(!should_mesh_peer(&rep_a.identity, &peer_rec, false, false));
+    assert!(should_mesh_peer(&rep_a.identity, &peer_rec, false, true));
+    assert!(!should_mesh_peer(
+        &rep_a.identity,
+        &witness_rec,
+        false,
+        true
+    ));
+    assert!(!should_mesh_peer(&rep_a.identity, &pod_rec, false, true));
+    assert!(should_mesh_peer(&rep_a.identity, &witness_rec, true, false));
+
+    tokio::spawn(serve_on(Arc::clone(&rep_a), al, stop.clone()));
+    tokio::spawn(serve_on(Arc::clone(&rep_b), bl, stop.clone()));
+    listening(aaddr).await;
+    listening(baddr).await;
+
+    let (b_tx, mut b_rx) = tokio::sync::mpsc::channel(16);
+    rep_b.set_dhcp_inbox(Some(b_tx));
+
+    tokio::spawn(mesh(Arc::clone(&rep_a), stop.clone()));
+    tokio::spawn(mesh(Arc::clone(&rep_b), stop.clone()));
+
+    let aid = rep_a.identity.meta.node_id.clone();
+    let bid = rep_b.identity.meta.node_id.clone();
+    // With dhcp_mesh off in manual mode, replicas do not connect to each other.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!rep_a.reachable_peers().contains(&bid));
+    assert!(!rep_b.reachable_peers().contains(&aid));
+
+    // Enabling DHCP mesh connects the two manual-mode replicas directly.
+    rep_a.set_dhcp_mesh(true);
+    rep_b.set_dhcp_mesh(true);
+    let (a_chk, b_chk) = (Arc::clone(&rep_a), Arc::clone(&rep_b));
+    wait_until("manual replicas meshed for DHCP", || {
+        a_chk.reachable_peers().contains(&bid) && b_chk.reachable_peers().contains(&aid)
+    })
+    .await;
+
+    // And a DHCP frame travels directly between the two replicas in manual mode.
+    let msg = DhcpFrame {
+        epoch: 1,
+        kind: "dhcp.heads".into(),
+        payload: b"heads".to_vec(),
+    };
+    assert!(rep_a.send_dhcp(&bid, msg.clone()));
+    let got = next_dhcp_frame(&mut b_rx).await;
+    assert_eq!(got, (aid, msg));
+
+    let _ = stop_tx.send(true);
 }

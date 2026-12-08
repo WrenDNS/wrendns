@@ -22,10 +22,15 @@ use super::super::worker::JobResult;
 use super::*;
 
 fn config(dir: &std::path::Path, extra: &str) -> Config {
+    config_in(dir, "", extra)
+}
+
+/// [`config`] with `discovery` added to the `[discovery]` table (a `node = ...` line).
+fn config_in(dir: &std::path::Path, discovery: &str, extra: &str) -> Config {
     std::fs::write(dir.join("comm"), "ttcomm\n").unwrap();
     std::fs::write(dir.join("auth"), "planted-auth-secret").unwrap();
     let toml = format!(
-        "[node]\nsecret_file_dirs = [\"{d}\"]\n[discovery]\nenabled = true\n\
+        "[node]\nsecret_file_dirs = [\"{d}\"]\n[discovery]\nenabled = true\n{discovery}\
          [[discovery.subnet]]\ncidr = \"10.0.10.0/24\"\n\
          [[discovery.subnet]]\ncidr = \"192.168.20.0/24\"\n\
          [[discovery.snmp_credential]]\nname = \"v2\"\ncommunity_file = \"{d}/comm\"\n\
@@ -370,6 +375,48 @@ fn dsc_004_a_closed_reply_marks_a_stale_request() {
     let (tx, rx) = oneshot::channel::<Result<Reply, String>>();
     drop(rx);
     assert!(tx.is_closed());
+}
+
+/// REQ: DSC-004, DSC-918 (owner decision 2026-12-02, "Hash both"; ADR-1118 note (m) item (59);
+/// `dsc_918_snmp_test_result_names_the_node_by_its_label_at_level_1`) - an SNMP test's result on
+/// the designated node shows the node `[discovery] node` names as the status does: at level 0 the
+/// marker name, at level 1 its label with no marker, and a node ID stays clear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dsc_918_snmp_test_result_names_the_node_by_its_label_at_level_1() {
+    // Labels computed here are compared with output made later.
+    let _key = crate::privacy::test_key_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let write = || wrendns_api::SnmpTestWrite {
+        agent: "gateway".into(),
+        dry_run: true,
+        by: "admin".into(),
+        reason: None,
+    };
+    for named in ["zqmark-snmp-node", "0a1b2c3d4e5f6072"] {
+        for level in [0_u8, 1] {
+            let cfg = config_in(
+                dir.path(),
+                &format!("node = \"{named}\"\n"),
+                &format!(
+                    "{}[telemetry.qlog]\nprivacy_level = {level}\n",
+                    agent_toml("gateway", "10.0.10.1", "v2")
+                ),
+            );
+            let rt = Runtime::default();
+            rt.designate_for_tests(&cfg);
+            let r = rt.snmp_test(write()).await.unwrap();
+            assert!(r.dry_run && r.ok);
+            let node = r.node.clone().unwrap_or_default();
+            if level == 0 || !named.starts_with("zqmark") {
+                assert_eq!(node, named, "{named} at level {level}");
+            } else {
+                assert_eq!(node, crate::cmdb::privacy::node_label(named, 1));
+                assert_ne!(node, named);
+                let all = serde_json::to_string(&r).unwrap();
+                assert!(!all.contains("zqmark"), "{all}");
+            }
+        }
+    }
 }
 
 /// REQ: DSC-004 (`dsc_004_snmp_test_dry_run_and_cooldown`) — **Test** through the runtime: a dry run

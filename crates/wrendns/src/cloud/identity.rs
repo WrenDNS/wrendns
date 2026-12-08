@@ -65,6 +65,8 @@ const ED25519_SPKI_PREFIX: [u8; 12] = [
 
 /// How far into the future a certificate's `notBefore` may be (clock drift), seconds.
 pub(crate) const NOT_BEFORE_SKEW_SECS: u64 = 300;
+/// Renewal grace window after `notAfter` (`spec/14` §4, §4.1, §8.2; ADR-1048 p1: 180 days).
+pub(crate) const RENEWAL_GRACE_SECS: u64 = 180 * 86_400;
 
 /// Serialises key creation and replacement inside the process, so "only if there is none" cannot
 /// be raced (two callers both seeing no key, the second silently replacing the first's).
@@ -86,7 +88,7 @@ fn binding_lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 /// The time source, injected so renewal and date checks are tested without waiting.
-pub(crate) trait Clock {
+pub(crate) trait Clock: Send + Sync {
     /// Unix seconds.
     fn now_unix(&self) -> u64;
 }
@@ -321,6 +323,49 @@ impl Validity {
         let life = u128::from(self.not_after.saturating_sub(self.not_before));
         self.not_before + u64::try_from(life * 2 / 3).unwrap_or(0)
     }
+
+    /// End of the 180-day renewal grace window after `notAfter` (`spec/14` §4, §4.1, §8.2).
+    #[must_use]
+    pub(crate) fn grace_expires_at(&self) -> u64 {
+        self.not_after.saturating_add(RENEWAL_GRACE_SECS)
+    }
+
+    /// Classifies `now` against this certificate's 2/3-life renewal mark, `notAfter`, and
+    /// 180-day grace boundary (`spec/14` §4, §4.1, §8.2).
+    #[must_use]
+    pub(crate) fn renewal_phase(&self, now: u64) -> RenewalPhase {
+        let due_at = self.renewal_due_at();
+        if now < due_at {
+            RenewalPhase::NotYet { due_at }
+        } else if now < self.not_after {
+            RenewalPhase::Due {
+                not_after: self.not_after,
+            }
+        } else {
+            let grace_until = self.grace_expires_at();
+            if now <= grace_until {
+                RenewalPhase::ExpiredInGrace { grace_until }
+            } else {
+                RenewalPhase::PastGrace {
+                    expired_at: self.not_after,
+                }
+            }
+        }
+    }
+}
+
+/// Detailed renewal lifecycle phase of a stored cloud certificate (`spec/14` §4, §4.1, §8.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenewalPhase {
+    /// Before 2/3 of certificate life (`due_at` is Unix seconds).
+    NotYet { due_at: u64 },
+    /// At or past 2/3 of life and strictly before `notAfter` (renew proactively on full tunnel).
+    Due { not_after: u64 },
+    /// At or past `notAfter`, within the 180-day grace window (primary-countersigned or
+    /// self-bootstrap renew-only dial allowed).
+    ExpiredInGrace { grace_until: u64 },
+    /// Past `notAfter + 180 days`: renewal grace exhausted; node must link again.
+    PastGrace { expired_at: u64 },
 }
 
 /// Where a stored certificate stands against the clock.
@@ -491,6 +536,38 @@ impl Identity {
         Ok(Fingerprint::of_spki(&self.spki()?))
     }
 
+    /// Loads the node's Ed25519 key pair for signing tunnel leases and countersignatures
+    /// (`spec/14` §4, §5). The raw PKCS#8 bytes stay inside this module and are zeroized on drop.
+    pub(crate) fn load_keypair(&self) -> Result<Ed25519KeyPair, IdentityError> {
+        let pkcs8 = self.key_pkcs8()?;
+        Ed25519KeyPair::from_pkcs8_maybe_unchecked(&pkcs8).map_err(|_| IdentityError::BadKey)
+    }
+
+    /// Loads the node's client certificate chain and private key for the outbound mTLS tunnel
+    /// (`spec/14` §2.1). Returns `Ok(None)` if no matching certificate is stored yet.
+    pub(crate) fn load_tls_identity(
+        &self,
+    ) -> Result<
+        Option<(
+            Vec<rustls::pki_types::CertificateDer<'static>>,
+            rustls::pki_types::PrivateKeyDer<'static>,
+        )>,
+        IdentityError,
+    > {
+        let Some(chain) = self.load_chain()? else {
+            return Ok(None);
+        };
+        let pkcs8 = self.key_pkcs8()?;
+        let certs = chain
+            .into_iter()
+            .map(rustls::pki_types::CertificateDer::from)
+            .collect();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(pkcs8.to_vec()),
+        );
+        Ok(Some((certs, key)))
+    }
+
     /// The PKCS#10 request, signed by the cloud key, that proves possession when linking
     /// (spec/14 §4.4: "the node puts its node ID in the subject's common name and adds no
     /// extension"; the portal uses only the public key). `common_name` is the node ID.
@@ -590,6 +667,18 @@ impl Identity {
         Ok(Some(Validity::of(&leaf)))
     }
 
+    /// Detailed renewal phase of the stored certificate against `clock`, including the 180-day
+    /// grace boundary (`spec/14` §4, §4.1, §8.2).
+    pub(crate) fn renewal_phase(
+        &self,
+        clock: &dyn Clock,
+    ) -> Result<Option<RenewalPhase>, IdentityError> {
+        let Some(v) = self.validity()? else {
+            return Ok(None);
+        };
+        Ok(Some(v.renewal_phase(clock.now_unix())))
+    }
+
     /// Whether renewal is due at the clock's time: two thirds of the certificate's life.
     pub(crate) fn renewal(&self, clock: &dyn Clock) -> Result<Renewal, IdentityError> {
         let Some(v) = self.validity()? else {
@@ -606,6 +695,16 @@ impl Identity {
     }
 
     // ---- pins and binding ----------------------------------------------------------------
+
+    /// The path of `tunnel-ca.json` (passed to the tunnel client so rollovers persist atomically).
+    pub(crate) fn pins_path(&self) -> PathBuf {
+        self.path(layout::PINS)
+    }
+
+    /// Whether `binding.json` exists on disk (cheap check without parsing or creating anything).
+    pub(crate) fn has_binding(&self) -> bool {
+        self.path(layout::BINDING).is_file()
+    }
 
     /// Stores the pins (the tunnel crate's JSON, written by this module's atomic writer).
     pub(crate) fn save_pins(&self, pins: &PinSet) -> Result<(), IdentityError> {

@@ -26,4 +26,8 @@ export const alertConditions: string[] = [
   'cluster_pinned',
   'chatty_loop',
   'drill_report',
+  // REQ: API-910 (T43.6) — updates from the web UI: a rollout that restored a node, and every
+  // start, Retry and Continue the primary performed (sent to every destination without a rule).
+  'update_failed',
+  'update_action',
 ];

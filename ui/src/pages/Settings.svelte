@@ -12,6 +12,8 @@
   import Tabs, { activeTab, type TabItem } from '../lib/components/Tabs.svelte';
   import TabPanel from '../lib/components/TabPanel.svelte';
   import WallDisplays from '../lib/components/WallDisplays.svelte';
+  // REQ: API-004 (T36.3) — custom RBAC roles editor (admins).
+  import RolesEditor from '../lib/components/RolesEditor.svelte';
   import BackupCard from '../lib/components/BackupCard.svelte';
   // REQ: OPS-011, OPS-012 (T27.11) — this node's support-log and update switches (admins).
   import NodeSwitches from '../lib/components/NodeSwitches.svelte';
@@ -32,6 +34,10 @@
   import TelemetryOutputs from '../lib/components/TelemetryOutputs.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { iconPrefs, setIconPrefs } from '../lib/icons/prefs.svelte';
+  // REQ: API-910, API-901 (T43.7; ADR-1124 point 20) — Update cluster (or this node) and the step by hand
+  // with its command in a copy box; the dialog is a lazy chunk opened by the button.
+  import CopyBox from '../lib/components/CopyBox.svelte';
+  import { activeRollout, behind, canOffer, howFor, openUpdate, refreshUpdates, updates } from '../lib/updates.svelte';
 
   // OBS-039 — what the Domain icons card previews: a brand, an ordinary name, a name of the network.
   const ICON_PREVIEW = ['www.netflix.com', 'cdn.example.org', 'nas.home.arpa'];
@@ -39,6 +45,14 @@
   import PiholeApi from '../lib/components/PiholeApi.svelte';
   // REQ: OBS-902 (T26.4, ADR-959) — the GeoIP database for the world view: status for all, controls for admins.
   import GeoipCard from '../lib/components/GeoipCard.svelte';
+  // REQ: DSC-918 (T31.9b) — the CMDB companion card: the observation feed's settings and status.
+  import CmdbFeedCard from '../lib/components/CmdbFeedCard.svelte';
+  // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud status and guarded LAN-only admin controls.
+  import CloudCard from '../lib/components/CloudCard.svelte';
+  // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
+  import CompanionsCard from '../lib/components/CompanionsCard.svelte';
+  import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
+  $effect(() => { ensureUiData(); });
 
   const tabs = $derived<TabItem[]>(
     [
@@ -56,6 +70,12 @@
       // REQ: API-007 (T24.18) — importing a Pi-hole export is an admin's (never an agent's); REQ: API-005
       // (T24.10) — so is the Pi-hole compatible API (statistics and blocking on/off for Pi-hole clients).
       ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole' }] : []),
+      // REQ: DSC-918 (T31.9b) — the CMDB companion: operators see the feed's status, an admin changes it.
+      ...(can('operator') ? [{ id: 'cmdb-companion', label: 'CMDB companion' }] : []),
+      // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud: everyone sees status; LAN admins control linking and settings.
+      { id: 'cloud', label: 'WrenDNS Cloud' },
+      // REQ: API-906 (T31.20, ADR-1121) — companion pages registry (admins).
+      ...(can('admin') ? [{ id: 'companions', label: 'Companions' }] : []),
       { id: 'system', label: 'System' },
       // REQ: API-005 (ADR-121) — how queries are handled (cache, rate limit, what's kept out of
       // the log, simulation), apart from the node's own housekeeping.
@@ -64,50 +84,11 @@
       ...(can('admin') ? [{ id: 'cluster', label: 'Cluster' }] : []),
     ],
   );
-  // REQ: DNS-014 (review 01 q1) — the fields of `[ratelimit]`.
-  const rateLimitFields: Field[] = [
-    { key: 'enabled', label: 'Limit queries per client', type: 'bool', initial: true },
-    { key: 'queries', label: 'Queries allowed per window', type: 'number', placeholder: '1000',
-      help: 'Per client; short bursts up to this are fine. A client over it gets the action below until its allowance refills.' },
-    { key: 'window_secs', label: 'Window (seconds)', type: 'number', placeholder: '60' },
-    { key: 'action', label: 'When over the limit', type: 'select', options: ['refused', 'drop'],
-      help: 'refused answers REFUSED; drop answers nothing.' },
-    { key: 'exempt', label: 'Never limited', type: 'lines', placeholder: '127.0.0.0/8\n192.168.1.1/32',
-      help: 'Addresses or networks, one per line (a router that forwards for the whole network, say). Replaces the list from the config file, so keep 127.0.0.0/8 and ::1/128.' },
-    { key: 'ipv4_prefix', label: 'IPv4: count clients per /N', type: 'number', advanced: true, placeholder: '32',
-      help: '32 counts each address on its own.' },
-    { key: 'ipv6_prefix', label: 'IPv6: count clients per /N', type: 'number', advanced: true, placeholder: '64',
-      help: '64 groups a device\'s rotating privacy addresses.' },
-  ];
-  // REQ: OBS-022 (T12.1) — the fields of `[exclusions]`.
-  const exclusionFields: Field[] = [
-    { key: 'enabled', label: 'Leave these out of the log and stats', type: 'bool', initial: true,
-      help: 'Off keeps the lists below but logs everything again.' },
-    { key: 'names', label: 'Names', type: 'lines', placeholder: 'connectivitycheck.gstatic.com\nntp.org',
-      help: 'One per line; each covers its subdomains too. Noise like connectivity checks, time servers, or a monitoring probe.' },
-    { key: 'clients', label: 'Devices', type: 'lines', placeholder: '192.168.1.10\n10.20.0.0/24',
-      help: 'Addresses or networks, one per line (a monitoring host, say).' },
-    // REQ: OBS-903 (T24.35, ADR-1014) — kept out of the query log only; the statistics still count them.
-    { key: 'log.own_lookups', label: "Leave this node's own lookups out of the query log", type: 'bool', initial: false,
-      help: "Loopback (127.0.0.1, ::1) and this node's own addresses: a health check, a watchdog, programs on the host. They are answered and counted in the statistics; only the log skips them." },
-    { key: 'log.clients', label: 'Log only: devices', type: 'lines', placeholder: 'kitchen-tablet\n192.168.1.10\n10.20.0.0/24',
-      help: 'Addresses, networks or device names (as named under Clients), one per line, kept out of the query log, the live view and event sinks. Still counted in the dashboard and top lists.' },
-    { key: 'log.domains', label: 'Log only: domains', type: 'lines', placeholder: 'localhost\n*.lan',
-      help: 'One per line. localhost is that name only; *.lan is every name under lan (not lan itself). Still counted in the dashboard and top lists.' },
-  ];
-  // REQ: OBS-024 (T13.1) — the fields of `[simulate]`.
-  const simulateFields: Field[] = [
-    { key: 'enabled', label: 'Allow change simulations', type: 'bool', initial: true,
-      help: 'The "What would this have done?" button, the simulate parameter of dry runs, and simulate_change for agents.' },
-    { key: 'plans_by_default', label: "Agents' plans simulate by default", type: 'bool', initial: false,
-      help: 'Off: a plan simulates only when the agent asks (simulate: "24h"). On: every plan replays the query log, which costs CPU on each node.' },
-    { key: 'default_window', label: 'Default window', type: 'text', placeholder: '24h',
-      help: 'How far back a simulation replays when no window is given: 30m, 24h, up to 7d.' },
-    { key: 'max_secs', label: 'Time limit per node (seconds)', type: 'number', placeholder: '20', advanced: true,
-      help: '1 to 300. A node that runs out of time answers with what it read so far (partial).' },
-    { key: 'max_rows', label: 'Most logged queries read per node', type: 'number', placeholder: '2000000', advanced: true,
-      help: 'At least 1,000. Newest first.' },
-  ];
+  // REQ: DNS-014, OBS-022, OBS-024, DNS-019 — static field metadata served from `/data/ui-data.json`.
+  const rateLimitFields = $derived<Field[]>(uiData.settingsFields.rateLimit);
+  const exclusionFields = $derived<Field[]>(uiData.settingsFields.exclusion);
+  const simulateFields = $derived<Field[]>(uiData.settingsFields.simulate);
+  const specialFields = $derived<Field[]>(uiData.settingsFields.special);
   // REQ: OBS-901, OBS-902 — bumped when the GeoIP card saves `[map]`, to remount the map card.
   let mapSettingsRev = $state(0);
   // REQ: CLU-013 (T13.2) — `[cluster.rollout]`: a canary picker over the cluster's nodes, sites,
@@ -123,20 +104,7 @@
       ...Object.fromEntries(fixed.map((n) => [n.nodeId, `${n.site} (${n.nodeId.slice(0, 8)})`])),
       ...Object.fromEntries(sites.map((s) => [`site:${s}`, `every node at site ${s}`])),
     };
-    return [
-      { key: 'canaries', label: 'Canary nodes', type: 'multi', options, optionLabels,
-        help: 'They (and the primary) get each change first. None: changes reach every node at once.' },
-      { key: 'bake_secs', label: 'Bake time (seconds)', type: 'number', placeholder: '300',
-        help: 'How long a change runs on the canaries before everyone gets it. At least 5.' },
-      { key: 'servfail_pct', label: 'Fail above this SERVFAIL share (%)', type: 'number', placeholder: '5',
-        help: "Or 2 points over the canaries' share before the change, whichever is higher; judged from 50 answers." },
-      { key: 'require_traffic', label: 'Wait for 50 answers before judging', type: 'bool', advanced: true,
-        help: 'Off: a quiet bake passes. On: keep baking until the canaries answered 50 queries (or the longest bake), then judge.' },
-      { key: 'max_bake_secs', label: 'Longest bake (seconds)', type: 'number', placeholder: '3600', advanced: true },
-      { key: 'fail_on_disconnect', label: 'Fail when a canary disconnects for a minute', type: 'bool', advanced: true, initial: true,
-        help: 'It might have crashed on the change. A pod rescheduled mid-bake fails the rollout too; unpin to try again.' },
-      { key: 'history', label: 'Versions kept for pinning', type: 'number', placeholder: '20', advanced: true },
-    ];
+    return patchFields(uiData.settingsFields.rollout, { canaries: { options, optionLabels } });
   });
   const rolloutNote = (v: Record<string, unknown>) => {
     const c = (v.canaries as string[] | undefined) ?? [];
@@ -145,23 +113,6 @@
     const secs = Number(v.bake_secs ?? 300);
     return `Changes reach ${named} (and the primary) first, and the rest after ${secs >= 120 ? `${Math.round(secs / 60)} minutes` : `${secs} s`} if nothing fails.`;
   };
-  // REQ: DNS-019 (T24.12, ADR-904, ADR-914) — the fields of `[special]`. `ddr_name` is an admin's.
-  const specialFields: Field[] = [
-    { key: 'block_icloud_private_relay', label: 'Block iCloud Private Relay names', type: 'bool', initial: true,
-      help: "mask.icloud.com and mask-h2.icloud.com answer NXDOMAIN. Apple devices then turn Private Relay off on this network and keep using this resolver, so the filters apply (Pi-hole's default)." },
-    { key: 'single_label_nxdomain', label: 'Keep one-label names off the internet', type: 'bool', initial: false,
-      help: 'A name with no dot (nas) that nothing local answers gets NXDOMAIN, instead of a lookup on the internet. A route for it still applies.' },
-    { key: 'block_firefox_canary', label: "Answer Firefox's DoH canary NXDOMAIN", type: 'bool', initial: true, advanced: true,
-      help: "use-application-dns.net. Firefox then keeps the network's DNS instead of switching to its own encrypted resolver." },
-    { key: 'private_ptr_nxdomain', label: 'Private reverse lookups get NXDOMAIN', type: 'bool', initial: true, advanced: true,
-      help: "Reverse lookups for private addresses don't go to the internet, unless a local record or a route covers them (RFC 6303)." },
-    { key: 'refuse_chaos', label: 'Refuse CHAOS queries', type: 'bool', initial: true, advanced: true,
-      help: 'version.bind, id.server, and the like get REFUSED.' },
-    { key: 'localhost', label: 'Answer localhost', type: 'bool', initial: true, advanced: true,
-      help: 'localhost and *.localhost answer 127.0.0.1 and ::1.' },
-    { key: 'ddr_name', label: 'Encrypted DNS name (DDR)', type: 'text', placeholder: 'dns.example.com', admin: true,
-      help: "The name on this node's encrypted listeners' certificates. Windows 11, iOS, and macOS then find those listeners by themselves. Only an admin sets it: it is one name for the whole cluster." },
-  ];
   // REQ: DNS-019 (ADR-904) — the DDR hint: the encrypted listeners of every node, and whether the
   // name is on their certificates (the listener checks' results).
   function ddrHint(name: string, results: S['ProbeResult'][] | null): string {
@@ -243,21 +194,12 @@
   let tokenName = $state('');
   let tokenScope = $state<S['Scope']>('read');
   let tokenDays = $state('');
-  // REQ: AGT-004 — agent tokens: scopes instead of a role, optional group, rate limit.
-  let tokenKind = $state<'user' | 'agent'>('user');
-  const agentScopes: [string, string][] = [
-    ['analytics:read', 'Statistics, top lists, anomalies, explain'],
-    ['querylog:read', 'The query log (who asked for what)'],
-    ['config:read', 'Lists, groups, devices, names, upstreams'],
-    ['config:write:clients', 'Name and regroup devices'],
-    ['config:write:locations', 'Make locations; with the devices scope, pin a device to one'],
-    ['config:write:records', 'Change names on your network'],
-    ['config:write:forwards', 'Send domains to other servers'],
-    ['ops:pause', 'Pause and resume blocking'],
-    ['ops:anomalies', 'Acknowledge device anomalies (and take it back)'],
-    ['ops:discovery_test', 'Test an SNMP agent of the network inventory (admin only)'],
-    ['cluster:admin', 'Promote a node; staged rollouts and pins'],
-  ];
+  // REQ: AGT-004, API-906 (T31.21, Q8) — agent tokens (scopes) and companion API-client tokens (`companion:<id>:<role>`).
+  let tokenKind = $state<'user' | 'agent' | 'companion'>('user');
+  let tokenCompanionId = $state('');
+  let tokenCompanionRole = $state<'viewer' | 'operator' | 'admin'>('viewer');
+  let tokenCompanions = $state<S['CompanionEntry'][]>([]);
+  const agentScopes = $derived(uiData.agentScopes);
   // REQ: API-005 (T22.4, AGT-004) — scope presets: the scopes an integration's README asks for.
   const agentPresets: Record<string, { label: string; name: string; scopes: string[] }> = {
     'home-assistant': {
@@ -281,6 +223,8 @@
   async function loadTokens() {
     try {
       tokens = (await api.tokens()).items;
+      tokenCompanions = (await api.companions()).companions;
+      if (!tokenCompanionId && tokenCompanions.length) tokenCompanionId = tokenCompanions[0].id;
     } catch (err) {
       tokenError = err;
     }
@@ -290,7 +234,14 @@
     tokenError = null;
     try {
       const t = await api.createToken(
-        tokenKind === 'agent'
+        tokenKind === 'companion'
+          ? {
+              name: tokenName.trim(),
+              kind: 'agent',
+              scopes: [`companion:${tokenCompanionId.trim()}:${tokenCompanionRole}`],
+              expiresInDays: tokenDays ? Number(tokenDays) : undefined,
+            }
+          : tokenKind === 'agent'
           ? {
               name: tokenName.trim(),
               kind: 'agent',
@@ -330,8 +281,14 @@
 
   // ---- users (admin)
   let users = $state<S['UserInfo'][]>([]);
-  let nu = $state({ username: '', password: '', role: 'viewer' as S['Role'], allowBasicApi: false });
+  let roleList = $state<S['RoleInfo'][]>([]);
+  let rolesRev = $state(0);
+  let nu = $state({ username: '', password: '', role: 'viewer', allowBasicApi: false });
   let userError = $state<unknown>(null);
+  function roleChoices(current?: string): string[] {
+    const names = roleList.length ? roleList.map((r) => r.name) : ['viewer', 'operator', 'admin'];
+    return current && !names.includes(current) ? [...names, current] : names;
+  }
   async function loadUsers() {
     try {
       users = (await api.users()).items;
@@ -346,6 +303,7 @@
       await api.createUser({ ...nu });
       nu = { username: '', password: '', role: 'viewer', allowBasicApi: false };
       await loadUsers();
+      rolesRev++;
     } catch (err) {
       userError = err;
     }
@@ -355,6 +313,7 @@
     try {
       await api.updateUser(u.id, b);
       await loadUsers();
+      rolesRev++;
     } catch (err) {
       userError = err;
       await loadUsers();
@@ -366,6 +325,7 @@
     try {
       await api.deleteUser(u.id);
       await loadUsers();
+      rolesRev++;
     } catch (err) {
       userError = err;
     }
@@ -485,6 +445,7 @@
     if (tab === 'users' && can('admin')) void loadUsers();
     if (tab === 'audit' && can('admin')) void loadAudit();
     if (tab === 'system') api.info().then((i) => (info = i)).catch(() => {});
+    if (tab === 'system') void refreshUpdates();
     if (tab === 'cluster') api.cluster().then((v) => (clusterView = v)).catch(() => {});
   });
   $effect(() => {
@@ -518,6 +479,9 @@
     }
   }
 
+  const thisUpdNode = $derived(updates.overview?.nodes.find((n) => n.thisNode) ?? null);
+  const updRollout = $derived(activeRollout(updates.overview));
+
   // REQ: OPS-903 (T43.4, design 6.2) — the update helper's state in words.
   const helperState = (s: string) =>
     ({
@@ -529,7 +493,7 @@
     })[s] ?? s;
 </script>
 
-<div class="page">
+<div class="page pg-settings">
   <h1>Settings</h1>
   <Tabs {tabs} active={tab} label="Settings" />
 
@@ -630,11 +594,25 @@
         <select aria-label="Kind" bind:value={tokenKind}>
           <option value="user">for scripts</option>
           <option value="agent">for an AI agent</option>
+          <option value="companion">for a companion</option>
         </select>
         {#if tokenKind === 'user'}
           <select aria-label="Scope" bind:value={tokenScope}>
             <option value="read">read (viewer)</option>
             <option value="write">write (operator)</option>
+            <option value="admin">admin</option>
+          </select>
+        {:else if tokenKind === 'companion'}
+          {#if tokenCompanions.length}
+            <select aria-label="Companion" bind:value={tokenCompanionId} data-testid="token-companion-id">
+              {#each tokenCompanions as c (c.id)}<option value={c.id}>{c.label} ({c.id})</option>{/each}
+            </select>
+          {:else}
+            <input aria-label="Companion ID" required placeholder="companion id" bind:value={tokenCompanionId} data-testid="token-companion-id" />
+          {/if}
+          <select aria-label="Companion max role" bind:value={tokenCompanionRole} data-testid="token-companion-role">
+            <option value="viewer">viewer</option>
+            <option value="operator">operator</option>
             <option value="admin">admin</option>
           </select>
         {/if}
@@ -744,10 +722,8 @@
                   {#if u.oidcProvider}<div class="muted small">signs in with {u.oidcProvider}</div>{/if}
                 </td>
                 <td>
-                  <select aria-label={`Role of ${u.username}`} value={u.role} onchange={(e) => patchUser(u, { role: e.currentTarget.value as S['Role'] })}>
-                    <option value="viewer">viewer</option>
-                    <option value="operator">operator</option>
-                    <option value="admin">admin</option>
+                  <select aria-label={`Role of ${u.username}`} value={u.role} onchange={(e) => patchUser(u, { role: e.currentTarget.value })}>
+                    {#each roleChoices(u.role) as r (r)}<option value={r}>{r}</option>{/each}
                   </select>
                 </td>
                 <td>
@@ -798,9 +774,7 @@
           <input aria-label="Username" required placeholder="username" autocomplete="off" bind:value={nu.username} />
           <input aria-label="Password" required type="password" minlength="10" placeholder="password (10+ characters)" autocomplete="new-password" bind:value={nu.password} />
           <select aria-label="Role" bind:value={nu.role}>
-            <option value="viewer">viewer</option>
-            <option value="operator">operator</option>
-            <option value="admin">admin</option>
+            {#each roleChoices(nu.role) as r (r)}<option value={r}>{r}</option>{/each}
           </select>
           <label class="switch small"><input type="checkbox" role="switch" bind:checked={nu.allowBasicApi} />HTTP Basic</label><HelpButton id="http-basic" />
           <button class="primary" type="submit">Add</button>
@@ -808,6 +782,8 @@
         <p class="muted small">Viewers see dashboards and the query log; operators can also pause blocking and manage lists, clients, and groups; admins can do everything.</p>
       </form>
     </section>
+    <!-- REQ: API-004 (T36.3) — custom RBAC roles. -->
+    <RolesEditor rev={rolesRev} onchanged={(items) => (roleList = items)} />
     <!-- REQ: OBS-035 (T14.13) — wall displays. -->
     <WallDisplays />
   {:else if tab === 'audit' && can('admin')}
@@ -819,6 +795,7 @@
             <select aria-label="Action" bind:value={auditAction} onchange={() => loadAudit()}>
               <option value="">All changes</option>
               <option value="user.">Users</option>
+              <option value="role.">Roles</option>
               <option value="token.">API tokens</option>
               <option value="auth.">Sign-ins and lockouts</option>
               <option value="config.">Configuration</option>
@@ -887,6 +864,12 @@
         baking, the guard's readings, and the versions you can pin back to.
       </p>
     {/if}
+  {:else if tab === 'cmdb-companion' && can('operator')}
+    <CmdbFeedCard />
+  {:else if tab === 'cloud'}
+    <CloudCard />
+  {:else if tab === 'companions' && can('admin')}
+    <CompanionsCard />
   {:else if tab === 'system'}
     <NodeSwitches />
     <section class="card">
@@ -1079,6 +1062,26 @@
               {/if}
             </div>
             <ErrorNote error={checkError} />
+            <!-- REQ: API-910 (T43.7, design 8.4) — beside the status, when an update is available and the admin can act. -->
+            {#if updRollout}
+              <div class="update-act">
+                <button onclick={() => openUpdate('progress')} data-testid="update-progress-open">
+                  {updRollout.state === 'stopped' ? 'Review the stopped update' : 'View the update in progress'}
+                </button>
+                <HelpButton id="update-rollout" />
+              </div>
+            {:else if updates.overview?.available && behind(updates.overview).length}
+              <div class="update-act">
+                {#if can('admin') && canOffer(updates.overview)}
+                  <button class="primary" onclick={() => openUpdate('plan')} data-testid="update-open">
+                    {updates.overview.nodes.length > 1 ? 'Update cluster' : 'Update this node'}
+                  </button>
+                {:else if can('operator')}
+                  <button onclick={() => openUpdate('plan')} data-testid="update-plan-open">See the update plan</button>
+                {/if}
+                <HelpButton id="update-rollout" />
+              </div>
+            {/if}
           </dd>
           {#if info.update.helper}
             <!-- REQ: OPS-903, API-910 (T43.4) — the update helper as this node reads it; root's switches read-only. -->
@@ -1112,7 +1115,10 @@
             </dd>
           {/if}
         </dl>
-        <p class="small">{info.update.how}</p>
+        <p class="small" data-testid="update-how">{info.update.how}</p>
+        {#if thisUpdNode}
+          <CopyBox cmd={howFor(thisUpdNode).cmd} testid="update-how-cmd" />
+        {/if}
       </section>
     {/if}
     {#if can('admin')}
@@ -1190,117 +1196,3 @@
   {/if}
   </TabPanel>
 </div>
-
-<style>
-  .icon-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 14px;
-    margin: 10px 0;
-  }
-  .icon-lbl {
-    width: 3.2em;
-    color: var(--muted);
-  }
-  .icon-preview {
-    list-style: none;
-    margin: 14px 0 0;
-    padding: 0;
-    display: grid;
-    gap: 8px;
-  }
-  .icon-preview li {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .change-filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    align-items: center;
-    margin-bottom: 8px;
-  }
-  .cert-soon {
-    color: var(--warn);
-    font-weight: 600;
-  }
-  .web-ui {
-    font-weight: 600;
-  }
-  .fingerprint .mono {
-    font-size: 11px;
-    overflow-wrap: anywhere;
-  }
-  .agent-scopes {
-    display: grid;
-    gap: 0.35rem;
-    margin: 0.75rem 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    padding: 0.75rem 1rem;
-  }
-  .stack-card {
-    display: grid;
-    gap: 10px;
-    align-content: start;
-  }
-  .codes {
-    columns: 2;
-    margin: 8px 0 0;
-    padding-left: 18px;
-  }
-  .steps {
-    margin: 0;
-    padding-left: 18px;
-    display: grid;
-    gap: 6px;
-  }
-  .key {
-    margin-top: 4px;
-    font-size: 15px;
-    letter-spacing: 0.04em;
-    word-break: break-all;
-  }
-  .token {
-    word-break: break-all;
-    flex: 1 1 260px;
-    background: var(--surface-2);
-    padding: 6px 8px;
-    border-radius: var(--radius-sm);
-  }
-  .new-token {
-    margin: 10px 0;
-    display: grid;
-    gap: 6px;
-  }
-  form.row {
-    margin: 10px 0;
-  }
-  .add-user {
-    margin-top: 16px;
-  }
-  .verify-result {
-    margin: 8px 0;
-  }
-  .nowrap {
-    white-space: nowrap;
-  }
-  .foot {
-    margin-top: 10px;
-  }
-  .sys {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 6px 16px;
-    margin: 0 0 10px;
-  }
-  .sys dt {
-    color: var(--muted);
-  }
-  .sys dd {
-    margin: 0;
-    word-break: break-all;
-  }
-</style>

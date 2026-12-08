@@ -712,6 +712,113 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/hosted/passkeys/begin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin node-held passkey registration for the signed-in hosted user.
+         * @description Issues a single-use `WebAuthn` registration challenge scoped to the tenant's `<slug>.<suffix>`
+         *     Relying Party ID; requires a session created directly on the local network and refuses agents.
+         */
+        post: operations["self_passkey_begin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/passkeys/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish node-held passkey registration for the signed-in hosted user.
+         * @description Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) against the pending challenge
+         *     and stores the public key on the node for relayed sign-ins; requires a LAN session.
+         */
+        post: operations["self_passkey_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/totp/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Enable node-held TOTP for the signed-in hosted user.
+         * @description Verifies a 6-digit TOTP code against the staged secret and activates TOTP as a node-held second
+         *     factor for future relayed sign-ins; requires a LAN session and refuses agents.
+         */
+        post: operations["self_totp_enable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start node-held TOTP enrollment for the signed-in hosted user.
+         * @description Generates a fresh TOTP secret and `otpauth://` URI for the signed-in hosted subject; requires
+         *     a session created directly on the local network (`session_made_on_lan`) and refuses agents.
+         */
+        post: operations["self_totp_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/hosted/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete relayed hosted sign-in with a node-held second factor.
+         * @description Verifies a node-enrolled TOTP code or `WebAuthn` passkey assertion against the single-use
+         *     challenge issued by the hosted OIDC callback (bound by the `__Host-wrendns_factor` cookie).
+         *     Enforces per-account relayed step-up lockout across rotating client addresses and refuses while
+         *     an unacknowledged CT alert is active. Sets the relayed session cookie on success.
+         */
+        post: operations["hosted_verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -790,6 +897,11 @@ export interface paths {
          *     verifies the ID token, maps groups to a role (creating the user on first sign-in), sets
          *     the session cookie, and redirects to the UI. Failures redirect to `/#/?loginError=...`.
          *     Register `<public_url>/api/v1/auth/oidc/{id}/callback` with the provider.
+         *
+         *     REQ: API-910 (T43.6) — a `state` that begins with `upd_` is an administrator's fresh sign-in
+         *     for one update operation: this node never exchanges its code (it has no verifier) and hands the
+         *     state, the code and the binding cookie's value to the cluster's primary, which checks the
+         *     sign-in and performs the bound operation; the browser goes to `/#/cluster` with the outcome.
          */
         get: operations["oidc_callback"];
         put?: never;
@@ -1429,6 +1541,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clients/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One configured device, by its registry ID or its name (DSC-919, API-909).
+         * @description The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the
+         *     node, kept through a rename, a MAC change and a group change), name, matchers, groups and
+         *     where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
+         *     characters) or its configured name; an ID wins over a device named like one. A
+         *     group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
+         *     agent. The `ETag` is the configuration version the device was read at: send it back as
+         *     `If-Match` with a write built from this read, and a change made meanwhile is a 412 instead of
+         *     being undone.
+         */
+        get: operations["get_client"];
+        /**
+         * Create, rename, or change a device (API-010).
+         * @description Names devices across every view: the query log, live tail, charts, and history (names
+         *     are resolved when read, so earlier queries are relabelled too). To rename, send the new
+         *     `name` in the body. Devices defined in the config files are read-only here (409). Needs
+         *     the operator role (or a `write` token). An agent token also needs `config:write:locations`
+         *     when the write would set, change or remove the device's location pin; this is a full
+         *     replace, so leaving `location` out removes the pin.
+         */
+        put: operations["put_client"];
+        post?: never;
+        /**
+         * Delete a device named through the API.
+         * @description Its queries, past and future, go back to showing the address, and it leaves its groups
+         *     (the `default` group applies). Devices from the config files can't be deleted here (409).
+         *     Needs the operator role (or a `write` token). An agent token also needs
+         *     `config:write:locations` when the device has a location pin (deleting it removes the pin).
+         */
+        delete: operations["delete_client"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/cmdb-hint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a device's CMDB hint (DSC-919).
+         * @description The CMDB companion's only write to the node: for the registry device `id`, the
+         *     configuration item's `uid`, the confirmed `name` and, optionally, the confirmed `class`. The
+         *     node keeps one hint per device, replacing the last; the web UI shows it beside the configured
+         *     name with "from the CMDB", marked stale after 7 days, and a person may copy the name into the
+         *     configuration. The hint never names the device in DNS, matches a client, chooses a group or
+         *     applies a policy, and the configured name always comes first. `id` must be a registry ID the
+         *     node holds (a configured name is not taken here). Needs the operator role; an agent token
+         *     needs the `cmdb:writeback` scope (in no default or wildcard grant) and cannot be restricted to
+         *     a group. Audited as `client.cmdb_hint`.
+         */
+        put: operations["put_cmdb_hint"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clients/{id}/identity": {
         parameters: {
             query?: never;
@@ -1540,7 +1723,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/clients/{name}": {
+    "/api/v1/cloud/hosted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect hosted sign-in mappings, pending approvals, settings, and CT-alert state (admin only).
+         * @description Refused for agent tokens (`403 agent_not_allowed`).
+         */
+        get: operations["get_hosted_state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/ct-alert/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acknowledge an active Certificate Transparency alert on the LAN.
+         * @description Clears the unacknowledged CT-alert block and re-enables relayed hosted sign-in after a local
+         *     administrator inspects the certificate event (REQ: API-004, CLD-902; T36.6 AC 8).
+         */
+        post: operations["ack_ct_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/pending/{subject}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Reject and remove a pending hosted subject.
+         * @description Deletes an unapproved hosted subject from the node's pending queue without creating any local
+         *     account or role mapping; requires an interactive LAN admin session and refuses agents.
+         */
+        delete: operations["reject_pending"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/pending/{subject}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a pending hosted subject and assign a local role.
+         * @description Moves an unmapped hosted subject out of the pending queue into the node's subject-to-role
+         *     table with the chosen local role; requires an interactive LAN admin session and refuses agents.
+         */
+        post: operations["approve_pending"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/settings": {
         parameters: {
             query?: never;
             header?: never;
@@ -1549,24 +1815,353 @@ export interface paths {
         };
         get?: never;
         /**
-         * Create, rename, or change a device (API-010).
-         * @description Names devices across every view: the query log, live tail, charts, and history (names
-         *     are resolved when read, so earlier queries are relabelled too). To rename, send the new
-         *     `name` in the body. Devices defined in the config files are read-only here (409). Needs
-         *     the operator role (or a `write` token). An agent token also needs `config:write:locations`
-         *     when the write would set, change or remove the device's location pin; this is a full
-         *     replace, so leaving `location` out removes the pin.
+         * Update node-local hosted sign-in settings.
+         * @description Updates node-local `maxRole`, `verifiedCustomHosts`, and `syncAllowlist` controlling hosted
+         *     role caps and hosted-name write guards; requires an interactive LAN admin session.
          */
-        put: operations["put_client"];
+        put: operations["update_hosted_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Create or update a hosted subject-to-role mapping.
+         * @description Maps a portal-minted subject ID (`sub`) to a local role (capped by `maxRole`) or disables an
+         *     existing subject; requires an interactive LAN admin session and refuses agents.
+         */
+        put: operations["upsert_subject"];
         post?: never;
         /**
-         * Delete a device named through the API.
-         * @description Its queries, past and future, go back to showing the address, and it leaves its groups
-         *     (the `default` group applies). Devices from the config files can't be deleted here (409).
-         *     Needs the operator role (or a `write` token). An agent token also needs
-         *     `config:write:locations` when the device has a location pin (deleting it removes the pin).
+         * Revoke a hosted subject mapping, its node factors, and its active sessions.
+         * @description Removes the subject from the node's approval table, deletes its TOTP secret and passkeys, and
+         *     immediately ends all sessions belonging to that subject; requires a LAN admin session.
          */
-        delete: operations["delete_client"];
+        delete: operations["delete_subject"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/begin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin passkey registration for a mapped hosted subject.
+         * @description Issues a single-use `WebAuthn` registration challenge scoped to `<slug>.<suffix>` for an
+         *     approved hosted subject; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_passkey_begin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete passkey registration for a mapped hosted subject.
+         * @description Verifies the `WebAuthn` registration response (`ES256` or `EdDSA`) and stores the public key on
+         *     this node; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_passkey_finish"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/passkeys/{credential_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a registered passkey for a mapped hosted subject.
+         * @description Removes the named passkey credential from this node and ends relayed sessions if the subject
+         *     no longer holds any node factor; requires an interactive LAN admin session and refuses agents.
+         */
+        delete: operations["admin_subject_passkey_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke TOTP for a mapped hosted subject.
+         * @description Clears the subject's node-held TOTP secret and ends relayed sessions if no other node-held
+         *     factor remains enrolled; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        delete: operations["admin_subject_totp_disable"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm and enable TOTP for a mapped hosted subject.
+         * @description Verifies a 6-digit TOTP code against the subject's staged secret and enables node-held TOTP
+         *     for relayed sign-ins; requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_totp_enable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/hosted/subjects/{subject}/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start TOTP enrollment for a mapped hosted subject.
+         * @description Generates a fresh node-held TOTP secret and `otpauth://` URI for an approved hosted subject;
+         *     requires an interactive LAN admin session and refuses agent tokens.
+         */
+        post: operations["admin_subject_totp_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/key/new": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate a fresh Ed25519 cloud key on this node ("Make a new cloud key").
+         * @description Manual recovery for `cloud_node_removed` or `key_in_use` (`spec/14` §4, §8.2): replaces the
+         *     node-local key and deletes the mismatched certificate. On a replica whose primary holds a
+         *     confirmed lease, requests a `first` certificate through the primary (`pending` until confirmed
+         *     in the portal); on a primary or sole member, instructs the admin to link again by device code.
+         *     Never automatic, admin interactive LAN session only, never for agent tokens.
+         */
+        post: operations["cloud_new_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/link/poll/{attempt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Poll the progress of an active WrenDNS Cloud device-code link attempt.
+         * @description Returns `pending`, `complete`, `expired`, or `error` (with typed portal error codes and whether
+         *     "Make a new cloud key" is offered). Admin interactive LAN session only; never reachable by
+         *     agent tokens (`403 agent_not_allowed`) or over the cloud relay without explicit opt-in.
+         */
+        get: operations["cloud_link_poll"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/link/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an RFC 8628 device-code link attempt with WrenDNS Cloud.
+         * @description Runs on the cluster primary (refuses standalone nodes, replicas, emergency primaries, witnesses,
+         *     and clusters with a member missing the `cloud` gate feature). Queries reachable full members
+         *     for their cloud SPKI fingerprints, requests a device code from the portal, and polls in the
+         *     background until confirmed, declined, or expired. Admin interactive LAN session only; refused
+         *     for agent tokens (`403 agent_not_allowed`) and over the cloud relay (`403 remote_not_allowed`)
+         *     unless explicitly opted in.
+         */
+        post: operations["cloud_link_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/move-slug": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm or decline a standing WrenDNS Cloud Move slug request.
+         * @description Sends `MoveSlugConfirm` (`confirm` or `decline`) up this confirmed member's tunnel (`spec/14`
+         *     §4.5). When the broker answers `move_applied`, records the `slug_moved` unlink marker in
+         *     `cloud_binding` through the primary. Admin interactive LAN session only; never reachable by
+         *     agent tokens (`403 agent_not_allowed`).
+         */
+        post: operations["cloud_move_slug"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Trigger an immediate WrenDNS Cloud retry ("Retry now").
+         * @description Clears wait gates for `csr_refused` / `countersign_refused` certificate requests and wakes a
+         *     backed-off or stopped tunnel (`cloud_node_removed`) to attempt a fresh dial immediately
+         *     (`spec/14` §4.5, §8.2). Admin interactive LAN session only; never reachable by agent tokens
+         *     (`403 agent_not_allowed`).
+         */
+        post: operations["cloud_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).
+         * @description Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the
+         *     `Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or
+         *     this node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin
+         *     interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the
+         *     cloud relay (`403 remote_not_allowed`) unless opted in.
+         */
+        put: operations["cloud_update_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read WrenDNS Cloud link, tunnel, certificate, removal, and node-name status.
+         * @description Returns whether this node is linked to WrenDNS Cloud, tunnel health and cipher suite, grouped
+         *     8x8 cloud key fingerprint, certificate validity and two-thirds-life renewal timestamp, lease
+         *     verdict, pending disconnects or slug moves, member removals, node-name sync results, configured
+         *     LAN refusal networks, and node-local relay opt-ins. Never returns private keys, tokens, or raw
+         *     DER bytes. Readable by viewers and by agents with the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cloud/unlink": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unlink this cluster from WrenDNS Cloud.
+         * @description Commits the `unlink` marker to `cloud_binding` on the primary (allowed on an emergency primary
+         *     too) so every full member sends `Disconnect{unlink}` on its tunnel and deletes its local cloud
+         *     key only once the broker confirms denial (`Close{removed}` or `certificate_revoked`). Admin
+         *     interactive LAN session only; never reachable by agent tokens (`403 agent_not_allowed`).
+         */
+        post: operations["cloud_unlink"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1860,6 +2455,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cmdb-feed-settings/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the observation feed's settings (DSC-918, T31.9b, ADR-1118): whether the node produces
+         *     observations for a paired CMDB companion, and the memory ring that holds them (1 to 16 MiB).
+         * @description Admin only: an operator's change is 403, and no agent can change it. The feed runs on the node
+         *     `[discovery]` designates, and `enabled` is refused at privacy level 2 and above. The first write
+         *     is refused with 409 `members_too_old` while any member runs a version older than this one. The
+         *     configuration files win field by field (`set_by_file`).
+         */
+        put: operations["put_cmdb_feed_settings"];
+        post?: never;
+        /**
+         * Go back to the config file's `[cmdb_feed]` section (DSC-918).
+         * @description Removes what the API stored, so the file's settings (or the default: off) apply again. Admin
+         *     only; no agent.
+         */
+        delete: operations["delete_cmdb_feed_settings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cmdb-settings/default": {
         parameters: {
             query?: never;
@@ -2071,6 +2695,339 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.20) — list registered companion pages.
+         * @description Returns enabled companion menu entries permitted for the caller's role, with `open` computed
+         *     for the requesting shell origin and transport. Administrators also receive configuration,
+         *     certificate status, and per-node reachability details. Tokens are never returned.
+         */
+        get: operations["list_companions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.20) — probe a candidate companion's manifest and TLS certificate.
+         * @description Connects to the candidate companion on the background `wrendns-companion` thread without
+         *     touching the DNS hot path, reads `/.well-known/wrendns-companion.json`, inspects the TLS
+         *     certificate and SPKI fingerprints, and checks whether the proposed managed DNS name collides
+         *     with an existing record. Interactive admin sessions only; refused to agent tokens and over the
+         *     remote tunnel.
+         */
+        post: operations["discover_companion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/keys/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §8.5) — rotate this node's Ed25519 companion ticket signing key on demand.
+         * @description Promotes the next signing key (or generates a fresh Ed25519 key in the sealed secret store),
+         *     keeps the retired key in the JWKS for 24 hours, and returns the updated JWKS and member list.
+         *     Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+         */
+        post: operations["rotate_companion_keys"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.21, §7.14.2) — companion self-configuration and shell origins.
+         * @description Authenticated by a companion token (`wdt_…`). Returns this companion's registry entry, issuer,
+         *     answering node name, whether the cluster is linked to WrenDNS Cloud, and the node-filtered
+         *     `frame_origins` (same-site HTTPS shells), `launch_origins` (all HTTPS shells), and per-member
+         *     `shells`.
+         */
+        get: operations["companion_self"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/ended-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.6) — poll ended interactive node sessions for revocation.
+         * @description Authenticated by a companion token (`wdt_…`). Returns up to 500 ended-session entries from the
+         *     last 24 hours (`sid`, `at`, `reason`), oldest first, starting after `since`. A cursor older
+         *     than 24 hours answers `410 cursor_expired` so the companion resets by calling without `since`.
+         */
+        get: operations["companion_self_ended_sessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/entitlement": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906, CLD-912 (T31.21, T36.18, §7.14.2, §7.14.13, §8.18) — fetch this companion's
+         *     cloud-signed entitlement.
+         * @description Authenticated by a companion token (`wdt_…`). For a licensed companion (`product` declared)
+         *     with an active or in-grace platform entitlement, returns `200 OK` with the signed platform
+         *     envelope, base64 payload, parsed statement, evaluated status, and current root-signed key
+         *     manifest. Returns `403 companion_needs_cloud_link` or `403 companion_not_licensed` when the
+         *     cluster is unlinked or holds no valid entitlement, and `404 not_in_version_1` for unlicensed
+         *     companions (`product` unset).
+         */
+        get: operations["companion_self_entitlement"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/introspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.13, §7.14.2, Q8) — introspect a companion-scoped API-client token.
+         * @description Authenticated by a companion token (`wdt_…`). Returns `active: true` with `sub`, `owner`,
+         *     `name`, capped `role`, and optional `exp` ONLY when `token` is a valid WrenDNS API token whose
+         *     sole scope is `companion:<calling_companion_id>:<max_role>`. Every other token returns
+         *     `{"active": false}`.
+         */
+        post: operations["companion_self_introspect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.5) — cluster Ed25519 JWKS and member list for companions.
+         * @description Authenticated by a companion token (`wdt_…`). Returns the Ed25519 public signing keys for this
+         *     node and reachable cluster members together with the sorted `members` list (`node`, `api`,
+         *     `tls_pins`) so the companion can verify tickets and refresh member membership by majority rule.
+         */
+        get: operations["companion_self_keys"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/token/rotated": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.5, §8.5) — pull a rotated companion token once.
+         * @description Authenticated once with the previous companion token within 24 hours after a cluster member
+         *     removal. Returns the replacement token once. A second call with the old token revokes both the
+         *     old and new tokens and answers `409 token_already_pulled`.
+         */
+        post: operations["companion_self_rotated_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * REQ: API-906 (T31.20) — remove a registered companion entry.
+         * @description Removes the companion entry and its managed local DNS record from the cluster configuration.
+         *     Pass `keepRecord=true` to preserve the managed A/AAAA record as an ordinary local DNS record
+         *     after unregistration. Interactive admin sessions only; refused to agent tokens and over the
+         *     remote tunnel.
+         */
+        delete: operations["delete_companion"];
+        options?: never;
+        head?: never;
+        /**
+         * REQ: API-906 (T31.20) — update non-weakening fields of a companion entry.
+         * @description Allows an interactive administrator session to rename, disable, reorder pages, or adjust
+         *     timeouts and certificate warning thresholds on a registered companion. Any change that widens
+         *     trust, reachability, roles, or re-enables a companion is refused with `409`
+         *     `weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.
+         */
+        patch: operations["patch_companion"];
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/pass": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.27, §8.3, §8.10) — mint a Stage 2 browser pass for `/c/<id>/p/<pass>/`.
+         * @description Requires an interactive browser session, `Sec-Fetch-Site: same-origin`, a `Host` matching this
+         *     node's shell origins (`421 misdirected_request` otherwise), HTTPS or strict loopback (`403
+         *     companion_needs_https`), `allow_relay = true` on relayed streams (`403 companion_not_relayed`),
+         *     `min_role`, live entitlement for licensed entries, and 10 passes/minute per `(session,
+         *     companion)`. The previous pass for `(session, companion)` enters a 60-second grace window.
+         */
+        post: operations["issue_companion_pass"];
+        /**
+         * REQ: API-906 (T31.27, §8.3) — end this session's active pass(es) for `{id}` on route leave.
+         * @description Immediately revokes every Stage 2 pass-through URL token issued for the caller's interactive
+         *     browser session and companion `{id}`, preventing further proxied requests once the pane closes.
+         */
+        delete: operations["delete_companion_pass"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/pass/step-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.28, §7.6, §8.9) — step-up re-authentication for a Stage 2 pass-through frame.
+         * @description Verifies fresh password/TOTP or OIDC re-auth proof and updates this session's `auth_time` and
+         *     `amr` so subsequent `WrenDNS-Assertion` headers carry the fresh check (30 s cooldown per
+         *     companion).
+         */
+        post: operations["step_up_companion_pass"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.4, §7.14.6) — mint a short-lived signed handoff ticket.
+         * @description Issues a 60-second compact `EdDSA` JWS ticket bound to the companion's pre-session `nonce` for an
+         *     interactive browser session over HTTPS (`Sec-Fetch-Site: same-origin` required). Supports
+         *     `purpose: "signin"` and `purpose: "step_up"` (verifying fresh password/TOTP or OIDC re-auth
+         *     proof, enforcing the 30-second step-up cooldown and 10/minute per-session ticket rate limit).
+         */
+        post: operations["issue_companion_ticket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.
+         * @description Generates a new companion token (`wdt_…`), immediately invalidating any previous token for
+         *     that companion, and returns the version 1 pairing bundle once (including the cluster's current
+         *     member list, Ed25519 JWKS, `frame_origins`, `launch_origins`, and per-member `shells`).
+         *     Interactive administrator sessions only; refused to agent tokens and over the remote tunnel.
+         */
+        post: operations["issue_companion_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/config/entries": {
         parameters: {
             query?: never;
@@ -2102,6 +3059,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dhcp/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Active DHCP server check ("Check now").
+         * @description Sends one DHCPDISCOVER from a short-lived UDP port 68 socket using the node's deterministic
+         *     locally administered probe MAC to detect a silent foreign DHCPv4 server (OPS-905, ADR-907).
+         *     Admin interactive session only, rate-limited (1 per 10s), audited as `dhcp.check_now`; never
+         *     reachable by agent tokens.
+         */
+        post: operations["dhcp_check_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/cluster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cluster DHCPv4 replication state: serving record, per-node roles, waits, checked/current flags,
+         *     pending removals, replication lag, and `elect.ask` RTT metrics.
+         * @description CLU-903, OPS-905, API-901 (T51.6).
+         */
+        get: operations["dhcp_cluster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dhcp/leases": {
         parameters: {
             query?: never;
@@ -2110,14 +3111,196 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Devices found on the network (API-010; T8.2, T8.3).
-         * @description The DHCP clients of the routers WrenDNS reads (`[[router]]`: UniFi, OPNsense, and the
-         *     devices Home Assistant names), then the names devices announce over mDNS (`[clients] mdns`),
-         *     each with the name the device has in WrenDNS and, with `[local] device_domain`, the
-         *     name it answers as in DNS. WrenDNS doesn't run a DHCP server itself (ADR-091); the path keeps its name
-         *     because these are the router's DHCP leases.
+         * Devices found on the network and active DHCPv4 leases (API-010, OPS-008; T8.2, T8.3, T51.3).
+         * @description Own DHCPv4 leases when WrenDNS serves DHCP (`source = "dhcp"`, shaped by privacy level:
+         *     clear at level 0, hashed host names at level 1, counts only for non-admins and no host names
+         *     at level 2+), plus the DHCP clients of configured routers (`[[router]]`: UniFi, OPNsense,
+         *     and devices Home Assistant names) and names devices announce over mDNS (`[clients] mdns`),
+         *     each with the name the device has in WrenDNS and, with `[local] device_domain`, the name it
+         *     answers as in DNS.
          */
         get: operations["dhcp_leases"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/leases/{mac}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Releases (resets) active DHCPv4 lease(s) for `{mac}`.
+         * @description Moves the client's lease(s) to `RESET` (OPS-008, rule 5) so the client's next renewal gets a
+         *     `DHCPNAK` while keeping the reuse safety wait. Admin only, audited as `dhcp.lease.release`;
+         *     never reachable by agent tokens.
+         */
+        post: operations["dhcp_release_lease"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Listen-only DHCPv4 observations: foreign servers, conflicts, claims and router overlaps.
+         * @description OPS-905, ADR-102 (T51.3 stage 2). At privacy level 2 and above, per-device rows are returned
+         *     to admins only; viewers and operators receive counts.
+         */
+        get: operations["dhcp_observations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/pools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The DHCP pools in effect.
+         * @description OPS-008 (T51.3, T51.8, ADR-1132). Each pool with the defaults filled in and where it comes from
+         *     (the config files, which win and are read-only here, or the API). Also the section's switches.
+         */
+        get: operations["list_dhcp_pools"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/pools/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One DHCP pool.
+         * @description OPS-008 (T51.3). The same entry `GET /api/v1/dhcp/pools` lists.
+         */
+        get: operations["get_dhcp_pool"];
+        /**
+         * Add or change a DHCP pool.
+         * @description OPS-008, CLU-903 (T51.3, ADR-1132). The body has the fields of `[[dhcp.pool]]` (the name comes
+         *     from the path): `network`, `range_start`, `range_end`, `router`, `dns`, `domain`, `search`, `ntp`,
+         *     `lease_time_secs`, `t1_secs`, `t2_secs`, `mclt_secs`, `exclusions` and `listen_only_min_secs`. A
+         *     lowered `lease_time_secs` or `mclt_secs` sets the matching `previous_...` value in the same change.
+         *     Admins only: an operator or an agent is refused (403). A pool the config files define is read-only
+         *     here (409 `set_by_file`). The first pool waits until every cluster member runs a build that knows
+         *     `[dhcp]` (409 `members_too_old`). A pool that overlaps another pool's range is refused (422). This
+         *     build stores and validates pools only: it serves no address. Audited as `dhcp.pool.create` or
+         *     `dhcp.pool.update`.
+         */
+        put: operations["put_dhcp_pool"];
+        post?: never;
+        /**
+         * Remove a DHCP pool that the API added.
+         * @description OPS-008 (T51.3). A reservation left outside every remaining pool's network makes the change
+         *     invalid (422): remove or move it first. A pool the config files define can't be removed here
+         *     (409). Admins only. Audited as `dhcp.pool.delete`.
+         */
+        delete: operations["delete_dhcp_pool"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/reservations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The DHCP reservations in effect.
+         * @description OPS-008, DSC-919 (T51.3). Each reservation (MAC, address, host name, the `[[client]]` it is linked
+         *     to) and where it comes from. A reservation never changes a client's group and never writes the
+         *     CMDB.
+         */
+        get: operations["list_dhcp_reservations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/reservations/{mac}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One DHCP reservation.
+         * @description OPS-008, DSC-919 (T51.3). The same entry `GET /api/v1/dhcp/reservations` lists; the path is the
+         *     MAC (any case, colons or hyphens).
+         */
+        get: operations["get_dhcp_reservation"];
+        /**
+         * Add or change a DHCP reservation.
+         * @description OPS-008, DSC-919 (T51.3, ADR-1132). The path is the device's MAC (any case, colons or hyphens);
+         *     the body has the other fields of `[[dhcp.reservation]]`: `ip`, `hostname`, `client` and `note`.
+         *     `client` links the reservation to a `[[client]]` by its id; a link to an id that does not exist is a
+         *     warning. A reservation never changes the client's group and never writes the CMDB. The address
+         *     must be inside a pool's network and not used by another reservation. Admins only. Audited as
+         *     `dhcp.reservation.create` or `dhcp.reservation.update`.
+         */
+        put: operations["put_dhcp_reservation"];
+        post?: never;
+        /**
+         * Remove a DHCP reservation that the API added.
+         * @description OPS-008, DSC-919 (T51.3). The device may get another address at its next lease. A reservation the
+         *     config files define can't be removed here (409). Admins only. Audited as
+         *     `dhcp.reservation.delete`.
+         */
+        delete: operations["delete_dhcp_reservation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dhcp/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Runtime status of the DHCPv4 pools on this node.
+         * @description OPS-008, OPS-905, CLU-903 (T51.3 stage 2). Per-pool state, range, usage, active node, running
+         *     safety wait, unanswered and renewed-in-wait counts, foreign servers seen, and held-back reason.
+         */
+        get: operations["dhcp_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3847,6 +5030,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Observations after a cursor.
+         * @description REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),
+         *     oldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one
+         *     below the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.
+         *     Only an API token with the scope `cmdb:observe` (its owner an operator); a session or a user
+         *     token is 403. Any node answers by asking the producer.
+         */
+        get: operations["observations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/observations/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A snapshot of every present record.
+         * @description REQ: DSC-918. The latest full observation of every source record the producer holds now, in
+         *     pages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first
+         *     page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.
+         */
+        get: operations["observations_snapshot"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/observations/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The observation feed's status.
+         * @description REQ: DSC-918 (owner decision 2026-11-30). The producer, its epoch and floor, the ring's size and
+         *     fill, the schema versions served, the last pull and the node's privacy level
+         *     (`privacy_level`). Reading it is not a pull. Operators (agents: `cmdb:observe`).
+         */
+        get: operations["observations_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/oidc-providers": {
         parameters: {
             query?: never;
@@ -3948,7 +5199,9 @@ export interface paths {
         /**
          * Turn off the OTLP export the API set.
          * @description API-016 (T23.11). Metrics stop going out on every node (unless the configuration files set a
-         *     destination).
+         *     destination). Under a Git source the delete is refused (409 `gitops_managed`) unless the node
+         *     left the stored export out at load (its `endpoint` holds a credential): the primary then
+         *     deletes it (ADR-048, amended 2026-12-02).
          */
         delete: operations["delete_otlp"];
         options?: never;
@@ -4319,6 +5572,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List built-in and custom RBAC roles.
+         * @description Returns the three built-in presets (`viewer`, `operator`, `admin`), every custom role stored
+         *     on the node with its assignee counts, and the catalog of object kinds and verbs.
+         */
+        get: operations["list_roles"];
+        put?: never;
+        /**
+         * Create a custom RBAC role.
+         * @description Creates a named set of `<kind>:<verb>` permissions (at most 64 custom roles). Requires the
+         *     built-in `admin` role on the local network and primary node, waits until every cluster member
+         *     announces `custom_roles`, and is refused for agent tokens.
+         */
+        post: operations["create_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/roles/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one built-in or custom RBAC role.
+         * @description Returns the role's description, permission strings, and current assignee counts, or `404` if
+         *     no role with that name exists.
+         */
+        get: operations["get_role"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an unused custom RBAC role.
+         * @description Removes a custom role from the node. Refuses with `409 Conflict` if the name is a built-in
+         *     role or if any local user or hosted OIDC subject is currently assigned to it.
+         */
+        delete: operations["delete_role"];
+        options?: never;
+        head?: never;
+        /**
+         * Update a custom RBAC role's description or permissions.
+         * @description Replaces the description and/or permission set of an existing custom role and clears cached
+         *     HTTP Basic results so permission changes take effect immediately. Built-in roles cannot be
+         *     modified.
+         */
+        patch: operations["update_role"];
+        trace?: never;
+    };
     "/api/v1/routers": {
         parameters: {
             query?: never;
@@ -4369,6 +5681,76 @@ export interface paths {
          *     answers.
          */
         delete: operations["delete_router"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routers/{name}/config-backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List stored encrypted configuration backup versions for a UniFi router.
+         * @description DSC-001, API-901 (T50.1, T50.2; ADR-1131 point 16, ADR-1135). Admin only; never open to agent
+         *     tokens. Returns version metadata only (never decrypted secrets).
+         */
+        get: operations["list_router_config_backups"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete all stored encrypted configuration backups for a router on this node.
+         * @description DSC-001, API-901 (T50.1, ADR-1135). Admin only; never open to agent tokens. Audited as
+         *     `router.config_backup.delete`.
+         */
+        delete: operations["delete_router_config_backups"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routers/{name}/config-backups/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Diff two stored configuration backup versions for a UniFi router/device (secret fields omitted).
+         * @description DSC-001, API-901 (T50.1 AC1, T50.2; ADR-1135). Admin only; never open to agent tokens. Secret
+         *     fields are stripped completely before computing the diff; `secretsChanged` indicates whether
+         *     any omitted secret changed.
+         */
+        get: operations["diff_router_config_backups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/routers/{name}/config-backups/snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take an on-demand read-only encrypted configuration snapshot of a UniFi router.
+         * @description DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135). Admin only; never open to agent tokens.
+         *     Unchanged configurations store no new version; at most 50 versions are kept per device.
+         *     Audited as `router.config_backup.snapshot`.
+         */
+        post: operations["snapshot_router_config_backup"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -4656,16 +6038,23 @@ export interface paths {
          *     A webhook's token is a name, never a value: `token_ref` names a stored secret (422
          *     `secret_missing` when none has that name); `token_file`, `tls_ca` and a password in a URL are
          *     set in the configuration file, not through the API. Admins only: an operator or an agent is
-         *     refused (403). A sink the config files define is read-only here (409 `set_by_file`). The sink
+         *     refused (403). A sink the config files define is read-only here (409 `set_by_file`), a `PUT`
+         *     always; a copy stored through the API under that name can be removed with a `DELETE`. The sink
          *     starts, changes or stops on every node within seconds, without a restart. Under a Git source
          *     the write is refused (409 `gitops_managed`).
          */
         put: operations["put_sink"];
         post?: never;
         /**
-         * Remove an event sink that the API added.
+         * Remove an event sink that the API added, or the stored copy that a file's sink hides.
          * @description API-016 (T23.11). The sink sends what it holds (one try, within 2 seconds) and stops on every
-         *     node; the batches it kept on disk are deleted.
+         *     node; the batches it kept on disk are deleted. When the node's configuration files define the
+         *     name and a copy of it is stored through the API, only that copy is deleted: the file's sink
+         *     stays and keeps running, and the batches it kept on disk stay (ADR-1129). A member whose files
+         *     do not define the name runs the stored copy, and it stops there. The dry run says which case
+         *     applies. Under a Git source the delete is refused (409
+         *     `gitops_managed`) unless the node left this stored sink out at load (its URL holds a
+         *     credential): the primary then deletes it (ADR-048, amended 2026-12-02).
          */
         delete: operations["delete_sink"];
         options?: never;
@@ -5244,6 +6633,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/updates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every member's build, install type, channel and update helper, and the current rollout.
+         * @description Read-only: the helper's switches are shown as each node's `status.json` gives them (the root
+         *     marker, `[updates] from_ui` in the files, the unit's environment) and its own switch; nothing
+         *     here writes them. On a replica the rollout is the one the primary carries. Viewers; agents with
+         *     `config:read` (MCP `update_status`).
+         */
+        get: operations["update_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/updates-settings/{node}": {
         parameters: {
             query?: never;
@@ -5270,6 +6682,182 @@ export interface paths {
          *     needed.
          */
         delete: operations["delete_updates_settings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The update plan: from and to per node, the order, who is not updated and why.
+         * @description Made by the primary (a replica asks it), so its `planId` is the one a start is checked against;
+         *     valid 10 minutes, and stale after any change to the index, the members or their versions.
+         *     Changes nothing and is not audited. Operators; agents with `config:read` (MCP
+         *     `plan_update_cluster`; `apply_plan` refuses such a plan for every agent token: the start is an
+         *     admin's click).
+         */
+        post: operations["update_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/proof/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends the authenticator code for an update proof when the provider reported no sign-in time.
+         * @description After the return page asks for it: `proof` (the one-use handle in the return address) and
+         *     `totp`. The primary takes it only from the user who began the flow, in the same browser (the
+         *     cookie the callback set), once, within 2 minutes, from an authenticator added at least 24
+         *     hours ago (no recovery code), then performs the operation: 202 with the rollout. An account
+         *     without such an authenticator gets 403 `local_factor_required`. Admin session only. No MCP tool.
+         */
+        post: operations["update_proof_code"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/proof/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begins an OIDC administrator's fresh sign-in for one update operation.
+         * @description For an admin who signs in through an identity provider (no password here): send `operation`
+         *     (`start`, `retry` or `skip`) and its fields (`planId`, `bakeSecs`, `reason`,
+         *     `acknowledgeDnsGap` for a start; `node` for Retry and Continue). The cluster's primary makes a
+         *     one-use flow bound to the operation, the plan, you, this node and this browser (a cookie this
+         *     answer sets) and answers the provider's address with `prompt=login` and `max_age=0`: send the
+         *     browser there. The provider returns to this node's callback, which hands the sign-in to the
+         *     primary; the primary checks it (a sign-in within the last 2 minutes, made for this flow) and
+         *     performs the operation, then the browser lands on the Cluster page with the outcome. A flow
+         *     lasts 5 minutes; at most 2 are open per user (a new one replaces the oldest). Admin session
+         *     only, never an agent or another token, never through the cloud's tunnel. No MCP tool.
+         */
+        post: operations["update_proof_oidc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Starts the update of the cluster (or of this single node).
+         * @description Send the `planId` of a plan made in the last 10 minutes, `bakeSecs` (60 to 3600, default 300),
+         *     an optional `reason`, `acknowledgeDnsGap` on a single node, and the proof made at the click:
+         *     your `password`, and `totp` where your account has an authenticator. The primary checks the
+         *     proof itself for this one request, whatever the age of your session; a code is accepted once.
+         *     One node at a time, the primary last, each watched for `bakeSecs` and restored on a failure,
+         *     which stops the rollout. 202 with the rollout. Admin session only: 403 `agent_not_allowed` for
+         *     agent tokens, 403 `reauth_required` for other tokens and Basic, 403 `remote_not_allowed`
+         *     through the cloud's tunnel. Audited as `update.start` on this node and on the primary; the
+         *     primary sends the `update_action` alert. No MCP tool.
+         */
+        post: operations["update_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancels the rollout.
+         * @description While it runs, is paused or stopped: no further node is ordered; a step under way is judged to
+         *     its end (kept or restored). Ends `cancelled`. An admin's interactive session (no proof): 403
+         *     `agent_not_allowed` for agent tokens, 403 `reauth_required` for other tokens and Basic, 403
+         *     `remote_not_allowed` through the cloud's tunnel. Audited as `update.cancel` here and on the
+         *     primary.
+         */
+        post: operations["update_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout/nodes/{node}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retries one node's step of a stopped rollout.
+         * @description For a step that `failed`, was `restored`, `timed_out` or was skipped as offline or in
+         *     maintenance, while the rollout is stopped (or finished with skips), only for the rollout's own
+         *     target (`plan_stale` with `index_moved` after the index moved: update to the newer build) and
+         *     only when the cluster can lose the node now. A step whose job is not closed is 409
+         *     `update_retry_invalid` with `job_not_closed`. The proof as for the start. Audited as
+         *     `update.retry` here and on the primary.
+         */
+        post: operations["update_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/updates/rollout/nodes/{node}/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Continues a stopped rollout without one node.
+         * @description For a step that `failed`, was `restored`, `restore_failed` or `timed_out`, while the rollout is
+         *     stopped, and only while a voter majority and another DNS node remain. The node keeps its old
+         *     version. The proof as for the start. Audited as `update.skip` here and on the primary.
+         */
+        post: operations["update_skip"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5421,7 +7009,7 @@ export interface paths {
         put?: never;
         /**
          * Add a user (admin).
-         * @description `role` is `viewer`, `operator`, or `admin`. The password needs at least 10 characters.
+         * @description `role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.
          */
         post: operations["create_user"];
         delete?: never;
@@ -5870,6 +7458,11 @@ export interface components {
             scheme: string;
             /** @description `[api] trusted_proxies`, as in force now: each address or network. */
             trustedProxies: string[];
+        };
+        /** @description Request body for `POST /api/v1/cloud/hosted/pending/{subject}/approve`. */
+        ApprovePendingRequest: {
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+            role: string;
         };
         /** @description REQ: OBS-027 — the budget over the window. */
         AttributionBudget: {
@@ -6583,6 +8176,7 @@ export interface components {
         };
         /** @description A configured client (device). */
         ClientInfo: {
+            cmdbHint?: components["schemas"]["CmdbHintInfo"] | null;
             /**
              * @description The groups that actually apply, highest priority first: `groups` when set, else the
              *     group of the network its addresses are in (ADR-050), else the default group. Empty
@@ -6596,6 +8190,20 @@ export interface components {
              * @example network
              */
             groupsFrom?: string;
+            /**
+             * @description REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never
+             *     reissued; a rename, a MAC change and a group change keep it. Absent only before the node
+             *     gave the device one (a replica shows it once the primary has published it).
+             * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+             */
+            id?: string | null;
+            /**
+             * @description REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID
+             *     is the one the node keeps for its name, so renaming it in the file makes a new device with
+             *     a new ID unless `id = "<id>"` is added to its entry first. Known on the node that takes the
+             *     writes; false elsewhere.
+             */
+            idFromNodeMap?: boolean;
             identity?: components["schemas"]["DeviceIdentity"] | null;
             /**
              * @description REQ: OBS-025 — what kind of device it is, as set (`[[client]] kind`), if set.
@@ -6619,6 +8227,32 @@ export interface components {
             /** @description IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by. */
             match: string[];
             name: string;
+            /**
+             * Format: int64
+             * @description REQ: DSC-925 (T44.0) - when the name last changed (Unix seconds); absent when not known
+             *     (a name set before this was recorded). An edit of another field leaves it as it was.
+             * @example 1764460800
+             */
+            nameChangedAt?: number | null;
+            /**
+             * @description REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,
+             *     `api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at
+             *     start or reload) or `unknown` (set before this was recorded).
+             * @example admin_session
+             */
+            nameOrigin?: string | null;
+            /**
+             * @description REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+             *     (`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy
+             *     level 1 and above it is a hashed label (`ownerHidden`), as names are.
+             * @example Alex Example
+             */
+            owner?: string | null;
+            /**
+             * @description REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,
+             *     and a form must not send it back.
+             */
+            ownerHidden?: boolean;
             /**
              * @description `file` (defined in the config files: read-only here) or `api` (named in the UI or
              *     through the API: editable with `PUT /clients/{name}`).
@@ -6654,6 +8288,12 @@ export interface components {
              * @example Living room TV
              */
             name?: string | null;
+            /**
+             * @description REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to (at most 128
+             *     bytes). Absent: the device keeps the owner it has; an empty string removes it.
+             * @example Alex Example
+             */
+            owner?: string | null;
         };
         /** @description REQ: FLT-006, API-010 (T24.30) — a device's effective policy. */
         ClientPolicy: {
@@ -6718,6 +8358,371 @@ export interface components {
              */
             forwarded: number;
         };
+        /** @description Request body for admin-only cloud actions (`unlink`, `key/new`, `retry`). */
+        CloudActionRequest: {
+            /** @description Optional guarded confirmation phrase. */
+            confirm?: string | null;
+            /** @description Optional operator reason recorded in the audit log. */
+            reason?: string | null;
+        };
+        /** @description Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4). */
+        CloudLinkMemberPreview: {
+            /** @description Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer. */
+            fingerprint?: string | null;
+            /** @description Validated node name label, or empty if invalid/colliding. */
+            name: string;
+            /** @description 16-character lowercase hexadecimal node ID. */
+            nodeId: string;
+        };
+        /** @description Response body for `GET /api/v1/cloud/link/poll/{attempt_id}`. */
+        CloudLinkPollResponse: {
+            /** @description Attempt identifier from `POST /api/v1/cloud/link/start`. */
+            attemptId: string;
+            /** @description Human-readable error text when `status` is `expired` or `error`. */
+            error?: string | null;
+            /** @description Typed error code when `status` is `expired` or `error` (e.g. `access_denied`, `key_in_use`). */
+            errorCode?: string | null;
+            /** @description Per-member states returned by the portal once `status == "complete"`. */
+            members?: components["schemas"]["CloudMemberStatus"][];
+            /** @description Latest non-fatal progress notice (e.g. waiting for confirmation or portal rate-limit wait). */
+            notice?: string | null;
+            /**
+             * @description True when the error calls for the admin-only "Make a new cloud key" action (`key_denied` or
+             *     `key_in_use`).
+             */
+            offersNewKey: boolean;
+            /** @description Bound slug once `status == "complete"`. */
+            slug?: string | null;
+            /** @description Attempt state: `pending`, `complete`, `expired`, or `error`. */
+            status: string;
+            /** @description Bound suffix once `status == "complete"`. */
+            suffix?: string | null;
+            /** @description Bound tenant ID once `status == "complete"`. */
+            tenantId?: string | null;
+            /** @description Bound tunnel host once `status == "complete"`. */
+            tunnelHost?: string | null;
+        };
+        /** @description Request body for `POST /api/v1/cloud/link/start`. */
+        CloudLinkStartRequest: {
+            /** @description Optional guarded confirmation phrase (`<node> cloud-link`). */
+            confirm?: string | null;
+            /** @description Optional non-production portal base HTTPS URL (host name, ending in `/`). */
+            portalBase?: string | null;
+            /** @description Optional operator reason recorded in the audit log. */
+            reason?: string | null;
+        };
+        /** @description Response body for `POST /api/v1/cloud/link/start`. */
+        CloudLinkStartResponse: {
+            /** @description Opaque identifier used to poll `GET /api/v1/cloud/link/poll/{attempt_id}`. */
+            attemptId: string;
+            /**
+             * Format: int64
+             * @description Lifetime of the user code in seconds (1..=600).
+             */
+            expiresIn: number;
+            /** @description Grouped 8x8 SHA-256 fingerprint of the linking primary's cloud key. */
+            fingerprint: string;
+            /**
+             * Format: int64
+             * @description Recommended polling interval in seconds.
+             */
+            interval: number;
+            /** @description Cluster full members included in the link request and any fingerprints they reported. */
+            members: components["schemas"]["CloudLinkMemberPreview"][];
+            /** @description Verbatim RFC 8628 user code to enter in the portal confirmation page. */
+            userCode: string;
+            /** @description Verification URL to open in a browser. */
+            verificationUri: string;
+            /** @description Verification URL pre-filled with the user code. */
+            verificationUriComplete: string;
+        };
+        /** @description Observed cloud registration state for one cluster member (`spec/14` §4 "The register"). */
+        CloudMemberStatus: {
+            /** @description 16-character lowercase hexadecimal node ID. */
+            nodeId: string;
+            /**
+             * @description Registration state (`confirmed`, `named`, `pending`, `denied`, `needs_new_key`, or
+             *     `unknown (<state>)`).
+             */
+            state: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/move-slug`. */
+        CloudMoveSlugRequestBody: {
+            /** @description Optional guarded confirmation phrase (`<node> cloud-move-slug`). */
+            confirm?: string | null;
+            /** @description Administrator decision: `"confirm"` or `"decline"`. */
+            decision: string;
+            /** @description 32-character lowercase hexadecimal `move_id` from the standing `MoveSlugRequest`. */
+            moveId: string;
+            /** @description Optional operator reason recorded in the audit log. */
+            reason?: string | null;
+        };
+        /** @description Response body for `POST /api/v1/cloud/move-slug`. */
+        CloudMoveSlugResponse: {
+            /** @description Decision submitted (`confirm` or `decline`). */
+            decision: string;
+            /** @description Human-readable summary. */
+            message: string;
+            /** @description 32-character lowercase hexadecimal `move_id`. */
+            moveId: string;
+            /** @description True once `MoveSlugConfirm` has been queued on the tunnel. */
+            queued: boolean;
+        };
+        /** @description Response body for `POST /api/v1/cloud/key/new` ("Make a new cloud key"). */
+        CloudNewKeyResponse: {
+            /** @description Grouped 8x8 SHA-256 fingerprint of the newly generated cloud key. */
+            fingerprint: string;
+            /** @description Human-readable next step for the administrator. */
+            message: string;
+            /** @description True when this node is the primary or sole member and must link again by device code. */
+            needsRelink: boolean;
+            /** @description True when this replica immediately requested a `first` certificate through the primary. */
+            requestedFirst: boolean;
+        };
+        /** @description Name-sync status for one full cluster member (`spec/14` §4 "Node names", §4.5). */
+        CloudNodeNameStatus: {
+            /** @description Member label sent for `<node>.<slug>.<suffix>`, or empty when invalid/colliding. */
+            name: string;
+            /** @description 16-character lowercase hexadecimal node ID. */
+            nodeId: string;
+            /**
+             * @description Latest per-entry result code (`name_applied`, `name_invalid`, `name_reserved`,
+             *     `name_taken`, `name_unknown`, `name_removed`, or `unknown (<code>)`), or null if pending.
+             */
+            result?: string | null;
+        };
+        /** @description Standing `MoveSlugRequest` waiting for a node admin's confirmation or decline (`spec/14` §4.5). */
+        CloudPendingMoveSlug: {
+            /**
+             * Format: int64
+             * @description Unix timestamp in seconds when this move notice expires by this node's clock.
+             */
+            expiresAt: number;
+            /** @description 32-character lowercase hexadecimal move identifier minted by the portal. */
+            moveId: string;
+            /** @description Slug requested to move away from this cluster. */
+            slug: string;
+            /** @description 16-character lowercase hexadecimal cluster ID of the destination cluster. */
+            targetClusterId: string;
+            /** @description Human-readable display name of the destination cluster (untrusted input; escape on render). */
+            targetClusterName: string;
+        };
+        /** @description Compact summary of one verified companion entitlement (`API-906`, `ADR-1121` point 17). */
+        CloudPlatformEntitlement: {
+            /**
+             * Format: int64
+             * @description Remaining days in the current paid or grace window, when applicable.
+             */
+            daysLeft?: number | null;
+            /** @description Subscription edition named in the signed statement. */
+            edition: string;
+            /**
+             * Format: int64
+             * @description Paid-through Unix timestamp in seconds (`not_after`).
+             */
+            notAfter: number;
+            /** @description Licensed companion product identifier (e.g. `wrenhub`). */
+            product: string;
+            /**
+             * @description Evaluated licence state (`licensed`, `fetch_needed`, `billing_grace`, `offline_grace`,
+             *     `revoked_billing_grace`, `ended`, `needs_cloud_link`, `not_licensed`).
+             */
+            state: string;
+        };
+        /** @description Compact summary of the verified ADR-1062 platform channel state (`CLD-912`, `API-906`). */
+        CloudPlatformStatus: {
+            /**
+             * Format: int32
+             * @description Number of active (non-revoked, within validity window) delegated keys in the manifest.
+             */
+            activeKeys: number;
+            /** @description Compact per-product status summaries for stored companion entitlements. */
+            entitlements?: components["schemas"]["CloudPlatformEntitlement"][];
+            /**
+             * Format: int32
+             * @description Number of verified companion entitlements stored for this cluster.
+             */
+            entitlementsCount: number;
+            /** @description Timestamp freshness state (`unconfigured`, `none`, `fresh`, `stale`). */
+            freshness: string;
+            /** @description Latest non-fatal platform refresh error message, if any. */
+            lastError?: string | null;
+            /**
+             * Format: int64
+             * @description Unix timestamp of the latest platform manifest/timestamp fetch attempt, if any.
+             */
+            lastFetchUnix?: number | null;
+            /** @description True when the held key manifest has expired (`platform_keys_expired`). */
+            manifestExpired: boolean;
+            /**
+             * Format: int64
+             * @description Held key manifest expiry Unix timestamp in seconds, if any.
+             */
+            manifestExpires?: number | null;
+            /**
+             * Format: int64
+             * @description Sequence number of the currently held verified key manifest, if any.
+             */
+            manifestSeq?: number | null;
+            /**
+             * Format: int32
+             * @description Number of revoked key entries in the held manifest.
+             */
+            revokedKeys: number;
+            /** @description True when offline root public keys are configured in this build. */
+            rootKeysConfigured: boolean;
+            /** @description Specific staleness reason code when `freshness == "stale"`, if any. */
+            staleReason?: string | null;
+            /**
+             * Format: int64
+             * @description Expiry Unix timestamp of the freshest verified timestamp statement, if any.
+             */
+            timestampExpires?: number | null;
+            /**
+             * Format: int64
+             * @description Issued Unix timestamp of the freshest verified timestamp statement, if any.
+             */
+            timestampIssued?: number | null;
+        };
+        /** @description Latest cloud answer recorded for a member removed from the cluster registry (`spec/14` §9). */
+        CloudRemovalStatus: {
+            /**
+             * @description Latest `MemberRemovedResult` code (`removal_applied`, `removal_held`, `removal_refused`,
+             *     `removal_unknown`, `store_unavailable`), or null while unanswered.
+             */
+            latestAnswer?: string | null;
+            /** @description 16-character lowercase hexadecimal node ID of the removed member. */
+            nodeId: string;
+        };
+        /** @description Response body for `POST /api/v1/cloud/retry`. */
+        CloudRetryResponse: {
+            /** @description Human-readable summary. */
+            message: string;
+            /** @description True when a retry or immediate redial was triggered. */
+            retried: boolean;
+        };
+        /** @description Request body for `PUT /api/v1/cloud/settings`. */
+        CloudSettingsRequest: {
+            /**
+             * @description Node-local opt-in allowing non-guarded admin routes over the cloud relay. Omit to leave
+             *     unchanged.
+             */
+            allowRemoteAdmin?: boolean | null;
+            /** @description Node-local opt-in allowing guarded actions over the cloud relay. Omit to leave unchanged. */
+            allowRemoteGuarded?: boolean | null;
+            /** @description Optional guarded confirmation phrase (`<node> cloud-settings`). */
+            confirm?: string | null;
+            /**
+             * @description Replicated `[cloud] lan_networks` CIDRs refused on relayed streams (IPv4 `/8..=32`, IPv6
+             *     `/32..=128`, up to 64 entries). Omit to leave unchanged.
+             */
+            lanNetworks?: string[] | null;
+            /** @description Optional operator reason recorded in the audit log. */
+            reason?: string | null;
+        };
+        /** @description Response body for `PUT /api/v1/cloud/settings`. */
+        CloudSettingsResponse: {
+            /** @description Active node-local `allow_remote_admin` opt-in. */
+            allowRemoteAdmin: boolean;
+            /** @description Active node-local `allow_remote_guarded` opt-in. */
+            allowRemoteGuarded: boolean;
+            /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
+            effectiveLanNetworks: string[];
+            /** @description Stored `[cloud] lan_networks` CIDRs. */
+            lanNetworks: string[];
+        };
+        /**
+         * @description Current WrenDNS Cloud status on this node (`GET /api/v1/cloud/status`, MCP `cloud_status`).
+         *
+         *     Contains metadata, health, tunnel metrics, and grouped key fingerprints only; never contains
+         *     private keys, enrolment tokens, or raw DER material.
+         */
+        CloudStatus: {
+            /** @description Node-local opt-in allowing non-guarded admin routes over the cloud relay (default false). */
+            allowRemoteAdmin: boolean;
+            /** @description Node-local opt-in allowing guarded actions over the cloud relay (default false). */
+            allowRemoteGuarded: boolean;
+            /**
+             * Format: int64
+             * @description Leaf cloud certificate `notAfter` in Unix seconds, when a certificate is stored.
+             */
+            certNotAfter?: number | null;
+            /**
+             * Format: int64
+             * @description Leaf cloud certificate `notBefore` in Unix seconds, when a certificate is stored.
+             */
+            certNotBefore?: number | null;
+            /**
+             * Format: int64
+             * @description Broker clock minus this node's clock in seconds (display only; never used to sign).
+             */
+            clockOffsetSecs?: number | null;
+            /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
+            effectiveLanNetworks: string[];
+            /** @description Active cloud health reason codes (always degraded, never severe; DNS unaffected). */
+            healthReasons: string[];
+            /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
+            keyFingerprint?: string | null;
+            /** @description Configured `[cloud] lan_networks` CIDRs refused on relayed streams. */
+            lanNetworks: string[];
+            /** @description Latest human-readable cloud error or status detail, when any. */
+            lastError?: string | null;
+            /** @description Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal). */
+            leaseStatus?: string | null;
+            /** @description True when this node holds a stored cluster binding to WrenDNS Cloud. */
+            linked: boolean;
+            /** @description Full cluster members and their cloud enrolment states. */
+            members: components["schemas"]["CloudMemberStatus"][];
+            /** @description Per-member `<node>` label sync results from the latest `NodeNamesResult`. */
+            nodeNames: components["schemas"]["CloudNodeNameStatus"][];
+            /** @description True when `portalBase` points to a non-production staging cloud (`spec/14` §4.4). */
+            nonProductionCloud: boolean;
+            /** @description True when a `Disconnect` is queued waiting for broker confirmation before key deletion. */
+            pendingDisconnect: boolean;
+            pendingMoveSlug?: components["schemas"]["CloudPendingMoveSlug"] | null;
+            platform?: components["schemas"]["CloudPlatformStatus"] | null;
+            /** @description Portal base URL used for linking (`https://dns.wrendns.com/link/v1/` in production). */
+            portalBase?: string | null;
+            /** @description Member removals reported to the cloud and their latest answers. */
+            removals: components["schemas"]["CloudRemovalStatus"][];
+            /**
+             * Format: int64
+             * @description Scheduled two-thirds-life renewal timestamp in Unix seconds, when a certificate is stored.
+             */
+            renewAt?: number | null;
+            /** @description True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1). */
+            renewOnly: boolean;
+            /**
+             * Format: int64
+             * @description Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).
+             */
+            roundTripMs?: number | null;
+            /** @description Cluster slug bound in WrenDNS Cloud when linked. */
+            slug?: string | null;
+            /** @description Tenant domain suffix (e.g. `wrendns.net`) when linked. */
+            suffix?: string | null;
+            /** @description Negotiated TLS 1.3 cipher suite name when connected (`spec/14` §2.1, §13). */
+            suite?: string | null;
+            /** @description 32-character lowercase hexadecimal tenant ID when linked. */
+            tenantId?: string | null;
+            /** @description Outbound tunnel host (`tunnel.<suffix>`) when linked. */
+            tunnelHost?: string | null;
+            /** @description Tunnel lifecycle state (`off`, `connecting`, `up`, `backoff`, `stopped`). */
+            tunnelState: string;
+            /** @description True while the outbound tunnel is up and heartbeating. */
+            tunnelUp: boolean;
+        };
+        /** @description Response body for `POST /api/v1/cloud/unlink`. */
+        CloudUnlinkResponse: {
+            /** @description True while this node waits for the broker to confirm `Disconnect` before deleting its key. */
+            disconnectPending: boolean;
+            /** @description Human-readable summary of what happened. */
+            message: string;
+            /** @description Slug being unlinked. */
+            slug: string;
+            /** @description True once the `unlink` marker is committed to `cloud_binding`. */
+            unlinking: boolean;
+        };
         /** @description One health check with a plain-language fix when it fails. */
         ClusterCheck: {
             /** @description What to do about it (failing checks only). */
@@ -6754,7 +8759,8 @@ export interface components {
             detail: string;
             /**
              * @description `joined`, `connected`, `disconnected`, `restarted`, `published`, `applied`,
-             *     `sync_failed`, `rejected`.
+             *     `sync_failed`, `rejected`, and `fallback_named` (T24.46, ADR-1130: the primary's choice of
+             *     the fallback changed; a routine change, so no alert and no audit entry).
              */
             kind: string;
             nodeId: string;
@@ -6763,6 +8769,31 @@ export interface components {
         ClusterFailover: {
             /** @description Whether elections run: `auto`, with three or more voters, this node one of them. */
             active: boolean;
+            /**
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — the node ID of the fallback: the node that stands first if
+             *     the primary fails. The primary chooses it automatically and names it in each renewal. Null
+             *     when no replica can hold the role (none up, eligible, out of maintenance and granting).
+             */
+            fallback?: string | null;
+            /**
+             * Format: int64
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — on a replica: the epoch of the primary's renewal in which
+             *     this node last heard the name, while that naming matches its vote. Null on the primary, and
+             *     when no name is held.
+             */
+            fallbackHeardEpoch?: number | null;
+            /**
+             * Format: int64
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — since when the fallback has been named, in Unix ms. On the
+             *     primary, when it named the node; on a replica, when this node first heard the name. Null
+             *     when `fallback` is null.
+             */
+            fallbackSince?: number | null;
+            /**
+             * @description REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site, the name the Cluster page shows for it.
+             *     Null when `fallback` is null.
+             */
+            fallbackSite?: string | null;
             /** @description This node is the elected primary and its lease holds. */
             leaseHeld: boolean;
             /**
@@ -7249,6 +9280,13 @@ export interface components {
             ci: components["schemas"]["CmdbCi"];
             /** @description The interfaces and ports under a device. */
             interfaces: components["schemas"]["CmdbCi"][];
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - which labels the sources and keys are shown with:
+             *     `0` at privacy level 0, else the level and a keyed check value that changes when the node
+             *     takes a new hash key. Send it back as `labels` with a link, unlink or split.
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels: string;
             pins: components["schemas"]["CmdbPin"][];
             proposals: components["schemas"]["CmdbProposal"][];
             records: components["schemas"]["CmdbRecord"][];
@@ -7284,11 +9322,86 @@ export interface components {
              */
             record: number;
         };
+        /** @description What a hint write did. */
+        CmdbHintChange: {
+            /** @description The hint now. */
+            after: components["schemas"]["CmdbHintInfo"];
+            before?: components["schemas"]["CmdbHintInfo"] | null;
+            /**
+             * Format: int64
+             * @description The configuration version after the write (the hint travels to every node with it).
+             */
+            configVersion: number;
+            /**
+             * @description The device's registry ID.
+             * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+             */
+            id: string;
+        };
+        /** @description A device's CMDB hint as the API shows it. */
+        CmdbHintInfo: {
+            /**
+             * Format: int64
+             * @description When the companion last wrote it (Unix seconds).
+             * @example 1764547200
+             */
+            at: number;
+            /**
+             * @description The confirmed class, when the companion gave one.
+             * @example printer
+             */
+            class?: string | null;
+            /**
+             * @description The confirmed name; a hashed label at privacy level 1 and above (`nameHidden`).
+             * @example Office printer
+             */
+            name: string;
+            /** @description `name` is hashed (privacy level 1 and above): it cannot be read or copied. */
+            nameHidden?: boolean;
+            /** @description Older than 7 days: shown marked stale (it is never removed by time). */
+            stale?: boolean;
+            /**
+             * @description The companion's uid of the configuration item.
+             * @example ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+             */
+            uid: string;
+        };
+        /** @description The hint a companion sends (`PUT /api/v1/clients/{id}/cmdb-hint`). */
+        CmdbHintInput: {
+            /**
+             * @description The confirmed class, one of `computer`, `phone`, `tablet`, `tv`, `iot`, `camera`,
+             *     `printer`, `server`, `hypervisor_host`, `virtual_machine`, `workload`, `network` and
+             *     `unknown`. Absent: none.
+             * @example printer
+             */
+            class?: string | null;
+            /**
+             * @description The confirmed name: at most 64 bytes once control and hidden format characters are taken
+             *     out (DSC-015), and not empty.
+             * @example Office printer
+             */
+            name: string;
+            /**
+             * @description The companion's uid of the configuration item: `ci_` and 32 lowercase hexadecimal
+             *     characters. It is the companion's key, kept apart from the device's registry ID.
+             * @example ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0
+             */
+            uid: string;
+        };
         /**
          * @description Body of `POST /api/v1/cmdb/cis/{id}/link`: put a record (its interface, when it has a MAC) under
          *     the device in the path.
          */
         CmdbLinkRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             record: components["schemas"]["CmdbRecordRef"];
         };
         /** @description Body of `POST /api/v1/cmdb/cis/{id}/merge`: fold the device in the path into another. */
@@ -7406,6 +9519,15 @@ export interface components {
          *     new device.
          */
         CmdbSplitRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             records: components["schemas"]["CmdbRecordRef"][];
         };
         /**
@@ -7447,8 +9569,16 @@ export interface components {
              * @description The end of the 24 h learning period (Unix seconds), while it runs.
              */
             learningUntil?: number | null;
-            /** @description The designated node's name, when `[discovery] node` names one. */
+            /**
+             * @description The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+             *     label at level 1 (a node ID stays clear), the same label as the node's own records.
+             */
             node?: string | null;
+            /**
+             * @description Whether `node` is shown as a label rather than as the name (privacy level 1, and not a node
+             *     ID): the page then says how to tell which node it is.
+             */
+            nodeIsLabel: boolean;
             /**
              * Format: int64
              * @description Merge proposals waiting for a person.
@@ -7473,13 +9603,389 @@ export interface components {
         };
         /** @description Body of `POST /api/v1/cmdb/cis/{id}/unlink`: take a record away from the device in the path. */
         CmdbUnlinkRequest: {
+            /**
+             * @description REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+             *     from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+             *     changed since (a new hash key, or another privacy level), the change is refused with
+             *     `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+             *     names a record is simply not found (404).
+             * @example 1.Kq3V9xR2mT7c
+             */
+            labels?: string | null;
             record: components["schemas"]["CmdbRecordRef"];
         };
         /**
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy";
+        /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
+        CompanionCertInfo: {
+            /** Format: int64 */
+            daysLeft: number;
+            issuer: string;
+            notAfter: string;
+            notBefore: string;
+            warn: boolean;
+        };
+        /** @description Parsed manifest returned by discovery (§7.14.12). */
+        CompanionDiscoverManifest: {
+            /** Format: int32 */
+            contract: number;
+            iconHint?: string | null;
+            id: string;
+            name: string;
+            pages: components["schemas"]["CompanionPageInfo"][];
+            product?: string | null;
+            publisher: string;
+            roles?: {
+                [key: string]: string;
+            } | null;
+            schema: string;
+            sectionHint?: string | null;
+            version: string;
+        };
+        /** @description Request body of `POST /api/v1/companions/discover`. */
+        CompanionDiscoverRequest: {
+            address?: string[];
+            upstream: string;
+        };
+        /** @description TLS certificate metadata returned by discovery (§7.14.2). */
+        CompanionDiscoverTls: {
+            caSpkiSha256?: string | null;
+            /** Format: int64 */
+            daysLeft: number;
+            issuer: string;
+            leafSpkiSha256: string;
+            names: string[];
+            notAfter: string;
+            notBefore: string;
+            verifiedByName: boolean;
+        };
+        /** @description Answer of `POST /api/v1/companions/discover` (§7.14.2). */
+        CompanionDiscovery: {
+            location?: string | null;
+            manifest?: components["schemas"]["CompanionDiscoverManifest"] | null;
+            manifestErrors?: string[];
+            nameHolder?: components["schemas"]["CompanionNameHolder"] | null;
+            proposedName?: string | null;
+            resolved?: string[];
+            /** Format: int32 */
+            status: number;
+            tls?: components["schemas"]["CompanionDiscoverTls"] | null;
+        };
+        /** @description One ended-session entry rendered for `GET /api/v1/companions/self/ended-sessions` (§7.14.2). */
+        CompanionEndedEntry: {
+            /** Format: int64 */
+            at: number;
+            reason: string;
+            sid: string;
+        };
+        /** @description Answer of `GET /api/v1/companions/self/ended-sessions` (§7.14.2). */
+        CompanionEndedSessions: {
+            cursor: string;
+            ended: components["schemas"]["CompanionEndedEntry"][];
+            more: boolean;
+            node: string;
+        };
+        /**
+         * @description Answer of `GET /api/v1/companions/self/entitlement` (`REQ: API-906, CLD-912`,
+         *     `docs/design/companion-plugins.md` §7.14.2, §7.14.13, §8.18).
+         */
+        CompanionEntitlementAnswer: {
+            /** Format: int64 */
+            days_left?: number | null;
+            /** @description Currently held root-signed platform key manifest for offline verification by the companion. */
+            manifest?: unknown;
+            /**
+             * @description Standard base64 of the exact verified `EntitlementStatement` bytes matching
+             *     `signed.envelope.sha256`.
+             */
+            payload: string;
+            schema: string;
+            /** @description Raw cloud-signed platform `SignedEnvelope` (`envelope`, `key_id`, `signature`). */
+            signed: unknown;
+            /** @description Parsed verified entitlement statement (frozen `snake_case` field names). */
+            statement: components["schemas"]["CompanionEntitlementStatement"];
+            /**
+             * @description Evaluated licence state: `"licensed"`, `"fetch_needed"`, `"billing_grace"`,
+             *     `"offline_grace"`, or `"revoked_billing_grace"`.
+             */
+            status: string;
+        };
+        /**
+         * @description Verified entitlement statement payload carried inside a cloud-signed platform envelope
+         *     (`REQ: API-906, CLD-912`, `ADR-1121` point 17, `docs/design/companion-plugins.md` §8.18).
+         */
+        CompanionEntitlementStatement: {
+            /** Format: int32 */
+            billing_grace_days: number;
+            clusters?: string[] | null;
+            edition: string;
+            features?: string[];
+            id: string;
+            limits?: {
+                [key: string]: number;
+            };
+            /** Format: int64 */
+            not_after: number;
+            /** Format: int32 */
+            offline_grace_days: number;
+            product: string;
+            scope: string;
+            /** Format: int64 */
+            sequence: number;
+            tenant: string;
+        };
+        /**
+         * @description One registered companion (`GET /api/v1/companions`, §7.14.2). Viewers and operators receive
+         *     the menu view (enabled entries within their `min_role`); admins also receive configuration and
+         *     per-node reachability fields. Tokens are never included.
+         */
+        CompanionEntry: {
+            address?: string[] | null;
+            allowRelay?: boolean | null;
+            cert?: components["schemas"]["CompanionCertInfo"] | null;
+            /** Format: int32 */
+            certWarnDays?: number | null;
+            checkedAt?: string | null;
+            claims?: string[] | null;
+            enabled?: boolean | null;
+            /** Format: int32 */
+            headerTimeoutS?: number | null;
+            icon: string;
+            id: string;
+            label: string;
+            managedName?: string | null;
+            minRole?: string | null;
+            nodes?: components["schemas"]["CompanionNodeHealth"][] | null;
+            /**
+             * @description Computed by the node for the requesting shell origin: `frame`, `tab_signin`, `tab`, or
+             *     `home_only`.
+             */
+            open: string;
+            origin: string;
+            pages: components["schemas"]["CompanionPageInfo"][];
+            product?: string | null;
+            reason?: string | null;
+            record?: string | null;
+            scopes?: string[] | null;
+            section: string;
+            /** Format: int64 */
+            skewSeconds?: number | null;
+            /** @description `available`, `degraded`, `unavailable`, or `licence_ended`. */
+            state: string;
+            tlsPin?: string[] | null;
+            /** @description Admin-only fields below (omitted for viewer/operator callers). */
+            upstream?: string | null;
+        };
+        /** @description Answer of `POST /api/v1/companions/self/introspect` (§7.14.2). */
+        CompanionIntrospectAnswer: {
+            active: boolean;
+            /** Format: int64 */
+            exp?: number | null;
+            name?: string | null;
+            owner?: string | null;
+            role?: string | null;
+            sub?: string | null;
+        };
+        /** @description Request body of `POST /api/v1/companions/self/introspect` (§7.14.2). */
+        CompanionIntrospectRequest: {
+            token: string;
+        };
+        /** @description One Ed25519 OKP JWK entry in `Keys` and `Pairing` (§7.14.5). */
+        CompanionJwk: {
+            alg: string;
+            crv: string;
+            kid: string;
+            kty: string;
+            node: string;
+            status: string;
+            use: string;
+            x: string;
+        };
+        /** @description Nested JWK Set inside a pairing bundle (§7.14.5). */
+        CompanionJwks: {
+            keys: components["schemas"]["CompanionJwk"][];
+        };
+        /**
+         * @description Answer of `GET /api/v1/companions/self/keys` and `POST /api/v1/companions/keys/rotate`
+         *     (§7.14.5).
+         */
+        CompanionKeys: {
+            keys: components["schemas"]["CompanionJwk"][];
+            members: components["schemas"]["CompanionMemberInfo"][];
+            node: string;
+            schema: string;
+            time: string;
+        };
+        /** @description One cluster member entry in `Keys` and `Pairing` (§7.14.5). */
+        CompanionMemberInfo: {
+            api: string[];
+            node: string;
+            tls_pins: string[];
+        };
+        /** @description Existing holder of a proposed managed DNS name (§7.14.2, P3). */
+        CompanionNameHolder: {
+            /**
+             * @description True only when an ordinary configured A/AAAA record matches the typed `address` and can be
+             *     adopted in the same guarded write (P3).
+             */
+            adoptable: boolean;
+            detail: string;
+            /** @description `record`, `zone`, `hosts`, `device`, `companion`, or `node`. */
+            kind: string;
+        };
+        /** @description Per-node health reading for a companion (T31.20 §8.2). */
+        CompanionNodeHealth: {
+            checkedAt?: string | null;
+            node: string;
+            reason?: string | null;
+            /** Format: int64 */
+            skewSeconds?: number | null;
+            state: string;
+        };
+        /** @description A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests. */
+        CompanionPageInfo: {
+            id: string;
+            label: string;
+            path: string;
+        };
+        /** @description Pairing bundle returned once by `POST /api/v1/companions/{id}/token` (§7.14.5). */
+        CompanionPairingBundle: {
+            companion_id: string;
+            /** Format: int32 */
+            contract: number;
+            created_at: string;
+            frame_origins: string[];
+            issuer: string;
+            jwks: components["schemas"]["CompanionJwks"];
+            label: string;
+            launch_origins: string[];
+            members: components["schemas"]["CompanionMemberInfo"][];
+            /** @description REQ: API-906 (T31.27, §8.2) — Stage 2 pass-through prefix shape (`/c/<id>/p/{pass}/`). */
+            prefix_shape?: string | null;
+            schema: string;
+            shells: components["schemas"]["CompanionShellOrigins"][];
+            token: string;
+            upstream: string;
+        };
+        /** @description Answer of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3). */
+        CompanionPassAnswer: {
+            /** Format: int64 */
+            expires: number;
+            /** Format: int64 */
+            maxExpires: number;
+            prefix: string;
+        };
+        /** @description Request body of `POST /api/v1/companions/{id}/pass` (Stage 2, §8.3). */
+        CompanionPassRequest: {
+            theme?: string | null;
+        };
+        /** @description Answer of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9). */
+        CompanionPassStepUpAnswer: {
+            amr: string[];
+            /** Format: int64 */
+            authTime: number;
+        };
+        /** @description Request body of `POST /api/v1/companions/{id}/pass/step-up` (Stage 2, §7.6, §8.9). */
+        CompanionPassStepUpRequest: {
+            reason?: string | null;
+            reauth?: components["schemas"]["CompanionTicketReauth"] | null;
+            requireSecondFactor?: boolean | null;
+        };
+        /**
+         * @description Request body of `PATCH /api/v1/companions/{id}` — non-weakening changes only (§7.14.2, §8.2).
+         *     Sending any weakening field (or `enabled: true`) is refused with `409 weakening_needs_guarded`.
+         */
+        CompanionPatch: {
+            address?: unknown;
+            allowRelay?: unknown;
+            blockedPaths?: unknown;
+            /** Format: int32 */
+            certWarnDays?: number | null;
+            claims?: unknown;
+            enabled?: boolean | null;
+            /** Format: int32 */
+            headerTimeoutS?: number | null;
+            icon?: string | null;
+            label?: string | null;
+            minRole?: unknown;
+            pages?: components["schemas"]["CompanionPageInfo"][] | null;
+            product?: unknown;
+            record?: unknown;
+            requestHeaders?: unknown;
+            scopes?: unknown;
+            section?: string | null;
+            tlsPin?: unknown;
+            upstream?: unknown;
+        };
+        /** @description Answer of `POST /api/v1/companions/self/token/rotated` (§7.14.2). */
+        CompanionRotatedToken: {
+            token: string;
+        };
+        /** @description Answer of `GET /api/v1/companions/self` (§7.14.2). */
+        CompanionSelf: {
+            claims: string[];
+            companion_id: string;
+            /** Format: int32 */
+            contract: number;
+            enabled: boolean;
+            frame_origins: string[];
+            issuer: string;
+            label: string;
+            launch_origins: string[];
+            linked: boolean;
+            min_role: string;
+            node: string;
+            /** @description `null` in version 1 (entitlements wait for T36.18, §7.14.13). */
+            product?: string | null;
+            record: string;
+            schema: string;
+            scopes: string[];
+            shells: components["schemas"]["CompanionShellOrigins"][];
+            time: string;
+            upstream: string;
+        };
+        /** @description Per-member shell origins exposed in `Self` and `Pairing` (§7.14.2, §7.14.5). */
+        CompanionShellOrigins: {
+            frame: string[];
+            launch: string[];
+            node: string;
+        };
+        /** @description Answer of `POST /api/v1/companions/{id}/ticket` (§7.14.2). */
+        CompanionTicketAnswer: {
+            /** Format: int64 */
+            expires_at: number;
+            /** Format: int64 */
+            session_exp: number;
+            sid: string;
+            ticket: string;
+        };
+        /** @description Step-up re-authentication credentials supplied in `TicketRequest.reauth` (§7.14.2). */
+        CompanionTicketReauth: {
+            oidc_proof?: string | null;
+            otp?: string | null;
+            password?: string | null;
+        };
+        /** @description Request body of `POST /api/v1/companions/{id}/ticket` (§7.14.2). */
+        CompanionTicketRequest: {
+            action?: string | null;
+            nonce: string;
+            purpose: string;
+            reason?: string | null;
+            reauth?: components["schemas"]["CompanionTicketReauth"] | null;
+            require_second_factor?: boolean | null;
+        };
+        /** @description Answer of `GET /api/v1/companions`. */
+        CompanionsList: {
+            companions: components["schemas"]["CompanionEntry"][];
+            /**
+             * @description The cluster's home domain (when configured) so the UI knows whether managed names can be
+             *     proposed.
+             */
+            homeDomain?: string | null;
+        };
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -7585,6 +10091,14 @@ export interface components {
             /** @description Only from these addresses or networks (`10.20.2.0/24`, `10.0.0.5`); at most 16. */
             networks?: string[];
         };
+        /** @description Request body for `POST /api/v1/roles` (REQ: API-004). */
+        CreateRoleRequest: {
+            description?: string;
+            /** @description Slug matching `^[a-z][a-z0-9_-]{0,63}$` (not `viewer`, `operator`, or `admin`). */
+            name: string;
+            /** @description Permission strings of the form `"<kind>:<verb>"`. */
+            permissions: string[];
+        };
         CreateToken: {
             /**
              * Format: int32
@@ -7616,7 +10130,8 @@ export interface components {
             /** @description Allow HTTP Basic on the API for scripts and scrapers (default false). */
             allowBasicApi?: boolean | null;
             password: string;
-            role: components["schemas"]["Role"];
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or existing custom role name. */
+            role: string;
             username: string;
         };
         /** @description A credential field of a node's configuration, with where its value comes from. */
@@ -7645,6 +10160,117 @@ export interface components {
             field: string;
             /** @description Why it isn't read. */
             reason: string;
+        };
+        /** @description Request body for `POST /api/v1/cloud/hosted/ct-alert/ack`. */
+        CtAlertAckRequest: {
+            note?: string | null;
+        };
+        /** @description Certificate Transparency alert state blocking relayed sign-in until acknowledged on the LAN. */
+        CtAlertInfo: {
+            acknowledgedBy?: string | null;
+            /** Format: int64 */
+            acknowledgedUnixSeconds?: number | null;
+            active: boolean;
+            reason?: string | null;
+            /** Format: int64 */
+            sinceUnixSeconds?: number | null;
+        };
+        /** @description Response for `DELETE /api/v1/routers/{name}/config-backups`. */
+        DeviceBackupDeleteResponse: {
+            /** Format: int64 */
+            deleted: number;
+            router: string;
+        };
+        /** @description Summary of one device's backup history under a router. */
+        DeviceBackupDeviceSummary: {
+            deviceKey: string;
+            deviceLabel: string;
+            /** Format: int64 */
+            latestTakenAt: number;
+            /** Format: int64 */
+            latestVersion: number;
+            /** Format: int32 */
+            versionCount: number;
+        };
+        /** @description One line in a redacted configuration backup diff. */
+        DeviceBackupDiffLine: {
+            /** @description `context`, `add`, `remove`, or `hunk`. */
+            kind: string;
+            /** @description Line text (never contains any secret field). */
+            text: string;
+        };
+        /** @description Response for `GET /api/v1/routers/{name}/config-backups/diff`. */
+        DeviceBackupDiffResponse: {
+            /** Format: int32 */
+            addedLines: number;
+            deviceKey: string;
+            /** Format: int64 */
+            fromTakenAt: number;
+            /** Format: int64 */
+            fromVersion: number;
+            lines?: components["schemas"]["DeviceBackupDiffLine"][];
+            /** Format: int32 */
+            removedLines: number;
+            router: string;
+            /** @description True if any omitted secret field changed between the two snapshots (values are never shown). */
+            secretsChanged: boolean;
+            /** Format: int64 */
+            toTakenAt: number;
+            /** Format: int64 */
+            toVersion: number;
+            truncated: boolean;
+        };
+        /** @description Response for `GET /api/v1/routers/{name}/config-backups`. */
+        DeviceBackupListResponse: {
+            configBackupEnabled: boolean;
+            devices?: components["schemas"]["DeviceBackupDeviceSummary"][];
+            /** Format: int32 */
+            maxVersions: number;
+            router: string;
+            secretsLocked: boolean;
+            versions?: components["schemas"]["DeviceBackupVersionInfo"][];
+        };
+        /** @description Response for `POST /api/v1/routers/{name}/config-backups/snapshot`. */
+        DeviceBackupSnapshotResponse: {
+            /**
+             * Format: int64
+             * @description Latest controller version number after the snapshot, if available.
+             */
+            controllerVersion?: number | null;
+            router: string;
+            /**
+             * Format: int32
+             * @description Number of devices (including the controller) whose configuration changed and stored a new
+             *     version.
+             */
+            storedCount: number;
+            /**
+             * Format: int32
+             * @description Number of devices checked whose configuration was unchanged (no new version stored).
+             */
+            unchangedCount: number;
+        };
+        /** @description Metadata for one stored encrypted device configuration version. */
+        DeviceBackupVersionInfo: {
+            /** @description Device key (`"controller"` for the UniFi site settings, or normalized MAC). */
+            deviceKey: string;
+            /** @description Human-readable device label. */
+            deviceLabel: string;
+            /**
+             * Format: int64
+             * @description Approximate byte size of the redacted JSON snapshot.
+             */
+            redactedBytes: number;
+            /**
+             * Format: int64
+             * @description Unix timestamp (seconds) when the snapshot was stored.
+             */
+            takenAt: number;
+            /**
+             * Format: int64
+             * @description Monotonic version number for this `(router, deviceKey)`.
+             */
+            version: number;
         };
         /**
          * @description REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -7725,6 +10351,179 @@ export interface components {
             truncated: boolean;
             truncatedReason?: string | null;
         };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §10) — DHCP impact preview text shown
+         *     before promoting a node, removing a member, switching failover mode, or joining a witness.
+         */
+        DhcpActionPreviews: {
+            failoverMode: string;
+            promote: string;
+            remove: string;
+            witnessJoin: string;
+        };
+        /** @description Result of `POST /api/v1/dhcp/check`. */
+        DhcpCheckResponse: {
+            /** @description Deterministic locally administered probe MAC used (`aa:bb:cc:dd:ee:ff`). */
+            probeMac: string;
+            /** @description IPv4 server identifiers of DHCPv4 servers that answered the single DISCOVER. */
+            servers: string[];
+        };
+        /** @description An address a client claimed in REBINDING or INIT-REBOOT while listening only. */
+        DhcpClaimInfo: {
+            /** @description Client hardware address. */
+            client: string;
+            /** @description Claimed IPv4 address. */
+            ip: string;
+            /** @description `rebinding` or `init-reboot`. */
+            kind: string;
+            /**
+             * Format: int64
+             * @description Seconds since last observed.
+             */
+            lastSeenSecsAgo: number;
+            /** @description Pool name. */
+            pool: string;
+        };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.6) — per-node DHCP replication and safety summary for the Cluster
+         *     page's DHCP column (`GET /api/v1/dhcp/cluster`).
+         */
+        DhcpClusterNodeView: {
+            /** @description Whether this node's lease store has been confirmed by every eligible member (`checked`). */
+            checked: boolean;
+            /** @description Which contact form currently holds (`"a"`, `"b"`, or `"none"`). */
+            contactKind?: string;
+            /** @description Whether this node holds every write announced to it (`current`). */
+            current: boolean;
+            /** @description Whether this node currently holds rule 3 contact (`(a)` peer acks or `(b)` election lease). */
+            hasContact?: boolean;
+            /** @description Whether this node currently holds the right to grant new addresses. */
+            hasRight: boolean;
+            /**
+             * Format: int32
+             * @description Number of lease-generation heads held by this node.
+             */
+            headsCount: number;
+            /** @description True if this peer's build does not announce `dhcp_replication` (`CLU-010`). */
+            missingCapability: boolean;
+            /** @description Cluster node ID. */
+            nodeId: string;
+            /** @description True if a removal of this member is currently waiting for its acknowledgement. */
+            removalWaitingAck: boolean;
+            /**
+             * Format: int64
+             * @description Time since this peer last acknowledged a write or keep-alive, in milliseconds (`None` if
+             *     never acknowledged since start or for self).
+             */
+            replicationLagMs?: number | null;
+            /** @description `active`, `standby`, `non_serving`, `witness`, or `removed`. */
+            role: string;
+            /** @description Whether this node is settled (store readable and settle deadline elapsed). */
+            settled: boolean;
+            /** @description Whether this node is currently silent (not answering clients). */
+            silent: boolean;
+            /** @description Human site/node label when known. */
+            site?: string | null;
+            wait?: components["schemas"]["DhcpWaitInfo"] | null;
+        };
+        /**
+         * @description REQ: CLU-903, OPS-905, API-901 (T51.6, T51.7) — cluster DHCP replication, serving record,
+         *     roles, waits, and section 1.1 service impact (`GET /api/v1/dhcp/cluster`).
+         */
+        DhcpClusterResponse: {
+            /** @description True when cluster failover mode is automatic (`auto`). */
+            automatic?: boolean;
+            /** @description Whether this node is part of a cluster. */
+            clustered: boolean;
+            electAskRtt?: components["schemas"]["DhcpElectAskRttView"] | null;
+            /**
+             * Format: int32
+             * @description Eligible non-witness serving members registered in the cluster.
+             */
+            eligibleCount?: number;
+            /** @description Whether `[dhcp] enabled` is true. */
+            enabled: boolean;
+            /**
+             * @description True when clustered DHCP serving is enabled & eligible, and no node currently holds the
+             *     serving right (`DHCPNoRight`).
+             */
+            noRight?: boolean;
+            /** @description Per-node DHCP cluster state (self + cluster peers). */
+            nodes?: components["schemas"]["DhcpClusterNodeView"][];
+            /** @description Cluster members missing `Feature::DhcpReplication` (`CLU-010`). */
+            oldNodes?: string[];
+            /** @description This node's cluster ID (empty when standalone). */
+            ownNodeId: string;
+            record?: components["schemas"]["DhcpRecordView"] | null;
+            serviceImpact?: components["schemas"]["DhcpServiceImpactView"] | null;
+            /**
+             * @description Why cluster serving is currently refused, if any (e.g., manual pair with `< 3` voters, or
+             *     an old member missing `dhcp_replication`).
+             */
+            servingRefusedReason?: string | null;
+            /**
+             * Format: int32
+             * @description Total voters (eligible members + witnesses).
+             */
+            voterCount?: number;
+            /**
+             * Format: int32
+             * @description Witness voters registered in the cluster.
+             */
+            witnessCount?: number;
+        };
+        /**
+         * @description REQ: CLU-903 (T51.6; rule 2 F5) — a removed member's confirm-by deadline kept in the serving
+         *     record until every node's `checked` predicate can safely stop counting that member.
+         */
+        DhcpConfirmByView: {
+            /**
+             * Format: int64
+             * @description Seconds remaining until the confirm-by time passes (`0` once elapsed).
+             */
+            endsInSecs: number;
+            /**
+             * Format: int64
+             * @description Approximate wall-clock end (Unix seconds) for display only.
+             */
+            endsUnixSeconds: number;
+            /** @description Removed member's cluster node ID. */
+            nodeId: string;
+        };
+        /** @description One conflict observation (neighbour table, DNS client, or DECLINE). */
+        DhcpConflictInfo: {
+            /** @description Conflicting IPv4 address. */
+            ip: string;
+            /**
+             * Format: int64
+             * @description Seconds since last observed.
+             */
+            lastSeenSecsAgo: number;
+            /** @description Observed hardware address, when known. */
+            mac?: string | null;
+            /** @description Pool name. */
+            pool: string;
+            /** @description Detection source (`neighbour`, `dns_client`, or `decline`). */
+            source: string;
+        };
+        /**
+         * @description REQ: CLU-903, CLU-005 (T51.6 AC5) — measured `elect.ask` round-trip latency and lease-lapse
+         *     count on this node.
+         */
+        DhcpElectAskRttView: {
+            /** Format: int64 */
+            avgMs?: number | null;
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            errors: number;
+            /** Format: int64 */
+            lastMs?: number | null;
+            /** Format: int64 */
+            leaseLapses: number;
+            /** Format: int64 */
+            maxMs: number;
+        };
         /** @description A device named by a router's DHCP or by mDNS (REQ: API-010; T8.2, T8.3). */
         DhcpLease: {
             /** @description The device's name in WrenDNS (a named client, else the host name). */
@@ -7749,12 +10548,16 @@ export interface components {
              */
             ipv6?: string[];
             mac: string;
+            /** @description REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = "dhcp"`). */
+            node?: string | null;
             /**
              * @description REQ: T8.2 (ADR-166, ADR-942) — a client the router remembers but doesn't see now (UniFi's
              *     offline clients). It is listed so the admin can see it, but it names no DNS name, gives
              *     no discovery binding and isn't counted in a network's devices.
              */
             offline: boolean;
+            /** @description REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation. */
+            reserved?: boolean;
             /**
              * @description REQ: API-012 (T22.3) — the `[[router]]` whose answer named it (`udm`,
              *     `home-assistant`); absent for mDNS.
@@ -7765,6 +10568,408 @@ export interface components {
              *     `[clients] mdns`; no MAC).
              */
             source: string;
+            /**
+             * @description REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
+             *     `abandoned`) for own DHCP leases (`source = "dhcp"`).
+             */
+            state?: string | null;
+        };
+        /** @description Listen-only observations (`GET /api/v1/dhcp/observations`). */
+        DhcpObservationsResponse: {
+            /** @description Socket bind error, if any. */
+            bindError?: string | null;
+            /** @description REBINDING / INIT-REBOOT claims (hidden for non-admins at privacy level 2+). */
+            claims?: components["schemas"]["DhcpClaimInfo"][];
+            /** @description Total client claims observed. */
+            claimsCount: number;
+            /** @description Conflict observations (hidden for non-admins at privacy level 2+). */
+            conflicts?: components["schemas"]["DhcpConflictInfo"][];
+            /** @description Total distinct conflicts observed. */
+            conflictsCount: number;
+            /**
+             * Format: int32
+             * @description Active telemetry privacy level.
+             */
+            privacyLevel: number;
+            /** @description Router networks with DHCP enabled overlapping a WrenDNS pool. */
+            routerOverlaps?: components["schemas"]["DhcpRouterOverlapInfo"][];
+            /**
+             * @description True at privacy level 2+ for non-admins when per-device rows are withheld and only counts
+             *     are returned.
+             */
+            rowsHidden: boolean;
+            /** @description Total foreign servers seen. */
+            serversCount: number;
+            /** @description Foreign servers passively detected. */
+            serversSeen?: components["schemas"]["DhcpServerSeenInfo"][];
+            /** @description True when a configured UniFi gateway could not be read. */
+            unifiUnreadable: boolean;
+            /** @description Recent listen-only "what WrenDNS would have done" entries (hidden for non-admins at level 2+). */
+            wouldHaveDone?: components["schemas"]["DhcpWouldHaveDoneInfo"][];
+        };
+        /**
+         * @description REQ: CLU-903 (T51.6) — an in-progress serving-record removal waiting for the removed node's
+         *     acknowledgement before taking effect.
+         */
+        DhcpPendingRemovalView: {
+            /** @description Target member's cluster node ID being removed from the DHCP serving set. */
+            nodeId: string;
+            /**
+             * Format: int64
+             * @description Pending serving-record version number `v`.
+             */
+            version: number;
+            /** @description Nodes still needed to acknowledge this pending version. */
+            waitingFor?: string[];
+        };
+        /**
+         * @description The fields of one `[[dhcp.pool]]` (also the body of `PUT /api/v1/dhcp/pools/{name}`: the name
+         *     comes from the path). Addresses are IPv4 strings; times are seconds.
+         */
+        DhcpPoolBody: {
+            /** @description DNS servers (option 6); empty: the serving nodes' own addresses. */
+            dns?: string[];
+            /** @description The domain name (option 15). */
+            domain?: string | null;
+            /** @description Addresses inside the range never handed out: `192.0.2.5` or `192.0.2.10-192.0.2.20`. */
+            exclusions?: string[];
+            /**
+             * Format: int32
+             * @description The lease time in seconds, 60 to 2592000; default 86400.
+             */
+            lease_time_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The least listen-only time in seconds before the switch-on is offered, 600 to 86400.
+             */
+            listen_only_min_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The maximum client lead time in seconds, 300 to 86400; default 900.
+             */
+            mclt_secs?: number | null;
+            /** @description The pool's name (the path's, on a write). */
+            name?: string;
+            /** @description The network as an IPv4 CIDR (`192.0.2.0/24`), prefix 8 to 30. */
+            network: string;
+            /** @description NTP servers (option 42). */
+            ntp?: string[];
+            /**
+             * Format: int32
+             * @description The longest lease time before the last time it was lowered. Set by the system in the same
+             *     change that lowers `lease_time_secs`.
+             */
+            previous_lease_time_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The MCLT before the last time it was lowered, set the same way.
+             */
+            previous_mclt_secs?: number | null;
+            /** @description The last address handed out. */
+            range_end: string;
+            /** @description The first address handed out. */
+            range_start: string;
+            /**
+             * @description REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or IPv4 CIDRs (`giaddr` match).
+             *     Empty means direct LAN only; non-empty means relayed pool matched by `giaddr`.
+             */
+            relay_agents?: string[];
+            /** @description The default router (option 3). */
+            router?: string | null;
+            /** @description The domain search list (option 119). */
+            search?: string[];
+            /**
+             * Format: int32
+             * @description The renewal time T1 in seconds (option 58).
+             */
+            t1_secs?: number | null;
+            /**
+             * Format: int32
+             * @description The rebinding time T2 in seconds (option 59).
+             */
+            t2_secs?: number | null;
+        };
+        /** @description One pool in effect. */
+        DhcpPoolEntry: {
+            /** @description The pool, with the defaults filled in. */
+            pool: components["schemas"]["DhcpPoolBody"];
+            /** @description True when the config files define the pool. */
+            setByFile: boolean;
+            /** @description `file` (the config files define it: read-only here, shown as set by file) or `api`. */
+            source: string;
+        };
+        /** @description The pools (`GET /api/v1/dhcp/pools`) and the section's switches. */
+        DhcpPoolList: {
+            /** @description `[dhcp] eligible_nodes` (empty: this node). */
+            eligibleNodes: string[];
+            /** @description `[dhcp] enabled`: whether DHCPv4 may run in this cluster (opt-in, off by default). */
+            enabled: boolean;
+            /** @description The pools. */
+            items: components["schemas"]["DhcpPoolEntry"][];
+            /** @description True when the config files set `enabled` or `eligible_nodes`. */
+            switchesSetByFile: boolean;
+        };
+        /** @description Runtime status of one configured DHCPv4 pool. */
+        DhcpPoolStatusInfo: {
+            /**
+             * Format: int32
+             * @description Active leases in this pool.
+             */
+            active: number;
+            /** @description Active node name, when known. */
+            activeNode?: string | null;
+            /**
+             * Format: int32
+             * @description Devices that asked and got no answer since start or the last wait.
+             */
+            askedUnanswered: number;
+            /**
+             * Format: int32
+             * @description Distinct conflict observations on this pool.
+             */
+            conflicts: number;
+            /**
+             * @description Why a pool is held back from serving (`listen_only_at_start`, `minimum_listen_only`,
+             *     `other_server_seen`, `unifi_overlap`, `waiting`, `store_not_checked`, `not_active`,
+             *     `unreadable`).
+             */
+            heldBack?: string | null;
+            /**
+             * Format: int64
+             * @description Seconds this pool has been in listen-only mode, if currently listening only.
+             */
+            listenOnlySecs?: number | null;
+            /** @description Pool name. */
+            pool: string;
+            /** @description Last address in the dynamic range. */
+            rangeEnd: string;
+            /** @description First address in the dynamic range. */
+            rangeStart: string;
+            /**
+             * Format: int32
+             * @description Clients renewed during a safety wait.
+             */
+            renewedInWait: number;
+            /** @description Foreign DHCP servers seen on this pool. */
+            serversSeen?: components["schemas"]["DhcpServerSeenInfo"][];
+            /** @description `off`, `listen_only`, or `serving`. */
+            state: string;
+            /**
+             * Format: int32
+             * @description Usable dynamic addresses in this pool.
+             */
+            total: number;
+            /** @description True when a configured UniFi gateway could not be read. */
+            unifiUnreadable: boolean;
+            wait?: components["schemas"]["DhcpWaitInfo"] | null;
+        };
+        /**
+         * @description REQ: CLU-903 (T51.6; rule 2) — the node's durable DHCP serving record as shown on the Cluster
+         *     page and read via `GET /api/v1/dhcp/cluster`.
+         */
+        DhcpRecordView: {
+            /** @description Cluster node ID currently named active. */
+            active: string;
+            /** @description True when automatic failover (rule 3b) governs this record version. */
+            automatic: boolean;
+            /** @description Active confirm-by deadlines for removed members. */
+            confirmBy?: components["schemas"]["DhcpConfirmByView"][];
+            /**
+             * Format: int64
+             * @description Cluster epoch `e` of this record.
+             */
+            epoch: number;
+            /**
+             * Format: int64
+             * @description Maximum pool lease time recorded (seconds).
+             */
+            leaseSecs: number;
+            /**
+             * Format: int64
+             * @description Maximum client lead time (seconds).
+             */
+            mcltSecs: number;
+            /** @description Eligible cluster members explicitly listed as non-serving. */
+            nonserving?: string[];
+            pendingRemoval?: components["schemas"]["DhcpPendingRemovalView"] | null;
+            /** @description Members removed from the serving set (by acknowledgement or statement). */
+            removed?: string[];
+            /** @description Cluster node IDs in the serving set (peers besides `active` whose acks count). */
+            set?: string[];
+            /**
+             * Format: int64
+             * @description Monotonic version counter `v` within `epoch`.
+             */
+            version: number;
+            /** @description Voter cluster node IDs recorded in this version. */
+            voters?: string[];
+            /** @description Cluster node ID that wrote this version. */
+            writer: string;
+        };
+        /** @description Result of `POST /api/v1/dhcp/leases/{mac}/release`. */
+        DhcpReleaseResponse: {
+            /** @description IPv4 addresses moved to `RESET` (their next renewal receives `DHCPNAK`). */
+            addresses: string[];
+            /** @description Normalized lowercase MAC address whose lease(s) were reset. */
+            mac: string;
+        };
+        /**
+         * @description The fields of one `[[dhcp.reservation]]` (also the body of `PUT /api/v1/dhcp/reservations/{mac}`:
+         *     the MAC comes from the path).
+         */
+        DhcpReservationBody: {
+            /** @description The `[[client]]` this belongs to, by its id. A link only: it changes no group. */
+            client?: string | null;
+            /** @description The host name the device is told (option 12): one DNS label. */
+            hostname?: string | null;
+            /** @description The address, inside a pool's network. */
+            ip: string;
+            /** @description The MAC, lowercase with colons (the path's, on a write). */
+            mac?: string;
+            /** @description A note for people, at most 128 characters. */
+            note?: string | null;
+        };
+        /** @description One reservation in effect. */
+        DhcpReservationEntry: {
+            /** @description The name of the `[[client]]` the link points at, when it exists. */
+            clientName?: string | null;
+            /** @description The reservation. */
+            reservation: components["schemas"]["DhcpReservationBody"];
+            /** @description True when the config files define the reservation. */
+            setByFile: boolean;
+            /** @description `file` or `api`. */
+            source: string;
+        };
+        /** @description The reservations (`GET /api/v1/dhcp/reservations`). */
+        DhcpReservationList: {
+            /** @description The reservations. */
+            items: components["schemas"]["DhcpReservationEntry"][];
+        };
+        /** @description A router network with DHCP enabled whose range overlaps a WrenDNS pool. */
+        DhcpRouterOverlapInfo: {
+            /** @description Network name reported by the router. */
+            network: string;
+            /** @description WrenDNS pool name. */
+            pool: string;
+            /** @description Router DHCP range end. */
+            rangeEnd: string;
+            /** @description Router DHCP range start. */
+            rangeStart: string;
+            /** @description Router name from `[[router]]`. */
+            router: string;
+        };
+        /** @description Another DHCPv4 server passively observed on a pool's network. */
+        DhcpServerSeenInfo: {
+            /** @description Server identifier (IPv4). */
+            addr: string;
+            /**
+             * Format: int64
+             * @description Number of observations since start.
+             */
+            count: number;
+            /**
+             * Format: int64
+             * @description Seconds since last observed.
+             */
+            lastSeenSecsAgo: number;
+            /** @description Pool name (`*` when not mapped to a single pool). */
+            pool: string;
+        };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — one row of the service-impact
+         *     table describing what devices see for an event under this cluster's failover mode and timers.
+         */
+        DhcpServiceImpactRow: {
+            /** @description True when this row describes the cluster's current condition. */
+            active: boolean;
+            /** @description Section 1.1 event label (e.g. `"The primary dies"`). */
+            event: string;
+            /** @description Service impact tailored to this cluster's mode, lease time, and MCLT. */
+            impact: string;
+        };
+        /**
+         * @description REQ: CLU-903, API-901 (T51.7 AC5; `docs/design/dhcp.md` §1.1) — section 1.1 service-impact
+         *     summary, `W`/`Wl` durations, rows, and cluster action previews.
+         */
+        DhcpServiceImpactView: {
+            /** @description One-line summary of the row that applies right now. */
+            currentSummary: string;
+            /**
+             * @description Machine mode key (`single_node`, `manual_pair_refused`, `pair_witness`, `three_auto`,
+             *     `three_manual`).
+             */
+            modeKey: string;
+            /** @description Human-readable failover mode title. */
+            modeLabel: string;
+            /** @description Preview descriptions for promotion, removal, failover mode change, and witness join. */
+            previews: components["schemas"]["DhcpActionPreviews"];
+            /** @description Section 1.1 rows tailored to this topology. */
+            rows?: components["schemas"]["DhcpServiceImpactRow"][];
+            /**
+             * Format: int64
+             * @description Short activation wait `W` in seconds.
+             */
+            wSecs: number;
+            /**
+             * Format: int64
+             * @description Long lease-time wait `Wl` in seconds.
+             */
+            wlSecs: number;
+        };
+        /** @description Overall DHCPv4 runtime status (`GET /api/v1/dhcp/status`). */
+        DhcpStatusResponse: {
+            /** @description Socket bind error on port 67, if any (DNS stays up). */
+            bindError?: string | null;
+            /** @description Whether `[dhcp] enabled` is true in the running configuration. */
+            enabled: boolean;
+            /** @description Per-pool status cards in configuration order. */
+            pools?: components["schemas"]["DhcpPoolStatusInfo"][];
+            /**
+             * Format: int32
+             * @description Active telemetry privacy level (0, 1, 2 or 3).
+             */
+            privacyLevel: number;
+            serviceImpact?: components["schemas"]["DhcpServiceImpactView"] | null;
+            /**
+             * @description Why cluster DHCP serving is currently refused (e.g., manual pair with `< 3` voters or an
+             *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
+             */
+            servingRefusedReason?: string | null;
+        };
+        /** @description A running DHCPv4 safety wait (W or Wl). */
+        DhcpWaitInfo: {
+            /** @description Why the wait started. */
+            cause: string;
+            /**
+             * Format: int64
+             * @description Seconds remaining on the boot clock.
+             */
+            endsInSecs: number;
+            /**
+             * Format: int64
+             * @description Approximate wall-clock end (Unix seconds) for display only.
+             */
+            endsUnixSeconds: number;
+            /** @description `W` (short activation wait) or `Wl` (long lease-time wait). */
+            kind: string;
+        };
+        /** @description One listen-only "what WrenDNS would have done" entry. */
+        DhcpWouldHaveDoneInfo: {
+            /** @description Planned action (`would-offer`, `would-renew`, `silent`). */
+            action: string;
+            /** @description Client hardware address. */
+            client: string;
+            /** @description Address involved, if any. */
+            ip?: string | null;
+            /** @description Pool name. */
+            pool: string;
+            /** @description Why that action was chosen. */
+            reason: string;
+            /**
+             * Format: int64
+             * @description Seconds since observed.
+             */
+            secsAgo: number;
         };
         /**
          * @description REQ: DSC-004, DSC-014 (T25.6, ADR-908) — one SNMP agent as the poller sees it. Everything that
@@ -7954,8 +11159,17 @@ export interface components {
             designated: boolean;
             /** @description `[discovery] enabled`. */
             enabled: boolean;
-            /** @description The designated node's name, when `[discovery] node` is set. */
+            /**
+             * @description The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+             *     label at level 1 and above (a node ID stays clear), the same label as the CMDB's status and
+             *     the node's own records (owner decision 2026-12-02).
+             */
             node?: string | null;
+            /**
+             * @description Whether `node` is shown as a label rather than as the name (privacy level 1 and above, and
+             *     not a node ID): the page then says how to tell which node it is.
+             */
+            nodeIsLabel: boolean;
             /**
              * @description REQ: DSC-009 (T25.10, ADR-912) - the last result of each extra UniFi and Home Assistant
              *     read: which ones work, and which the console refused. Empty unless one is on.
@@ -9379,7 +12593,8 @@ export interface components {
         /** @description REQ: OBS-015 — one condition behind [`Health`]. */
         HealthReason: {
             /**
-             * @description Stable: `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
+             * @description Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,
+             *     `update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
              *     `sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
              *     `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
              *     `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
@@ -9390,7 +12605,10 @@ export interface components {
              * @example upstream_down
              */
             code: string;
-            /** @description `degraded` or `severe`. */
+            /**
+             * @description `degraded` or `severe`; `info` for a note that leaves the level as it is
+             *     (`update_helper_units_outdated`).
+             */
             level: string;
             /**
              * @description Where to look in the web UI (a `#/…` path).
@@ -9433,6 +12651,12 @@ export interface components {
             to: string;
             values: number[];
         };
+        /**
+         * @description Trust classification of the hostname a request or session uses (REQ: API-004, CLD-902;
+         *     T36.6 AC 3, AC 10; ADR-1049).
+         * @enum {string}
+         */
+        HostClass: "direct" | "hosted" | "custom_verified";
         /** @description One host sample, with sizes in bytes and shares in percent. */
         HostInfo: {
             arch: string;
@@ -9562,6 +12786,104 @@ export interface components {
             /** @description Up to an hour of samples (every 15 s), oldest first. */
             history: components["schemas"]["HostPoint"][];
             latest: components["schemas"]["HostInfo"];
+        };
+        /** @description Complete hosted sign-in state returned by `GET /api/v1/cloud/hosted`. */
+        HostedAuthState: {
+            ctAlert: components["schemas"]["CtAlertInfo"];
+            issuer?: string | null;
+            maxRole: components["schemas"]["Role"];
+            pending: components["schemas"]["HostedPendingInfo"][];
+            rpId?: string | null;
+            subjects: components["schemas"]["HostedSubjectInfo"][];
+            syncAllowlist: string[];
+            verifiedCustomHosts: string[];
+        };
+        /** @description Challenge returned when relayed hosted sign-in requires verifying a node-held second factor. */
+        HostedFactorChallenge: {
+            challenge: string;
+            /** Format: int64 */
+            expiresUnixSeconds: number;
+            factorRequired: boolean;
+            passkeyIds: string[];
+            returnTo: string;
+            rpId: string;
+            subject: string;
+            totpAvailable: boolean;
+        };
+        /** @description Registered passkey metadata shown in the admin API (never includes private material). */
+        HostedPasskeyInfo: {
+            alg: string;
+            /** Format: int64 */
+            createdUnixSeconds: number;
+            credentialId: string;
+            label: string;
+            /** Format: int64 */
+            lastUsedUnixSeconds?: number | null;
+            rpId: string;
+            /** Format: int32 */
+            signCount: number;
+        };
+        /** @description An unmapped hosted subject awaiting LAN administrator approval. */
+        HostedPendingInfo: {
+            email?: string | null;
+            /** @description Always `"unverified, from the cloud"`. */
+            emailLabel: string;
+            /** Format: int64 */
+            expiresUnixSeconds: number;
+            /** Format: int64 */
+            firstSeenUnixSeconds: number;
+            issuer: string;
+            /** Format: int64 */
+            lastSeenUnixSeconds: number;
+            remote?: string | null;
+            subject: string;
+        };
+        /** @description Request body for `PUT /api/v1/cloud/hosted/settings`. */
+        HostedSettingsUpdateRequest: {
+            maxRole?: components["schemas"]["Role"] | null;
+            syncAllowlist?: string[] | null;
+            verifiedCustomHosts?: string[] | null;
+        };
+        /** @description An approved hosted subject mapping in `GET /api/v1/cloud/hosted`. */
+        HostedSubjectInfo: {
+            approvedBy: string;
+            /** Format: int64 */
+            approvedUnixSeconds: number;
+            disabled: boolean;
+            /**
+             * @description Effective role after applying `maxRole` (presets are capped by `maxRole`; custom roles
+             *     keep their name and have their permissions intersected with `maxRole` at request time).
+             */
+            effectiveRole: string;
+            email?: string | null;
+            /** @description Always `"unverified, from the cloud"` when `email` is present. */
+            emailLabel?: string | null;
+            hasNodeFactor: boolean;
+            issuer: string;
+            passkeys: components["schemas"]["HostedPasskeyInfo"][];
+            /** @description Assigned local role (`viewer`, `operator`, `admin`, or custom role name) before applying `maxRole`. */
+            role: string;
+            subject: string;
+            totpEnabled: boolean;
+            /** Format: int64 */
+            updatedUnixSeconds: number;
+        };
+        /** @description Request body for `POST /api/v1/auth/hosted/verify`. */
+        HostedVerifyRequest: {
+            challenge: string;
+            passkey?: components["schemas"]["PasskeyAssertionInput"] | null;
+            /** @description 6-digit TOTP code from the user's node-enrolled authenticator app. */
+            totp?: string | null;
+        };
+        /** @description Response body for `POST /api/v1/auth/hosted/verify`. */
+        HostedVerifyResponse: {
+            csrfToken: string;
+            /** Format: int64 */
+            expiresUnixSeconds: number;
+            factor: string;
+            returnTo: string;
+            role: string;
+            subject: string;
         };
         /**
          * @description Which hour a top-K or latency call reads.
@@ -9733,6 +13055,7 @@ export interface components {
         /** @description A list wrapper used by every collection endpoint. */
         Items_ClientInfo: {
             items: {
+                cmdbHint?: components["schemas"]["CmdbHintInfo"] | null;
                 /**
                  * @description The groups that actually apply, highest priority first: `groups` when set, else the
                  *     group of the network its addresses are in (ADR-050), else the default group. Empty
@@ -9746,6 +13069,20 @@ export interface components {
                  * @example network
                  */
                 groupsFrom?: string;
+                /**
+                 * @description REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never
+                 *     reissued; a rename, a MAC change and a group change keep it. Absent only before the node
+                 *     gave the device one (a replica shows it once the primary has published it).
+                 * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+                 */
+                id?: string | null;
+                /**
+                 * @description REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID
+                 *     is the one the node keeps for its name, so renaming it in the file makes a new device with
+                 *     a new ID unless `id = "<id>"` is added to its entry first. Known on the node that takes the
+                 *     writes; false elsewhere.
+                 */
+                idFromNodeMap?: boolean;
                 identity?: components["schemas"]["DeviceIdentity"] | null;
                 /**
                  * @description REQ: OBS-025 — what kind of device it is, as set (`[[client]] kind`), if set.
@@ -9769,6 +13106,32 @@ export interface components {
                 /** @description IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by. */
                 match: string[];
                 name: string;
+                /**
+                 * Format: int64
+                 * @description REQ: DSC-925 (T44.0) - when the name last changed (Unix seconds); absent when not known
+                 *     (a name set before this was recorded). An edit of another field leaves it as it was.
+                 * @example 1764460800
+                 */
+                nameChangedAt?: number | null;
+                /**
+                 * @description REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,
+                 *     `api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at
+                 *     start or reload) or `unknown` (set before this was recorded).
+                 * @example admin_session
+                 */
+                nameOrigin?: string | null;
+                /**
+                 * @description REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+                 *     (`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy
+                 *     level 1 and above it is a hashed label (`ownerHidden`), as names are.
+                 * @example Alex Example
+                 */
+                owner?: string | null;
+                /**
+                 * @description REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,
+                 *     and a form must not send it back.
+                 */
+                ownerHidden?: boolean;
                 /**
                  * @description `file` (defined in the config files: read-only here) or `api` (named in the UI or
                  *     through the API: editable with `PUT /clients/{name}`).
@@ -9900,12 +13263,16 @@ export interface components {
                  */
                 ipv6?: string[];
                 mac: string;
+                /** @description REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = "dhcp"`). */
+                node?: string | null;
                 /**
                  * @description REQ: T8.2 (ADR-166, ADR-942) — a client the router remembers but doesn't see now (UniFi's
                  *     offline clients). It is listed so the admin can see it, but it names no DNS name, gives
                  *     no discovery binding and isn't counted in a network's devices.
                  */
                 offline: boolean;
+                /** @description REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation. */
+                reserved?: boolean;
                 /**
                  * @description REQ: API-012 (T22.3) — the `[[router]]` whose answer named it (`udm`,
                  *     `home-assistant`); absent for mDNS.
@@ -9916,6 +13283,11 @@ export interface components {
                  *     `[clients] mdns`; no MAC).
                  */
                 source: string;
+                /**
+                 * @description REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
+                 *     `abandoned`) for own DHCP leases (`source = "dhcp"`).
+                 */
+                state?: string | null;
             }[];
             /** @description Cluster nodes that couldn't be read, for federated reads (CLU-002). */
             missingNodes?: string[];
@@ -10199,6 +13571,11 @@ export interface components {
         /** @description A list wrapper used by every collection endpoint. */
         Items_LocalName: {
             items: {
+                /**
+                 * @description REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named
+                 *     companion entry and cannot be edited or deleted through `/api/v1/records`.
+                 */
+                managedBy?: string | null;
                 /** @example nas.home.arpa */
                 name: string;
                 records: components["schemas"]["RecordInput"][];
@@ -10223,6 +13600,7 @@ export interface components {
                  */
                 devices: number;
                 dhcpEnd?: string | null;
+                dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
                 /** @description The DHCP pool, when the router serves DHCP on it. */
                 dhcpStart?: string | null;
                 /** @description The domain the router hands out on it. */
@@ -11120,7 +14498,8 @@ export interface components {
                 id: number;
                 /** @description The sign-in provider for users created by OIDC sign-in (they have no password here). */
                 oidcProvider?: string | null;
-                role: components["schemas"]["Role"];
+                /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+                role: string;
                 totpEnabled: boolean;
                 username: string;
             }[];
@@ -11291,6 +14670,11 @@ export interface components {
         };
         /** @description A name WrenDNS answers itself. */
         LocalName: {
+            /**
+             * @description REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named
+             *     companion entry and cannot be edited or deleted through `/api/v1/records`.
+             */
+            managedBy?: string | null;
             /** @example nas.home.arpa */
             name: string;
             records: components["schemas"]["RecordInput"][];
@@ -11706,6 +15090,8 @@ export interface components {
         /** @description The signed-in user. */
         Me: {
             allowBasicApi: boolean;
+            /** @description REQ: API-004 (T36.3) — true when backed by a custom role rather than a built-in preset. */
+            customRole?: boolean;
             /**
              * @description REQ: OBS-035 (T14.13) — a wall display's session: the display's name. It shows only
              *     the wall.
@@ -11714,12 +15100,23 @@ export interface components {
             /** Format: int64 */
             id: number;
             /**
+             * @description REQ: API-910 (T43.7, design 8.4) — the sign-in provider of a user created by OIDC sign-in
+             *     (no password here): the UI offers such an admin "Sign in again to update" instead of the
+             *     password at an update's click.
+             */
+            oidcProvider?: string | null;
+            /** @description REQ: API-004 (T36.3) — effective `"<kind>:<verb>"` permissions for this principal. */
+            permissions?: string[];
+            /**
              * Format: int64
              * @description Unused recovery codes (when TOTP is on).
              */
             recoveryCodesLeft: number;
-            /** @description Effective role (a token's scope caps its owner's role). */
-            role: components["schemas"]["Role"];
+            /**
+             * @description Effective role (`viewer`, `operator`, `admin`, or custom role name; a token's scope caps
+             *     its owner's role).
+             */
+            role: string;
             totpEnabled: boolean;
             username: string;
             /** @description How this request authenticated: `session`, `token`, or `basic`. */
@@ -11736,6 +15133,31 @@ export interface components {
          * @enum {string}
          */
         NameMatch: "substring" | "exact" | "suffix" | "glob" | "regex";
+        /** @description REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool configured on a network. */
+        NetworkDhcpPool: {
+            /**
+             * Format: int32
+             * @description Active leases in this pool.
+             */
+            active: number;
+            /** @description Pool name from `[[dhcp.pool]]`. */
+            name: string;
+            /** @description Last address in the dynamic range. */
+            rangeEnd: string;
+            /** @description First address in the dynamic range. */
+            rangeStart: string;
+            /** @description REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or CIDRs; non-empty marks a relayed pool. */
+            relayAgents?: string[];
+            /** @description True when the router also reports DHCP enabled on an overlapping range. */
+            routerDhcpOverlap: boolean;
+            /** @description Runtime state (`off`, `listen_only`, `serving`). */
+            state: string;
+            /**
+             * Format: int32
+             * @description Usable dynamic addresses in this pool.
+             */
+            total: number;
+        };
         /**
          * @description `GET /api/v1/map/health`: counts by health, what is red or yellow and why, and the busiest
          *     flows. Device names are left out at privacy level 2 and above (they are not in the map then).
@@ -11772,6 +15194,7 @@ export interface components {
              */
             devices: number;
             dhcpEnd?: string | null;
+            dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
             /** @description The DHCP pool, when the router serves DHCP on it. */
             dhcpStart?: string | null;
             /** @description The domain the router hands out on it. */
@@ -12071,6 +15494,145 @@ export interface components {
              */
             time?: string | null;
         };
+        /**
+         * @description Object kinds over which RBAC permissions are expressed (REQ: API-004; ADR-1049 point 5).
+         *
+         *     The first 30 kinds are assignable to custom roles. The remaining 18 kinds represent
+         *     admin-only or guarded areas; they are accepted when parsing permission strings so a custom
+         *     role can name them, while runtime enforcement keeps every admin-only and guarded route
+         *     strictly admin-only (`403 Forbidden`).
+         * @enum {string}
+         */
+        ObjectKind: "clients" | "records" | "zones" | "forwards" | "locations" | "rules" | "upstreams" | "lists" | "groups" | "schedules" | "alerts" | "anomalies" | "ratelimit" | "exclusions" | "simulate" | "map" | "special" | "local" | "kubernetes" | "cmdb" | "tuning" | "analytics" | "querylog" | "blocking" | "cache" | "annotations" | "maintenance" | "drills" | "plans" | "roles" | "guarded" | "secrets" | "routers" | "dns_providers" | "dhcp" | "companions" | "cloud" | "dnstap" | "telemetry" | "oidc_providers" | "discovery" | "cluster" | "updates" | "access" | "users" | "audit" | "pihole" | "backup";
+        /** @description A page of observations. */
+        ObservationPage: {
+            /**
+             * @description The producer's epoch (16 hexadecimal digits): a new one after a restart, a failover or a
+             *     change of the ring's size.
+             */
+            epoch: string;
+            /**
+             * Format: int64
+             * @description The oldest sequence number the ring still holds.
+             */
+            floor: number;
+            /** @description The observations, each a `wrendns.observation/1` record, oldest first. */
+            items: Record<string, never>[];
+            /** @description More observations are waiting: ask again at once. */
+            more: boolean;
+            /**
+             * @description The cursor to ask with next (`after=<next>`).
+             * @example 9f86d081884c7d65.1042
+             */
+            next: string;
+            /** @description The node that produced them (its node ID). */
+            producer: string;
+        };
+        /** @description A page of the snapshot: the latest observation of every present source record. */
+        ObservationSnapshot: {
+            /**
+             * @description Where the ring stood when this page was read: resume `GET /api/v1/observations` from the
+             *     first page's cursor once the last page is read.
+             * @example 9f86d081884c7d65.1042
+             */
+            cursor: string;
+            epoch: string;
+            /** @description Full observations, in a stable order. */
+            items: Record<string, never>[];
+            /** @description The page token of the next page (`after=<next>`); none on the last page. */
+            next?: string | null;
+            producer: string;
+        };
+        /** @description `GET /api/v1/observations/status`: the producer and its ring, and the node's privacy level. */
+        ObservationStatus: {
+            /**
+             * Format: int64
+             * @description Observations the full ring dropped before they were read.
+             */
+            dropped: number;
+            /** @description `[cmdb_feed] enabled`. */
+            enabled: boolean;
+            epoch?: string | null;
+            /**
+             * Format: int64
+             * @description The oldest and newest sequence numbers the ring holds.
+             */
+            floor: number;
+            /** Format: int64 */
+            head: number;
+            /**
+             * Format: int64
+             * @description The last pull of observations or a snapshot (Unix ms); none since the producer's process
+             *     started.
+             */
+            last_pull_unix_ms?: number | null;
+            /**
+             * Format: int32
+             * @description `telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2
+             *     or 3 (owner decision 2026-11-30). Through a member that forwards, the producer's level.
+             */
+            privacy_level: number;
+            /** @description The producer's node ID. */
+            producer?: string | null;
+            /** @description Pulls by token or user name. */
+            pullers: components["schemas"]["Puller"][];
+            /** Format: int64 */
+            pulls: number;
+            /**
+             * Format: int64
+             * @description Present source records (what a snapshot carries).
+             */
+            records: number;
+            /**
+             * Format: int64
+             * @description Source records the normaliser refused.
+             */
+            refused: number;
+            /**
+             * @description The node that answered refuses the observations and the snapshot itself (422
+             *     `privacy_level`): its own privacy level is 2 or 3, or above the producer's, so it does not
+             *     pass on names the producer sends less hidden than its own level allows.
+             */
+            refused_here?: boolean;
+            /**
+             * Format: int64
+             * @description The ring's fill and size, in bytes (`[cmdb_feed] ring_mib`).
+             */
+            ring_bytes: number;
+            /** Format: int64 */
+            ring_capacity_bytes: number;
+            /** Format: int64 */
+            ring_entries: number;
+            /** @description Whether the producer runs (on the node that answered). */
+            running: boolean;
+            /** @description The schema versions served (`wrendns.observation/1`). */
+            schemas: string[];
+            /**
+             * Format: int64
+             * @description What the snapshot store holds in memory, in bytes (the latest body of every present record,
+             *     with its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not
+             *     sent (`untracked`).
+             */
+            snapshot_bytes?: number;
+            /** Format: int64 */
+            snapshot_capacity_bytes?: number;
+            /**
+             * Format: int64
+             * @description When the producer started (Unix ms).
+             */
+            started_unix_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Source records not sent because the producer tracks the most it keeps (16,384 records, or
+             *     the snapshot store's cap).
+             */
+            untracked: number;
+            /**
+             * Format: int64
+             * @description The node's observation window, in seconds (an unchanged record is sent once per window).
+             */
+            window_secs: number;
+        };
         /** @description A "Sign in with ..." button. */
         OidcButton: {
             id: string;
@@ -12231,6 +15793,43 @@ export interface components {
              *     (apps that break retry; ad libraries do too).
              */
             retryBursts: number;
+        };
+        /** @description `WebAuthn`/passkey assertion payload for `POST /api/v1/auth/hosted/verify`. */
+        PasskeyAssertionInput: {
+            /** @description Base64url-encoded `WebAuthn` `authenticatorData` bytes. */
+            authenticatorData: string;
+            /** @description Base64url-encoded `clientDataJSON` bytes. */
+            clientDataJson: string;
+            credentialId: string;
+            /** @description Base64url-encoded signature bytes (ASN.1 DER for ES256, 64-byte raw for `EdDSA`). */
+            signature: string;
+        };
+        /** @description Response body for beginning node-held passkey registration on the LAN. */
+        PasskeyRegisterBeginResponse: {
+            challenge: string;
+            /** @description Supported COSE algorithm identifiers (`-7` ES256, `-8` `EdDSA`). */
+            pubKeyCredParams: number[];
+            rpId: string;
+            rpName: string;
+            /** Format: int64 */
+            timeoutMs: number;
+            userId: string;
+            userName: string;
+        };
+        /** @description Request body for finishing node-held passkey registration on the LAN. */
+        PasskeyRegisterFinishRequest: {
+            /** @description `"ES256"` (65-byte uncompressed P-256 point) or `"EdDSA"` (32-byte Ed25519 public key). */
+            alg: string;
+            /** @description Optional base64url-encoded `authenticatorData` bytes (checked for RP ID hash and UP flag). */
+            authenticatorData?: string | null;
+            challenge: string;
+            /** @description Base64url-encoded `clientDataJSON` bytes (`type: "webauthn.create"`). */
+            clientDataJson: string;
+            credentialId: string;
+            /** @description Human-readable credential name (e.g. `"YubiKey 5"`). */
+            label: string;
+            /** @description Base64url-encoded raw public key bytes. */
+            publicKey: string;
         };
         PasswordChange: {
             currentPassword: string;
@@ -12469,6 +16068,14 @@ export interface components {
          *     }
          */
         Problem: {
+            /** @description With `invalid_parameter`: the field at fault (`bakeSecs`). */
+            field?: string | null;
+            /**
+             * @description The code's own reason, where it has several (`update_blocked`, `reauth_failed`,
+             *     `plan_stale`, `too_many_attempts`, ...).
+             */
+            reason?: string | null;
+        } & {
             /** @description Stable machine-readable code. */
             code: components["schemas"]["Code"];
             /** @description What went wrong in this request. */
@@ -12552,6 +16159,12 @@ export interface components {
             password?: string | null;
             /** @description From a signed-in session with two-factor sign-in on: the current code. */
             totp?: string | null;
+        };
+        /** @description Pulls by one token (or user). */
+        Puller: {
+            name: string;
+            /** Format: int64 */
+            pulls: number;
         };
         /** @description REQ: OBS-032 — where queries went. */
         QueryFlow: {
@@ -12824,6 +16437,41 @@ export interface components {
          * @enum {string}
          */
         Role: "viewer" | "operator" | "admin";
+        /** @description One built-in or custom RBAC role (REQ: API-004). */
+        RoleInfo: {
+            builtin: boolean;
+            /** Format: int64 */
+            createdUnixSeconds?: number | null;
+            description: string;
+            /**
+             * Format: int64
+             * @description Number of hosted OIDC subjects assigned this role.
+             */
+            hostedSubjectCount: number;
+            name: string;
+            /** @description Permission strings of the form `"<kind>:<verb>"`. */
+            permissions: string[];
+            /** Format: int64 */
+            updatedUnixSeconds?: number | null;
+            /**
+             * Format: int64
+             * @description Number of local/OIDC users assigned this role.
+             */
+            userCount: number;
+        };
+        /** @description Metadata describing one object kind for `GET /api/v1/roles` (REQ: API-004). */
+        RoleKindInfo: {
+            adminOnly: boolean;
+            description: string;
+            kind: string;
+            label: string;
+            verbs: string[];
+        };
+        /** @description Response of `GET /api/v1/roles` (REQ: API-004). */
+        RoleList: {
+            items: components["schemas"]["RoleInfo"][];
+            kinds: components["schemas"]["RoleKindInfo"][];
+        };
         /** @description REQ: CLU-013 — what a rollout or pin action did (or, as a dry run, would do). */
         RolloutAction: {
             changes?: string[];
@@ -13081,6 +16729,13 @@ export interface components {
          * @enum {string}
          */
         Scope: "read" | "write" | "admin";
+        /**
+         * Format: password
+         * @description REQ: API-910 (ADR-1124 point 18) — a secret the administrator typed (a password or an
+         *     authenticator code): no `Debug`, `Display` or log form prints it, and it is never serialized
+         *     back.
+         */
+        Secret: string;
         /** @description REQ: API-015, AGT-002 — what a `PUT` or `DELETE` did (or, with `dryRun`, would do). */
         SecretChange: {
             applied: boolean;
@@ -13248,6 +16903,16 @@ export interface components {
             /** @example TikTok */
             name: string;
         };
+        /**
+         * @description Which sign-in mechanism opened a UI session (REQ: API-004, API-016).
+         * @enum {string}
+         */
+        SessionAuthKind: "password" | "oidc" | "hosted_oidc" | "display";
+        /**
+         * @description Where a UI session was opened (REQ: API-004, API-016; T36.6 AC 6).
+         * @enum {string}
+         */
+        SessionOrigin: "lan" | "relayed";
         SetupRequest: {
             /** @description At least 10 characters. */
             password: string;
@@ -13405,6 +17070,13 @@ export interface components {
              * @description Events dropped since this node started (the buffer was full, or a batch was refused).
              */
             dropped: number;
+            /**
+             * @description REQ: API-016, API-014 (ADR-1129) - set on a sink stored through the API that the sink of
+             *     the same name in the configuration file hides (it is not running, and `source` is `api`).
+             *     The list has two items of that name: the file's and this one. `DELETE /api/v1/sinks/{name}`
+             *     removes this stored copy and leaves the file's sink as it is. Absent otherwise.
+             */
+            hiddenByFile?: boolean;
             /**
              * @description Where events go: the file, the syslog address or the webhook URL (a password in it
              *     removed, API-014).
@@ -13592,7 +17264,11 @@ export interface components {
             durationMs?: number | null;
             /** @description Why the test failed, in words. */
             error?: string | null;
-            /** @description The node that ran the test (the designated node, which may not be the one asked). */
+            /**
+             * @description The node that ran the test (the designated node, which may not be the one asked), when
+             *     `[discovery] node` names it: its name at privacy level 0, its label at level 1 and above (a
+             *     node ID stays clear), as in the status.
+             */
             node?: string | null;
             /** @description What happens next, in a sentence. */
             note: string;
@@ -14107,6 +17783,16 @@ export interface components {
             /** Format: int64 */
             windowSeconds: number;
         };
+        /**
+         * @description REQ: API-910 (design 8.1 step 5) — the authenticator code when the provider reported no sign-in
+         *     time: the one-use handle the return page got, and the code.
+         */
+        UpdateCodeRequest: {
+            /** @description The handle in the return address (`proof`), valid 2 minutes, used once. */
+            proof: components["schemas"]["Secret"];
+            /** @description The code from your authenticator. */
+            totp: components["schemas"]["Secret"];
+        };
         /** @description REQ: OPS-903 (T43.4, ADR-1124 point 8) — the helper's last job. */
         UpdateHelperJob: {
             /** @description The helper's code (`start_failed`, `service_failed`, ...). */
@@ -14167,6 +17853,179 @@ export interface components {
             /** @description `/var/lib/wrendns-update/disabled` (`sudo wrendns update-helper disable`). */
             marker: boolean;
         };
+        /** @description One member as this node sees it. */
+        UpdateNodeInfo: {
+            /** @description The node's release channel (`stable` or `edge`). */
+            channel?: string | null;
+            /** @description Connected and heard from recently. */
+            connected: boolean;
+            /**
+             * @description The helper's state: `absent`, `present`, `unreachable`, `off` or `units_outdated`
+             *     (absent from builds before the helper).
+             */
+            helper?: string | null;
+            /** @description `native`, `container` or `helm`, as the node's helper reports it (absent from older builds). */
+            installType?: string | null;
+            job?: components["schemas"]["UpdateHelperJob"] | null;
+            /** @description In a maintenance window now. */
+            maintenance: boolean;
+            /** @description The node's ID (`local` on a single node). */
+            node: string;
+            note?: string | null;
+            /**
+             * @description What turns updates from the web UI off on the node (`marker`, `file`, `environment`, `ui`),
+             *     as its helper's `status.json` and its own switch give them. Read-only.
+             */
+            offBy: string[];
+            ready: boolean;
+            site?: string;
+            /** @description This node answered. */
+            thisNode: boolean;
+            /**
+             * Format: int32
+             * @description The helper's units version, and a severe note (`restore_mismatch`).
+             */
+            units?: number | null;
+            version: string;
+        };
+        /**
+         * @description REQ: API-910 (T43.6, design 8.1 step 1, ADR-1125 point 25a) — begins an OIDC administrator's
+         *     fresh sign-in at the provider for one start, Retry or Continue without a node.
+         */
+        UpdateOidcBeginRequest: {
+            /** @description A start on a single node: DNS stops during its restart. */
+            acknowledgeDnsGap?: boolean | null;
+            /**
+             * Format: int32
+             * @description A start: how long each node's update is watched (60 to 3600; default 300).
+             */
+            bakeSecs?: number | null;
+            /** @description Retry and Continue: the node's ID. */
+            node?: string | null;
+            /** @description `start`, `retry` or `skip` (Continue without the node). */
+            operation: string;
+            /** @description A start: the plan's ID. */
+            planId?: string | null;
+            /** @description A start: why (one line, at most 200 characters). */
+            reason?: string | null;
+        };
+        /** @description Where to send the browser: the provider's sign-in page. */
+        UpdateOidcBegun: {
+            authorizeUrl: string;
+        };
+        /** @description The answer of `GET /api/v1/updates`. */
+        UpdateOverview: {
+            available?: components["schemas"]["UpdateTargetInfo"] | null;
+            /** @description The node that answered. */
+            node: string;
+            nodes: components["schemas"]["UpdateNodeInfo"][];
+            /** @description The member this node knows as primary (absent on a single node or when it knows none). */
+            primary?: string | null;
+            rollout?: components["schemas"]["UpdateRolloutInfo"] | null;
+        };
+        /** @description The answer of `POST /api/v1/updates/plan`: what a start would do. */
+        UpdatePlan: {
+            /**
+             * @description Why a start would be refused now (`cluster_pinned`, `config_bake`, `drill_running`,
+             *     `protocol_window`, `too_few_nodes`, `emergency_primary`).
+             */
+            blockers: string[];
+            channel: string;
+            /** @description The index's date. */
+            date: string;
+            /** @description A single node: DNS stops during its restart (the start needs `acknowledgeDnsGap`). */
+            dnsGap: boolean;
+            notesUrl?: string | null;
+            /** @description Send it with the start; valid 10 minutes, and only while nothing changed. */
+            planId: string;
+            /** @description The primary that made the plan. */
+            primary: string;
+            skipped: components["schemas"]["UpdatePlanSkip"][];
+            /** @description In order: canaries, replicas, witnesses, the primary last. */
+            steps: components["schemas"]["UpdatePlanStep"][];
+            targetCommit: string;
+            targetVersion: string;
+        };
+        /** @description One member the plan does not update, and why. */
+        UpdatePlanSkip: {
+            kind: string;
+            node: string;
+            /**
+             * @description `up_to_date`, `container`, `helm`, `ephemeral`, `offline`, `maintenance`, `no_ui_updates`,
+             *     `helper_missing`, `helper_unreachable`, `updates_off`, `units_outdated`, `channel`,
+             *     `too_old`, `no_asset`, `job_open`, `not_native`.
+             */
+            reason: string;
+            /** @description Offline and maintenance are warnings: the rollout pauses for them, then goes on. */
+            warning: boolean;
+        };
+        /** @description One member the plan updates. */
+        UpdatePlanStep: {
+            /** @description The version it runs now. */
+            from: string;
+            /** @description The primary updated in place (no hand-over). */
+            inPlace: boolean;
+            /** @description `canary`, `replica`, `witness` or `primary` (the order). */
+            kind: string;
+            node: string;
+        };
+        /** @description The proof for a Retry or a Continue without this node. */
+        UpdateProofRequest: {
+            password?: components["schemas"]["Secret"] | null;
+            totp?: components["schemas"]["Secret"] | null;
+        };
+        /** @description Request body for `PATCH /api/v1/roles/{name}` (REQ: API-004). */
+        UpdateRoleRequest: {
+            description?: string | null;
+            permissions?: string[] | null;
+        };
+        /** @description A rollout, as the primary keeps it. */
+        UpdateRolloutInfo: {
+            /** Format: int64 */
+            advancedUnixSeconds: number;
+            /** Format: int32 */
+            bakeSecs: number;
+            /** @description The administrator who started it, and the node they used. */
+            by: string;
+            channel: string;
+            /**
+             * Format: int32
+             * @description The current step's number (0: none).
+             */
+            current: number;
+            entryNode: string;
+            id: string;
+            /** @description Why it paused or stopped. */
+            reason?: string;
+            /** Format: int64 */
+            startedUnixSeconds: number;
+            /** @description `running`, `paused`, `stopped`, `cancelled`, `finished` or `finished_with_skips`. */
+            state: string;
+            steps: components["schemas"]["UpdateStepInfo"][];
+            targetCommit: string;
+            targetVersion: string;
+            /** @description The reason they gave. */
+            why?: string;
+        };
+        /** @description Starts a rollout from a plan. */
+        UpdateStartRequest: {
+            /**
+             * @description A single node: DNS stops during its restart, about a minute (up to 4 minutes if it has to be
+             *     restored). The start needs this ticked.
+             */
+            acknowledgeDnsGap?: boolean | null;
+            /**
+             * Format: int32
+             * @description How long each node's update is watched before it is kept (60 to 3600; default 300).
+             */
+            bakeSecs?: number | null;
+            password?: components["schemas"]["Secret"] | null;
+            /** @description The plan's ID (`POST /api/v1/updates/plan`), valid 10 minutes. */
+            planId: string;
+            /** @description Why (one line, at most 200 characters; kept in the audit log and the rollout). */
+            reason?: string | null;
+            totp?: components["schemas"]["Secret"] | null;
+        };
         /** @description Update status from the signed release index (ADR-046). */
         UpdateStatus: {
             /**
@@ -14192,6 +18051,40 @@ export interface components {
              */
             state: string;
         };
+        /** @description One step of a rollout. */
+        UpdateStepInfo: {
+            /**
+             * Format: int64
+             * @description REQ: API-910 (T43.7, design 8.4) — while it bakes: when its bake began (Unix seconds), so
+             *     the UI shows the time left of the rollout's `bakeSecs`.
+             */
+            bakeFromUnixSeconds?: number | null;
+            /** @description Why it ended as it did (the helper's code, a node's refusal, a skip's reason). */
+            code?: string;
+            /** @description The node's update job. */
+            jobId?: string;
+            node: string;
+            /** Format: int32 */
+            number: number;
+            /** @description The primary's own step (last; a hand-over first unless it is updated in place). */
+            primary: boolean;
+            /**
+             * @description `waiting`, `handing_over`, `ordered`, `installing`, `baking`, `committing`, `restoring`,
+             *     then `updated`, `failed`, `restored`, `restore_failed`, `timed_out`, `cancelled` or
+             *     `skipped`.
+             */
+            state: string;
+        };
+        /** @description The newest release this node's channel offers, from the verified index. */
+        UpdateTargetInfo: {
+            channel: string;
+            commit: string;
+            /** @description The index's date. */
+            date: string;
+            /** @description The release notes. */
+            notesUrl?: string | null;
+            version: string;
+        };
         UpdateUser: {
             allowBasicApi?: boolean | null;
             disabled?: boolean | null;
@@ -14199,7 +18092,16 @@ export interface components {
             password?: string | null;
             /** @description Turn off the user's TOTP (if they lost their device). */
             resetTotp?: boolean | null;
-            role?: components["schemas"]["Role"] | null;
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or existing custom role name. */
+            role?: string | null;
+        };
+        /** @description Request body for `PUT /api/v1/cloud/hosted/subjects/{subject}`. */
+        UpsertHostedSubjectRequest: {
+            disabled?: boolean | null;
+            email?: string | null;
+            issuer?: string | null;
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+            role: string;
         };
         /**
          * @description REQ: OBS-019 (ADR-108) — one node's view of its upstreams' answers: second opinions
@@ -14360,10 +18262,16 @@ export interface components {
             id: number;
             /** @description The sign-in provider for users created by OIDC sign-in (they have no password here). */
             oidcProvider?: string | null;
-            role: components["schemas"]["Role"];
+            /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
+            role: string;
             totpEnabled: boolean;
             username: string;
         };
+        /**
+         * @description Action verb on an object kind (REQ: API-004; ADR-1049 point 5).
+         * @enum {string}
+         */
+        Verb: "read" | "create" | "update" | "remove";
         /** @description What a `vqlog` query costs (REQ: AGT-012). */
         VqlogCost: {
             blocks: number;
@@ -16098,6 +20006,206 @@ export interface operations {
             };
         };
     };
+    self_passkey_begin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description WebAuthn registration options scoped to `<slug>.<suffix>`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyRegisterBeginResponse"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_passkey_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyRegisterFinishRequest"];
+            };
+        };
+        responses: {
+            /** @description Registered. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedPasskeyInfo"];
+                };
+            };
+            /** @description Invalid passkey payload. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_totp_enable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            /** @description TOTP enabled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong or reused TOTP code. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Secret and otpauth URL; confirm with `/api/v1/auth/hosted/totp/enable`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetup"];
+                };
+            };
+            /** @description Requires a LAN hosted OIDC session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    hosted_verify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedVerifyRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified: relayed session cookie set. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedVerifyResponse"];
+                };
+            };
+            /** @description Malformed request body. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Expired challenge, wrong browser binding, or invalid TOTP/passkey. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Refused (for example, `ct_alert_active` or disabled subject). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed second-factor attempts for this account. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -16217,12 +20325,30 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Signed in (to the UI), or back to sign-in with `loginError`. */
+            /** @description Relayed hosted sign-in requires verifying a node-held second factor (`Accept: application/json`). */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedFactorChallenge"];
+                };
+            };
+            /** @description Signed in (to the UI), or back to sign-in with `loginError`; for an update proof, to `/#/cluster?update=done|code|failed`. */
             302: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Hosted sign-in refused (`pending_approval`, `node_factor_required`, or `ct_alert_active` when `Accept: application/json`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
             };
         };
     };
@@ -16247,6 +20373,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Refused (for example, an active CT alert blocks relayed sign-in). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
             };
             /** @description Not found. */
             404: {
@@ -17313,12 +21448,270 @@ export interface operations {
             };
         };
     };
+    get_client: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID or its configured name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device; `ETag` is the configuration version it was read at. */
+            200: {
+                headers: {
+                    /** @description The configuration version, quoted (`"7"`): send it as `If-Match`. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientInfo"];
+                };
+            };
+            /** @description No configured device has that ID or name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_client: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's registry ID or current name (or the name for a new one). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientInput"];
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientChange"];
+                };
+            };
+            /** @description An agent token without `config:write:locations` tried to set, change or remove the device's location pin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Addressed by a registry ID no device holds (an ID is given by the node, never chosen by a caller). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Defined in the config files, or an Idempotency-Key reused for another request. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match: the config changed since that version. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resulting configuration is invalid (e.g. an unknown group). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_client: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's registry ID or name. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientChange"];
+                };
+            };
+            /** @description An agent token without `config:write:locations` tried to delete a device that has a location pin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No device by that name was created through the API. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Defined in the config files. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_cmdb_hint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CmdbHintInput"];
+            };
+        };
+        responses: {
+            /** @description Stored; every node shows it with the next configuration version. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CmdbHintChange"];
+                };
+            };
+            /** @description A uid of the wrong form, an empty or too long name, or a class not on the list. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An agent token without `cmdb:writeback`, or one restricted to a group. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No configured device has this registry ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The cluster is pinned to a version, or this node is a read-only replica. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     identity: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description An address, or a named device's name. */
+                /** @description An address, or a named device's name or registry ID. */
                 id: string;
             };
             cookie?: never;
@@ -17350,7 +21743,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description A device's name, an address, or a workload. */
+                /** @description A device's registry ID or name, an address, or a workload. */
                 id: string;
             };
             cookie?: never;
@@ -17385,7 +21778,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description An address, or a named device's name. */
+                /** @description An address, or a named device's name or registry ID. */
                 id: string;
             };
             cookie?: never;
@@ -17474,75 +21867,26 @@ export interface operations {
             };
         };
     };
-    put_client: {
+    get_hosted_state: {
         parameters: {
-            query?: {
-                /** @description Validate and report the change without applying it. */
-                dryRun?: boolean;
-                /**
-                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
-                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
-                 *     change would have done to those queries (`simulation`). `auto`: only when
-                 *     `[simulate] plans_by_default` is on.
-                 */
-                simulate?: string;
-                /**
-                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
-                 *     Default now.
-                 */
-                simulateUntil?: string;
-            };
+            query?: never;
             header?: never;
-            path: {
-                /** @description The device's current name (or the name for a new one). */
-                name: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ClientInput"];
-            };
-        };
+        requestBody?: never;
         responses: {
-            /** @description Applied (or, with dryRun, what would change). */
+            /** @description Current hosted sign-in state. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ClientChange"];
+                    "application/json": components["schemas"]["HostedAuthState"];
                 };
             };
-            /** @description An agent token without `config:write:locations` tried to set, change or remove the device's location pin. */
+            /** @description Admin session required; refused for agents. */
             403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Defined in the config files, or an Idempotency-Key reused for another request. */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description If-Match: the config changed since that version. */
-            412: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The resulting configuration is invalid (e.g. an unknown group). */
-            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17552,43 +21896,30 @@ export interface operations {
             };
         };
     };
-    delete_client: {
+    ack_ct_alert: {
         parameters: {
-            query?: {
-                /** @description Validate and report the change without applying it. */
-                dryRun?: boolean;
-                /**
-                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
-                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
-                 *     change would have done to those queries (`simulation`). `auto`: only when
-                 *     `[simulate] plans_by_default` is on.
-                 */
-                simulate?: string;
-                /**
-                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
-                 *     Default now.
-                 */
-                simulateUntil?: string;
-            };
+            query?: never;
             header?: never;
-            path: {
-                /** @description The device's name. */
-                name: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Optional acknowledgement note. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CtAlertAckRequest"] | null;
+            };
+        };
         responses: {
-            /** @description The result. */
+            /** @description CT alert acknowledged; relayed sign-in re-enabled. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ClientChange"];
+                    "application/json": components["schemas"]["HostedAuthState"];
                 };
             };
-            /** @description An agent token without `config:write:locations` tried to delete a device that has a location pin. */
+            /** @description Requires a LAN interactive admin session. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17597,7 +21928,37 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No device by that name was created through the API. */
+        };
+    };
+    reject_pending: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -17606,7 +21967,471 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Defined in the config files. */
+        };
+    };
+    approve_pending: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovePendingRequest"];
+            };
+        };
+        responses: {
+            /** @description Approved and mapped. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedSubjectInfo"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session (`lan_session_required`, `remote_not_allowed`, or `agent_not_allowed`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No unexpired pending entry for that subject. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_hosted_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostedSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated hosted sign-in state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedAuthState"];
+                };
+            };
+            /** @description Invalid hostname or sync kind. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upsert_subject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertHostedSubjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedSubjectInfo"];
+                };
+            };
+            /** @description Invalid subject or missing issuer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_subject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_passkey_begin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description WebAuthn registration options. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasskeyRegisterBeginResponse"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_passkey_finish: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyRegisterFinishRequest"];
+            };
+        };
+        responses: {
+            /** @description Registered. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostedPasskeyInfo"];
+                };
+            };
+            /** @description Invalid passkey payload. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_passkey_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+                /** @description Passkey credential ID */
+                credential_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Passkey removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_totp_disable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description TOTP disabled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_totp_enable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            /** @description TOTP enabled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Wrong or reused TOTP code. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_subject_totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Portal-minted subject ID (`sub`) */
+                subject: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description TOTP secret and otpauth URL. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetup"];
+                };
+            };
+            /** @description Requires a LAN interactive admin session. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_new_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Optional confirmation phrase and audit reason. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CloudActionRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description New cloud key generated; returns its grouped 8x8 fingerprint. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudNewKeyResponse"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node is a witness or ephemeral pod. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17615,8 +22440,318 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The configuration changed since the If-Match version: re-read it and retry. */
-            412: {
+        };
+    };
+    cloud_link_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Attempt identifier returned by POST /api/v1/cloud/link/start. */
+                attempt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current status of the device-code link attempt. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudLinkPollResponse"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No link attempt with that ID (unknown or cleared by restart). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_link_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Optional staging portal URL override and audit reason. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CloudLinkStartRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Device code and member key fingerprints to confirm in the portal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudLinkStartResponse"];
+                };
+            };
+            /** @description Invalid portal URL or malformed request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Cluster cannot link now (standalone, replica, emergency primary, upgrade gate holding, or another attempt is running). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_move_slug: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudMoveSlugRequestBody"];
+            };
+        };
+        responses: {
+            /** @description MoveSlugConfirm queued on the tunnel. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudMoveSlugResponse"];
+                };
+            };
+            /** @description Invalid move_id or decision (must be `confirm` or `decline`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No matching standing MoveSlugRequest on this node. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Optional audit reason. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CloudActionRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Retry triggered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudRetryResponse"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node is not linked. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_update_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSettingsRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated WrenDNS Cloud settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSettingsResponse"];
+                };
+            };
+            /** @description Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current WrenDNS Cloud status on this node. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudStatus"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_unlink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Optional confirmation phrase and audit reason. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CloudActionRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Unlink marker committed and Disconnect queued. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudUnlinkResponse"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node is not linked or not the primary. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18199,6 +23334,125 @@ export interface operations {
             };
         };
     };
+    put_cmdb_feed_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin may change the observation feed's settings; agents never. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`, or `members_too_old`: a member runs an older version. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is unknown or out of range, or `enabled` at privacy level 2 or more. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_cmdb_feed_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin may change the observation feed's settings; agents never. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing was changed through the API: the file's settings are in effect already. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     put_cmdb_settings: {
         parameters: {
             query?: {
@@ -18719,6 +23973,745 @@ export interface operations {
             };
         };
     };
+    list_companions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Registered companion pages for the caller's role and shell origin. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionsList"];
+                };
+            };
+        };
+    };
+    discover_companion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionDiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description Discovery result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionDiscovery"];
+                };
+            };
+            /** @description Malformed upstream URL. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin session required; refused to agents. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Refused address class or member address. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion unreachable. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rotate_companion_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated JWKS and member list after rotation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionKeys"];
+                };
+            };
+            /** @description Admin session required; refused to agents and over the relay. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Companion self view and shell origins. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionSelf"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_ended_sessions: {
+        parameters: {
+            query?: {
+                /** @description Opaque sequence cursor from the previous ended-sessions response; omit on first poll or after 410 `cursor_expired`. */
+                since?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ended session entries and next cursor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEndedSessions"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Cursor expired (older than 24 hours). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_entitlement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified cloud-signed entitlement bundle and key manifest for this licensed companion. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEntitlementAnswer"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unlicensed companion (no `product` declared). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_introspect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionIntrospectRequest"];
+            };
+        };
+        responses: {
+            /** @description Introspection verdict. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionIntrospectAnswer"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cluster Ed25519 JWKS and member list. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionKeys"];
+                };
+            };
+            /** @description Invalid, rotated, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion token required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    companion_self_rotated_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New companion token (returned once). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionRotatedToken"];
+                };
+            };
+            /** @description Invalid, expired, or removed companion token. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Rotated token was already pulled; both tokens revoked. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_companion: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Keep the managed DNS record as an ordinary record after removing the companion (default
+                 *     `false`).
+                 */
+                keepRecord?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Companion removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No companion with that ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_companion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionPatch"];
+            };
+        };
+        responses: {
+            /** @description Updated companion entry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionEntry"];
+                };
+            };
+            /** @description No companion with that ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Weakening change must go through /api/v1/guarded/companions. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    issue_companion_pass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionPassRequest"];
+            };
+        };
+        responses: {
+            /** @description Fresh pass prefix and rolling expiry. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionPassAnswer"];
+                };
+            };
+            /** @description Invalid theme value. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description HTTPS/loopback required, cross-site refused, non-interactive session, below min_role, not relayed, or unlicensed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion not found or disabled. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Request Host is not one of this node's shell origins. */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Pass rate limit (10/min per session and companion). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_companion_pass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active pass(es) for this session and companion ended. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Interactive session required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    step_up_companion_pass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionPassStepUpRequest"];
+            };
+        };
+        responses: {
+            /** @description Step-up recorded for subsequent assertions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionPassStepUpAnswer"];
+                };
+            };
+            /** @description Step-up failed, no second factor, or below min_role. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion not found or disabled. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Step-up cooldown (30 s per companion). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    issue_companion_ticket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionTicketRequest"];
+            };
+        };
+        responses: {
+            /** @description Signed handoff ticket. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionTicketAnswer"];
+                };
+            };
+            /** @description Bad request or invalid 22-char base64url nonce. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description HTTPS required, non-interactive credential, below min_role, step-up failed, or unlicensed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Companion not found or disabled. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Ticket rate limit (10/min) or 30 s step-up cooldown. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    issue_companion_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fresh version 1 pairing bundle (shown once). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionPairingBundle"];
+                };
+            };
+            /** @description Admin session required; refused to agents and over the relay. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No companion with that ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Node secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     config_entries: {
         parameters: {
             query?: {
@@ -18742,6 +24735,73 @@ export interface operations {
             };
         };
     };
+    dhcp_check_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active probe completed; lists any DHCPv4 servers that answered and the probe MAC used. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpCheckResponse"];
+                };
+            };
+            /** @description Not an admin session (`agent_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Checked too recently (`rate_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description DHCP listener not running or port 68 in use. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dhcp_cluster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The DHCP cluster record, roles, waits, and replication state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpClusterResponse"];
+                };
+            };
+        };
+    };
     dhcp_leases: {
         parameters: {
             query?: never;
@@ -18758,6 +24818,522 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Items_DhcpLease"];
+                };
+            };
+        };
+    };
+    dhcp_release_lease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Client MAC address (`aa:bb:cc:dd:ee:ff`). */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lease(s) for the MAC moved to RESET; lists the affected IPv4 addresses. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpReleaseResponse"];
+                };
+            };
+            /** @description Invalid MAC address. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an admin or agent token (`agent_not_allowed`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No active DHCP lease for this MAC. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description DHCP listener not running. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dhcp_observations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The DHCP observations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpObservationsResponse"];
+                };
+            };
+        };
+    };
+    list_dhcp_pools: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pools. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpPoolList"];
+                };
+            };
+        };
+    };
+    get_dhcp_pool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The pool's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pool. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpPoolEntry"];
+                };
+            };
+            /** @description No such pool. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_dhcp_pool: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The pool's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DhcpPoolBody"];
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can change a DHCP pool. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define this pool; or `members_too_old`: a cluster member runs an older version. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong, or the configuration wouldn't be valid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_dhcp_pool: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The pool's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove a DHCP pool. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No DHCP pool by that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A reservation would be left outside every pool. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_dhcp_reservations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reservations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpReservationList"];
+                };
+            };
+        };
+    };
+    get_dhcp_reservation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The MAC address. */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The reservation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpReservationEntry"];
+                };
+            };
+            /** @description No such reservation. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_dhcp_reservation: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The MAC address. */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DhcpReservationBody"];
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can change a DHCP reservation. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define this reservation; or `members_too_old`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong, the address is in no pool, or the configuration wouldn't be valid. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_dhcp_reservation: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The MAC address. */
+                mac: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove a DHCP reservation. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No DHCP reservation for that MAC. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dhcp_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The DHCP runtime status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpStatusResponse"];
                 };
             };
         };
@@ -23032,6 +29608,172 @@ export interface operations {
             };
         };
     };
+    observations: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Observations: the cursor `<epoch>.<seq>` (the `next` of the previous page, or a snapshot's
+                 *     `cursor`). Snapshot: the `next` page token of the previous snapshot page; none for the first.
+                 */
+                after?: string;
+                /** @description Items per page, 1 to 500 (default 500). A page also stops at 1 MiB of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationPage"];
+                };
+            };
+            /** @description `after` is not a cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `snapshot_required`: take a snapshot. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    observations_snapshot: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Observations: the cursor `<epoch>.<seq>` (the `next` of the previous page, or a snapshot's
+                 *     `cursor`). Snapshot: the `next` page token of the previous snapshot page; none for the first.
+                 */
+                after?: string;
+                /** @description Items per page, 1 to 500 (default 500). A page also stops at 1 MiB of items. */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationSnapshot"];
+                };
+            };
+            /** @description `after` is not a page token. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    observations_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationStatus"];
+                };
+            };
+            /** @description The producer can't be reached or is too old. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_oidc_providers: {
         parameters: {
             query?: never;
@@ -23341,7 +30083,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files set the OTLP destination. */
+            /** @description `set_by_file`: the config files set the OTLP destination; `gitops_managed`: the configuration comes from Git and the export is not one this node left out at load. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -24317,6 +31059,220 @@ export interface operations {
             };
         };
     };
+    list_roles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Built-in presets, custom roles, and object kinds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleList"];
+                };
+            };
+        };
+    };
+    create_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleInfo"];
+                };
+            };
+            /** @description Invalid role name, description, or permission string. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires built-in admin on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Built-in name, duplicate name, 64-role cap, replica node, or cluster member too old (`upgrade_required`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Role name (built-in preset or custom slug) */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Role details. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleInfo"];
+                };
+            };
+            /** @description No role with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Custom role slug */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Requires built-in admin on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No custom role with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Built-in role, role still assigned, or replica node. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_role: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Custom role slug */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleInfo"];
+                };
+            };
+            /** @description Invalid description or permission string. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Requires built-in admin on the local network. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No custom role with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Built-in role or replica node. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_routers: {
         parameters: {
             query?: never;
@@ -24471,6 +31427,195 @@ export interface operations {
             };
             /** @description `set_by_file`: the config files define it. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_router_config_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Configured UniFi router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Backup versions for this router. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupListResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No router with that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_router_config_backups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Configured router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted backup count. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupDeleteResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    diff_router_config_backups: {
+        parameters: {
+            query: {
+                /** @description Device key (`"controller"` by default). */
+                device?: string;
+                /** @description Earlier version number. */
+                from: number;
+                /** @description Later version number. */
+                to: number;
+            };
+            header?: never;
+            path: {
+                /** @description Configured UniFi router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redacted unified diff between the two versions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupDiffResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Router or backup version not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Secrets store is locked. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    snapshot_router_config_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Configured UniFi router name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Snapshot result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBackupSnapshotResponse"];
+                };
+            };
+            /** @description Admin only; agents get `agent_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Router not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Router is not a UniFi router. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Secrets store locked or UniFi controller unreachable. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25282,7 +32427,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files define it. */
+            /** @description `set_by_file`: the config files define it and no copy is stored through the API; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -26444,6 +33589,26 @@ export interface operations {
             };
         };
     };
+    update_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The members and the rollout. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateOverview"];
+                };
+            };
+        };
+    };
     put_updates_settings: {
         parameters: {
             query?: {
@@ -26484,7 +33649,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`. */
+            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -26558,7 +33723,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`. */
+            /** @description Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -26569,6 +33734,442 @@ export interface operations {
             };
             /** @description The API sets nothing on that node. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdatePlan"];
+                };
+            };
+            /** @description No verified release index yet (`update_not_available`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many plans asked by this caller or through this node (`rate_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_proof_code: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Performed. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description `reauth_failed` (`flow_expired`, `binding_mismatch`, `wrong_user`, `wrong_code`, `not_admin`), `local_factor_required`, `agent_not_allowed`, `reauth_required`, `remote_not_allowed`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description As for the operation (`plan_stale`, `update_running`, ...). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_proof_oidc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOidcBeginRequest"];
+            };
+        };
+        responses: {
+            /** @description Send the browser to `authorizeUrl`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateOidcBegun"];
+                };
+            };
+            /** @description A missing or wrong field (`invalid_parameter` with `field`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_not_allowed`, `reauth_required`, `remote_not_allowed`, `forbidden` (an account with a password here), `reauth_failed` (`provider_unknown`, `wrong_user`, `not_admin`, `bad_redirect`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `plan_stale`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many proofs through this node (`too_many_attempts`, `entry_node_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `primary_unreachable`, `provider_unreachable`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Started. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description `bakeSecs` outside 60 to 3600 or a bad reason (`invalid_parameter` with `field`). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `agent_not_allowed`, `reauth_required` (no proof, a token or Basic), `reauth_failed` (with `reason`: `wrong_password`, `wrong_code`, `not_admin`), `remote_not_allowed`, `forbidden`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `update_not_available`, `plan_stale`, `update_running`, `update_blocked` (with `reason`), `update_disabled`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`; `reason: entry_node_limited` when this node is locked). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cancelled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description Not an admin session, an agent token, another token, or through the tunnel. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No rollout, or it has already ended (`update_not_available`, `update_retry_invalid`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The node's ID. */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProofRequest"];
+            };
+        };
+        responses: {
+            /** @description The step is ordered again. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description As for the start. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No step for that node, or no rollout (`node_unknown`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `update_retry_invalid` (with `job_not_closed`), `plan_stale` (`index_moved`), `update_blocked` (`too_few_nodes`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_skip: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The node's ID. */
+                node: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProofRequest"];
+            };
+        };
+        responses: {
+            /** @description The rollout goes on without the node. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRolloutInfo"];
+                };
+            };
+            /** @description As for the start. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No step for that node, or no rollout (`node_unknown`). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `update_retry_invalid` (with `job_not_closed`), `update_blocked` (`too_few_nodes`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed proofs (`too_many_attempts`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The primary can't be reached (`primary_unreachable`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

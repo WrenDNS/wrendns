@@ -2,7 +2,7 @@
   // REQ: DSC-903 (T31.2, ADR-1004 section 4, rule R1) — a manual link, unlink, merge or split, shown as
   // a preview first: the records that would move (a dry run, nothing written), then Apply. The reason
   // goes with the pin and the audit entry (X-Wrendns-Reason). Cancel drops it.
-  import { api, type S } from '../api';
+  import { api, ApiError, type S } from '../api';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
@@ -12,6 +12,7 @@
     body,
     title,
     ondone,
+    onstale,
     oncancel,
   }: {
     op: 'link' | 'unlink' | 'merge' | 'split';
@@ -19,6 +20,8 @@
     body: Record<string, unknown>;
     title: string;
     ondone: (result: S['CmdbChange']) => void;
+    /** The node's labels changed since the page was loaded (409 labels_changed): reload. */
+    onstale?: () => void;
     oncancel: () => void;
   } = $props();
 
@@ -41,12 +44,22 @@
         preview = p;
       })
       .catch((e) => {
+        if (stale(e)) return;
         error = e;
       })
       .finally(() => {
         busy = false;
       });
   });
+
+  // REQ: DSC-918 (T31.9b eighth review) — labels the node no longer uses: the page reloads.
+  function stale(e: unknown): boolean {
+    if (e instanceof ApiError && e.code === 'labels_changed' && onstale) {
+      onstale();
+      return true;
+    }
+    return false;
+  }
 
   async function apply() {
     busy = true;
@@ -55,6 +68,7 @@
       const r = await api.cmdbChange(op, id, body, false, reason.trim() || undefined);
       ondone(r);
     } catch (e) {
+      if (stale(e)) return;
       error = e;
     } finally {
       busy = false;

@@ -48,6 +48,15 @@ opt-level = 3
 [profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
+# REQ: CLU-903 (T51.7) - DHCP failover simulator runs hundreds of multi-day schedules in
+# `cargo test --workspace`; optimizing the simulator and pure DHCP rule crates in dev keeps
+# debug test suites fast without affecting release binaries.
+[profile.dev.package.wrendns-dhcp]
+opt-level = 2
+
+[profile.dev.package.wrendns-dhcp-sim]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 lto = "fat"
@@ -79,8 +88,16 @@ opt-level = "s"
 [profile.release.package.wrendns-cluster]
 opt-level = "s"
 
+# REQ: OPS-008 (T51.3) - DHCP runs on its own thread off the DNS path: size, not speed.
+[profile.release.package.wrendns-dhcp]
+opt-level = "s"
+
 # REQ: CLD-901 — the cloud tunnel runs on its own tasks off the DNS path: size, not speed.
 [profile.release.package.wrendns-tunnel]
+opt-level = "s"
+
+# REQ: CLD-912 — the platform channel verifier runs off the DNS path: size, not speed.
+[profile.release.package.wrendns-platform]
 opt-level = "s"
 
 [profile.release.package.utoipa]

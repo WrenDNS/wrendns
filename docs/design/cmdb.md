@@ -105,6 +105,8 @@ An attribute has a type, a cardinality (`single`: one winner; `set`: the union, 
 | service | `name`, `protocol`, `port`, `runs_on` | single | config, cluster, Kubernetes, manual | no | yes |
 | upstream | `name`, `address`, `protocol` | single | config | no | yes |
 
+A node's and an upstream's `address` is stored without credentials: the password (else the user name) and the values of the query parameters `token`, `key`, `apikey`, `api_key`, `access_token`, `auth`, `sig`, `signature` and `password` (compared without case, split on `&`, before any `#`; no other name, no percent-encoded name, nothing after a `;` or in the fragment) are replaced by `<redacted>`, as the API's configuration entries show them (ADR-1118, note of 2026-12-01).
+
 `manual` is first by default for every attribute that allows it: a person's statement beats a machine's. The owner can change any row in the UI.
 
 **History** is kept only for rows marked yes: single-valued, non-derived attributes. Sets, derived values and `ap`, `addresses` and `last_seen` never write history rows (DHCP churn and roaming would fill the cap and push out useful rows). History is also replicated, so this bound matters twice.

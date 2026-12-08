@@ -13,6 +13,8 @@
   import { guarded, hasSupervisor, nodeUrl, reasonText, refreshGuarded, watchGuarded } from '../guarded.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
+  // REQ: API-910 (T43.7) — the reauth block's fields, shared with the update dialog's proof.
+  import ProofFields from './ProofFields.svelte';
 
   let {
     id,
@@ -464,16 +466,7 @@
       {#if reauth}
         <div class="notice warn" role="alert" data-testid="guarded-reauth">
           <strong>Confirm it's you.</strong> This needs a sign-in from the last 10 minutes.
-          <div class="fields">
-            <label class="small">Password for {session.user?.username}
-              <input type="password" autocomplete="current-password" bind:value={password} aria-label="Your password" data-testid="guarded-reauth-password" />
-            </label>
-            {#if needTotp}
-              <label class="small">Authenticator code
-                <input bind:value={totp} inputmode="numeric" autocomplete="one-time-code" aria-label="Authenticator code" />
-              </label>
-            {/if}
-          </div>
+          <ProofFields bind:password bind:totp showCode={needTotp} passwordTestId="guarded-reauth-password" codeTestId="guarded-reauth-code" />
           <button class="primary" disabled={busy || !password} onclick={signInAgain} data-testid="guarded-reauth-go">
             {busy ? 'Working…' : 'Sign in again and apply'}
           </button>
@@ -586,12 +579,6 @@
     gap: var(--space-2);
     margin: var(--space-2) 0;
     flex-wrap: wrap;
-  }
-  .fields {
-    display: grid;
-    gap: var(--space-2);
-    max-width: 420px;
-    margin: var(--space-2) 0;
   }
   .check {
     display: flex;

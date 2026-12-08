@@ -41,6 +41,8 @@
     'health-healthy': 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8 12.5l2.7 2.7L16 9.5',
     'health-degraded': 'M10.3 4.2L2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0zM12 9v4.5M12 17.5h.01',
     'health-severe': 'M8.2 2.5h7.6l5.7 5.7v7.6l-5.7 5.7H8.2l-5.7-5.7V8.2zM9 9l6 6M15 9l-6 6',
+    // REQ: API-910 (T43.6) — a health note that is information only: a circle with "i".
+    'health-info': 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.5h.01',
     // REQ: FLT-017 — a Kubernetes workload (a container: a plain cube, no logo).
     workload: 'M12 2.5l8.5 4.75v9.5L12 21.5l-8.5-4.75v-9.5zM3.5 7.25L12 12l8.5-4.75M12 12v9.5',
     // REQ: API-005, DOC-006 (T33.6) — symbols that were Unicode characters (✕ ▸ ▾ ✓ ✗ ★ ▲ ▼ ⚠), and the
@@ -76,9 +78,3 @@
   stroke-linejoin="round"
   aria-hidden="true"
   class="icon"><path d={paths[name] ?? ''} /></svg>
-
-<style>
-  .icon {
-    flex: none;
-  }
-</style>

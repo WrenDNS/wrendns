@@ -28,8 +28,14 @@ mod claims;
 mod jose;
 mod metadata;
 mod reload;
+mod update;
 
 pub use reload::{ProviderStatus, Reloaded};
+pub use update::{
+    CodeWait, PendingUpdate, UPDATE_CODE_TTL, UPDATE_FLOW_TTL, UPDATE_FLOWS_PER_USER,
+    UPDATE_STATE_PREFIX, UpdateBinding, UpdateFlowError, UpdateSignIn, UpdateUserRefusal,
+    fresh_sign_in, valid_callback,
+};
 
 /// What the binary supplies to reach providers (its HTTPS client; no redirects followed).
 pub type Fetch = Arc<
@@ -70,6 +76,10 @@ pub struct ProviderSettings {
     pub roles: Vec<(String, Role)>,
     pub default_role: Option<Role>,
     pub require_verified_email: bool,
+    /// REQ: API-004, CLD-902 (T36.6, ADR-1049, ADR-1065) — set only for the node-managed hosted
+    /// OIDC provider (`wrendns-cloud`). Group claims are always ignored for hosted providers;
+    /// roles come solely from `hosted_subjects` capped by `hosted_settings.max_role`.
+    pub hosted: Option<super::hosted::HostedProviderConfig>,
 }
 
 /// `[auth.oidc]`.
@@ -108,8 +118,30 @@ struct Flow {
     verifier: String,
     nonce: String,
     return_to: String,
+    /// Exact redirect URI sent to the authorization endpoint (reused verbatim on token exchange).
+    redirect_uri: String,
+    /// Canonical allowlisted host selected at `start` for hosted providers (checked at callback).
+    canonical_host: Option<String>,
+    /// Host classification recorded at `start` (for hosted providers).
+    host_class: super::hosted::HostClass,
     browser: Vec<u8>,
     started: Instant,
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — an update proof flow: the redirect URI its
+    /// authorization request named (the entry node's callback) and what it is bound to. `None`
+    /// for a sign-in, which never completes an update flow and is never completed by one.
+    update: Option<(String, UpdateBinding)>,
+}
+
+impl Flow {
+    /// A sign-in lasts [`FLOW_TTL`], an update proof flow [`UPDATE_FLOW_TTL`].
+    fn alive(&self) -> bool {
+        let ttl = if self.update.is_some() {
+            UPDATE_FLOW_TTL
+        } else {
+            FLOW_TTL
+        };
+        self.started.elapsed() < ttl
+    }
 }
 
 /// What outlives a rebuild of [`Oidc`] (REQ: API-016, T23.10, ADR-903 §7): the sign-ins in
@@ -121,6 +153,9 @@ struct Flow {
 pub struct Shared {
     discovered: Mutex<HashMap<String, Arc<Discovered>>>,
     flows: Mutex<HashMap<String, Flow>>,
+    /// REQ: API-910 (T43.6, design 8.1 step 5) — update proofs waiting for an authenticator code,
+    /// by the hash of their one-use handle (the handle itself is not kept).
+    waits: Mutex<HashMap<Vec<u8>, CodeWait>>,
 }
 
 impl Shared {
@@ -199,8 +234,19 @@ pub struct Started {
 pub struct Identity {
     pub subject: String,
     pub username: String,
+    pub email: Option<String>,
     pub email_verified: Option<bool>,
+    pub tenant_id: Option<String>,
     pub groups: Vec<String>,
+}
+
+/// Completed OIDC callback output, including host classification for hosted sign-in.
+#[derive(Debug, Clone)]
+pub struct FinishedOidc {
+    pub identity: Identity,
+    pub return_to: String,
+    pub host_class: super::hosted::HostClass,
+    pub hosted: Option<(String, super::hosted::HostedProviderConfig)>,
 }
 
 fn provider_down(id: &str, e: impl std::fmt::Display) -> Problem {
@@ -361,6 +407,20 @@ impl Oidc {
         self.provider(id).ok().map(|p| p.issuer.as_str())
     }
 
+    /// REQ: API-004, CLD-902 (T36.6) — returns `(issuer, HostedProviderConfig)` if a hosted
+    /// provider (`wrendns-cloud`) is configured.
+    pub fn hosted_config(&self) -> Option<(String, super::hosted::HostedProviderConfig)> {
+        self.settings
+            .providers
+            .iter()
+            .find_map(|p| p.hosted.as_ref().map(|cfg| (p.issuer.clone(), cfg.clone())))
+    }
+
+    /// True when provider `id` is the node-managed hosted OIDC provider.
+    pub fn is_hosted(&self, id: &str) -> bool {
+        self.provider(id).is_ok_and(|p| p.hosted.is_some())
+    }
+
     fn provider(&self, id: &str) -> Result<&ProviderSettings, Problem> {
         self.settings
             .providers
@@ -483,13 +543,36 @@ impl Oidc {
 
     /// Begins a sign-in with provider `id`; afterwards the browser returns to `return_to`.
     pub async fn start(&self, id: &str, return_to: &str) -> Result<Started, Problem> {
+        self.start_for_host(id, return_to, None, &[]).await
+    }
+
+    /// REQ: API-004, CLD-902 (T36.6 AC 7) — begins a sign-in with provider `id`, choosing among
+    /// the hosted provider's allowlisted redirect URIs (`<slug>.<suffix>`, `<node>.<slug>.<suffix>`,
+    /// or a verified custom hostname) from `raw_host`.
+    pub async fn start_for_host(
+        &self,
+        id: &str,
+        return_to: &str,
+        raw_host: Option<&str>,
+        verified_custom: &[String],
+    ) -> Result<Started, Problem> {
         let p = self.provider(id)?;
         let d = self.discover(p).await?;
         let verifier = crypto::random_secret();
         let challenge = URL_SAFE_NO_PAD.encode(digest::digest(&SHA256, verifier.as_bytes()));
         let state = crypto::random_secret();
         let nonce = crypto::random_secret();
-        let redirect = self.redirect_uri(id);
+        let (redirect, canonical_host, host_class) = match &p.hosted {
+            Some(cfg) => {
+                let (uri, host, class) = cfg.resolve_redirect(raw_host, verified_custom, id);
+                (uri, Some(host), class)
+            }
+            None => (
+                self.redirect_uri(id),
+                None,
+                super::hosted::HostClass::Direct,
+            ),
+        };
         let mut scope = String::from("openid");
         for s in p.scopes.iter().filter(|s| s.as_str() != "openid") {
             scope.push(' ');
@@ -521,7 +604,7 @@ impl Oidc {
             .flows
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        flows.retain(|_, f| f.started.elapsed() < FLOW_TTL);
+        flows.retain(|_, f| f.alive());
         let issuer = self.provider(id)?.issuer.clone();
         if flows.len() >= MAX_FLOWS {
             return Err(Problem::new(
@@ -537,8 +620,12 @@ impl Oidc {
                 verifier,
                 nonce,
                 return_to: return_to.to_owned(),
+                redirect_uri: redirect,
+                canonical_host,
+                host_class,
                 browser: crypto::secret_hash(&browser),
                 started: Instant::now(),
+                update: None,
             },
         );
         Ok(Started {
@@ -555,11 +642,12 @@ impl Oidc {
         meta: &metadata::Metadata,
         code: &str,
         verifier: &str,
+        redirect: &str,
     ) -> Result<String, Problem> {
         let mut form = vec![
             "grant_type=authorization_code".to_owned(),
             format!("code={}", enc(code)),
-            format!("redirect_uri={}", enc(&self.redirect_uri(&p.id))),
+            format!("redirect_uri={}", enc(redirect)),
             format!("code_verifier={}", enc(verifier)),
         ];
         let mut req = axum::http::Request::post(&meta.token_endpoint)
@@ -619,13 +707,33 @@ impl Oidc {
         state: &str,
         browser: Option<&str>,
     ) -> Result<(Identity, String), Problem> {
-        let flow = self
-            .shared
-            .flows
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(state)
-            .filter(|f| f.started.elapsed() < FLOW_TTL)
+        let f = self.finish_for_host(id, code, state, browser, None).await?;
+        Ok((f.identity, f.return_to))
+    }
+
+    /// REQ: API-004, CLD-902 (T36.6 AC 7) — completes a sign-in while checking host binding and
+    /// reusing the exact allowlisted redirect URI that started the flow.
+    pub async fn finish_for_host(
+        &self,
+        id: &str,
+        code: &str,
+        state: &str,
+        browser: Option<&str>,
+        raw_host: Option<&str>,
+    ) -> Result<FinishedOidc, Problem> {
+        // REQ: API-910 (T43.6, ADR-1124 point 18) — an update proof flow is never a sign-in: its
+        // state is left for the primary's own check (a sign-in callback never exchanges its code),
+        // and a flow taken here that turns out to be one is refused.
+        let flow = (!state.starts_with(UPDATE_STATE_PREFIX))
+            .then(|| {
+                self.shared
+                    .flows
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(state)
+            })
+            .flatten()
+            .filter(|f| f.update.is_none() && f.alive())
             .ok_or_else(|| {
                 Problem::new(
                     Code::Unauthorized,
@@ -642,6 +750,16 @@ impl Oidc {
             )
             .hint("Start again from the sign-in page in this browser."));
         }
+        if let Some(expected_host) = flow.canonical_host.as_deref()
+            && let Some(actual_raw) = raw_host
+            && super::hosted::normalize_host(actual_raw).as_deref() != Some(expected_host)
+        {
+            return Err(Problem::new(
+                Code::Unauthorized,
+                "this sign-in callback arrived on a different hostname than the one that started it",
+            )
+            .hint("Start again from the sign-in page."));
+        }
         let p = self.provider(id)?;
         if p.issuer != flow.issuer {
             return Err(Problem::new(
@@ -651,7 +769,9 @@ impl Oidc {
             .hint("Start again from the sign-in page."));
         }
         let d = self.discover(p).await?;
-        let id_token = self.exchange(p, &d.meta, code, &flow.verifier).await?;
+        let id_token = self
+            .exchange(p, &d.meta, code, &flow.verifier, &flow.redirect_uri)
+            .await?;
         let allowed = id_token_algs(&d.meta)?;
         let verified = self
             .verified(p, &d, &id_token, jose::Kind::IdToken, &allowed)
@@ -677,10 +797,17 @@ impl Oidc {
                 format!("the ID token isn't valid: {why}"),
             )
         })?;
-        Ok((
-            identity(&verified.payload, &p.username_claim, &p.groups_claim),
-            flow.return_to,
-        ))
+        let mut who = identity(&verified.payload, &p.username_claim, &p.groups_claim);
+        // REQ: API-004 (T36.6 AC 1) — group claims from the hosted issuer are ALWAYS ignored.
+        if p.hosted.is_some() {
+            who.groups.clear();
+        }
+        Ok(FinishedOidc {
+            identity: who,
+            return_to: flow.return_to,
+            host_class: flow.host_class,
+            hosted: p.hosted.clone().map(|cfg| (p.issuer.clone(), cfg)),
+        })
     }
 
     /// REQ: AGT-008 (T7.4) — OAuth for MCP, when configured.
@@ -693,7 +820,12 @@ impl Oidc {
     pub fn resource_metadata(&self) -> Option<Value> {
         let m = self.mcp()?;
         let p = self.provider(&m.provider).ok()?;
-        let scopes: Vec<&str> = super::agent::SCOPES.iter().map(|(s, _)| *s).collect();
+        // REQ: DSC-918 - a scope only a node-issued token holds is not offered here.
+        let scopes: Vec<&str> = super::agent::SCOPES
+            .iter()
+            .map(|(s, _)| *s)
+            .filter(|s| !super::agent::NODE_TOKEN_ONLY.contains(s))
+            .collect();
         Some(serde_json::json!({
             "resource": m.audience,
             "authorization_servers": [p.issuer],
@@ -754,6 +886,13 @@ impl Oidc {
     /// The role for `groups`, or why there's none.
     pub fn role(&self, id: &str, who: &Identity) -> Result<Role, Problem> {
         let p = self.provider(id)?;
+        // REQ: API-004 (T36.6 AC 1) — group claims are never trusted for the hosted provider.
+        if p.hosted.is_some() {
+            return Err(Problem::new(
+                Code::Forbidden,
+                "hosted sign-in roles come from local subject approvals, never from OIDC groups",
+            ));
+        }
         if p.require_verified_email && who.email_verified != Some(true) {
             return Err(Problem::new(
                 Code::Forbidden,
@@ -818,6 +957,8 @@ pub fn identity(claims: &Value, username_claim: &str, groups_claim: &str) -> Ide
             .collect(),
         _ => Vec::new(),
     };
+    let email = text("email");
+    let tenant_id = text("tenant_id");
     let email_verified = match claim(claims, "email_verified") {
         Some(Value::Bool(b)) => Some(*b),
         Some(Value::String(s)) => Some(s == "true"),
@@ -826,7 +967,9 @@ pub fn identity(claims: &Value, username_claim: &str, groups_claim: &str) -> Ide
     Identity {
         subject,
         username,
+        email,
         email_verified,
+        tenant_id,
         groups,
     }
 }
@@ -929,8 +1072,10 @@ impl Auth {
                 .collect(),
             _ => Vec::new(),
         };
+        // REQ: DSC-918 - a scope only a node-issued token holds is never taken from a claim.
         let known: Vec<String> = asked
             .into_iter()
+            .filter(|s| !super::agent::NODE_TOKEN_ONLY.contains(&s.as_str()))
             .filter(|s| s == "config:write:*" || super::agent::SCOPES.iter().any(|(k, _)| k == s))
             .collect();
         let mut scopes = super::agent::parse_scopes(&known).unwrap_or_default();
@@ -940,8 +1085,25 @@ impl Auth {
                 .map(|s| (*s).to_owned())
                 .collect();
         }
-        let user_role = Role::parse(&user.role).unwrap_or(Role::Viewer);
-        let role = user_role.min(super::agent::implied_role(&scopes));
+        let resolved = self.resolve_role(&user.role)?;
+        let (role, role_name, permissions, is_custom_role) =
+            if let Some(user_role) = resolved.preset {
+                let eff = user_role.min(super::agent::implied_role(&scopes));
+                let perms = resolved
+                    .permissions
+                    .intersect(&super::agent::scopes_permissions(&scopes));
+                (eff, eff.as_str().to_owned(), perms, false)
+            } else {
+                let non_admin: std::collections::BTreeSet<String> = scopes
+                    .iter()
+                    .filter(|s| !super::agent::is_admin_only_scope(s))
+                    .cloned()
+                    .collect();
+                let perms = resolved
+                    .permissions
+                    .intersect(&super::agent::scopes_permissions(&non_admin));
+                (Role::Viewer, resolved.name, perms, true)
+            };
         // The MCP client the token was issued to names the agent in the audit log.
         let client = claims
             .get("azp")
@@ -956,6 +1118,9 @@ impl Auth {
             user_id: user.id,
             username: user.username,
             role,
+            role_name,
+            permissions,
+            is_custom_role,
             via: super::Via::Token {
                 id: format!("oauth:{client}:{sub}"),
             },
@@ -967,6 +1132,9 @@ impl Auth {
                 client: None,
             }),
             display: None,
+            relay: None,
+            session: None,
+            companion: None,
         })
     }
 
@@ -1007,6 +1175,20 @@ impl Auth {
         remote: IpAddr,
         now: u64,
     ) -> Result<User, Problem> {
+        self.oidc_user_relayed(oidc, id, who, remote, None, now)
+    }
+
+    /// REQ: CLD-901 (`spec/14` §12.2) — [`Self::oidc_user`] with optional [`super::RelayContext`]
+    /// so relayed OIDC sign-ins carry `"relayed": true` and `"relayCorrelationId"` in audit logs.
+    pub fn oidc_user_relayed(
+        &self,
+        oidc: &Oidc,
+        id: &str,
+        who: &Identity,
+        remote: IpAddr,
+        relay: Option<super::RelayContext>,
+        now: u64,
+    ) -> Result<User, Problem> {
         if who.subject.is_empty() {
             return Err(Problem::new(
                 Code::Unauthorized,
@@ -1019,6 +1201,7 @@ impl Auth {
             kind: "oidc",
             remote: Some(remote.to_string()),
             reason: None,
+            relay,
         };
         let existing = self
             .state()

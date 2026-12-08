@@ -36,6 +36,9 @@ pub(crate) trait Systemd {
     /// REQ: OPS-904 (ADR-1125 point 17g) — `systemctl stop <units>` (`update-helper remove`,
     /// for a socket or the timer systemd still runs while its unit file is gone).
     fn stop_units(&self, units: &[&str]) -> Result<(), String>;
+    /// REQ: OPS-903 (ADR-1125 point 30) — `systemctl reset-failed <unit>`, before the start of a
+    /// socket systemd stopped for its trigger limit (`update-helper restart-sockets`).
+    fn reset_failed(&self, unit: &str) -> Result<(), String>;
 }
 
 /// The real `systemctl`, at an absolute path.
@@ -187,6 +190,9 @@ impl Systemd for Systemctl {
         args.extend_from_slice(units);
         self.run(&args).map(drop)
     }
+    fn reset_failed(&self, unit: &str) -> Result<(), String> {
+        self.run(&["reset-failed", unit]).map(drop)
+    }
 }
 
 /// A host with no `systemctl` at the fixed paths: every call fails.
@@ -219,6 +225,9 @@ impl Systemd for NoSystemd {
         Err("systemctl not found".into())
     }
     fn stop_units(&self, _: &[&str]) -> Result<(), String> {
+        Err("systemctl not found".into())
+    }
+    fn reset_failed(&self, _: &str) -> Result<(), String> {
         Err("systemctl not found".into())
     }
 }

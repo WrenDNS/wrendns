@@ -2,7 +2,7 @@
 # 4.9) — one connection to the update helper's main socket, served as root by the installed
 # binary. The command line is fixed for every units version. The sandbox narrows mistakes; it is
 # not the defence (root parses only verified bytes, the request is one bounded line, the code is
-# the root-owned binary). Embedded in the binary (units version 1); @PREFIX@ is the prefix.
+# the root-owned binary). Embedded in the binary (units version 3); @PREFIX@ is the prefix.
 [Unit]
 Description=WrenDNS update helper (one request)
 Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
@@ -13,8 +13,10 @@ ExecStart=@PREFIX@/bin/wrendns update-helper serve
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-User=root
-Group=root
+# Root is systemd's default for a system service: no User= or Group= line. With User= set
+# (even User=root), NoNewPrivileges=yes and a seccomp filter, systemd 255 and 257 start the
+# service without CAP_SETUID in its permitted and effective sets, and no child could drop to
+# wrendns-upd (ADR-1125 point 26a; ops_903_embedded_units_are_fixed).
 
 # CAP_SETUID and CAP_SETGID start the fetch and test children as wrendns-upd; CAP_KILL kills
 # their process groups once their uids are no longer 0.
@@ -23,6 +25,10 @@ NoNewPrivileges=yes
 
 ProtectSystem=strict
 ReadWritePaths=@PREFIX@/bin
+# Nothing under /run, nor /dev/shm, /dev/mqueue or /dev/hugepages, which ProtectSystem=strict
+# and PrivateDevices=yes leave writable and shared with the host: the helper only connects to
+# systemd's sockets there (ADR-1125 point 26c).
+ReadOnlyPaths=/run -/dev/shm -/dev/mqueue -/dev/hugepages
 StateDirectory=wrendns-update
 StateDirectoryMode=0755
 ProtectHome=yes

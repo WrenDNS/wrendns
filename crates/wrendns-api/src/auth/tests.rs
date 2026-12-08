@@ -21,12 +21,18 @@ fn api_003_promotion_is_confirmed_with_the_password() {
         user_id: u.id,
         username: "root".into(),
         role: Role::Admin,
+        role_name: Role::Admin.as_str().into(),
+        permissions: PermissionSet::preset(Role::Admin),
+        is_custom_role: false,
         via: Via::Session {
             id_hash: Vec::new(),
             csrf: String::new(),
         },
         agent: None,
         display: None,
+        relay: None,
+        session: None,
+        companion: None,
     };
     assert_eq!(
         a.confirm(&session, None, None, T0).unwrap_err().code,
@@ -166,7 +172,7 @@ fn api_003_totp_codes_are_single_use_and_recovery_codes_work_once() {
         .create_user("ana", "correct horse battery", Role::Admin, false, T0)
         .unwrap();
     let secret = b"12345678901234567890";
-    a.state().set_totp(u.id, Some(secret), true).unwrap();
+    a.state().set_totp(u.id, Some(secret), true, T0).unwrap();
     let e = a
         .login("ana", "correct horse battery", None, None, IP, 59)
         .unwrap_err();
@@ -645,6 +651,7 @@ fn api_004_break_glass_default_refuses_lan_on_every_path() {
         basic: Some(("root".into(), "correct horse battery".into())),
         https: true,
         remote,
+        relayed: false,
     };
     assert_eq!(
         a.authenticate(&basic(Some(lan)), T0 + 2).unwrap_err().code,

@@ -42,6 +42,10 @@ pub(crate) const KINDS: &[&str] = &[
     crate::guarded::KIND,
     // REQ: CLD-919 (T36.10b step b3) - the DNS-provider ownership ledger: names and times only.
     crate::dns_provider::ledger::KIND,
+    // REQ: DSC-919 (T42.1) - the name-to-ID map of the devices a file defines without `id`.
+    crate::client_ids::KIND,
+    // REQ: DSC-919 (T31.10a) - the CMDB companion's display hints, one per registry device.
+    crate::cmdb_hint::KIND,
 ];
 /// REQ: CLU-015 (T24.37, ADR-1016) — the kinds of the shared configuration that the API stores:
 /// the blob also carries their rows, whole, so a replica that is promoted adopts exactly what the
@@ -85,6 +89,9 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::LOCATION,
     // REQ: CLD-904 (T36.10b) - and the DNS providers (a build that does not know the kind skips the row).
     crate::managed::DNS_PROVIDER,
+    // REQ: OPS-008, DSC-919 (T51.3) - and the DHCP pools and reservations (the same skip rule).
+    crate::managed::DHCP_POOL,
+    crate::managed::DHCP_RESERVATION,
     crate::managed::SLO,
     crate::managed::PROBE,
     crate::managed::UPSTREAM_CHECK,
@@ -243,6 +250,75 @@ pub(crate) fn fold_pins(entries: Vec<Entry>) -> Vec<Entry> {
     rest
 }
 
+/// REQ: DSC-919, CLU-010 (T31.10a) - the kind that carries a device's `owner` while a member does
+/// not know the field, keyed by the device's name: the body is `{"owner": …}`. An older build skips
+/// it as any unknown kind, and a replica promoted meanwhile puts it back on the device's row
+/// ([`fold_owners`]), so the owner is not lost.
+pub(crate) const OWNER_HELD: &str = "client_owner";
+
+/// REQ: DSC-919 (T31.10a) - puts each `client_owner` entry back on its device's `client` entry and
+/// drops the owner entries, as [`fold_pins`] does for pins. An owner whose device is not among the
+/// entries is dropped.
+pub(crate) fn fold_owners(entries: Vec<Entry>) -> Vec<Entry> {
+    let (owners, mut rest): (Vec<Entry>, Vec<Entry>) =
+        entries.into_iter().partition(|e| e.kind == OWNER_HELD);
+    for h in owners {
+        let Some(owner) = h.body.get("owner").filter(|o| o.is_string()).cloned() else {
+            continue;
+        };
+        if let Some(o) = rest
+            .iter_mut()
+            .find(|e| e.kind == crate::managed::CLIENT && e.name == h.name)
+            .and_then(|e| e.body.as_object_mut())
+        {
+            o.insert("owner".to_owned(), owner);
+        }
+    }
+    rest
+}
+
+/// REQ: DSC-919 (T42.1, CLU-010) - `blob` as published while a member does not know the registry
+/// IDs: each `client` row's `id` moves into a `client_id` entry of the same device (an older build
+/// refuses a `client` row with a field it does not know when it adopts the rows, and skips the
+/// kind it does not know), so a member that knows the kind still gives every device its ID, and a
+/// replica promoted meanwhile seeds the entries and gives each stored device its ID back.
+/// `in_force` (`(name, id)`, what [`crate::client_ids::strip_shared`] took out of the shared
+/// configuration) gives every other device its entry too: a file's device with an `id` line has no
+/// row here, and its ID would otherwise reach no member (review of T42.1).
+pub(crate) fn strip_ids(blob: &[u8], in_force: &[(String, String)]) -> Vec<u8> {
+    let Ok(mut doc) = serde_json::from_slice::<Doc>(blob) else {
+        return blob.to_vec();
+    };
+    let mut moved: Vec<Entry> = in_force
+        .iter()
+        .map(|(name, id)| Entry {
+            kind: crate::client_ids::KIND.to_owned(),
+            name: name.clone(),
+            body: serde_json::json!({ "id": id }),
+        })
+        .collect();
+    for e in &mut doc.entries {
+        if e.kind == crate::managed::CLIENT
+            && let Some(o) = e.body.as_object_mut()
+            && let Some(id) = o.remove("id")
+            && !id.is_null()
+            && !moved.iter().any(|m| m.name == e.name)
+        {
+            moved.push(Entry {
+                kind: crate::client_ids::KIND.to_owned(),
+                name: e.name.clone(),
+                body: serde_json::json!({ "id": id }),
+            });
+        }
+    }
+    doc.entries
+        .retain(|e| e.kind != crate::client_ids::KIND || !moved.iter().any(|m| m.name == e.name));
+    doc.entries.extend(moved);
+    doc.entries
+        .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
+    serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
+}
+
 /// The blob to publish from `state`'s rows.
 pub(crate) fn export(state: &State) -> Vec<u8> {
     encode(&rows_of(state))
@@ -294,7 +370,11 @@ pub(crate) fn parse_shared(bytes: &[u8]) -> Result<Option<Vec<Entry>>, String> {
     Ok(Some(
         doc.entries
             .into_iter()
-            .filter(|e| SHARED_KINDS.contains(&e.kind.as_str()) || e.kind == LOCATION_PIN)
+            .filter(|e| {
+                SHARED_KINDS.contains(&e.kind.as_str())
+                    || e.kind == LOCATION_PIN
+                    || e.kind == OWNER_HELD
+            })
             .collect(),
     ))
 }
@@ -326,11 +406,15 @@ pub(crate) fn providers(entries: &[Entry]) -> (Vec<OidcProvider>, Vec<String>) {
     (ok, bad)
 }
 
-/// REQ: API-016 (T23.11) — the sinks among `entries` that validate, and what was wrong with the
-/// others. The name is the entry's, whatever the body says.
-pub(crate) fn sinks(entries: &[Entry]) -> (Vec<SinkConfig>, Vec<String>) {
+/// REQ: API-016 (T23.11) — the sinks among `entries` that validate, what was wrong with the
+/// others, and those of the others that could be read, with why they were left out. The name is
+/// the entry's, whatever the body says.
+pub(crate) fn sinks(
+    entries: &[Entry],
+) -> (Vec<SinkConfig>, Vec<String>, Vec<(SinkConfig, String)>) {
     let mut ok = Vec::new();
     let mut bad = Vec::new();
+    let mut left_out = Vec::new();
     for e in entries.iter().filter(|e| e.kind == SINK) {
         let mut body = e.body.clone();
         if let Some(o) = body.as_object_mut() {
@@ -350,18 +434,30 @@ pub(crate) fn sinks(entries: &[Entry]) -> (Vec<SinkConfig>, Vec<String>) {
                 if errs.is_empty() {
                     ok.push(s);
                 } else {
-                    bad.push(format!("sink `{}`: {}", e.name, errs.join("; ")));
+                    let why = errs.join("; ");
+                    bad.push(format!("sink `{}`: {why}", e.name));
+                    left_out.push((s, why));
                 }
             }
             Err(err) => bad.push(format!("sink `{}`: {err}", e.name)),
         }
     }
-    (ok, bad)
+    (ok, bad, left_out)
 }
 
-/// REQ: API-016 (T23.11) — the OTLP export among `entries`, if it validates.
-pub(crate) fn otlp(entries: &[Entry]) -> (Option<OtlpConfig>, Vec<String>) {
+/// The OTLP export among `entries` if it validates, what was wrong otherwise, and the export
+/// left out with why, when it could be read.
+type OtlpChecked = (
+    Option<OtlpConfig>,
+    Vec<String>,
+    Option<(OtlpConfig, String)>,
+);
+
+/// REQ: API-016 (T23.11) — the OTLP export among `entries`, if it validates. REQ: API-014
+/// (ADR-1118) — held to the API's rule for its `endpoint` too, as a sink is.
+pub(crate) fn otlp(entries: &[Entry]) -> OtlpChecked {
     let mut bad = Vec::new();
+    let mut left_out = None;
     for e in entries.iter().filter(|e| e.kind == OTLP) {
         match serde_json::from_value::<OtlpConfig>(e.body.clone()) {
             Ok(mut o) => {
@@ -369,16 +465,54 @@ pub(crate) fn otlp(entries: &[Entry]) -> (Option<OtlpConfig>, Vec<String>) {
                 o.traces_sample_every = 0;
                 o.traces_slow_ms = 0;
                 o.tls_ca = None;
-                let errs = wrendns_config::otlp_errors(&o);
-                if errs.is_empty() {
-                    return (Some(o), bad);
+                let mut errs = wrendns_config::otlp_errors(&o);
+                if let Err(why) = crate::sink_settings::stored_otlp_limits(&o) {
+                    errs.push(why);
                 }
-                bad.push(format!("the OTLP export: {}", errs.join("; ")));
+                if errs.is_empty() {
+                    return (Some(o), bad, None);
+                }
+                let why = errs.join("; ");
+                bad.push(format!("the OTLP export: {why}"));
+                left_out = Some((o, why));
             }
             Err(err) => bad.push(format!("the OTLP export: {err}")),
         }
     }
-    (None, bad)
+    (None, bad, left_out)
+}
+
+/// REQ: API-014, CLU-004 (ADR-1118) — records the sinks and the OTLP export made in the UI that
+/// were left out, so the sinks list and the export's page show them as not running with the
+/// reason. A sink the files define (by name) wins and is not listed as left out.
+pub(crate) fn note_left_out(
+    cfg: &mut Config,
+    sinks: Vec<(SinkConfig, String)>,
+    otlp: Option<(OtlpConfig, String)>,
+) {
+    for (s, why) in sinks {
+        let t = &mut cfg.telemetry;
+        if t.sink.iter().any(|f| f.name == s.name) {
+            // REQ: API-014 (ADR-1129) - hidden by the files' sink, as an overlaid one is.
+            hide(t, s);
+            continue;
+        }
+        if t.managed_sink.iter().any(|m| m.name == s.name) {
+            continue;
+        }
+        t.managed_sink_left_out.retain(|(q, _)| q.name != s.name);
+        t.managed_sink_left_out.push((s, why));
+    }
+    if otlp.is_some() {
+        cfg.telemetry.managed_otlp_left_out = otlp;
+    }
+}
+
+/// REQ: API-016, API-014 (ADR-1129) - notes a stored sink that a file sink of the same name hides.
+fn hide(t: &mut wrendns_config::TelemetryConfig, s: SinkConfig) {
+    if !t.managed_sink_hidden.iter().any(|h| h.name == s.name) {
+        t.managed_sink_hidden.push(s);
+    }
 }
 
 /// REQ: API-016 (T23.11) — merges `sinks` into `cfg` as the node-managed ones: a sink the files
@@ -388,6 +522,7 @@ pub(crate) fn overlay_sinks(cfg: &mut Config, sinks: Vec<SinkConfig>) {
     let dir = Path::new(cfg.node.data_dir.as_str()).join("sinks");
     for mut s in sinks {
         if cfg.telemetry.sink.iter().any(|f| f.name == s.name) {
+            hide(&mut cfg.telemetry, s);
             continue;
         }
         if s.kind == wrendns_config::SinkKind::File
@@ -468,18 +603,22 @@ pub(crate) fn overlay_blob(cfg: &mut Config, bytes: &[u8]) {
         }
     };
     let (ok, bad) = providers(&entries);
-    let (sink_ok, sink_bad) = sinks(&entries);
-    let (otlp_ok, otlp_bad) = otlp(&entries);
+    let (sink_ok, sink_bad, sink_left) = sinks(&entries);
+    let (otlp_ok, otlp_bad, otlp_left) = otlp(&entries);
     for b in bad.iter().chain(&sink_bad).chain(&otlp_bad) {
         warn_once("an entry", b);
     }
     overlay_providers(cfg, ok);
     overlay_sinks(cfg, sink_ok);
     overlay_otlp(cfg, otlp_ok);
+    note_left_out(cfg, sink_left, otlp_left);
     // REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — this node's per-node sections.
     crate::node_settings::overlay_blob(cfg, &entries);
     // REQ: API-902 (T27.13, ADR-956 §2) — this node's guarded entries, under its own files.
     overlay_guarded(cfg, &entries);
+    // REQ: DSC-919 (T42.1) - a device the shared configuration carries without an ID (a file's
+    // device, or any device while an older member holds the IDs out) takes the blob's.
+    crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
 }
 
 /// REQ: API-902 (T27.13) — the guarded entries of `entries` that name this node, as stored
@@ -536,6 +675,12 @@ fn overlay_guarded(cfg: &mut Config, entries: &[Entry]) {
 /// REQ: API-902 (ADR-957) — the guarded entries for `node` in the cluster version this node last
 /// applied (what a replica's offline clear has to suppress).
 pub(crate) fn applied_guarded(cfg: &Config, node: &str) -> Vec<crate::guarded::store::Stored> {
+    guarded_of(&applied_entries(cfg), node)
+}
+
+/// The entries of the node-managed blob in the cluster version this node last applied (none on a
+/// node that applied none, or when the blob cannot be read).
+pub(crate) fn applied_entries(cfg: &Config) -> Vec<Entry> {
     let Some(m) = crate::replication::last_applied(cfg) else {
         return Vec::new();
     };
@@ -547,10 +692,11 @@ pub(crate) fn applied_guarded(cfg: &Config, node: &str) -> Vec<crate::guarded::s
     else {
         return Vec::new();
     };
-    match store.read(b).ok().and_then(|bytes| parse(&bytes).ok()) {
-        Some(entries) => guarded_of(&entries, node),
-        None => Vec::new(),
-    }
+    store
+        .read(b)
+        .ok()
+        .and_then(|bytes| parse(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The rows of this node's own `state.db` for the node-managed kinds, as providers: what a
@@ -565,16 +711,19 @@ pub(crate) fn overlay_own(cfg: &mut Config, state_path: &Path) {
     };
     let entries = parse(&export(&state)).unwrap_or_default();
     let (ok, bad) = providers(&entries);
-    let (sink_ok, sink_bad) = sinks(&entries);
-    let (otlp_ok, otlp_bad) = otlp(&entries);
+    let (sink_ok, sink_bad, sink_left) = sinks(&entries);
+    let (otlp_ok, otlp_bad, otlp_left) = otlp(&entries);
     for b in bad.iter().chain(&sink_bad).chain(&otlp_bad) {
         warn!("a node-managed entry on this node is ignored: {b}");
     }
     overlay_providers(cfg, ok);
     overlay_sinks(cfg, sink_ok);
     overlay_otlp(cfg, otlp_ok);
+    note_left_out(cfg, sink_left, otlp_left);
     // REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — the per-node sections it holds.
     crate::node_settings::overlay_blob(cfg, &entries);
+    // REQ: DSC-919 (T42.1) - the IDs this node keeps for the devices a file defines without one.
+    crate::client_ids::overlay(cfg, &crate::client_ids::map_of_entries(&entries));
 }
 
 /// A promoted primary's seeding (ADR-903 §6): the entries of the blob it inherited that it has no
@@ -604,8 +753,8 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
         .map(|m| (m.kind, m.name))
         .collect();
     let (valid, _) = providers(&entries);
-    let (valid_sinks, _) = sinks(&entries);
-    let (valid_otlp, _) = otlp(&entries);
+    let (valid_sinks, ..) = sinks(&entries);
+    let (valid_otlp, ..) = otlp(&entries);
     let rows: Vec<(String, String, String)> = entries
         .iter()
         .filter(|e| !have.iter().any(|(k, n)| *k == e.kind && *n == e.name))

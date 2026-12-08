@@ -79,6 +79,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-buffer"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -137,7 +146,7 @@ version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
- "crypto-common",
+ "crypto-common 0.1.7",
  "inout",
 ]
 
@@ -150,6 +159,12 @@ dependencies = [
  "bytes",
  "memchr",
 ]
+
+[[package]]
+name = "const-oid"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "constant_time_eq"
@@ -192,6 +207,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto-common"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -226,6 +250,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10d60334b3b2e7c9d91ef8150abfb6fa4c1c39ebbcf4a81c2e346aad939fee3e"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "digest"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
+dependencies = [
+ "block-buffer",
+ "const-oid",
+ "crypto-common 0.2.2",
 ]
 
 [[package]]
@@ -565,6 +600,15 @@ name = "httpdate"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
+
+[[package]]
+name = "hybrid-array"
+version = "0.4.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
+dependencies = [
+ "typenum",
+]
 
 [[package]]
 name = "hyper"
@@ -1360,9 +1404,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -1389,6 +1433,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6662b5879511e06e8999a8a235d848113e942c9124f211511b16466ee2995f26"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest",
 ]
 
 [[package]]
@@ -1894,7 +1949,7 @@ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 
 [[package]]
 name = "wrendns-cache"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "parking_lot",
  "tokio",
@@ -1903,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-config"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "jiff",
  "rustls-pki-types",
@@ -1913,12 +1968,17 @@ dependencies = [
  "serde_path_to_error",
  "thiserror",
  "toml",
+ "wrendns-observation",
  "wrendns-snmp",
 ]
 
 [[package]]
+name = "wrendns-dhcp"
+version = "1.1.0"
+
+[[package]]
 name = "wrendns-filter"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -1957,6 +2017,7 @@ dependencies = [
  "tokio",
  "wrendns-cache",
  "wrendns-config",
+ "wrendns-dhcp",
  "wrendns-filter",
  "wrendns-proto",
  "wrendns-snmp",
@@ -1967,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-net"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "bytes",
  "h3",
@@ -1989,8 +2050,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-observation"
+version = "1.1.0"
+dependencies = [
+ "icu_normalizer",
+ "idna",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "wrendns-proto"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "thiserror",
  "xxhash-rust",
@@ -1998,7 +2071,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-snmp"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "aes",
  "libc",
@@ -2008,7 +2081,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-store"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "memchr",
@@ -2017,6 +2090,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "wrendns-dhcp",
  "wrendns-telemetry",
  "xxhash-rust",
  "zstd",
@@ -2024,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-support"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "miniz_oxide",
@@ -2037,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "wrendns-telemetry"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "hdrhistogram",

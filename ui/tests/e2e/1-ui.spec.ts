@@ -454,6 +454,35 @@ test('obs_015 health icon, its reasons, and the phone dot', async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
+// REQ: API-910 (T43.6, design 8.2) — an `info` reason in a healthy health: the icon stays healthy,
+// the reason has its own shape and the word "Information", never "Degraded".
+test('api_910 an info health note is not shown as degraded', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route('**/api/v1/system/health', (route) =>
+    route.fulfill({
+      json: {
+        level: 'healthy',
+        checkedAt: '2026-11-30T12:00:00.000Z',
+        reasons: [
+          { level: 'info', code: 'update_helper_units_outdated', summary: 'the update helper units are older than this build', node: 'pi-a' },
+        ],
+      },
+    }),
+  );
+  await page.goto('/#/');
+  await page.reload();
+  const icon = page.getByTestId('health-icon');
+  await expect(icon).toHaveAttribute('data-level', 'healthy');
+  await icon.click();
+  const panel = page.getByTestId('health-panel');
+  const mark = panel.getByTestId('health-reason-update_helper_units_outdated');
+  await expect(mark).toHaveAttribute('data-level', 'info');
+  await expect(mark).toHaveAttribute('aria-label', 'Information');
+  await expect(panel.getByRole('img', { name: 'Degraded' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.unroute('**/api/v1/system/health');
+});
+
 // REQ: FLT-004 — the Lists page names the nodes whose hits are left out; when the primary is one of
 // them, it says the download state isn't confirmed from the primary (it names the primary by its pod).
 test('flt_004 lists page names the unread nodes, and says so when the primary is one', async () => {
@@ -1883,7 +1912,7 @@ test('admins add users; viewers see less', async () => {
   await page.getByLabel('Username', { exact: true }).fill(VIEWER.user);
   await page.getByLabel('Password', { exact: true }).fill(VIEWER.pass);
   await page.getByRole('button', { name: 'Add', exact: true }).click();
-  await expect(page.locator('main table')).toContainText(VIEWER.user);
+  await expect(page.locator('main table').first()).toContainText(VIEWER.user);
   // REQ: API-006 — the change is in the audit log, and the chain verifies.
   await page.getByRole('tab', { name: 'Audit log' }).click();
   await expect(page.locator('table.audit tbody tr').first()).toContainText('user.create');
@@ -2990,6 +3019,76 @@ test('clu_005 a voter whose link comes and goes is a warning on the Cluster page
     await expect(page.getByTestId('cluster-failover')).toContainText('automatic: 3 of 3 voters reachable');
   } finally {
     for (const r of ['**/api/v1/cluster', '**/api/v1/cluster/rollout', '**/api/v1/cluster/versions']) await page.unroute(r);
+  }
+});
+
+// REQ: CLU-005 (T24.46, ADR-1130) — the Cluster page marks the node that holds the fallback role with a
+// Fallback badge on its row, names it in the Failover line with the time it was named, says so under
+// manual failover, and moves the badge when the primary names another node.
+test('clu_005 the Cluster page marks the fallback node and moves the mark', async () => {
+  const node = (o: Record<string, unknown>) => ({
+    ephemeral: false, witness: false, protocol: 1, role: 'replica', thisNode: false, eligible: true, version: '0.8.0',
+    up: true, connected: true, link: 'inbound', lastSeenSecondsAgo: 1, rttMs: 3, configSeq: 9, configLag: 0, ready: true,
+    qps: 1, servfailPercent: 0, upstreamP90Ms: 12, uptimeSeconds: 3600, restarts: 0, cacheEntries: 5,
+    cacheHitPercent: 80, querySharePercent: 10, ...o,
+  });
+  const view = (fallback: string | null, active = true, heardEpoch: number | null = null) => ({
+    enabled: true, clusterId: 'c1', name: 'home', thisNode: 'id-a', newestConfigSeq: 9, healthy: true,
+    checks: [{ id: 'peers_up', ok: true, summary: 'All 3 nodes are up' }],
+    events: [], conflicts: [], authority: 'primary',
+    failover: {
+      mode: active ? 'auto' : 'manual', active, voters: 3, reachableVoters: 3, leaseHeld: true, leaseSecondsLeft: 11,
+      votedEpoch: 1, votedFor: 'id-p', unstableVoters: [],
+      fallback,
+      fallbackSite: fallback === 'id-b' ? 'replica-b' : fallback === 'id-a' ? 'replica-a' : null,
+      fallbackSince: fallback ? Date.now() - 600_000 : null,
+      fallbackHeardEpoch: heardEpoch,
+    },
+    nodes: [
+      node({ nodeId: 'id-a', site: 'replica-a', thisNode: true, link: 'self', rttMs: null }),
+      node({ nodeId: 'id-p', site: 'primary', role: 'primary', link: 'outbound' }),
+      node({ nodeId: 'id-b', site: 'replica-b' }),
+    ],
+  });
+  let current = view('id-b');
+  await page.route('**/api/v1/cluster', (route) => route.fulfill({ json: current }));
+  await page.route('**/api/v1/cluster/rollout', (route) => route.fulfill({ json: { fromPrimary: true, canaries: [], bakeSecs: 300, stable: '1.9', stage: 'none', nodes: [] } }));
+  await page.route('**/api/v1/cluster/versions', (route) => route.fulfill({ json: { items: [], history: 20 } }));
+  try {
+    await page.goto('/#/cluster');
+    // The badge is on the fallback's row only.
+    const badge = page.getByTestId('cluster-node-fallback');
+    await expect(badge).toHaveCount(1);
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveText('Fallback');
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveAttribute('title', /stands first if the primary fails/);
+    await expect(page.locator('#node-id-p').getByTestId('cluster-node-fallback')).toHaveCount(0);
+    await expect(page.locator('#node-id-a').getByTestId('cluster-node-fallback')).toHaveCount(0);
+    // The Failover line names it, with the time it was named, and links to its help.
+    const line = page.getByTestId('cluster-fallback');
+    await expect(line).toContainText('fallback: replica-b since');
+    await expect(line).toHaveText(/fallback: replica-b since \d{1,2}:\d{2}/);
+    await expect(line).not.toContainText('manual: nobody stands');
+    await expect(page.getByRole('button', { name: 'Help: The fallback stands first' })).toBeVisible();
+    // Under manual failover nobody stands automatically, and the line says so.
+    current = view('id-b', false);
+    await expect(line).toContainText('(manual: nobody stands automatically)', { timeout: 10_000 });
+    // A replica's view carries the epoch of the renewal that named the fallback: the same line and badge.
+    current = view('id-b', true, 4);
+    await expect(line).toHaveText(/fallback: replica-b since \d{1,2}:\d{2}/, { timeout: 10_000 });
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveText('Fallback');
+    // The primary names another replica: the badge moves.
+    current = view('id-a');
+    await expect(page.locator('#node-id-a').getByTestId('cluster-node-fallback')).toHaveText('Fallback', { timeout: 10_000 });
+    await expect(page.locator('#node-id-b').getByTestId('cluster-node-fallback')).toHaveCount(0);
+    await expect(line).toContainText('fallback: replica-a');
+    // No replica can hold the role: no badge, no line.
+    current = view(null);
+    await expect(badge).toHaveCount(0, { timeout: 10_000 });
+    await expect(line).toHaveCount(0);
+  } finally {
+    for (const r of ['**/api/v1/cluster', '**/api/v1/cluster/rollout', '**/api/v1/cluster/versions']) await page.unroute(r);
+    // The page is shared with the next test: leave the Cluster page, so that the next visit fetches afresh.
+    await page.goto('/#/dashboard');
   }
 });
 
@@ -8702,7 +8801,7 @@ test('dsc_009 refused read shows on the inventory page', async () => {
 // REQ: OBS-039 (ADR-167) — domain icons: a brand tile for a name the map knows (Netflix), a monogram
 // or a house for the rest. The Domain icons card (Settings → Account) picks Brand and monogram,
 // Monogram only (no brand tile) or Off, and Default (20 px) or Small (16 px); the choice is kept for
-// this user in this browser. The glyphs are a lazy chunk: loading it must not trip the CSP.
+// this user in this browser. The glyphs are data the node serves (ADR-1125 point 25): fetching them must not trip the CSP.
 test('obs_039 domain icons', async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await query('www.netflix.com').catch(() => -1);

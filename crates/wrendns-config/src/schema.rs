@@ -54,6 +54,11 @@ pub struct Config {
     /// know the table (the compatibility gate). A provider is written to only through the write
     /// engine: dry run until the first successful test, an ownership ledger, per-entry rate limits.
     pub dns_provider: Vec<crate::dns_provider::DnsProviderConfig>,
+    /// REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS
+    /// shell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for
+    /// every member's build to announce the `companions` feature (CLU-010).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion: Vec<crate::companion::CompanionConfig>,
     /// REQ: OBS-038 (ADR-161) — kinds of anomaly finding muted for devices or groups. Shared by
     /// the cluster (the `[telemetry]` section is not), so one entry reaches every node.
     pub anomaly_mute: Vec<AnomalyMuteConfig>,
@@ -114,6 +119,24 @@ pub struct Config {
     /// node `[discovery]` designates, admin-only writes. Serialized only when set (CLU-010).
     #[serde(default, skip_serializing_if = "crate::cmdb::CmdbConfig::is_default")]
     pub cmdb: crate::cmdb::CmdbConfig,
+    /// REQ: DSC-918 (T31.9b, ADR-1118 point 4) — the observation feed the CMDB companion pulls
+    /// (`[cmdb_feed]`): off by default, produced on the node `[discovery]` designates, admin-only
+    /// writes. Serialized only when set (CLU-010).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cmdb_feed::CmdbFeedConfig::is_default"
+    )]
+    pub cmdb_feed: crate::cmdb_feed::CmdbFeedConfig,
+    /// REQ: OPS-008, OPS-905, CLU-903 (T51.3, ADR-1132) - the DHCPv4 server (`[dhcp]`): off by
+    /// default, pools and reservations shared by the cluster. Stored and validated only in this
+    /// stage. Serialized only when set (CLU-010).
+    #[serde(default, skip_serializing_if = "crate::dhcp::DhcpConfig::is_default")]
+    pub dhcp: crate::dhcp::DhcpConfig,
+    /// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay
+    /// settings (`[cloud]`): replicated configuration holding `lan_networks` only. Serialized
+    /// only when set (CLU-010).
+    #[serde(default, skip_serializing_if = "CloudConfig::is_default")]
+    pub cloud: CloudConfig,
     /// Response cache.
     pub cache: CacheConfig,
     /// DNSSEC validation of forwarded answers (DNS-011).
@@ -144,6 +167,19 @@ pub struct Config {
     /// shown as "set by file" (ADR-040, ADR-914). Not part of the TOML.
     #[serde(skip)]
     pub file_set: Vec<String>,
+    /// REQ: DSC-919 (second review of T42.1) - the names of the `[[client]]` devices in force that
+    /// came from rows stored through the UI or API, filled in by the merge that adds them (empty
+    /// for the files alone and for a cluster version). It says where a device comes from, so the
+    /// node that keeps the registry IDs never takes a file's device for the stored one it shadows.
+    /// Not part of the TOML.
+    #[serde(skip)]
+    pub client_stored: Vec<String>,
+    /// REQ: DSC-919 (second review of T42.1) - the names of the `[[client]]` devices whose
+    /// registry ID the build gave them from the node's name-to-ID map (no `id` of their own), filled
+    /// in where the map is applied. Every other device with an `id` holds it itself. Not part of
+    /// the TOML.
+    #[serde(skip)]
+    pub client_id_from_map: Vec<String>,
 }
 
 impl Default for Config {
@@ -171,6 +207,7 @@ impl Default for Config {
             schedule: Vec::new(),
             location: Vec::new(),
             dns_provider: Vec::new(),
+            companion: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),
             alerts: AlertsConfig::default(),
@@ -193,7 +230,12 @@ impl Default for Config {
             special: SpecialConfig::default(),
             discovery: crate::discovery::DiscoveryConfig::default(),
             cmdb: crate::cmdb::CmdbConfig::default(),
+            cmdb_feed: crate::cmdb_feed::CmdbFeedConfig::default(),
+            dhcp: crate::dhcp::DhcpConfig::default(),
+            cloud: CloudConfig::default(),
             file_set: Vec::new(),
+            client_stored: Vec::new(),
+            client_id_from_map: Vec::new(),
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),
@@ -253,6 +295,12 @@ pub struct NodeConfig {
     /// API may be. Paths in the config files aren't limited. Only this node's own files set it:
     /// the cluster never shares it.
     pub secret_file_dirs: Vec<SafeString>,
+    /// REQ: OPS-905, API-901 (T51.3, ADR-1132; owner Q2 Option A) - this node's own intent to
+    /// serve DHCP. Node-local, never shared. May be set in the config file or via the guarded
+    /// `dhcp-serve` entry; the node still starts listen-only at every start and serves only after
+    /// its switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi
+    /// overlap), raising `DHCPServingHeldBack` until clear.
+    pub dhcp_serve: bool,
 }
 
 /// REQ: API-014 — `[node] secret_file_dirs` when not set: where Docker, Kubernetes and the
@@ -279,6 +327,7 @@ impl Default for NodeConfig {
                 .iter()
                 .map(|d| SafeString::from(*d))
                 .collect(),
+            dhcp_serve: false,
         }
     }
 }
@@ -1501,6 +1550,11 @@ pub struct RouterConfig {
         skip_serializing_if = "is_default_offline_days"
     )]
     pub offline_days: u32,
+    /// REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1135) — UniFi only: take encrypted read-only
+    /// configuration snapshots (sorted JSON, diff only, never restored, at most 50 versions per
+    /// device) during router polls. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub config_backup: bool,
 }
 
 const fn default_router_interval() -> u32 {
@@ -1729,6 +1783,18 @@ pub enum AlertWhen {
     /// log's `settings.guarded*` records, so a second channel sees what an attacker with an admin
     /// session does.
     GuardedSettingChanged,
+    /// REQ: API-910 (T43.6, ADR-1124 point 19) — an update rollout stopped with a node restored or
+    /// one that could not be restored (warning; once per rollout). The primary sends it through
+    /// every alert destination whatever the rules: a rule for it can only add destinations, never
+    /// take one away.
+    UpdateFailed,
+    /// REQ: API-910 (T43.6, ADR-1124 points 18 and 19, design 5.2) — the primary performed an
+    /// update's start, Retry or Continue (the account, the node it was entered on, the kind of
+    /// proof, the operation), or locked a node's forwarded proofs after too many failures (info;
+    /// once each, from the primary's audit log). The primary sends it through every alert
+    /// destination whatever the rules (a rule for it can only add destinations): it is how an admin
+    /// learns of an update they did not make.
+    UpdateAction,
 }
 
 /// REQ: FLT-014 (T7.20) — one rewrite.
@@ -1804,6 +1870,35 @@ pub struct ClientConfig {
     /// whatever its address: the manual override of the location its network gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<SafeString>,
+    /// REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device's opaque registry ID: `ci_` or `dev_`
+    /// followed by 32 lowercase hexadecimal characters. The node mints it once and never reissues
+    /// it; it stays the same through a rename, a MAC change and a group change. Leave it out and
+    /// the node gives the entry one (kept on the node by the entry's name, so a rename in the file
+    /// makes a new device); copy the line the web UI offers into the entry to keep it for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<SafeString>,
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+    /// (at most 128 bytes). Shown with the device and nothing else: it never names a device in DNS,
+    /// matches a client or chooses a group. At privacy level 1 and above the web UI and the API
+    /// show it hashed, as they show names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<SafeString>,
+}
+
+/// REQ: DSC-919 (T31.10a) - the most bytes a device's `owner` may hold.
+pub const OWNER_MAX: usize = 128;
+
+/// REQ: DSC-919 (T42.1, ADR-1118 point 3) - whether `s` has the form of a registry device ID:
+/// `ci_` or `dev_` and exactly 32 lowercase hexadecimal characters. The form says nothing more:
+/// an ID is opaque, and nothing reads meaning into its prefix.
+#[must_use]
+pub fn is_device_id(s: &str) -> bool {
+    let hex = s.strip_prefix("ci_").or_else(|| s.strip_prefix("dev_"));
+    hex.is_some_and(|h| {
+        h.len() == 32
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 /// REQ: FLT-005, FLT-006 (T6.12, ADR-067) — a quick rule: allow or block a domain and its
@@ -2830,6 +2925,24 @@ pub struct TelemetryConfig {
     #[serde(skip)]
     #[schemars(skip)]
     pub managed_otlp: Option<OtlpConfig>,
+    /// REQ: API-014, CLU-004 (ADR-1118) — the sinks made in the UI that were left out at load,
+    /// each with why (no secret in it): the sinks list shows them as not running with the
+    /// reason, not only the log. Never serialized.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub managed_sink_left_out: Vec<(SinkConfig, String)>,
+    /// REQ: API-014, CLU-004 (ADR-1118) — the OTLP export made in the UI, when it was left out
+    /// at load, with why: the export's page shows it as not exporting with the reason.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub managed_otlp_left_out: Option<(OtlpConfig, String)>,
+    /// REQ: API-016, API-014 (ADR-1129) — the sinks made in the UI that a sink of the same name in
+    /// the files hides: not in [`Self::all_sinks`], never started, never touching the file sink's
+    /// kept batches. Listed (marked hidden) so that an admin can delete the stored row. Never
+    /// serialized.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub managed_sink_hidden: Vec<SinkConfig>,
 }
 
 impl TelemetryConfig {
@@ -3171,6 +3284,9 @@ impl Default for TelemetryConfig {
             internal_names: Vec::new(),
             managed_sink: Vec::new(),
             managed_otlp: None,
+            managed_sink_left_out: Vec::new(),
+            managed_otlp_left_out: None,
+            managed_sink_hidden: Vec::new(),
         }
     }
 }
@@ -3632,6 +3748,29 @@ pub enum UserRole {
     Operator,
     /// Everything.
     Admin,
+}
+
+/// Most entries `[cloud] lan_networks` may hold (`spec/14` §12.2).
+pub const MAX_CLOUD_LAN_NETWORKS: usize = 64;
+
+/// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay
+/// configuration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's
+/// cloud binding is cluster state replicated outside the configuration manifest, and the relay
+/// opt-ins stay node-local guarded settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloudConfig {
+    /// Additional CIDRs refused as relayed source addresses (`spec/14` §12.2), beyond the
+    /// built-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lan_networks: Vec<String>,
+}
+
+impl CloudConfig {
+    /// True when the section is left at its defaults (it is then not serialized, CLU-010).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Prometheus endpoint (OBS-005).

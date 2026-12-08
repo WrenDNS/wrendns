@@ -140,6 +140,8 @@ fn one_off(w: AlertWhen) -> bool {
             | AlertWhen::CredentialRedirected
             | AlertWhen::SecretsExported
             | AlertWhen::GuardedSettingChanged
+            | AlertWhen::UpdateFailed
+            | AlertWhen::UpdateAction
     )
 }
 
@@ -439,7 +441,23 @@ fn observe(
         // REQ: API-007 (T23.9, ADR-903 §8) — a backup took the stored secrets out of the node.
         AlertWhen::SecretsExported => exports
             .iter()
-            .filter(|(s, _)| !s.starts_with(GUARDED_PREFIX))
+            .filter(|(s, _)| {
+                !s.starts_with(GUARDED_PREFIX)
+                    && !s.starts_with(UPDATE_ACTION_PREFIX)
+                    && !s.starts_with(UPDATE_FAILED_PREFIX)
+            })
+            .cloned()
+            .collect(),
+        // REQ: API-910 (T43.6, design 8.2) — the primary's update actions and proof locks, and a
+        // rollout that restored a node.
+        AlertWhen::UpdateAction => exports
+            .iter()
+            .filter(|(s, _)| s.starts_with(UPDATE_ACTION_PREFIX))
+            .cloned()
+            .collect(),
+        AlertWhen::UpdateFailed => exports
+            .iter()
+            .filter(|(s, _)| s.starts_with(UPDATE_FAILED_PREFIX))
             .cloned()
             .collect(),
         // REQ: API-902 (T27.13, ADR-956 §6) — a guarded setting was changed, or its change ended.
@@ -1205,6 +1223,9 @@ pub(crate) fn recent_exports(sources: &crate::http::Sources, now: u64) -> Vec<(S
         return Vec::new();
     };
     let mut out = recent_guarded(auth, now);
+    out.extend(recent_update_actions(auth, now));
+    #[cfg(unix)]
+    out.extend(update_failures(sources, now));
     let since = now.saturating_sub(REDIRECT_WINDOW_SECS);
     out.extend(
         auth.state()
@@ -1226,6 +1247,184 @@ pub(crate) fn recent_exports(sources: &crate::http::Sources, now: u64) -> Vec<(S
             }),
     );
     out
+}
+
+/// REQ: API-910 (T43.6) — what marks a `(subject, summary)` pair as an `update_action` or an
+/// `update_failed` event (they travel with the exports, like the guarded-setting events).
+const UPDATE_ACTION_PREFIX: &str = "update_action:";
+const UPDATE_FAILED_PREFIX: &str = "update_failed:";
+
+/// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2 and 8.2) — the audit actions that can make
+/// the `update_action` alert. Each is read on its own, so rows of other `update.` actions (a
+/// compromised member can make many: `update.proof_failed`, `update.step_refused`) never push one
+/// out of the page read.
+const UPDATE_ACTIONS: [&str; 4] = [
+    "update.start",
+    "update.retry",
+    "update.skip",
+    "update.proof_locked",
+];
+
+/// The most rows of one action read for one alert tick (pages of 50): only an admin's operation or
+/// an entry node's lock writes them, so the hour never holds this many.
+const UPDATE_ACTION_ROWS: usize = 1000;
+
+/// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2 and 8.2) — this node's audit records of the
+/// last hour that make the `update_action` alert: a start, Retry or Continue it performed as primary
+/// (`role: primary`), and a lock of an entry node's forwarded proofs. Every record of those actions
+/// in the hour is read, whatever other rows were written after it. The summary names the account,
+/// the node it was entered on, the kind of proof and the operation; never a secret.
+pub(crate) fn recent_update_actions(
+    auth: &wrendns_api::auth::Auth,
+    now: u64,
+) -> Vec<(String, String)> {
+    let since = now.saturating_sub(REDIRECT_WINDOW_SECS);
+    let mut rows = Vec::new();
+    for action in UPDATE_ACTIONS {
+        let mut before = None;
+        let mut read = 0;
+        while read < UPDATE_ACTION_ROWS {
+            let page = auth
+                .state()
+                .audit_page(before, 50, Some(action), None)
+                .unwrap_or_default();
+            let Some(last) = page.last() else {
+                break;
+            };
+            let (seq, older) = (last.seq, last.ts < since);
+            read += page.len();
+            let full = page.len() == 50;
+            rows.extend(
+                page.into_iter()
+                    .filter(|e| e.action == action && e.ts >= since),
+            );
+            if older || !full {
+                break;
+            }
+            before = Some(seq);
+        }
+    }
+    rows.sort_by_key(|e| std::cmp::Reverse(e.seq));
+    rows.into_iter()
+        .filter_map(|e| {
+            let d: serde_json::Value = serde_json::from_str(&e.detail).unwrap_or_default();
+            update_action_summary(&e.action, &d)
+                .map(|what| (format!("{UPDATE_ACTION_PREFIX}{}", e.seq), what))
+        })
+        .collect()
+}
+
+/// The sentence an `update_action` alert carries for one audit record.
+pub(crate) fn update_action_summary(action: &str, d: &serde_json::Value) -> Option<String> {
+    let s = |k: &str| d[k].as_str().unwrap_or("?").to_owned();
+    if action == "update.proof_locked" {
+        return Some(format!(
+            "too many failed update proofs arrived through {}: the primary refuses its forwarded proofs for 15 minutes",
+            s("entryNode")
+        ));
+    }
+    if d["role"].as_str() != Some("primary") {
+        return None;
+    }
+    let what = match action {
+        "update.start" => format!("started an update to {}", s("target")),
+        "update.retry" => format!("retried the update of {}", s("node")),
+        "update.skip" => format!("continued the update without {}", s("node")),
+        _ => return None,
+    };
+    Some(format!(
+        "{} {what} (entered on {}, proof: {}); if this was not you, cancel it on the Cluster page and change your password",
+        s("user"),
+        s("entryNode"),
+        s("proof"),
+    ))
+}
+
+/// REQ: API-910 (T43.6, design 8.2) — `update_failed`: the rollout this node holds when a step of
+/// it ended restored or could not be restored, once per rollout.
+#[cfg(unix)]
+fn update_failures(sources: &crate::http::Sources, now: u64) -> Vec<(String, String)> {
+    crate::update_rollout::hub(sources)
+        .record()
+        .and_then(|r| update_failure(&r, now))
+        .into_iter()
+        .collect()
+}
+
+/// [`update_failures`] for one record at `now` (Unix seconds). Only a record that advanced within
+/// the last hour (the window the other event alerts read): the set of alerts already sent is kept
+/// in memory, so an older record would be sent again after a restart, a change of primary or an
+/// edit of the alert rules (ADR-1125 point 24c).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn update_failure(
+    r: &wrendns_cluster::wire::UpdateRolloutMsg,
+    now: u64,
+) -> Option<(String, String)> {
+    if r.advanced_s < now.saturating_sub(REDIRECT_WINDOW_SECS) {
+        return None;
+    }
+    let failed = crate::update_rollout::signals::failed_steps(r);
+    if failed.is_empty() {
+        return None;
+    }
+    let nodes: Vec<String> = failed
+        .iter()
+        .map(|s| format!("{} ({}: {})", s.node_id, s.state, s.code))
+        .collect();
+    Some((
+        format!("{UPDATE_FAILED_PREFIX}{}", r.id),
+        format!(
+            "the update to {} restored or could not restore {}; the rollout is {}",
+            r.target_version,
+            nodes.join(", "),
+            r.state
+        ),
+    ))
+}
+
+/// REQ: API-910 (T43.6, ADR-1124 point 19, design 5.2) — the primary sends `update_action` and
+/// `update_failed` through every alert destination configured on it: a rule of its own for each
+/// condition, to every destination no enabled configured rule for that condition already names.
+/// A configured rule only adds destinations (one it names gets the alert once, through it); it
+/// never takes one away (ADR-1125 point 24d): alert rules are writable with an agent's
+/// `config:write:alerts`.
+pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<AlertRule> {
+    let to: Vec<wrendns_config::SafeString> = cfg
+        .alerts
+        .destination
+        .iter()
+        .map(|d| d.name.clone())
+        .collect();
+    if to.is_empty() {
+        return rules;
+    }
+    for (when, name) in [
+        (AlertWhen::UpdateAction, "update_action"),
+        (AlertWhen::UpdateFailed, "update_failed"),
+    ] {
+        let named: Vec<&str> = rules
+            .iter()
+            .filter(|r| r.when == when && r.enabled)
+            .flat_map(|r| r.to.iter().map(wrendns_config::SafeString::as_str))
+            .collect();
+        let rest: Vec<wrendns_config::SafeString> = to
+            .iter()
+            .filter(|d| !named.contains(&d.as_str()))
+            .cloned()
+            .collect();
+        if rest.is_empty() {
+            continue;
+        }
+        rules.push(AlertRule {
+            name: wrendns_config::SafeString::from(name),
+            when,
+            for_secs: 0,
+            threshold: None,
+            to: rest,
+            enabled: true,
+        });
+    }
+    rules
 }
 
 /// What marks a `(subject, summary)` pair as a guarded-setting event (they share the vector the
@@ -1335,6 +1534,7 @@ pub(crate) async fn run(
         Arc::new(crate::federated::Federated::new(
             local.clone(),
             Arc::clone(c),
+            Arc::clone(&sources.cmdb),
         ))
     });
     let backend: wrendns_api::Shared = match &federated {
@@ -1360,6 +1560,7 @@ pub(crate) async fn run(
             .filter(|r| r.enabled)
             .cloned()
             .collect();
+        let rules = with_update_rules(rules, &cfg);
         // New rules: start over (indexes changed).
         if rules_for.as_ref() != Some(&rules) {
             engine = Engine::default();

@@ -40,6 +40,13 @@ tracing = "0.1.44"
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1.5", features = ["time"] }
 
+[features]
+# REQ: CLU-005 (ADR-1130) - test-only switches that break one election rule each, so the simulator
+# can show that it notices (`election::Mutation`). Turned on only by this crate's own tests (the
+# self dev-dependency below); no build of the server has it.
+sim-mutations = []
+
 [dev-dependencies]
+wrendns-cluster = { path = ".", features = ["sim-mutations"] }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros"] }

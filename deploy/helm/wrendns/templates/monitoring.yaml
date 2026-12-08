@@ -117,6 +117,13 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "A staged rollout failed its guard ({{ "{{" }} $labels.instance {{ "}}" }}): the cluster is pinned to the version before it. The Cluster page shows the reason; unpin once the change is fixed."
+        # REQ: API-910 (T43.6) — an update rollout restored a node, or could not (the primary
+        # reports it; the update_failed alert goes out through its own destinations too).
+        - alert: WrenDNSUpdateFailed
+          expr: increase(wrendns_update_steps_total{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics",outcome=~"restored|failed"}[15m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "An update rollout restored a node or could not ({{ "{{" }} $labels.instance {{ "}}" }}): the rollout stopped. The Cluster page shows the node and the reason; Retry, Continue without the node, or Cancel."
         - alert: WrenDNSClusterPinned
           expr: wrendns_cluster_pinned{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} == 1
           for: 1h
@@ -185,6 +192,62 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "{{ "{{" }} $labels.instance {{ "}}" }} has been at 80 °C or more for 10 minutes; check its cooling."
+        # REQ: OPS-008, OPS-905, CLU-903 (T51.3) — opt-in DHCPv4 server safety and health alerts.
+        - alert: DHCPInLongWait
+          expr: wrendns_dhcp_in_long_wait{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP pool {{ "{{" }} $labels.pool {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }} is in a long safety wait (Wl): no new IPv4 addresses are handed out while existing clients continue renewing. See DHCP in the web UI."
+        - alert: DHCPUnanswered
+          expr: wrendns_dhcp_asked_unanswered{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP pool {{ "{{" }} $labels.pool {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }} has {{ "{{" }} $value {{ "}}" }} unanswered address request(s); check whether serving is active or a safety wait is running."
+        - alert: DHCPDiscoverDropped
+          expr: increase(wrendns_dhcp_discover_dropped_total{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"}[5m]) > 0
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP on {{ "{{" }} $labels.instance {{ "}}" }} dropped DISCOVER requests because lease writes hit the per-second cap (renewals are prioritized)."
+        - alert: DHCPOtherServerSeen
+          expr: wrendns_dhcp_other_server_seen{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "Another DHCPv4 server was seen on pool {{ "{{" }} $labels.pool {{ "}}" }}'s network from {{ "{{" }} $labels.instance {{ "}}" }}; check Conflicts and other servers on the DHCP page."
+        - alert: DHCPServingHeldBack
+          expr: wrendns_dhcp_serving_held_back{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP serving on pool {{ "{{" }} $labels.pool {{ "}}" }} ({{ "{{" }} $labels.instance {{ "}}" }}) is held back by the switch-on safety guard; check the DHCP page for the refusal reason."
+        - alert: DHCPUnifiUnreadable
+          expr: wrendns_dhcp_unifi_unreadable{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP pool {{ "{{" }} $labels.pool {{ "}}" }} on {{ "{{" }} $labels.instance {{ "}}" }} cannot read a configured UniFi gateway to verify router DHCP overlap; check the router integration."
+        # REQ: CLU-903, OPS-905 (T51.6) — cluster DHCP lease-store confirmation and replication lag alerts.
+        - alert: DHCPStoreUnchecked
+          expr: wrendns_dhcp_store_unchecked{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP lease store on {{ "{{" }} $labels.instance {{ "}}" }} is not checked by every eligible cluster member yet: new addresses are held back while existing clients continue renewing. See Cluster and DHCP in the web UI."
+        - alert: DHCPReplicationLag
+          expr: wrendns_dhcp_replication_lag_seconds{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 10
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCP lease replication from {{ "{{" }} $labels.instance {{ "}}" }} to serving peer {{ "{{" }} $labels.peer {{ "}}" }} has lagged for {{ "{{" }} $value {{ "}}" }} s; check the peer and cluster link."
+        # REQ: CLU-903, OPS-905 (T51.7) — clustered DHCP allocator has no serving right.
+        - alert: DHCPNoRight
+          expr: wrendns_dhcp_no_right{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 2m
+          labels: { severity: warning }
+          annotations:
+            summary: "No cluster node holds the DHCPv4 serving right as seen by {{ "{{" }} $labels.instance {{ "}}" }}: new IPv4 addresses are held back until contact, store confirmation, and safety waits complete. See Cluster and DHCP in the web UI."
     {{- with .Values.prometheusRule.slo }}
     {{- if .enabled }}
     # REQ: OBS-016 (ADR-105) — the objectives over every node (a cluster is one service): error

@@ -216,6 +216,28 @@ tests:
         alertname: WrenDNSClusterPinned
         exp_alerts: []
 
+  # REQ: API-910 (T43.6) — an update step that ended restored alerts for 15 minutes; an updated
+  # step does not.
+  - interval: 1m
+    input_series:
+      - series: 'wrendns_update_steps_total{job="wrendns-metrics",instance="ctl",outcome="restored"}'
+        values: "0x10 1x60"
+      - series: 'wrendns_update_steps_total{job="wrendns-metrics",instance="ctl",outcome="updated"}'
+        values: "0x5 1x5 2x60"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: WrenDNSUpdateFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: WrenDNSUpdateFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: ctl, outcome: restored }
+            exp_annotations:
+              summary: "An update rollout restored a node or could not (ctl): the rollout stopped. The Cluster page shows the node and the reason; Retry, Continue without the node, or Cancel."
+      - eval_time: 40m
+        alertname: WrenDNSUpdateFailed
+        exp_alerts: []
+
   # REQ: OPS-010 (T13.4) — a node in maintenance stays quiet, even once it stops reporting (its
   # last window, until 3600 s, is still open); others alert as usual; when the window ends, it
   # alerts again. The same for a peer the cluster reports down.
@@ -275,3 +297,127 @@ tests:
           - exp_labels: { severity: warning, job: wrendns-metrics, instance: k3s, node: c3, site: lab }
             exp_annotations:
               summary: Cluster node c3 (lab) hasn't been heard from for over a minute; DNS on every node keeps working. See Cluster in the web UI.
+
+  # REQ: OPS-008, OPS-905, CLU-903 (T51.3) — DHCPv4 alerts: firing and quiet cases for all five.
+  - interval: 1m
+    input_series:
+      - series: 'wrendns_dhcp_in_long_wait{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_in_long_wait{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_asked_unanswered{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "3x15"
+      - series: 'wrendns_dhcp_asked_unanswered{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_discover_dropped_total{job="wrendns-metrics",instance="node-a"}'
+        values: "0x5 4x10"
+      - series: 'wrendns_dhcp_discover_dropped_total{job="wrendns-metrics",instance="node-b"}'
+        values: "2x15"
+      - series: 'wrendns_dhcp_other_server_seen{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_other_server_seen{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_serving_held_back{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_serving_held_back{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_unifi_unreadable{job="wrendns-metrics",instance="node-a",pool="lan"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_unifi_unreadable{job="wrendns-metrics",instance="node-b",pool="guest"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_store_unchecked{job="wrendns-metrics",instance="node-a"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_store_unchecked{job="wrendns-metrics",instance="node-b"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_replication_lag_seconds{job="wrendns-metrics",instance="node-a",peer="node-b"}'
+        values: "15x15"
+      - series: 'wrendns_dhcp_replication_lag_seconds{job="wrendns-metrics",instance="node-b",peer="node-a"}'
+        values: "0x15"
+      - series: 'wrendns_dhcp_no_right{job="wrendns-metrics",instance="node-a"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp_no_right{job="wrendns-metrics",instance="node-b"}'
+        values: "0x15"
+    alert_rule_test:
+      # Quiet before `for:` elapses or before counter increase.
+      - eval_time: 0m
+        alertname: DHCPInLongWait
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DHCPUnanswered
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: DHCPDiscoverDropped
+        exp_alerts: []
+      - eval_time: 0m
+        alertname: DHCPOtherServerSeen
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DHCPServingHeldBack
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DHCPUnifiUnreadable
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DHCPStoreUnchecked
+        exp_alerts: []
+      - eval_time: 0m
+        alertname: DHCPReplicationLag
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DHCPNoRight
+        exp_alerts: []
+      # Firing on node-a/lan only; node-b/guest stays quiet on all five.
+      - eval_time: 2m
+        alertname: DHCPInLongWait
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP pool lan on node-a is in a long safety wait (Wl): no new IPv4 addresses are handed out while existing clients continue renewing. See DHCP in the web UI."
+      - eval_time: 7m
+        alertname: DHCPUnanswered
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP pool lan on node-a has 3 unanswered address request(s); check whether serving is active or a safety wait is running."
+      - eval_time: 7m
+        alertname: DHCPDiscoverDropped
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a }
+            exp_annotations:
+              summary: "DHCP on node-a dropped DISCOVER requests because lease writes hit the per-second cap (renewals are prioritized)."
+      - eval_time: 2m
+        alertname: DHCPOtherServerSeen
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "Another DHCPv4 server was seen on pool lan's network from node-a; check Conflicts and other servers on the DHCP page."
+      - eval_time: 7m
+        alertname: DHCPServingHeldBack
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP serving on pool lan (node-a) is held back by the switch-on safety guard; check the DHCP page for the refusal reason."
+      - eval_time: 7m
+        alertname: DHCPUnifiUnreadable
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
+            exp_annotations:
+              summary: "DHCP pool lan on node-a cannot read a configured UniFi gateway to verify router DHCP overlap; check the router integration."
+      - eval_time: 3m
+        alertname: DHCPStoreUnchecked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a }
+            exp_annotations:
+              summary: "DHCP lease store on node-a is not checked by every eligible cluster member yet: new addresses are held back while existing clients continue renewing. See Cluster and DHCP in the web UI."
+      - eval_time: 2m
+        alertname: DHCPReplicationLag
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, peer: node-b }
+            exp_annotations:
+              summary: "DHCP lease replication from node-a to serving peer node-b has lagged for 15 s; check the peer and cluster link."
+      - eval_time: 3m
+        alertname: DHCPNoRight
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a }
+            exp_annotations:
+              summary: "No cluster node holds the DHCPv4 serving right as seen by node-a: new IPv4 addresses are held back until contact, store confirmation, and safety waits complete. See Cluster and DHCP in the web UI."

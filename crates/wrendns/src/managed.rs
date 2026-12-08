@@ -32,6 +32,15 @@ pub(crate) const LOCATION: &str = "location";
 /// REQ: CLD-904 (T36.10b) - DNS providers made through the API, by name: the body is a
 /// `[[dns_provider]]` (the files' providers win). The credential is only ever a stored secret's name.
 pub(crate) const DNS_PROVIDER: &str = "dns_provider";
+/// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools made through the API, by name: the body is a
+/// `[[dhcp.pool]]` (the files' pools win).
+pub(crate) const DHCP_POOL: &str = "dhcp_pool";
+/// REQ: OPS-008, DSC-919 (T51.3, ADR-1132) - DHCP reservations made through the API, by MAC
+/// (lowercase, colons): the body is a `[[dhcp.reservation]]` (the files' reservations win).
+pub(crate) const DHCP_RESERVATION: &str = "dhcp_reservation";
+/// REQ: API-906 (T31.20, ADR-1121 point 2) - companion pages registered through the guarded API,
+/// by ID: the body is a `[[companion]]` (the files' companions win).
+pub(crate) const COMPANION: &str = "companion";
 /// Quick rules (T6.12, ADR-067), stored by ID.
 pub(crate) const RULE: &str = "rule";
 /// T7.5 (ADR-069): these may override or hide the files' entry of the same name.
@@ -71,6 +80,8 @@ pub(crate) const CLIENTS: &str = "clients";
 pub(crate) const DISCOVERY: &str = "discovery";
 /// REQ: DSC-901 (T31.2, ADR-1005) — `[cmdb]`: the CMDB's settings, one entry.
 pub(crate) const CMDB: &str = "cmdb";
+/// REQ: DSC-918 (T31.9b, ADR-1118) — `[cmdb_feed]`: the observation feed's settings, one entry.
+pub(crate) const CMDB_FEED: &str = "cmdb_feed";
 /// REQ: DNS-006 (T27.2, ADR-1006) — `[cache]` for one node, named by the node (node-managed).
 pub(crate) const CACHE: &str = "cache";
 /// REQ: OPS-011 (T27.11, ADR-1006) — `[support] persist_logs` for one node (node-managed).
@@ -85,6 +96,9 @@ pub(crate) const FILTER: &str = "filter";
 pub(crate) const DRILL: &str = "drill";
 /// REQ: DNS-014 (T27.14h, ADR-1098 point 4) — `[access] allowed_networks`, one entry for the cluster.
 pub(crate) const ACCESS: &str = "access";
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — `[cloud] lan_networks`, one entry (`default`) for
+/// the cluster; a config file that sets `cloud.lan_networks` wins (ADR-040).
+pub(crate) const CLOUD_SETTINGS: &str = "cloud_settings";
 /// REQ: API-016 (T23.7, ADR-921) — `[[router]]` integrations, by name. Admin-only; a router the
 /// files define is read-only through the API (ADR-040), so these never override the files.
 pub(crate) const ROUTER: &str = "router";
@@ -242,6 +256,12 @@ pub(crate) struct Entries {
     pub(crate) locations: Vec<(String, wrendns_config::LocationConfig)>,
     /// REQ: CLD-904 (T36.10b) - the DNS providers made through the API, by name.
     pub(crate) dns_providers: Vec<(String, wrendns_config::DnsProviderConfig)>,
+    /// REQ: OPS-008 (T51.3) - the DHCP pools made through the API, by name.
+    pub(crate) dhcp_pools: Vec<(String, wrendns_config::DhcpPoolConfig)>,
+    /// REQ: OPS-008, DSC-919 (T51.3) - the DHCP reservations made through the API, by MAC.
+    pub(crate) dhcp_reservations: Vec<(String, wrendns_config::DhcpReservation)>,
+    /// REQ: API-906 (T31.20, ADR-1121) - the companions registered through the guarded API, by ID.
+    pub(crate) companions: Vec<(String, wrendns_config::CompanionConfig)>,
     pub(crate) rules: Vec<wrendns_config::RuleConfig>,
     pub(crate) upstreams: Vec<(String, Ovr<Upstream>)>,
     pub(crate) upstream_groups: Vec<(String, Ovr<UpstreamGroup>)>,
@@ -283,6 +303,8 @@ pub(crate) struct Entries {
     pub(crate) discovery: Option<serde_json::Value>,
     /// REQ: DSC-901 (T31.2) — the stored `[cmdb]` section, likewise.
     pub(crate) cmdb: Option<serde_json::Value>,
+    /// REQ: DSC-918 (T31.9b) — the stored `[cmdb_feed]` section, likewise.
+    pub(crate) cmdb_feed: Option<serde_json::Value>,
     /// REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — the per-node sections stored
     /// through the API or UI: (kind, node, body) for every node. A node applies its own rows.
     pub(crate) node_settings: Vec<(String, String, serde_json::Value)>,
@@ -293,6 +315,9 @@ pub(crate) struct Entries {
     pub(crate) drill: Option<serde_json::Value>,
     /// REQ: DNS-014 (T27.14h) - the stored `[access]` section (the allowed networks), likewise.
     pub(crate) access: Option<serde_json::Value>,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the stored `[cloud]` section (`lan_networks`
+    /// only); the config files win if they set `cloud.lan_networks`.
+    pub(crate) cloud_settings: Option<wrendns_config::CloudConfig>,
     /// REQ: OBS-016, OBS-020, OBS-019 (T27.5) — the stored `[slo]`, `[probe]` and
     /// `[upstream_check]` sections, likewise.
     pub(crate) slo: Option<serde_json::Value>,
@@ -304,6 +329,9 @@ pub(crate) struct Entries {
     pub(crate) telemetry_metrics: Option<serde_json::Value>,
     /// REQ: API-902 (T27.13) — this node's guarded entries (the reserved kind `guarded`).
     pub(crate) guarded: Vec<crate::guarded::store::Stored>,
+    /// REQ: DSC-919 (T42.1) - the node's name-to-ID map (`client_id`): a device's name and the
+    /// registry ID the node minted for it.
+    pub(crate) client_ids: Vec<(String, String)>,
 }
 
 impl Entries {
@@ -328,10 +356,16 @@ impl Entries {
 }
 
 impl Entries {
-    /// REQ: API-016 (T23.11) — the stored sinks that validate (those that don't are logged and
-    /// left out alone, CLU-004), with the fields a body never carries cleared.
-    pub(crate) fn valid_sinks(&self) -> Vec<wrendns_config::SinkConfig> {
+    /// REQ: API-016 (T23.11) — the stored sinks that validate, with the fields a body never
+    /// carries cleared, and those that don't (logged and left out alone, CLU-004), with why.
+    pub(crate) fn valid_sinks(
+        &self,
+    ) -> (
+        Vec<wrendns_config::SinkConfig>,
+        Vec<(wrendns_config::SinkConfig, String)>,
+    ) {
         let mut ok = Vec::new();
+        let mut left_out = Vec::new();
         for (name, s) in &self.sinks {
             let mut s = s.clone();
             s.name = wrendns_config::SafeString::new(name).unwrap_or(s.name);
@@ -347,25 +381,40 @@ impl Entries {
             if errs.is_empty() {
                 ok.push(s);
             } else {
-                warn!(sink = %name, "skipping a stored event sink: {}", errs.join("; "));
+                let why = errs.join("; ");
+                warn!(sink = %name, "left out the stored event sink `{name}`: {why}");
+                left_out.push((s, why));
             }
         }
-        ok
+        (ok, left_out)
     }
 
-    /// REQ: API-016 (T23.11) — the stored OTLP export, if it validates.
-    pub(crate) fn valid_otlp(&self) -> Option<wrendns_config::OtlpConfig> {
-        let mut o = self.otlp.clone()?;
+    /// REQ: API-016 (T23.11) — the stored OTLP export, if it validates; else, when there is one,
+    /// it with why it was left out.
+    pub(crate) fn valid_otlp(
+        &self,
+    ) -> (
+        Option<wrendns_config::OtlpConfig>,
+        Option<(wrendns_config::OtlpConfig, String)>,
+    ) {
+        let Some(mut o) = self.otlp.clone() else {
+            return (None, None);
+        };
         o.headers.clear();
         o.traces_sample_every = 0;
         o.traces_slow_ms = 0;
         o.tls_ca = None;
-        let errs = wrendns_config::otlp_errors(&o);
+        let mut errs = wrendns_config::otlp_errors(&o);
+        // REQ: API-014 (ADR-1118) - held at start to the API's rule, as a sink is.
+        if let Err(why) = crate::sink_settings::stored_otlp_limits(&o) {
+            errs.push(why);
+        }
         if errs.is_empty() {
-            Some(o)
+            (Some(o), None)
         } else {
-            warn!("skipping the stored OTLP export: {}", errs.join("; "));
-            None
+            let why = errs.join("; ");
+            warn!("left out the stored OTLP export: {why}");
+            (None, Some((o, why)))
         }
     }
 }
@@ -475,6 +524,9 @@ pub(crate) fn entries(state: &State) -> Entries {
         zones: decode(state, ZONE),
         locations: decode(state, LOCATION),
         dns_providers: decode(state, DNS_PROVIDER),
+        dhcp_pools: decode(state, DHCP_POOL),
+        dhcp_reservations: decode(state, DHCP_RESERVATION),
+        companions: decode(state, COMPANION),
         rules: decode::<wrendns_config::RuleConfig>(state, RULE)
             .into_iter()
             .map(|(_, r)| r)
@@ -520,6 +572,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         clients_settings: single(state, CLIENTS),
         discovery: single(state, DISCOVERY),
         cmdb: single(state, CMDB),
+        cmdb_feed: single(state, CMDB_FEED),
         node_settings: [CACHE, SUPPORT, UPDATES]
             .into_iter()
             .flat_map(|k| {
@@ -532,6 +585,10 @@ pub(crate) fn entries(state: &State) -> Entries {
         filter: single(state, FILTER),
         drill: single(state, DRILL),
         access: single(state, ACCESS),
+        cloud_settings: decode::<wrendns_config::CloudConfig>(state, CLOUD_SETTINGS)
+            .into_iter()
+            .next()
+            .map(|(_, c)| c),
         slo: single(state, SLO),
         probe: single(state, PROBE),
         upstream_check: single(state, UPSTREAM_CHECK),
@@ -539,6 +596,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         telemetry_qlog: single(state, QLOG_SETTINGS),
         telemetry_metrics: single(state, METRICS_SETTINGS),
         guarded: crate::guarded::store::all(state),
+        client_ids: crate::client_ids::map_of(state),
     }
 }
 
@@ -639,6 +697,15 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
     if let Some(x) = &e.rollout {
         cfg.cluster.rollout = x.clone();
     }
+    // REQ: CLD-902 (T36.5, ADR-1120 point 5) — `[cloud] lan_networks` stored through the API;
+    // the config files win when they set `cloud.lan_networks` (ADR-040).
+    let cloud_file_wins = own.file_set.iter().any(|k| k == "cloud.lan_networks")
+        || !own.cloud.lan_networks.is_empty();
+    if let Some(cloud) = &e.cloud_settings
+        && !cloud_file_wins
+    {
+        cfg.cloud.lan_networks.clone_from(&cloud.lan_networks);
+    }
 }
 
 /// REQ: API-016 (T23.10, T23.11, ADR-967, ADR-984) - the node-managed kinds: OIDC providers, event
@@ -646,8 +713,11 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
 /// dropped alone).
 fn overlay_node_managed(cfg: &mut Config, e: &Entries) {
     crate::node_managed::overlay_providers(cfg, e.valid_oidc_providers());
-    crate::node_managed::overlay_sinks(cfg, e.valid_sinks());
-    crate::node_managed::overlay_otlp(cfg, e.valid_otlp());
+    let (sinks, sinks_left_out) = e.valid_sinks();
+    let (otlp, otlp_left_out) = e.valid_otlp();
+    crate::node_managed::overlay_sinks(cfg, sinks);
+    crate::node_managed::overlay_otlp(cfg, otlp);
+    crate::node_managed::note_left_out(cfg, sinks_left_out, otlp_left_out);
 }
 
 /// `file` plus the entries (names the files already use are skipped), if the result validates
@@ -719,11 +789,29 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
     // REQ: API-014 (T23.2, ADR-903 §4) — a stored path the rules refuse isn't read
     // (`effective` logs why; the entries list it in `credentialIssues`).
     crate::credential_rules::confine(&mut cfg, own, e);
+    // REQ: DSC-919 (second review of T42.1) - which devices in force are the stored ones: the
+    // merge knows, so the registry IDs never guess it by comparing a file's device with a row.
+    cfg.client_stored.clear();
     for c in &e.clients {
         if !cfg.client.iter().any(|f| f.name == c.name) {
-            cfg.client.push(c.clone());
+            let mut c = c.clone();
+            // REQ: DSC-919 (T42.1) - the files win: a stored device whose registry ID a file's
+            // device holds is merged without it (the node then gives it one of its own).
+            if c.id.as_ref().is_some_and(|id| {
+                cfg.client
+                    .iter()
+                    .any(|f| f.id.as_ref().is_some_and(|x| x == id))
+            }) {
+                warn!(device = %c.name, "a device made through the API has the registry ID a config file's device holds; it gets another");
+                c.id = None;
+            }
+            cfg.client_stored.push(c.name.to_string());
+            cfg.client.push(c);
         }
     }
+    // REQ: DSC-919 (T42.1, ADR-1118 point 3) - a file's device with no `id` takes the one the node
+    // keeps for its name.
+    crate::client_ids::overlay(&mut cfg, &e.client_ids);
     // A rule ID the files use wins (ADR-067).
     for r in &e.rules {
         if !cfg.rule.iter().any(|f| f.id == r.id) {
@@ -824,6 +912,28 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
             continue;
         }
         cfg.dns_provider.push(p.clone());
+    }
+    // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations made through the API; one the files
+    // define wins (a reservation by its MAC).
+    for (_, p) in &e.dhcp_pools {
+        if file.dhcp.pool.iter().any(|f| f.name == p.name) {
+            continue;
+        }
+        cfg.dhcp.pool.push(p.clone());
+    }
+    for (_, r) in &e.dhcp_reservations {
+        if file.dhcp.reservation.iter().any(|f| f.name() == r.name()) {
+            continue;
+        }
+        cfg.dhcp.reservation.push(r.clone());
+    }
+    // REQ: API-906 (T31.20, ADR-1121) - companions registered through the guarded API; one the
+    // files define wins by ID.
+    for (_, c) in &e.companions {
+        if file.companion.iter().any(|f| f.id == c.id) {
+            continue;
+        }
+        cfg.companion.push(c.clone());
     }
     if let Err(v) = wrendns_config::validate_config(&cfg) {
         errs.extend(v.iter().map(ToString::to_string));
@@ -1023,6 +1133,8 @@ mod tests {
                 .collect(),
             kind: None,
             location: None,
+            id: None,
+            owner: None,
         }
     }
 
@@ -1430,5 +1542,52 @@ url = \"{PRO}\"
             "nothing downloads"
         );
         assert_eq!(wrendns_config::categories::used_sources(&c).len(), 0);
+    }
+
+    // REQ: CLD-902 (T36.5, ADR-1120 point 5) — `cloud_settings` merges `[cloud] lan_networks`
+    // when the config files leave it unset, yields to the files when they set it, and refuses
+    // invalid CIDRs so the node falls back to the files alone (CLU-004).
+    #[test]
+    fn cld_902_cloud_settings_merges_with_files_winning() {
+        let e = Entries {
+            cloud_settings: Some(wrendns_config::CloudConfig {
+                lan_networks: vec!["203.0.113.0/24".into()],
+            }),
+            ..Entries::default()
+        };
+        let merged = merge(&base(), &e).unwrap();
+        assert_eq!(merged.cloud.lan_networks, vec!["203.0.113.0/24".to_owned()]);
+
+        // A config file setting `[cloud] lan_networks` wins (including an explicit empty list).
+        let file_set = wrendns_config::Loader::new()
+            .toml_str(
+                "t",
+                "[[upstream]]\nname = \"up\"\nurl = \"udp://9.9.9.9\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"up\"]\n[cloud]\nlan_networks = [\"198.51.100.0/24\"]\n",
+            )
+            .load()
+            .unwrap()
+            .config;
+        let kept = merge(&file_set, &e).unwrap();
+        assert_eq!(kept.cloud.lan_networks, vec!["198.51.100.0/24".to_owned()]);
+
+        let file_empty = wrendns_config::Loader::new()
+            .toml_str(
+                "t",
+                "[[upstream]]\nname = \"up\"\nurl = \"udp://9.9.9.9\"\n[[upstream_group]]\nname = \"default\"\nmembers = [\"up\"]\n[cloud]\nlan_networks = []\n",
+            )
+            .load()
+            .unwrap()
+            .config;
+        let kept_empty = merge(&file_empty, &e).unwrap();
+        assert_eq!(kept_empty.cloud.lan_networks, Vec::<String>::new());
+
+        // Invalid stored CIDR fails merge validation so `effective` falls back to files alone.
+        let bad = Entries {
+            cloud_settings: Some(wrendns_config::CloudConfig {
+                lan_networks: vec!["0.0.0.0/0".into()],
+            }),
+            ..Entries::default()
+        };
+        assert!(merge(&base(), &bad).is_err());
     }
 }

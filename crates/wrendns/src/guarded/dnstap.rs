@@ -272,6 +272,7 @@ mod tests {
                 kind: "session",
                 remote: None,
                 reason: None,
+                relay: None,
             },
             username: "admin".to_owned(),
             session: None,

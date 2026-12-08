@@ -55,7 +55,7 @@
   import Picker from './Picker.svelte';
   import { api, ApiError, type S } from '../api';
   import GuardedChange from './GuardedChange.svelte';
-  import { can } from '../session.svelte';
+  import { can, canPerm, isCustomRole, permReason } from '../session.svelte';
   import { currentMode } from '../mode.svelte';
   import Drawer from './Drawer.svelte';
   import ErrorNote from './ErrorNote.svelte';
@@ -84,8 +84,8 @@
     guardedId,
     validate,
   }: {
-    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings';
-    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
+    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings' | 'cmdb_feed';
+    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings' | 'cmdb-feed-settings';
     title: string;
     noun: string;
     fields: Field[];
@@ -182,7 +182,36 @@
   let result = $state<S['ConfigChange'] | null>(null);
   let busy = $state(false);
   let formError = $state<unknown>(null);
+  // REQ: API-004 (T36.3 AC 5) — map ConfigEditor managed kinds to RBAC ObjectKinds (assignable only).
+  const PERM_KIND: Partial<Record<typeof kind, string>> = {
+    upstream: 'upstreams',
+    upstream_group: 'upstreams',
+    list: 'lists',
+    group: 'groups',
+    alert_destination: 'alerts',
+    alert_rule: 'alerts',
+    schedule: 'schedules',
+    ratelimit: 'ratelimit',
+    exclusions: 'exclusions',
+    simulate: 'simulate',
+    special: 'special',
+    local: 'local',
+    map: 'map',
+    slo: 'tuning',
+    probe: 'tuning',
+    upstream_check: 'tuning',
+  };
+  const custom = $derived(isCustomRole());
+  const permKind = $derived(role === 'admin' ? undefined : PERM_KIND[kind]);
   const writable = $derived(can(role ?? 'operator'));
+  const canCreate = $derived(custom ? Boolean(permKind && canPerm(permKind, 'create')) : writable);
+  const canUpdate = $derived(custom ? Boolean(permKind && canPerm(permKind, 'update')) : writable);
+  const canRemove = $derived(custom ? Boolean(permKind && canPerm(permKind, 'remove')) : writable);
+  const showControls = $derived(writable || (custom && Boolean(permKind)));
+  const createReason = $derived(custom && permKind && !singleton ? permReason(permKind, 'create', noun) : null);
+  const updateReason = $derived(custom && permKind ? permReason(permKind, 'update', noun) : null);
+  const removeReason = $derived(custom && permKind ? permReason(permKind, 'remove', noun) : null);
+  const bannerReason = $derived(createReason ?? (singleton ? updateReason : null));
   const advanced = $derived(currentMode() === 'advanced');
   const shown = $derived(fields.filter((f) => (advanced || !f.advanced) && (!f.visibleWhen || !editing || f.visibleWhen(editing.values))));
 
@@ -251,7 +280,7 @@
     if (!d || !entriesLoaded || d === draftTaken) return;
     draftTaken = d;
     untrack(() => {
-      if (writable) open(undefined, d.values, freeName(d.name ?? ''));
+      if (canCreate) open(undefined, d.values, freeName(d.name ?? ''));
       d.onused?.();
     });
   });
@@ -393,8 +422,9 @@
 <section class="card" data-testid={`editor-${kind}`}>
   <div class="head">
     <h2>{title}{#if help}<HelpButton id={help} />{:else}<HelpButton id="config-sources" />{/if}</h2>
-    {#if writable && !singleton}<button onclick={() => open()}>Add {noun}</button>{/if}
+    {#if showControls && !singleton}<button disabled={!canCreate} title={createReason ?? undefined} onclick={() => open()}>Add {noun}</button>{/if}
   </div>
+  {#if bannerReason}<p class="hint muted small" data-testid="perm-reason">{bannerReason}</p>{/if}
   <ErrorNote {error} />
   {#if entries.length === 0}
     <p class="empty">None yet.</p>
@@ -415,19 +445,19 @@
                 {/each}
               </td>
               <td class="small muted">{e.definition ? summary(e.definition as Record<string, unknown>) : 'left out of the configuration'}</td>
-              {#if writable}
+              {#if showControls}
                 <td class="actions">
                   {#if rowAction && e.source !== 'hidden'}
-                    <button class="link small" onclick={() => runAction(e.name)}>{rowAction.label}</button>
+                    <button class="link small" disabled={!canUpdate} title={updateReason ?? undefined} onclick={() => runAction(e.name)}>{rowAction.label}</button>
                   {/if}
                   {#if fileReadOnly && e.source === 'file'}
                     <span class="muted small" data-testid="set-by-file-row">Set by file: change it there</span>
                   {:else}
-                  {#if e.source !== 'hidden'}<button class="link small" onclick={() => open(e)}>Edit</button>{/if}
+                  {#if e.source !== 'hidden'}<button class="link small" disabled={!canUpdate} title={updateReason ?? undefined} onclick={() => open(e)}>Edit</button>{/if}
                   {#if e.source === 'override' || e.source === 'hidden'}
-                    <button class="link small" disabled={busy} onclick={() => remove(e)}>Revert to the file</button>
+                    <button class="link small" disabled={busy || !canRemove} title={removeReason ?? undefined} onclick={() => remove(e)}>Revert to the file</button>
                   {:else if !singleton}
-                    <button class="link small danger" disabled={busy} onclick={() => remove(e)}>Remove</button>
+                    <button class="link small danger" disabled={busy || !canRemove} title={removeReason ?? undefined} onclick={() => remove(e)}>Remove</button>
                   {/if}
                   {/if}
                 </td>

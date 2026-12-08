@@ -5,6 +5,7 @@
   // here, shown once, and kept only as a hash.
   import { api, type S } from '../api';
   import { ago, dateTime } from '../format';
+  import { copyText } from '../theme';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
@@ -88,13 +89,7 @@
   };
 
   async function copy() {
-    if (!token) return;
-    try {
-      await navigator.clipboard.writeText(token);
-      copied = true;
-    } catch {
-      copied = false;
-    }
+    if (token) copied = await copyText(token);
   }
 </script>
 
@@ -118,7 +113,7 @@
     {#if token}
       <div class="notice ok" data-testid="pihole-api-token">
         <p><strong>The token</strong>: copy it now. It is shown only this once, and only its hash is kept.</p>
-        <p class="mono small token" data-testid="pihole-api-token-text">{token}</p>
+        <p class="mono small break-all" data-testid="pihole-api-token-text">{token}</p>
         <button type="button" class="small" onclick={copy}>{copied ? 'Copied' : 'Copy the token'}</button>
       </div>
     {/if}
@@ -131,7 +126,7 @@
       {/if}
     </p>
     {#if status.enabled}
-      <div class="how small" data-testid="pihole-api-how">
+      <div class="my2 small" data-testid="pihole-api-how">
         <p>
           In Home Assistant's Pi-hole integration: host <code>{host}</code>, port <code>{port}</code>, location <code>admin</code>,
           and the token as the API key (or password). Phone apps: this server's address, <code>{origin}</code>, with the token as
@@ -139,7 +134,7 @@
         </p>
       </div>
     {/if}
-    <div class="row">
+    <div class="row-end mt2">
       <button class="small" disabled={busy} onclick={() => (armed === 'rotate' ? rotate() : (armed = 'rotate'))} data-testid="pihole-api-rotate">
         {armed === 'rotate' ? 'Really? The old token stops working' : status.tokenSet ? 'Make a new token' : 'Make a token'}
       </button>
@@ -149,7 +144,7 @@
         </button>
       {/if}
     </div>
-    <form class="row" onsubmit={saveMax}>
+    <form class="row-end mt2" onsubmit={saveMax}>
       <label class="small">
         Longest pause (minutes)
         <input bind:value={maxText} inputmode="numeric" size="6" data-testid="pihole-api-max" />
@@ -159,19 +154,3 @@
     </form>
   {/if}
 </section>
-
-<style>
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    align-items: end;
-    margin-top: 8px;
-  }
-  .token {
-    word-break: break-all;
-  }
-  .how {
-    margin: 8px 0;
-  }
-</style>

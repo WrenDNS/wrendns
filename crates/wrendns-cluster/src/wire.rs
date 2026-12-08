@@ -16,6 +16,25 @@ pub fn protocol_compatible(peer: u32) -> bool {
 /// Largest frame accepted (snapshot manifests arrive later; blobs go over their own requests).
 pub const MAX_FRAME: usize = 1 << 20;
 
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — cluster RPC kind for the primary pushing a new
+/// `cloud_binding` copy (`BindingFile` JSON) to a full member outside the configuration manifest.
+pub const CLOUD_BINDING_PUSH: &str = "cloud.binding.push";
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — cluster RPC kind for a full member pulling the
+/// primary's current `cloud_binding` copy when behind or reconnecting.
+pub const CLOUD_BINDING_FETCH: &str = "cloud.binding.fetch";
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — cluster RPC kind for a confirmed full member reporting
+/// a confirmed `move_applied` to the primary so it records the `slug_moved` unlink marker.
+pub const CLOUD_BINDING_SLUG_MOVED: &str = "cloud.binding.slug_moved";
+/// REQ: CLD-902 (T36.5, `spec/14` §4, §4.4) — cluster RPC kind for the primary querying a full
+/// member's cloud SPKI (creating the member's Ed25519 cloud key if absent) during device-code link.
+pub const CLOUD_KEY_QUERY: &str = "cloud.key.query";
+/// REQ: CLD-902 (T36.5, `spec/14` §4, §4.1, §4.5) — cluster RPC kind for a full member sending its
+/// Ed25519 CSR to the primary for countersigning (`first` or expired `renew`) and tunnel relay.
+pub const CLOUD_CERT_RELAY: &str = "cloud.cert.relay";
+/// REQ: CLD-902 (T36.5, `spec/14` §4.4) — cluster RPC kind for the primary immediately telling a
+/// full member named in `needs_new_key` to generate a new cloud key and request `first`.
+pub const CLOUD_NEEDS_NEW_KEY: &str = "cloud.needs_new_key";
+
 /// The first message on a stream, both ways.
 #[derive(Clone, PartialEq, Message)]
 pub struct Hello {
@@ -262,6 +281,32 @@ pub struct Heartbeat {
     /// a window no rollout owns.
     #[prost(string, optional, tag = "48")]
     pub maintenance_update: Option<String>,
+    /// REQ: CLU-005 (ADR-1130, 3c) - the replica the primary names as its election fallback, sent by
+    /// the primary only; absent when it names none and from older nodes. Shown on the Cluster page
+    /// (it also covers manual failover); the election never reads it (the name there comes from
+    /// the renewal ask).
+    #[prost(string, optional, tag = "49")]
+    pub fallback: Option<String>,
+    /// REQ: CLU-005 (ADR-1130, 3c) - the sender's data epoch (`local_state().epoch`), which `epoch`
+    /// (the larger of the role epoch and the data epoch) does not give: the primary ranks replicas
+    /// by `(applied_epoch, applied_seq)`, the pair the vote check compares. Absent from older nodes.
+    #[prost(uint64, optional, tag = "50")]
+    pub applied_epoch: Option<u64>,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of this node's stored
+    /// `cloud_binding` copy, so full members detect a missed push and catch up via
+    /// [`CLOUD_BINDING_FETCH`]. Absent when unlinked and from older nodes (which ignore tag 51).
+    #[prost(message, optional, tag = "51")]
+    pub cloud_binding_head: Option<CloudBindingHeadMsg>,
+}
+
+/// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of `cloud_binding` carried in
+/// [`Heartbeat::cloud_binding_head`]. Holds no binding fields or secrets.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct CloudBindingHeadMsg {
+    #[prost(uint64, tag = "1")]
+    pub epoch: u64,
+    #[prost(uint64, tag = "2")]
+    pub seq: u64,
 }
 
 /// REQ: OPS-903, CLU-902 (T43.4, design 6.2) - a node's update helper as the node reads it: the
@@ -573,10 +618,25 @@ pub struct ManifestMsg {
 #[derive(Clone, PartialEq, Message)]
 pub struct Leaving {}
 
+/// REQ: CLU-903 (T51.6; ADR-1132) — a DHCP lease-replication or serving-record message carried on
+/// its own bounded per-peer lane of the cluster stream so lease traffic never starves election
+/// RPCs (`elect.ask`, 2 s deadline). `epoch` is the sender's cluster epoch so the receiver fences
+/// a stale primary (`Cluster::observe_peer_epoch`) before delivering or acknowledging the message.
+/// An older peer skips unknown tag 8 (prost ignores unknown fields).
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct DhcpFrame {
+    #[prost(uint64, tag = "1")]
+    pub epoch: u64,
+    #[prost(string, tag = "2")]
+    pub kind: String,
+    #[prost(bytes = "vec", tag = "3")]
+    pub payload: Vec<u8>,
+}
+
 /// One message on a stream.
 #[derive(Clone, PartialEq, Message)]
 pub struct Frame {
-    #[prost(oneof = "Body", tags = "1, 2, 3, 4, 5, 6, 7")]
+    #[prost(oneof = "Body", tags = "1, 2, 3, 4, 5, 6, 7, 8")]
     pub body: Option<Body>,
 }
 
@@ -598,6 +658,8 @@ pub enum Body {
     RpcResponse(RpcResponse),
     #[prost(message, tag = "7")]
     Leaving(Leaving),
+    #[prost(message, tag = "8")]
+    Dhcp(DhcpFrame),
 }
 
 /// A frame with its length prefix.
@@ -1041,6 +1103,45 @@ mod tests {
         assert_eq!(Heartbeat::decode(&new.encode_to_vec()[..]).unwrap(), new);
     }
 
+    /// REQ: CLU-005, CLU-010 (ADR-1130, 3c) - the fallback name (tag 49) and the data epoch (tag 50)
+    /// are optional both ways: an older node's heartbeat decodes with neither, they survive a round
+    /// trip, and a node that does not know them (tags it has never seen) decodes ours and skips them.
+    #[test]
+    fn clu_005_fallback_the_heartbeat_field_is_optional_both_ways() {
+        #[derive(Clone, PartialEq, Message)]
+        struct Before {
+            #[prost(uint64, tag = "4")]
+            qps: u64,
+        }
+        let old = Heartbeat {
+            qps: 3,
+            ..Heartbeat::default()
+        }
+        .encode_to_vec();
+        let hb = Heartbeat::decode(&old[..]).unwrap();
+        assert_eq!((hb.fallback, hb.applied_epoch), (None, None));
+        let new = Heartbeat {
+            qps: 3,
+            fallback: Some("n2".into()),
+            applied_epoch: Some(4),
+            ..Heartbeat::default()
+        };
+        assert_eq!(Heartbeat::decode(&new.encode_to_vec()[..]).unwrap(), new);
+        // An absent field costs nothing on the wire.
+        assert_eq!(
+            Heartbeat {
+                fallback: None,
+                applied_epoch: None,
+                ..new.clone()
+            }
+            .encode_to_vec(),
+            old
+        );
+        // A node of the version before: the same message without tags 49 and 50.
+        let seen = Before::decode(&new.encode_to_vec()[..]).unwrap();
+        assert_eq!(seen.qps, 3);
+    }
+
     /// REQ: OPS-010, CLU-010 (T13.4) — the maintenance fields are optional both ways: an older
     /// node's heartbeat decodes as "not in maintenance", and they survive a round trip.
     #[test]
@@ -1150,5 +1251,82 @@ mod tests {
         .encode_to_vec();
         body.extend_from_slice(&[0x98, 0x06, 0x07]); // field 99, varint 7
         assert_eq!(Heartbeat::decode(&body[..]).unwrap().qps, 3);
+    }
+
+    // REQ: CLU-903, CLU-010 (T51.6) — `Body::Dhcp` round-trips at tag 8 and an older N-1 frame
+    // decoder (tags 1..=7 only) ignores it cleanly instead of failing the stream.
+    #[test]
+    fn clu_903_dhcp_frame_round_trips_and_n1_skips_tag_8() {
+        #[derive(Clone, PartialEq, Message)]
+        struct FrameN1 {
+            #[prost(oneof = "BodyN1", tags = "1, 7")]
+            body: Option<BodyN1>,
+        }
+        #[derive(Clone, PartialEq, prost::Oneof)]
+        enum BodyN1 {
+            #[prost(message, tag = "1")]
+            Hello(Box<Hello>),
+            #[prost(message, tag = "7")]
+            Leaving(Leaving),
+        }
+
+        let dhcp = DhcpFrame {
+            epoch: 7,
+            kind: "dhcp.lease".into(),
+            payload: b"{\"ip\":\"10.0.0.10\"}".to_vec(),
+        };
+        let frame = Frame {
+            body: Some(Body::Dhcp(dhcp.clone())),
+        };
+        let mut wire = encode(&frame);
+        let decoded = decode_all(&mut wire).unwrap();
+        assert_eq!(decoded, vec![frame.clone()]);
+        assert_eq!(wire.len(), 0);
+
+        let old = FrameN1::decode(&frame.encode_to_vec()[..]).unwrap();
+        assert_eq!(old.body, None);
+    }
+
+    // REQ: CLD-902, CLU-010 (T36.5, ADR-1120 point 5) — Heartbeat tag 51 (`cloud_binding_head`)
+    // round-trips cleanly, is skipped by N-1 peers that lack tag 51, and decodes as `None` when
+    // sent by an older peer.
+    #[test]
+    fn cld_902_heartbeat_tag_51_cloud_binding_head_roundtrip_and_n_minus_1() {
+        #[derive(Clone, PartialEq, Message)]
+        struct HeartbeatPreCloud {
+            #[prost(uint64, tag = "2")]
+            epoch: u64,
+            #[prost(uint64, tag = "3")]
+            applied_seq: u64,
+            #[prost(uint64, optional, tag = "50")]
+            applied_epoch: Option<u64>,
+        }
+
+        let hb = Heartbeat {
+            epoch: 9,
+            applied_seq: 42,
+            applied_epoch: Some(8),
+            cloud_binding_head: Some(CloudBindingHeadMsg { epoch: 9, seq: 7 }),
+            ..Heartbeat::default()
+        };
+        let bytes = hb.encode_to_vec();
+        assert_eq!(Heartbeat::decode(&bytes[..]).unwrap(), hb);
+
+        let older = HeartbeatPreCloud::decode(&bytes[..]).unwrap();
+        assert_eq!(
+            (older.epoch, older.applied_seq, older.applied_epoch),
+            (9, 42, Some(8))
+        );
+
+        let from_old = HeartbeatPreCloud {
+            epoch: 3,
+            applied_seq: 10,
+            applied_epoch: Some(3),
+        }
+        .encode_to_vec();
+        let decoded = Heartbeat::decode(&from_old[..]).unwrap();
+        assert_eq!(decoded.cloud_binding_head, None);
+        assert_eq!(decoded.epoch, 3);
+        assert_eq!(decoded.applied_epoch, Some(3));
     }
 }

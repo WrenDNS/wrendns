@@ -528,7 +528,7 @@ impl Host for ProdHost {
         target: &str,
         detail: &Value,
     ) -> Result<(), String> {
-        let d = detail.to_string();
+        let d = wrendns_api::auth::audit_detail_with_relay(detail, actor.relay.as_ref());
         self.state
             .audit_append(&NewAudit {
                 ts: super::now_secs(),
@@ -612,6 +612,123 @@ impl Host for ProdHost {
                 Some(t) => Some(crate::api_tls::setup(&cfg, &t).map_err(|e| e.to_string())?),
             };
             bind_proof(app, addr, setup).await
+        })
+    }
+
+    fn dhcp_router_view(&self) -> super::host::DhcpRouterView {
+        let cfg = self.src.config.load_full();
+        let local_nets = self.src.pipeline.router_networks.load_full();
+        let local_statuses = self.src.routers.snapshot();
+        let local_unreadable = self.src.routers.networks_unreadable();
+        let primary = self.cluster().filter(|c| !c.is_primary()).and_then(|c| {
+            let c = Arc::clone(c);
+            tokio::runtime::Handle::try_current().ok().and_then(|h| {
+                if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                    tokio::task::block_in_place(|| {
+                        h.block_on(crate::federated::primary_router_networks(&c))
+                    })
+                } else {
+                    None
+                }
+            })
+        });
+        super::dhcp::build_router_view(
+            &cfg.router,
+            local_nets.as_ref(),
+            &local_statuses,
+            &local_unreadable,
+            primary.as_ref(),
+        )
+    }
+
+    fn dhcp_status(&self) -> wrendns_dhcp::status::Status {
+        crate::api_backend::dhcp_handle().status().as_ref().clone()
+    }
+
+    fn dhcp_observations(&self) -> crate::dhcp::observe::ObservationSnapshot {
+        crate::dhcp::runtime::global()
+            .observations()
+            .as_ref()
+            .clone()
+    }
+
+    fn dhcp_boot_now(&self) -> wrendns_dhcp::types::BootMs {
+        crate::dhcp::boot_now()
+    }
+
+    fn dhcp_command(&self, cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
+        if crate::dhcp::runtime::global().try_send_command(cmd) {
+            Ok(())
+        } else {
+            Err(Problem::unavailable(
+                "the DHCP runtime is not running on this node",
+            ))
+        }
+    }
+
+    fn dhcp_cluster_info(&self) -> wrendns_api::dhcp_api::DhcpClusterResponse {
+        let cfg = self.src.config.load_full();
+        crate::dhcp::runtime::global().cluster_response(&cfg, self.src.cluster.as_deref())
+    }
+
+    fn dhcp_remove_by_statement(&self, node: String) -> BoxFuture<Result<(), Problem>> {
+        Box::pin(async move {
+            crate::dhcp::runtime::global()
+                .remove_by_statement(node)
+                .await
+                .map_err(|e| Problem::new(wrendns_api::problem::Code::Conflict, e))
+        })
+    }
+
+    fn dhcp_new_record(&self) -> BoxFuture<Result<(), Problem>> {
+        Box::pin(async move {
+            crate::dhcp::runtime::global()
+                .switch_on_new_record()
+                .await
+                .map_err(|e| Problem::new(wrendns_api::problem::Code::Conflict, e))
+        })
+    }
+
+    fn check_companions_gate(&self, before: &Config, after: &Config) -> Result<(), Problem> {
+        crate::upgrade_gate::enforce_companions(self.src.cluster.as_deref(), before, after).map_err(
+            |why| {
+                Problem::new(Code::UpgradeRequired, why)
+                    .hint("Upgrade every member named, then repeat the write. DNS is unaffected.")
+            },
+        )
+    }
+
+    fn check_companion_entitlement(
+        &self,
+        companion_id: &str,
+        product: &str,
+    ) -> Result<(), Problem> {
+        crate::companion_keys::check_product_entitlement(
+            &self.src,
+            companion_id,
+            product,
+            crate::companion_keys::now_secs(),
+        )
+        .map(|_| ())
+    }
+
+    fn apply_companions(
+        &self,
+        companions: Vec<wrendns_config::CompanionConfig>,
+        adopt_records: Vec<String>,
+        by: &str,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        let by = by.to_owned();
+        Box::pin(async move {
+            crate::companions::write_cluster_companions(
+                &src,
+                companions,
+                adopt_records,
+                Vec::new(),
+                by,
+            )
+            .await
         })
     }
 }

@@ -92,6 +92,10 @@ pub enum Code {
     /// REQ: DSC-004 (T25.6, ADR-1002) - this node doesn't run the network inventory's SNMP poller:
     /// the inventory is off, or another node is the designated one.
     DiscoveryNotHere,
+    /// REQ: DSC-918 (T31.9b, ADR-1118 point 4) - the observation cursor can't continue: it is
+    /// missing, of another epoch (a restart, a failover, a new producer), or below the ring's
+    /// floor. Take a snapshot and resume from its cursor.
+    SnapshotRequired,
     /// REQ: API-014 (ADR-903 §4) — a write sent `<redacted>` back for a credential whose entry
     /// now points somewhere else (or that has no stored value): enter the credential again.
     CredentialReentryRequired,
@@ -136,6 +140,8 @@ pub enum Code {
     GuardedChangePending,
     /// REQ: API-902 (T27.13, ADR-956) — the value, the configuration or the node changed since the preview, or the preview is older than 5 minutes, or it was made by someone else: preview again.
     PreviewStale,
+    /// REQ: DSC-918 (T31.9b eighth review) — the inventory's labels changed since the page was loaded (the node took a new hash key, or another privacy level): reload the inventory and choose the record again.
+    LabelsChanged,
     /// REQ: API-902 (T27.13, ADR-956) — the node can't reach the primary to record the change, so it was not kept (it rolls back when the window ends).
     PrimaryUnreachable,
     /// REQ: API-904 (T27.14g, ADR-1098 point 3, ADR-1116) — the confirm the primary relayed was refused, by the primary or by the node itself; the detail says why and the window runs on.
@@ -150,6 +156,39 @@ pub enum Code {
     /// **Restart now** waits until it is judged (a restart inside the probation restores the
     /// previous binary).
     UpdateRunning,
+    /// REQ: API-910 (T43.6, ADR-1124 point 19) — nothing to update: no verified release index yet,
+    /// or every node already runs the newest build it may get.
+    UpdateNotAvailable,
+    /// REQ: API-910 (ADR-1124 point 19) — the index, the members or their versions changed since the
+    /// plan, or it is older than 10 minutes (`reason: index_moved` for a Retry after the index
+    /// moved): make a new plan.
+    PlanStale,
+    /// REQ: API-910 (ADR-1124 point 19) — the update can't start now; `reason` says why
+    /// (`cluster_pinned`, `config_bake`, `drill_running`, `protocol_window`, `too_few_nodes`,
+    /// `dns_gap_unacknowledged`, `emergency_primary`, `record_too_large`).
+    UpdateBlocked,
+    /// REQ: API-910 (ADR-1124 point 19) — every node that could be updated has updates from the web
+    /// UI turned off.
+    UpdateDisabled,
+    /// REQ: API-910 (ADR-1124 point 19) — that node's step can't be retried or skipped now
+    /// (`reason: job_not_closed` while its update job is not finished).
+    UpdateRetryInvalid,
+    /// REQ: API-910 (ADR-1124 point 18) — the primary could not reach the identity provider to check
+    /// a fresh sign-in.
+    ProviderUnreachable,
+    /// REQ: API-910 (ADR-1124 point 18) — the proof made at the click was checked and refused;
+    /// `reason` says which part (`wrong_password`, `wrong_code`, `flow_expired`,
+    /// `binding_mismatch`, `stale_sign_in`, `wrong_user`, `not_admin`, `provider_unknown`).
+    ReauthFailed,
+    /// REQ: API-910 (ADR-1124 point 18) — the identity provider did not say when you signed in, and
+    /// the account has no authenticator old enough to stand in for it.
+    LocalFactorRequired,
+    /// REQ: API-910 (ADR-1124 point 18) — refused for a session that arrives through the cloud's
+    /// tunnel until the remote UI and its rule are recorded.
+    RemoteNotAllowed,
+    /// REQ: API-910 (ADR-1124 point 18) — too many failed proofs: wait and try again
+    /// (`reason: entry_node_limited` when the node the request came through is locked).
+    TooManyAttempts,
     /// REQ: API-902 (T27.13, ADR-956) — the new directory already holds state that a copy would overwrite.
     TargetNotEmpty,
     /// REQ: API-902 (T27.13, ADR-956) — this change needs the extra acknowledgement named in the preview.
@@ -173,9 +212,133 @@ pub enum Code {
     /// REQ: FLT-901 (T24.29, ADR-994 item 5) — a heavy selection (or one over `[filter]
     /// entry_budget`) needs `confirm=true` after its cost is shown.
     ConfirmRequired,
+    /// REQ: API-004, API-016, CLD-902 (T36.6 AC 6, ADR-1049) — a session created on the local
+    /// network was presented over the cloud relay; sign in through the hosted provider instead.
+    SessionNotRelayed,
+    /// REQ: API-004, CLD-902 (T36.6 AC 4, ADR-1049) — hosted OIDC subject has not yet been
+    /// approved and assigned a local role by an administrator on the local network.
+    PendingApproval,
+    /// REQ: API-004, CLD-902 (T36.6 AC 5, ADR-1049) — relayed hosted sign-in requires a node-held
+    /// second factor (TOTP or passkey) enrolled on the local network.
+    NodeFactorRequired,
+    /// REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1049) — relayed sign-in is blocked while an
+    /// unacknowledged Certificate Transparency alert is active on this node.
+    CtAlertActive,
+    /// REQ: API-004, CLD-902 (T36.6 AC 10, ADR-1049, ADR-1063) — direct write to a synced
+    /// configuration kind over a hosted name is refused; sign the change on the signing page.
+    SigningRequired,
+    /// REQ: API-004, API-016, CLD-902 (T36.6 AC 11, ADR-1049) — this action requires an
+    /// interactive session created directly on the local network (`session_made_on_lan`).
+    LanSessionRequired,
+    /// REQ: API-906 (T31.20, ADR-1121 point 7) — more than one session cookie arrived on the
+    /// request; every session cookie name is cleared on the response.
+    DuplicateSessionCookie,
+    /// REQ: API-906 (T31.20, ADR-1121 point 7) — refused by the Fetch Metadata gate on `/api/v1`
+    /// and `/mcp`.
+    CrossSiteRefused,
+    /// REQ: API-906 (T31.20, ADR-1121 point 7) — a non-GET carried an `Origin` header outside this
+    /// node's shell origins.
+    OriginRefused,
+    /// REQ: API-906 (T31.20, ADR-1121 point 4) — the local DNS record is managed by a companion
+    /// entry and cannot be edited or deleted through the records API.
+    ManagedByCompanion,
+    /// REQ: API-906 (T31.20, ADR-1121 point 3) — this companion change widens trust or access and
+    /// must go through `/api/v1/guarded/companions`.
+    WeakeningNeedsGuarded,
+    /// REQ: API-906 (T31.20, ADR-1121) — no companion entry with that ID.
+    CompanionNotFound,
+    /// REQ: API-906 (T31.20, ADR-1121 point 2) — the companion upstream URL is malformed or uses
+    /// an IP literal where a name is required.
+    BadUpstream,
+    /// REQ: API-906 (T31.20, ADR-1121 point 2) — the companion address is in a refused class or
+    /// equals a cluster member's address.
+    AddressRefused,
+    /// REQ: API-906 (T31.20, ADR-1121) — the companion did not answer discovery in time.
+    CompanionUnreachable,
+    /// REQ: API-906 (T31.20, ADR-1121) — the companion manifest failed validation.
+    BadManifest,
+    /// REQ: API-906 (T31.20, ADR-1121 point 4) — the proposed managed name is already held by
+    /// another record, zone, hosts entry, companion, or node.
+    NameTaken,
+    /// REQ: API-906 (T31.20, ADR-1121 point 17) — a licensed companion requires the cluster to be
+    /// linked to WrenDNS Cloud first.
+    CompanionNeedsCloudLink,
+    /// REQ: API-906 (T31.20, ADR-1121 point 17) — this cluster has no active entitlement for this
+    /// licensed companion.
+    CompanionNotLicensed,
+    /// REQ: API-906 (T31.21, §7.14.2) — ticket `nonce` is not 22 unpadded base64url characters.
+    BadNonce,
+    /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an HTTPS shell origin.
+    CompanionNeedsHttps,
+    /// REQ: API-906 (T31.21, §7.14.2) — companion tickets require an interactive browser session
+    /// (API tokens, HTTP Basic, and wall displays are refused).
+    SessionNotInteractive,
+    /// REQ: API-906 (T31.21, §7.14.2) — the caller's role is below the companion's `min_role`.
+    BelowMinRole,
+    /// REQ: API-906 (T31.21, §7.14.2) — step-up password, authenticator code, or OIDC proof failed.
+    StepUpFailed,
+    /// REQ: API-906 (T31.21, §7.14.2) — step-up required a second factor, and the user has none.
+    NoSecondFactor,
+    /// REQ: API-906 (T31.21, §7.14.2) — a step-up was requested within 30 s of the last one for
+    /// this companion.
+    StepUpTooSoon,
+    /// REQ: API-906 (T31.21, §7.14.2, §8.12) — a companion token attempted a route outside its
+    /// `self` endpoints and granted scopes.
+    CompanionTokenRefused,
+    /// REQ: API-906 (T31.21, §7.14.5) — the presented companion token is unknown or was rotated by
+    /// an administrator.
+    TokenInvalid,
+    /// REQ: API-906 (T31.21, §7.14.5, §8.5) — the companion token was rotated after a member
+    /// removal; pull the replacement once from `POST /api/v1/companions/self/token/rotated`.
+    TokenRotated,
+    /// REQ: API-906 (T31.21, §7.14.5, §7.14.12) — this companion was removed from the cluster
+    /// registry (kept as a 30-day tombstone).
+    CompanionRemoved,
+    /// REQ: API-906 (T31.21, §7.14.5, §8.5) — the rotated companion token was already pulled;
+    /// both old and new tokens have been revoked.
+    TokenAlreadyPulled,
+    /// REQ: API-906 (T31.21, §7.14.2, §7.14.6) — the `since` cursor is older than the 24-hour
+    /// ended-sessions retention window.
+    CursorExpired,
+    /// REQ: API-906 (T31.21, §7.14.13) — endpoint not active in version 1 (entitlements wait for
+    /// T36.18).
+    #[serde(rename = "not_in_version_1")]
+    NotInVersion1,
+    /// REQ: API-906 (T31.27, §8.3, §8.10) — `/api/v1` and `/mcp` refuse `Origin: null` on every
+    /// method and scheme so an opaque pass-through frame can never reach the node's own API.
+    OriginNull,
+    /// REQ: API-906 (T31.27, §8.3, §8.14) — companion pass or API-client request arrived over a
+    /// relayed stream for an entry with `allow_relay = false`.
+    CompanionNotRelayed,
+    /// REQ: API-906 (T31.27, §8.6) — request `Host` is not one of this node's shell origins.
+    MisdirectedRequest,
+    /// REQ: API-906 (T31.27, §8.3, §8.8) — browser pass is unknown, expired, idle, ended, or
+    /// mismatched on companion, session, address, relay flag, or tenant.
+    PassExpired,
+    /// REQ: API-906 (T31.27, §8.3, §8.14) — browser pass carries another cluster member's node tag
+    /// (front-end proxy lacks session affinity).
+    PassOtherNode,
+    /// REQ: API-906 (T31.27, §8.3) — path under `/c/` contains forbidden encoded slashes, dots,
+    /// backslashes, semicolons, empty segments, or control characters.
+    BadPath,
+    /// REQ: API-906 (T31.27, §8.7) — request body exceeds the 8 MiB pass-through cap.
+    BodyTooLarge,
+    /// REQ: API-906 (T31.27, §8.4, §8.7) — protocol upgrades (WebSocket) are not supported over
+    /// `/c/`.
+    UpgradeUnsupported,
+    /// REQ: API-906 (T31.27, §8.6) — upstream redirect targeted a URL outside this companion's
+    /// prefix.
+    RedirectOffCompanion,
+    /// REQ: API-906 (T31.27, §8.7) — upstream companion did not return headers within
+    /// `header_timeout_s`.
+    CompanionTimeout,
+    /// REQ: API-906 (T31.27, §8.7) — pass-through concurrency cap (per pass, companion, node, or
+    /// relay) reached after queue wait.
+    CompanionBusy,
 }
 
 impl Code {
+    #[allow(clippy::too_many_lines)] // one match arm per problem code
     const fn uri(self) -> &'static str {
         match self {
             Self::InvalidParameter => "https://wrendns.com/problems/invalid_parameter",
@@ -215,6 +378,7 @@ impl Code {
             Self::NodeIsUp => "https://wrendns.com/problems/node_is_up",
             Self::ListsNotHere => "https://wrendns.com/problems/lists_not_here",
             Self::DiscoveryNotHere => "https://wrendns.com/problems/discovery_not_here",
+            Self::SnapshotRequired => "https://wrendns.com/problems/snapshot_required",
             Self::CredentialReentryRequired => {
                 "https://wrendns.com/problems/credential_reentry_required"
             }
@@ -233,12 +397,23 @@ impl Code {
             Self::GuardedOnly => "https://wrendns.com/problems/guarded_only",
             Self::GuardedChangePending => "https://wrendns.com/problems/guarded_change_pending",
             Self::PreviewStale => "https://wrendns.com/problems/preview_stale",
+            Self::LabelsChanged => "https://wrendns.com/problems/labels_changed",
             Self::PrimaryUnreachable => "https://wrendns.com/problems/primary_unreachable",
             Self::RelayRefused => "https://wrendns.com/problems/relay_refused",
             Self::WouldDisconnectYou => "https://wrendns.com/problems/would_disconnect_you",
             Self::WouldLockOutAdmins => "https://wrendns.com/problems/would_lock_out_admins",
             Self::NoSupervisor => "https://wrendns.com/problems/no_supervisor",
             Self::UpdateRunning => "https://wrendns.com/problems/update_running",
+            Self::UpdateNotAvailable => "https://wrendns.com/problems/update_not_available",
+            Self::PlanStale => "https://wrendns.com/problems/plan_stale",
+            Self::UpdateBlocked => "https://wrendns.com/problems/update_blocked",
+            Self::UpdateDisabled => "https://wrendns.com/problems/update_disabled",
+            Self::UpdateRetryInvalid => "https://wrendns.com/problems/update_retry_invalid",
+            Self::ProviderUnreachable => "https://wrendns.com/problems/provider_unreachable",
+            Self::ReauthFailed => "https://wrendns.com/problems/reauth_failed",
+            Self::LocalFactorRequired => "https://wrendns.com/problems/local_factor_required",
+            Self::RemoteNotAllowed => "https://wrendns.com/problems/remote_not_allowed",
+            Self::TooManyAttempts => "https://wrendns.com/problems/too_many_attempts",
             Self::TargetNotEmpty => "https://wrendns.com/problems/target_not_empty",
             Self::AcknowledgementRequired => {
                 "https://wrendns.com/problems/acknowledgement_required"
@@ -251,9 +426,56 @@ impl Code {
             Self::OwnedByCategory => "https://wrendns.com/problems/owned_by_category",
             Self::BudgetRefused => "https://wrendns.com/problems/budget_refused",
             Self::ConfirmRequired => "https://wrendns.com/problems/confirm_required",
+            Self::SessionNotRelayed => "https://wrendns.com/problems/session_not_relayed",
+            Self::PendingApproval => "https://wrendns.com/problems/pending_approval",
+            Self::NodeFactorRequired => "https://wrendns.com/problems/node_factor_required",
+            Self::CtAlertActive => "https://wrendns.com/problems/ct_alert_active",
+            Self::SigningRequired => "https://wrendns.com/problems/signing_required",
+            Self::LanSessionRequired => "https://wrendns.com/problems/lan_session_required",
+            Self::DuplicateSessionCookie => "https://wrendns.com/problems/duplicate_session_cookie",
+            Self::CrossSiteRefused => "https://wrendns.com/problems/cross_site_refused",
+            Self::OriginRefused => "https://wrendns.com/problems/origin_refused",
+            Self::ManagedByCompanion => "https://wrendns.com/problems/managed_by_companion",
+            Self::WeakeningNeedsGuarded => "https://wrendns.com/problems/weakening_needs_guarded",
+            Self::CompanionNotFound => "https://wrendns.com/problems/companion_not_found",
+            Self::BadUpstream => "https://wrendns.com/problems/bad_upstream",
+            Self::AddressRefused => "https://wrendns.com/problems/address_refused",
+            Self::CompanionUnreachable => "https://wrendns.com/problems/companion_unreachable",
+            Self::BadManifest => "https://wrendns.com/problems/bad_manifest",
+            Self::NameTaken => "https://wrendns.com/problems/name_taken",
+            Self::CompanionNeedsCloudLink => {
+                "https://wrendns.com/problems/companion_needs_cloud_link"
+            }
+            Self::CompanionNotLicensed => "https://wrendns.com/problems/companion_not_licensed",
+            Self::BadNonce => "https://wrendns.com/problems/bad_nonce",
+            Self::CompanionNeedsHttps => "https://wrendns.com/problems/companion_needs_https",
+            Self::SessionNotInteractive => "https://wrendns.com/problems/session_not_interactive",
+            Self::BelowMinRole => "https://wrendns.com/problems/below_min_role",
+            Self::StepUpFailed => "https://wrendns.com/problems/step_up_failed",
+            Self::NoSecondFactor => "https://wrendns.com/problems/no_second_factor",
+            Self::StepUpTooSoon => "https://wrendns.com/problems/step_up_too_soon",
+            Self::CompanionTokenRefused => "https://wrendns.com/problems/companion_token_refused",
+            Self::TokenInvalid => "https://wrendns.com/problems/token_invalid",
+            Self::TokenRotated => "https://wrendns.com/problems/token_rotated",
+            Self::CompanionRemoved => "https://wrendns.com/problems/companion_removed",
+            Self::TokenAlreadyPulled => "https://wrendns.com/problems/token_already_pulled",
+            Self::CursorExpired => "https://wrendns.com/problems/cursor_expired",
+            Self::NotInVersion1 => "https://wrendns.com/problems/not_in_version_1",
+            Self::OriginNull => "https://wrendns.com/problems/origin_null",
+            Self::CompanionNotRelayed => "https://wrendns.com/problems/companion_not_relayed",
+            Self::MisdirectedRequest => "https://wrendns.com/problems/misdirected_request",
+            Self::PassExpired => "https://wrendns.com/problems/pass_expired",
+            Self::PassOtherNode => "https://wrendns.com/problems/pass_other_node",
+            Self::BadPath => "https://wrendns.com/problems/bad_path",
+            Self::BodyTooLarge => "https://wrendns.com/problems/body_too_large",
+            Self::UpgradeUnsupported => "https://wrendns.com/problems/upgrade_unsupported",
+            Self::RedirectOffCompanion => "https://wrendns.com/problems/redirect_off_companion",
+            Self::CompanionTimeout => "https://wrendns.com/problems/companion_timeout",
+            Self::CompanionBusy => "https://wrendns.com/problems/companion_busy",
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one match arm per problem code
     const fn title(self) -> &'static str {
         match self {
             Self::InvalidParameter => "Invalid parameter",
@@ -262,7 +484,7 @@ impl Code {
             Self::Unavailable => "Temporarily unavailable",
             Self::Internal => "Internal error",
             Self::Unauthorized => "Authentication required",
-            Self::TotpRequired => "Second factor required",
+            Self::TotpRequired | Self::NoSecondFactor => "Second factor required",
             Self::Forbidden => "Not allowed",
             Self::CsrfRejected => "CSRF check failed",
             Self::Conflict => "Conflict",
@@ -293,6 +515,7 @@ impl Code {
             Self::NodeIsUp => "The node is up",
             Self::ListsNotHere => "Lists aren't downloaded here",
             Self::DiscoveryNotHere => "The network inventory doesn't run here",
+            Self::SnapshotRequired => "Take a snapshot",
             Self::CredentialReentryRequired => "Enter the credential again",
             Self::SecretsLocked => "Secrets key unavailable",
             Self::UpgradeRequired => "Upgrade needed",
@@ -309,12 +532,23 @@ impl Code {
             Self::GuardedOnly => "The setting is changed from the guarded form",
             Self::GuardedChangePending => "A guarded change is already pending",
             Self::PreviewStale => "The preview is out of date",
+            Self::LabelsChanged => "The inventory's labels changed",
             Self::PrimaryUnreachable => "The primary can't be reached",
             Self::RelayRefused => "The relayed confirm was refused",
             Self::WouldDisconnectYou => "The change would cut you off",
             Self::WouldLockOutAdmins => "The change would lock every admin out",
             Self::NoSupervisor => "Nothing will restart the node",
             Self::UpdateRunning => "An update is running on this node",
+            Self::UpdateNotAvailable => "Nothing to update",
+            Self::PlanStale => "The plan is out of date",
+            Self::UpdateBlocked => "The update can't start now",
+            Self::UpdateDisabled => "Updates from the web UI are off",
+            Self::UpdateRetryInvalid => "That step can't be retried or skipped now",
+            Self::ProviderUnreachable => "The identity provider can't be reached",
+            Self::ReauthFailed => "The proof was refused",
+            Self::LocalFactorRequired => "An authenticator code is needed",
+            Self::RemoteNotAllowed => "Not through the remote connection",
+            Self::TooManyAttempts => "Too many failed proofs",
             Self::TargetNotEmpty => "The target directory isn't empty",
             Self::AcknowledgementRequired => "A second acknowledgement is needed",
             Self::ClusteredNode => "The node is a cluster member",
@@ -325,25 +559,110 @@ impl Code {
             Self::OwnedByCategory => "Owned by a category",
             Self::BudgetRefused => "The node is too small for that selection",
             Self::ConfirmRequired => "Confirm the cost",
+            Self::SessionNotRelayed => "Session not valid over the remote connection",
+            Self::PendingApproval => "Waiting for administrator approval",
+            Self::NodeFactorRequired => "Node second factor required",
+            Self::CtAlertActive => "Certificate Transparency alert active",
+            Self::SigningRequired => "Signing required for synced configuration",
+            Self::LanSessionRequired => "Local network session required",
+            Self::DuplicateSessionCookie => "Multiple session cookies sent",
+            Self::CrossSiteRefused => "Cross-site request refused",
+            Self::OriginRefused => "Origin not allowed",
+            Self::ManagedByCompanion => "Managed by a companion",
+            Self::WeakeningNeedsGuarded => "Change needs guarded confirmation",
+            Self::CompanionNotFound => "Companion not found",
+            Self::BadUpstream => "Invalid companion upstream",
+            Self::AddressRefused => "Companion address refused",
+            Self::CompanionUnreachable => "Companion unreachable",
+            Self::BadManifest => "Invalid companion manifest",
+            Self::NameTaken => "Managed name is already taken",
+            Self::CompanionNeedsCloudLink => "Cluster must be linked to WrenDNS Cloud",
+            Self::CompanionNotLicensed => "Companion is not licensed",
+            Self::BadNonce => "Invalid ticket nonce",
+            Self::CompanionNeedsHttps => "HTTPS is required for companions",
+            Self::SessionNotInteractive => "Interactive browser session required",
+            Self::BelowMinRole => "Role below companion minimum",
+            Self::StepUpFailed => "Step-up verification failed",
+            Self::StepUpTooSoon => "Step-up requested too soon",
+            Self::CompanionTokenRefused => "Companion token refused on this route",
+            Self::TokenInvalid => "Companion token is invalid",
+            Self::TokenRotated => "Companion token was rotated",
+            Self::CompanionRemoved => "Companion was removed",
+            Self::TokenAlreadyPulled => "Rotated token was already pulled",
+            Self::CursorExpired => "Ended-sessions cursor expired",
+            Self::NotInVersion1 => "Not available in version 1",
+            Self::OriginNull => "Opaque origin refused",
+            Self::CompanionNotRelayed => "Companion is not available through WrenDNS Cloud",
+            Self::MisdirectedRequest => "Unknown host for this node",
+            Self::PassExpired => "Companion pass expired",
+            Self::PassOtherNode => "Companion pass belongs to another node",
+            Self::BadPath => "Malformed companion path",
+            Self::BodyTooLarge => "Request body too large",
+            Self::UpgradeUnsupported => "Protocol upgrades are not supported",
+            Self::RedirectOffCompanion => "Companion redirected outside its prefix",
+            Self::CompanionTimeout => "Companion timed out",
+            Self::CompanionBusy => "Companion proxy is busy",
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one match arm per problem code
     const fn status(self) -> StatusCode {
         match self {
-            Self::InvalidParameter | Self::UnsupportedScope => StatusCode::BAD_REQUEST,
-            Self::NotFound | Self::NodeUnknown | Self::VersionUnknown | Self::MapDisabled => {
-                StatusCode::NOT_FOUND
-            }
-            Self::Unavailable | Self::NodeUnreachable | Self::SecretsLocked => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            Self::InvalidParameter
+            | Self::UnsupportedScope
+            | Self::DuplicateSessionCookie
+            | Self::BadUpstream
+            | Self::BadNonce
+            | Self::BadPath => StatusCode::BAD_REQUEST,
+            Self::NotFound
+            | Self::NodeUnknown
+            | Self::VersionUnknown
+            | Self::MapDisabled
+            | Self::CompanionNotFound
+            | Self::NotInVersion1 => StatusCode::NOT_FOUND,
+            Self::Unavailable
+            | Self::NodeUnreachable
+            | Self::SecretsLocked
+            | Self::ProviderUnreachable
+            | Self::CompanionBusy => StatusCode::SERVICE_UNAVAILABLE,
+            Self::CompanionUnreachable | Self::RedirectOffCompanion => StatusCode::BAD_GATEWAY,
+            Self::CompanionTimeout => StatusCode::GATEWAY_TIMEOUT,
+            Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UpgradeUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Unauthorized | Self::TotpRequired => StatusCode::UNAUTHORIZED,
+            Self::Unauthorized
+            | Self::TotpRequired
+            | Self::TokenInvalid
+            | Self::TokenRotated
+            | Self::CompanionRemoved
+            | Self::PassExpired
+            | Self::PassOtherNode => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::CsrfRejected
             | Self::InsecureTransport
             | Self::AgentNotAllowed
             | Self::RelayRefused
+            | Self::ReauthFailed
+            | Self::LocalFactorRequired
+            | Self::RemoteNotAllowed
+            | Self::SessionNotRelayed
+            | Self::PendingApproval
+            | Self::NodeFactorRequired
+            | Self::CtAlertActive
+            | Self::SigningRequired
+            | Self::LanSessionRequired
+            | Self::CrossSiteRefused
+            | Self::OriginRefused
+            | Self::OriginNull
+            | Self::CompanionNotRelayed
+            | Self::CompanionNeedsCloudLink
+            | Self::CompanionNotLicensed
+            | Self::CompanionNeedsHttps
+            | Self::SessionNotInteractive
+            | Self::BelowMinRole
+            | Self::StepUpFailed
+            | Self::NoSecondFactor
+            | Self::CompanionTokenRefused
             | Self::ReauthRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged
@@ -364,11 +683,17 @@ impl Code {
             | Self::GuardedOnly
             | Self::GuardedChangePending
             | Self::PreviewStale
+            | Self::LabelsChanged
             | Self::PrimaryUnreachable
             | Self::WouldDisconnectYou
             | Self::WouldLockOutAdmins
             | Self::NoSupervisor
             | Self::UpdateRunning
+            | Self::UpdateNotAvailable
+            | Self::PlanStale
+            | Self::UpdateBlocked
+            | Self::UpdateDisabled
+            | Self::UpdateRetryInvalid
             | Self::TargetNotEmpty
             | Self::AcknowledgementRequired
             | Self::ClusteredNode
@@ -377,9 +702,16 @@ impl Code {
             | Self::DataDirNotPersistent
             | Self::OwnedByCategory
             | Self::ConfirmRequired
+            | Self::ManagedByCompanion
+            | Self::WeakeningNeedsGuarded
+            | Self::NameTaken
+            | Self::TokenAlreadyPulled
             | Self::SecretInUse => StatusCode::CONFLICT,
-            Self::NotPrimary => StatusCode::MISDIRECTED_REQUEST,
-            Self::RateLimited | Self::MapStreamsBusy => StatusCode::TOO_MANY_REQUESTS,
+            Self::NotPrimary | Self::MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,
+            Self::RateLimited
+            | Self::MapStreamsBusy
+            | Self::TooManyAttempts
+            | Self::StepUpTooSoon => StatusCode::TOO_MANY_REQUESTS,
             Self::VersionConflict => StatusCode::PRECONDITION_FAILED,
             Self::InvalidConfig
             | Self::MaintenanceTooLong
@@ -393,8 +725,11 @@ impl Code {
             | Self::CredentialReentryRequired
             | Self::PathNotAllowed
             | Self::BudgetRefused
+            | Self::AddressRefused
+            | Self::BadManifest
             | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::SnapshotRequired | Self::CursorExpired => StatusCode::GONE,
         }
     }
 }
@@ -430,9 +765,26 @@ pub struct Problem {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Vec<Object>>)]
     pub diff: Option<Box<serde_json::Value>>,
+    // REQ: API-910 (ADR-1124 point 19) — `reason` and `field`, where the code has them (boxed:
+    // every handler's error stays small; flattened into the problem's own fields).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    #[schema(inline, value_type = ProblemExtra)]
+    pub extra: Option<Box<ProblemExtra>>,
     /// Seconds to wait, sent as `Retry-After` (rate limits).
     #[serde(skip)]
     pub retry_after: Option<u64>,
+}
+
+/// REQ: API-910 (ADR-1124 point 19) — what some codes add to a problem.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, ToSchema)]
+pub struct ProblemExtra {
+    /// The code's own reason, where it has several (`update_blocked`, `reauth_failed`,
+    /// `plan_stale`, `too_many_attempts`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// With `invalid_parameter`: the field at fault (`bakeSecs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 
 impl Problem {
@@ -445,8 +797,44 @@ impl Problem {
             detail: detail.into(),
             hint: None,
             diff: None,
+            extra: None,
             retry_after: None,
         }
+    }
+
+    /// REQ: API-910 — attaches the code's reason.
+    #[must_use]
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.extra.get_or_insert_default().reason = Some(reason.into());
+        self
+    }
+
+    /// REQ: API-910 — names the field at fault.
+    #[must_use]
+    pub fn field(mut self, field: impl Into<String>) -> Self {
+        self.extra.get_or_insert_default().field = Some(field.into());
+        self
+    }
+
+    /// The code's reason, if it has one.
+    pub fn reason_of(&self) -> Option<&str> {
+        self.extra.as_ref().and_then(|e| e.reason.as_deref())
+    }
+
+    /// The field at fault, if named.
+    pub fn field_of(&self) -> Option<&str> {
+        self.extra.as_ref().and_then(|e| e.field.as_deref())
+    }
+
+    /// REQ: API-910 (ADR-1124 point 19) — sends the problem with `status` instead of its code's own
+    /// (`primary_unreachable` is 503 for an update, 409 for a guarded change). Ignored outside
+    /// 400 to 599.
+    #[must_use]
+    pub fn with_status(mut self, status: u16) -> Self {
+        if (400..600).contains(&status) {
+            self.status = status;
+        }
+        self
     }
 
     /// Attaches the diff a `cluster_pinned` problem shows.
@@ -493,7 +881,7 @@ impl Problem {
 
 impl IntoResponse for Problem {
     fn into_response(self) -> Response {
-        let status = self.code.status();
+        let status = StatusCode::from_u16(self.status).unwrap_or_else(|_| self.code.status());
         let body = serde_json::to_vec(&self).unwrap_or_default();
         let mut resp = (
             status,

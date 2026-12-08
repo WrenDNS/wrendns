@@ -1,17 +1,22 @@
 # REQ: ADR-1033 §3 (T33.5) — outside contributions need the Contributor Licence Agreement in CONTRIBUTING.md,
 # which lets MySummitKeep, LLC offer WrenDNS under a commercial licence as well as the AGPL.
 #
-# CLA Assistant Lite: a contributor signs by commenting the sentence below on their pull request; the
-# signature (GitHub login and id, the PR, the time) is committed to signatures/cla.json on the branch
-# `cla-signatures`, which keeps it out of main's history. No GitHub App is installed: the workflow's own
-# GITHUB_TOKEN does it. The check is required by the `main` ruleset under the context `cla` (this file's
-# job id, reported by the GitHub Actions app; added 2026-11-26), and the `cla-signatures` branch is left
-# out of the ruleset (the action commits to it).
+# A contributor signs by commenting the sentence below on their pull request; the signature (GitHub login
+# and id, the PR, the comment, the time) is committed to signatures/cla.json on the branch
+# `cla-signatures`, which keeps it out of main's history. No GitHub App and no third-party action: one
+# script below does it with the workflow's own GITHUB_TOKEN (it replaced contributor-assistant/github-action
+# on 2026-12-03: that repository is archived). pull_request_target is blocked in public repositories by
+# GitHub's default Actions event policy since 2026-12-02; this repository allows it with its own policy. The check
+# is required by the `main` ruleset under the context `cla` (this file's job id, reported by the GitHub
+# Actions app; added 2026-11-26), and the `cla-signatures` branch is left out of the ruleset.
+#
+# Who must sign: the account that opened the pull request and the account of each commit's author.
+# Committers and Co-authored-by trailers are not read.
 #
 # pull_request_target runs with this repository's token on a fork's PR, so this workflow never checks out
-# or runs the PR's code: it only reads comments and writes the signature file and a status.
+# or runs the PR's code: it only reads comments and writes the signature file and a comment.
 #
-# REQ: OPS-004 — triggers kept to what the action needs, so the workflow leaves few skipped runs: pull
+# REQ: OPS-004 — triggers kept to what the script needs, so the workflow leaves few skipped runs: pull
 # requests into main only (opened, reopened, a push to the PR, closed for the lock), and new comments.
 # GitHub can't filter issue_comment by its text, so a comment that isn't one of the two below still
 # makes one skipped run (the job's `if`); comments posted with a workflow's GITHUB_TOKEN make none.
@@ -34,34 +39,144 @@ concurrency:
 jobs:
   cla:
     runs-on: ubuntu-latest
-    # Only the two comments the action acts on, or a pull request event; never other issue comments.
+    # Only the two comments the script acts on, or a pull request event; never other issue comments.
     if: >-
       github.event_name == 'pull_request_target' ||
       (github.event.issue.pull_request &&
        (github.event.comment.body == 'recheck' ||
         github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
     permissions:
-      actions: write        # re-runs the PR's earlier CLA check after a signature
+      actions: write        # re-runs the PR's earlier CLA check after a signature or a recheck comment
       contents: write       # commits signatures/cla.json to the cla-signatures branch
       pull-requests: write  # comments on the PR, and locks it after merge so a signature can't be deleted
-      statuses: write       # the CLA status on the PR's head commit
     steps:
-      - name: CLA Assistant Lite
-        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+      # Event data reaches the script only through the environment, never through template expansion.
+      - name: CLA check
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          path-to-document: https://github.com/nbacheller/wrendns/blob/main/CONTRIBUTING.md#contributor-licence-agreement
-          path-to-signatures: signatures/cla.json
-          branch: cla-signatures
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGED: ${{ github.event.pull_request.merged }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_LOGIN: ${{ github.event.comment.user.login }}
+          COMMENT_USER_ID: ${{ github.event.comment.user.id }}
+          COMMENT_AT: ${{ github.event.comment.created_at }}
           # The copyright holder's own account and the bots need no CLA.
-          allowlist: nbacheller,dependabot[bot],github-actions[bot]
-          signed-commit-message: 'chore(cla): $contributorName signed the CLA in #$pullRequestNo'
-          create-file-commit-message: 'chore(cla): start the CLA signature file'
-          custom-notsigned-prcomment: >-
-            Thank you for your pull request. Before it can be merged, please read the WrenDNS
-            [Contributor Licence Agreement](https://github.com/nbacheller/wrendns/blob/main/CONTRIBUTING.md#contributor-licence-agreement)
-            and sign it by adding a comment to this pull request with exactly the sentence below. You keep the
-            copyright in your work; the agreement lets MySummitKeep, LLC license it under the AGPL and under a
-            commercial licence. You only sign once.
-          custom-allsigned-prcomment: Everyone in this pull request has signed the CLA. Thank you.
+          ALLOW: 'nbacheller dependabot[bot] github-actions[bot]'
+          BRANCH: cla-signatures
+          FILE: signatures/cla.json
+          SENTENCE: I have read the CLA Document and I hereby sign the CLA
+          DOC: https://github.com/nbacheller/wrendns/blob/main/CONTRIBUTING.md#contributor-licence-agreement
+        run: |
+          set -euo pipefail
+          case "$PR" in ''|*[!0-9]*) echo "no pull request number"; exit 1;; esac
+
+          # A merged pull request is locked, so that a signature comment can't be deleted afterwards.
+          if [ "$EVENT" = pull_request_target ] && [ "$ACTION" = closed ]; then
+            if [ "$MERGED" = true ]; then
+              gh api -X PUT "repos/$REPO/issues/$PR/lock" -f lock_reason=resolved >/dev/null || true
+            fi
+            exit 0
+          fi
+
+          # The signature file, with the blob SHA an update needs.
+          meta="$(gh api "repos/$REPO/contents/$FILE?ref=$BRANCH")"
+          sha="$(jq -r .sha <<<"$meta")"
+          jq -r .content <<<"$meta" | base64 -d > "$RUNNER_TEMP/cla.json"
+          jq -e '.signedContributors | type == "array"' "$RUNNER_TEMP/cla.json" >/dev/null
+
+          # Who wrote the commits: the GitHub account of each commit's author.
+          gh api --paginate "repos/$REPO/pulls/$PR/commits" \
+            --jq '.[] | [(.author.login // "-"), ((.author.id // 0) | tostring), .sha] | @tsv' \
+            > "$RUNNER_TEMP/authors.tsv"
+          if [ ! -s "$RUNNER_TEMP/authors.tsv" ]; then echo "the pull request has no commits"; exit 1; fi
+          # The API lists at most 250 commits: a longer pull request cannot be checked, so it fails.
+          total="$(gh api "repos/$REPO/pulls/$PR" --jq .commits)"
+          if [ "$(grep -c . "$RUNNER_TEMP/authors.tsv")" -lt "$total" ]; then
+            echo "::error::the pull request has more than 250 commits; the CLA check cannot read them all"; exit 1
+          fi
+          # A run for a head that a later push replaced must not pass on the newer commits.
+          if [ "$EVENT" = pull_request_target ] && [ "$(tail -n1 "$RUNNER_TEMP/authors.tsv" | cut -f3)" != "$HEAD_SHA" ]; then
+            echo "::error::the pull request's head changed after this run was queued"; exit 1
+          fi
+          # The account that opened the pull request counts as an author: a commit can carry anyone's
+          # email address, but nobody can open a pull request as another account.
+          gh api "repos/$REPO/pulls/$PR" --jq '[.user.login, (.user.id | tostring), "opener"] | @tsv' \
+            >> "$RUNNER_TEMP/authors.tsv"
+
+          allowed() { case " $ALLOW " in *" $1 "*) return 0;; esac; return 1; }
+          signed() { jq -e --argjson id "$1" 'any(.signedContributors[]; .id == $id)' "$RUNNER_TEMP/cla.json" >/dev/null; }
+
+          # A signing comment: recorded only for an author of this pull request who has not signed yet.
+          if [ "$EVENT" = issue_comment ] && [ "$COMMENT_BODY" = "$SENTENCE" ]; then
+            case "$COMMENT_USER_ID" in ''|*[!0-9]*) echo "no comment author"; exit 1;; esac
+            if awk -F '\t' -v id="$COMMENT_USER_ID" '$2 == id { found = 1 } END { exit !found }' "$RUNNER_TEMP/authors.tsv" \
+               && ! allowed "$COMMENT_LOGIN" && ! signed "$COMMENT_USER_ID"; then
+              jq --arg name "$COMMENT_LOGIN" --argjson id "$COMMENT_USER_ID" --argjson comment "$COMMENT_ID" \
+                 --arg at "$COMMENT_AT" --argjson pr "$PR" \
+                 '.signedContributors += [{name: $name, id: $id, comment_id: $comment, created_at: $at, pullRequestNo: $pr}]' \
+                 "$RUNNER_TEMP/cla.json" > "$RUNNER_TEMP/cla.new.json"
+              mv "$RUNNER_TEMP/cla.new.json" "$RUNNER_TEMP/cla.json"
+              jq -n --arg m "chore(cla): $COMMENT_LOGIN signed the CLA in #$PR" --arg b "$BRANCH" --arg s "$sha" \
+                 --arg c "$(base64 -w0 "$RUNNER_TEMP/cla.json")" '{message: $m, branch: $b, sha: $s, content: $c}' \
+                | gh api -X PUT "repos/$REPO/contents/$FILE" --input - >/dev/null \
+                || { echo "::error::the signature could not be saved (another one was saved at the same moment); please post the sentence again"; exit 1; }
+              echo "recorded the signature of $COMMENT_LOGIN"
+            else
+              echo "::notice::$COMMENT_LOGIN is not an unsigned author of this pull request; nothing was recorded"
+            fi
+          fi
+
+          missing=""; unlinked=""
+          while IFS=$'\t' read -r login id commit; do
+            if [ "$login" = - ]; then unlinked="$unlinked ${commit:0:7}"; continue; fi
+            allowed "$login" && continue
+            signed "$id" && continue
+            case " $missing " in *" @$login "*) ;; *) missing="$missing @$login";; esac
+          done < "$RUNNER_TEMP/authors.tsv"
+
+          # A comment event's check does not attach to the pull request: run the pull request's own
+          # check again, so that the required context on its head commit shows the new state.
+          if [ "$EVENT" = issue_comment ]; then
+            head="$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)"
+            run="$(gh api "repos/$REPO/actions/workflows/cla.yml/runs?event=pull_request_target&head_sha=$head&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')"
+            if [ -n "$run" ]; then gh api -X POST "repos/$REPO/actions/runs/$run/rerun" >/dev/null || true; fi
+            # The result that counts is the one on the pull request's head, which that run gives.
+            exit 0
+          fi
+
+          if [ -z "$missing" ] && [ -z "$unlinked" ]; then
+            echo "every author of this pull request has signed the CLA or needs none"
+            exit 0
+          fi
+
+          marker='<!-- wrendns-cla -->'
+          {
+            echo "$marker"
+            echo "Thank you for your pull request. Before it can be merged, please read the WrenDNS"
+            echo "[Contributor Licence Agreement]($DOC) and sign it by adding a comment to this pull request"
+            echo "with exactly the sentence below. You keep the copyright in your work; the agreement lets"
+            echo "MySummitKeep, LLC license it under the AGPL and under a commercial licence. You only sign once."
+            echo
+            echo "> $SENTENCE"
+            echo
+            [ -z "$missing" ] || echo "Not signed yet:$missing"
+            [ -z "$unlinked" ] || echo "Commits whose author is not linked to a GitHub account:$unlinked. Please set the commit email to one on your GitHub account."
+            echo
+            echo "After signing, the check runs again by itself; a comment with the word \`recheck\` also runs it."
+          } > "$RUNNER_TEMP/comment.md"
+          # One such comment per pull request, whatever event or re-run finds it unsigned.
+          posted="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- wrendns-cla -->")))] | length' \
+            | awk '{ s += $1 } END { print s + 0 }')"
+          if [ "$posted" = 0 ]; then
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null
+          fi
+          echo "not signed:$missing$unlinked"
+          exit 1

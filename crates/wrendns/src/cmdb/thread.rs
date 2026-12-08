@@ -20,8 +20,10 @@ use wrendns_store::cmdb::{CmdbDb, FILE_NAME};
 
 use super::adapters::{self, NetRow, NodeRow, WorkloadRow};
 use super::engine::Engine;
+use super::feed::{Ctx, Feed, Producer};
 use super::inbox::{Cmd, Inbox};
 use super::manual::ManualOp;
+use super::model::SourceId;
 use crate::devices::Leases;
 use crate::discovery::inventory::Source;
 
@@ -39,6 +41,8 @@ type ClientsFeed = Arc<dyn Fn(i64) -> Vec<([u8; 16], u64)> + Send + Sync>;
 #[derive(Clone, Default)]
 pub(crate) struct Feeds {
     pub(crate) routers: Option<Arc<ArcSwap<Leases>>>,
+    /// REQ: OPS-008, DSC-918 (T51.5) — active own DHCPv4 leases (`dhcp:<node>` source at levels 0–1).
+    pub(crate) dhcp: Option<Arc<ArcSwap<Leases>>>,
     pub(crate) mdns: Option<Arc<ArcSwap<Leases>>>,
     pub(crate) networks: Option<Arc<ArcSwap<Vec<crate::routers::Network>>>>,
     /// The aggregator's last-hour client counts (a snapshot, once a minute).
@@ -52,6 +56,9 @@ pub(crate) struct Feeds {
     /// Read the networks this node is on (its interfaces).
     pub(crate) own_networks: bool,
     pub(crate) ifindex_root: Option<PathBuf>,
+    /// REQ: DSC-918 (T31.9b) - the first part of the observations' `source_instance`: the
+    /// cluster's ID; the node's name when it runs alone.
+    pub(crate) prefix: Option<String>,
 }
 
 impl std::fmt::Debug for Feeds {
@@ -102,6 +109,23 @@ pub(crate) struct Args {
     pub(crate) node: String,
     /// A clock for tests (Unix seconds); `None` is the real one.
     pub(crate) clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+    /// The CMDB itself runs (its database and engine); off when the thread runs for the feed alone.
+    pub(crate) cmdb: bool,
+    /// REQ: DSC-918 (T31.9b) - the observation feed's producer, when `[cmdb_feed]` is on.
+    pub(crate) feed: Option<FeedArgs>,
+}
+
+/// REQ: DSC-918 (T31.9b) - what the producer is started with.
+#[derive(Debug)]
+pub(crate) struct FeedArgs {
+    pub(crate) feed: Arc<Feed>,
+    /// `source_instance`'s first part.
+    pub(crate) prefix: String,
+    /// REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - `prefix` is the standalone
+    /// node's name (hashed at level 1), not a cluster's ID.
+    pub(crate) named_prefix: bool,
+    /// This node's ID (`collector`, and the producer the reads name).
+    pub(crate) collector: String,
 }
 
 fn real_now() -> i64 {
@@ -120,31 +144,102 @@ pub(crate) fn spawn(args: Args) -> io::Result<JoinHandle<()>> {
         })
 }
 
-fn run(args: &Args) {
-    let now_fn = |a: &Args| a.clock.as_ref().map_or_else(real_now, |c| c());
+/// The CMDB proper on this thread: its database and engine. Absent while only the observation
+/// feed runs (`[cmdb]` off, `[cmdb_feed]` on).
+struct Store {
+    db: Arc<CmdbDb>,
+    engine: Engine,
+    /// REQ: API-014 (ADR-1118) - whether the WAL has been emptied since the start rewrite.
+    wal: WalClean,
+}
+
+fn open_store(args: &Args, now: i64) -> Option<Store> {
     let path = args.data_dir.join(FILE_NAME);
     let db = match CmdbDb::open(&path) {
         Ok(d) => Arc::new(d),
         Err(e) => {
             tracing::warn!(error = %e, "the CMDB's database could not be opened; it is not running (DNS is unaffected)");
             publish_error(args, &e.to_string());
-            return;
+            return None;
         }
     };
-    // A node that becomes designated seeds its database from the authored data it holds as a
-    // standby (ADR-1005 section 6, ADR-1021).
-    if let Err(e) = super::replication::promote(&db, &args.data_dir, now_fn(args)) {
-        tracing::warn!(error = %e, "the CMDB's standby copy could not be applied; the sources rebuild the rest");
-    }
-    let mut engine = match Engine::open(&db, now_fn(args)) {
+    prepare(&db, &args.data_dir, now);
+    let engine = match Engine::open(&db, now) {
         Ok(e) => e,
         Err(e) => {
             tracing::warn!(error = %e, "the CMDB could not read its index; it is not running (DNS is unaffected)");
             publish_error(args, &e.to_string());
-            return;
+            return None;
         }
     };
     args.db.store(Arc::new(Some(Arc::clone(&db))));
+    Some(Store {
+        db,
+        engine,
+        wal: WalClean::default(),
+    })
+}
+
+/// REQ: DSC-918 (T31.9b) - where an address is, for the observations' `location`: the
+/// `[[location]]` table resolved against the routers' networks and this node's own, read again at
+/// every tick.
+#[derive(Default)]
+struct Locator {
+    plan: crate::locations::Plan,
+    resolved: crate::locations::Resolved,
+}
+
+impl Locator {
+    fn read(args: &Args) -> Self {
+        let cfg = args.cfg.load();
+        let plan = crate::locations::Plan::from_config(&cfg);
+        if plan.is_empty() {
+            return Self::default();
+        }
+        let routers = args
+            .feeds
+            .networks
+            .as_ref()
+            .map(|n| n.load_full().as_ref().clone())
+            .unwrap_or_default();
+        let own = if args.feeds.own_networks {
+            crate::own_networks::current()
+        } else {
+            Vec::new()
+        };
+        let resolved = crate::locations::Resolved::resolve(&plan, &routers, &own);
+        Self { plan, resolved }
+    }
+
+    fn locate(&self, ip: std::net::IpAddr) -> Option<String> {
+        let i = self.resolved.locate(ip)?;
+        self.plan.locs.get(i).map(|l| l.slug.clone())
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one loop: the CMDB's batches, commands and housekeeping, and the feed
+fn run(args: &Args) {
+    let now_fn = |a: &Args| a.clock.as_ref().map_or_else(real_now, |c| c());
+    let mut store = if args.cmdb {
+        let s = open_store(args, now_fn(args));
+        if s.is_none() && args.feed.is_none() {
+            return;
+        }
+        s
+    } else {
+        None
+    };
+    // REQ: DSC-918 (T31.9b) - the producer, when the feed is on: it runs here whether or not the
+    // CMDB does, and a CMDB that failed to open does not stop it.
+    let mut producer = args.feed.as_ref().map(|f| {
+        let p = Producer::new(Arc::clone(&f.feed), &f.prefix, &f.collector);
+        if f.named_prefix {
+            p.with_named_prefix()
+        } else {
+            p
+        }
+    });
+    let mut locator = Locator::default();
     let mut next_tick = 0i64;
     let mut next_maintain = now_fn(args).saturating_add(MAINTAIN_SECS);
     let mut next_publish = 0i64;
@@ -161,15 +256,34 @@ fn run(args: &Args) {
                 tracing::warn!(error = %e, "the CMDB: {what}; DNS is unaffected");
             }
         };
+        let level = args.cfg.load().telemetry.qlog.privacy_level;
+        let key_gen = crate::privacy::key_generation();
+        let ctx = Ctx {
+            level,
+            locate: &|ip| locator.locate(ip),
+            key_gen,
+        };
         for b in taken.batches {
-            if let Err(e) = engine.ingest(b, now) {
-                engine.counters.errors = engine.counters.errors.saturating_add(1);
+            if let Some(p) = producer.as_mut() {
+                p.observe(&b, &ctx);
+            }
+            if let Some(s) = store.as_mut()
+                && let Err(e) = s.engine.ingest(b, now)
+            {
+                s.engine.counters.errors = s.engine.counters.errors.saturating_add(1);
                 note("a batch could not be ingested", &e, &mut last_error);
             }
         }
         for c in taken.cmds {
             match c {
-                Cmd::Tick => next_tick = 0,
+                Cmd::Tick => {
+                    next_tick = 0;
+                    // REQ: DSC-918 (ADR-1118 note (m)) - a reconcile: a source that left the
+                    // configuration no longer holds `cmdb_feed_full` up.
+                    if let Some(p) = producer.as_mut() {
+                        p.forget_left_out();
+                    }
+                }
                 Cmd::Manual {
                     op,
                     by,
@@ -177,8 +291,16 @@ fn run(args: &Args) {
                     dry_run,
                     reply,
                 } => {
-                    let out = engine.manual(&op, &by, &reason, now, dry_run);
+                    // With the feed alone there is no CMDB to change: the dropped reply is a 503.
+                    let Some(s) = store.as_mut() else {
+                        drop(reply);
+                        continue;
+                    };
+                    let out = s.engine.manual(&op, &by, &reason, now, dry_run);
                     if let (false, Ok(o)) = (dry_run, &out) {
+                        // REQ: DSC-918 (T31.9b seventh review) - the user is a name a person gave:
+                        // hashed at level 1, as a pin's `by` is shown.
+                        let by = super::view::shown(&by, level);
                         tracing::info!(op = ManualOp::name(&op), by = %by, moved = o.preview.moves.len(), "the CMDB: a manual change was applied");
                     }
                     let _ = reply.send(out);
@@ -186,38 +308,142 @@ fn run(args: &Args) {
             }
         }
         if taken.stop {
-            if let Err(e) = engine.flush(now, true) {
-                tracing::warn!(error = %e, "the CMDB's last-seen times could not be flushed");
+            if let Some(s) = store.as_mut() {
+                if let Err(e) = s.engine.flush(now, true) {
+                    tracing::warn!(error = %e, "the CMDB's last-seen times could not be flushed");
+                }
+                // A stop before the first pass finished still empties the WAL of the start
+                // rewrite.
+                let _ = s.wal.step(&s.db);
             }
             break;
         }
         if now >= next_tick {
             next_tick = now.saturating_add(TICK_SECS);
+            if producer.is_some() {
+                locator = Locator::read(args);
+            }
+            let ctx = Ctx {
+                level,
+                locate: &|ip| locator.locate(ip),
+                key_gen,
+            };
             for b in tick_batches(args, now) {
-                if let Err(e) = engine.ingest(b, now) {
-                    engine.counters.errors = engine.counters.errors.saturating_add(1);
+                if let Some(p) = producer.as_mut() {
+                    p.observe(&b, &ctx);
+                }
+                if let Some(s) = store.as_mut()
+                    && let Err(e) = s.engine.ingest(b, now)
+                {
+                    s.engine.counters.errors = s.engine.counters.errors.saturating_add(1);
                     note("a feed could not be ingested", &e, &mut last_error);
                 }
             }
         }
-        if let Err(e) = engine.flush(now, false) {
+        let Some(s) = store.as_mut() else {
+            continue;
+        };
+        if let Err(e) = s.engine.flush(now, false) {
             note("last-seen times could not be flushed", &e, &mut last_error);
+        }
+        // REQ: API-014 (ADR-1118) - the WAL is emptied once the start rewrite is written.
+        if let Some(e) = s.wal.step(&s.db) {
+            note("the WAL could not be checkpointed", &e, &mut last_error);
         }
         if now >= next_maintain {
             next_maintain = now.saturating_add(MAINTAIN_SECS);
-            if let Err(e) = engine.maintain(now) {
+            if let Err(e) = s.engine.maintain(now) {
                 note("retention could not run", &e, &mut last_error);
             }
         }
         if now >= next_publish {
             next_publish = now.saturating_add(PUBLISH_SECS);
             args.snapshot.store(Arc::new(snapshot(
-                &engine,
+                &s.engine,
                 &args.inbox,
-                &db,
+                &s.db,
                 last_error.clone(),
             )));
         }
+    }
+}
+
+/// What runs on the database before the engine opens it.
+fn prepare(db: &CmdbDb, data_dir: &std::path::Path, now: i64) {
+    // A node that becomes designated seeds its database from the authored data it holds as a
+    // standby (ADR-1005 section 6, ADR-1021).
+    if let Err(e) = super::replication::promote(db, data_dir, now) {
+        tracing::warn!(error = %e, "the CMDB's standby copy could not be applied; the sources rebuild the rest");
+    }
+    // REQ: API-014 (ADR-1118, note of 2026-12-01) - before the first flush, the stored address
+    // of every record is rewritten as the configuration page shows it, whatever its source and
+    // state: a record an older version stored for an upstream since removed, or a member that
+    // left, is never reported again and would otherwise keep its password until it ages out.
+    match db.write(|o| o.records_rewrite(address_shown)) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            records = n,
+            "the CMDB: stored addresses were rewritten without their credentials"
+        ),
+        Err(e) => tracing::warn!(error = %e, "the CMDB: stored addresses could not be rewritten"),
+    }
+}
+
+/// REQ: API-014 (ADR-1118) - a record's attributes with its `address` as the configuration page
+/// shows it ([`wrendns_config::credentials::url_shown`]); `None` when that changes nothing.
+fn address_shown(attrs: &str) -> Option<String> {
+    let mut v: serde_json::Value = serde_json::from_str(attrs).ok()?;
+    let a = v.get("address")?.as_str()?;
+    let shown = wrendns_config::credentials::url_shown(a);
+    if shown == a {
+        return None;
+    }
+    v["address"] = serde_json::Value::String(shown);
+    Some(v.to_string())
+}
+
+/// Whether the WAL has been emptied since the start rewrite. A truncating checkpoint that
+/// another connection kept from finishing (`Ok(false)`) is tried again on every pass, and said
+/// once.
+#[derive(Debug, Default)]
+struct WalClean {
+    clean: bool,
+    warned: bool,
+}
+
+impl WalClean {
+    /// Whether this pass runs the checkpoint.
+    const fn due(&self) -> bool {
+        !self.clean
+    }
+
+    /// Runs the truncating checkpoint while it is due; the error, if it failed.
+    fn step(&mut self, db: &CmdbDb) -> Option<String> {
+        if !self.due() {
+            return None;
+        }
+        match db.checkpoint() {
+            Ok(done) => {
+                if self.answer(done) {
+                    tracing::warn!(
+                        "the CMDB: the WAL could not be emptied yet (a read was in progress); it is tried again on every pass"
+                    );
+                }
+                None
+            }
+            Err(e) => Some(e.to_string()),
+        }
+    }
+
+    /// Takes the checkpoint's answer; true when a warning is to be logged (the first `false`).
+    const fn answer(&mut self, done: bool) -> bool {
+        if done {
+            self.clean = true;
+            return false;
+        }
+        let first = !self.warned;
+        self.warned = true;
+        first
     }
 }
 
@@ -296,6 +522,7 @@ fn snapshot(engine: &Engine, inbox: &Inbox, db: &CmdbDb, last_error: Option<Stri
 /// The batches of the feeds this process holds, once a minute (ADR-1005 section 4). Every one is
 /// read from memory the other tasks keep, apart from the neighbour table (the kernel's, as the
 /// inventory reads it) and the interface list: no packet goes out.
+#[allow(clippy::too_many_lines)] // one tick collecting every configured observation feed source
 pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBatch> {
     let cfg = args.cfg.load_full();
     let feeds = &args.feeds;
@@ -320,7 +547,8 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
                 let obs = crate::discovery::sources::neighbour_observations(
                     &neigh, &names, &subnets, unow,
                 );
-                out.push(adapters::batch_from_observations(&obs, "neighbor", now));
+                let neighbor = SourceId::fixed("neighbor");
+                out.push(adapters::batch_from_observations(&obs, neighbor, now));
             }
             Err(e) => tracing::debug!(error = %e, "the CMDB: the neighbour table is unreadable"),
         }
@@ -332,9 +560,17 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
             now,
         ));
     }
+    // REQ: OPS-008, DSC-918 (T51.5) — own DHCPv4 leases as `dhcp:<node>` at privacy levels 0 and 1.
+    if cfg.dhcp.enabled
+        && cfg.telemetry.qlog.privacy_level < 2
+        && let Some(view) = &feeds.dhcp
+    {
+        out.extend(adapters::from_dhcp_leases(&view.load(), &args.node, now));
+    }
     if let Some(view) = &feeds.mdns {
         let obs = crate::discovery::sources::lease_observations(&view.load(), Source::Mdns, unow);
-        out.push(adapters::batch_from_observations(&obs, "mdns", now));
+        let mdns = SourceId::fixed("mdns");
+        out.push(adapters::batch_from_observations(&obs, mdns, now));
     }
     out.push(adapters::from_config(&cfg, &args.node, now));
     let nodes = feeds.nodes.as_ref().map_or_else(
@@ -355,7 +591,7 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
         for r in n.load().iter() {
             let kind = kinds.get(&r.router).copied().unwrap_or("unifi");
             nets.push(NetRow {
-                source: format!("{kind}:{}#networks", r.router),
+                source: SourceId::named(kind, &r.router).with_feed("networks"),
                 name: r.name.clone(),
                 cidr: format!("{}/{}", r.subnet, r.prefix),
                 vlan: r.vlan,
@@ -368,7 +604,7 @@ pub(crate) fn tick_batches(args: &Args, now: i64) -> Vec<super::model::SourceBat
     if feeds.own_networks {
         for n in &crate::own_networks::current() {
             nets.push(NetRow {
-                source: "cluster".to_owned(),
+                source: SourceId::fixed("cluster"),
                 name: n.name.clone(),
                 cidr: format!("{}/{}", n.subnet, n.prefix),
                 vlan: n.vlan,
@@ -428,6 +664,8 @@ mod tests {
             feeds: Feeds::default(),
             node: "n1".into(),
             clock: Some(clock),
+            cmdb: true,
+            feed: None,
         };
         (a, inbox, snap, db)
     }
@@ -442,12 +680,12 @@ mod tests {
         let h = spawn(a).unwrap();
         let mut r = Record::new("neighbor", "n1", RecKind::Device, 1_000_000);
         r.text("mac", "aa:bb:cc:00:00:01");
-        inbox.push(SourceBatch {
-            source: "neighbor".into(),
-            complete: true,
-            records: vec![r],
-            at: 1_000_000,
-        });
+        inbox.push(SourceBatch::new(
+            SourceId::fixed("neighbor"),
+            vec![r],
+            true,
+            1_000_000,
+        ));
         let mut ok = false;
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(50));
@@ -474,6 +712,69 @@ mod tests {
                 .iter()
                 .any(|x| x.source == "neighbor" && x.held == 1)
         );
+        inbox.stop();
+        h.join().unwrap();
+    }
+
+    /// REQ: DSC-918 (T31.9b fourth review; ADR-1118 note (m) item (29)) - the thread wires a
+    /// reconcile to the producer: once a source's batch left records out (`cmdb_feed_full`), a
+    /// `Cmd::Tick` through the inbox makes the producer forget it, so the reason clears.
+    #[test]
+    fn dsc_918_a_reconcile_through_the_inbox_forgets_what_was_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
+        let (mut a, inbox, ..) = args(dir.path(), clock);
+        let feed = Arc::new(Feed::default());
+        feed.start("n1", 1, 0);
+        a.cmdb = false;
+        a.feed = Some(FeedArgs {
+            feed: Arc::clone(&feed),
+            prefix: "c1".into(),
+            named_prefix: false,
+            collector: "n1".into(),
+        });
+        let h = spawn(a).unwrap();
+        // The feed offers no event for these states, so they are polled. The bound is for a slow,
+        // loaded runner: encoding the 800 records below took 0.2 s alone and 20 s with the whole
+        // test binary on one core; a pass returns as soon as the state holds.
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            for _ in 0..4_800 {
+                if ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            panic!("timed out: {what}");
+        };
+        // The first tick's own records (configuration, this node) are tracked first, so they
+        // never wait for room below.
+        wait("the first tick", &|| feed.status(true, 0).records > 0);
+        // More than the snapshot store holds: records are left out.
+        let records: Vec<Record> = (0..800u32)
+            .map(|n| {
+                let mut r = Record::new(
+                    "unifi:home",
+                    &format!("aa:bb:cc:00:{:02x}:{:02x}", n >> 8, n & 0xff),
+                    RecKind::Device,
+                    1_000_000,
+                );
+                r.text(
+                    "mac",
+                    format!("aa:bb:cc:00:{:02x}:{:02x}", n >> 8, n & 0xff),
+                )
+                .text("note", "z".repeat(6 * 1024));
+                r
+            })
+            .collect();
+        inbox.push(SourceBatch::new(
+            SourceId::named("unifi", "home"),
+            records,
+            true,
+            1_000_000,
+        ));
+        wait("records left out", &|| feed.left_out().is_some());
+        inbox.command(Cmd::Tick);
+        wait("the reconcile forgets them", &|| feed.left_out().is_none());
         inbox.stop();
         h.join().unwrap();
     }
@@ -511,5 +812,205 @@ mod tests {
             !b.iter().any(|x| x.source == "queries"),
             "not read at level 2"
         );
+    }
+
+    const URL: &str = "https://me:plantedpw4b2d@doh.example/dns-query?token=plantedq9";
+    const NODE: &str = "https://adv:S3CRadv@192.0.2.50:8443";
+    const NODE_PW: &[u8] = b"S3CRadv";
+    // REQ: API-014 (review of 2026-12-01) - records no source reports again: an upstream since
+    // removed from the configuration, and a member that left the cluster.
+    const GONE_URL: &str = "https://me:ZQgoneUP77@old.example/dns-query?token=ZQgoneTK78";
+    const LEFT: &str = "https://adv:ZQgoneND79@192.0.2.60:8443";
+    const LEFT_PW: &[u8] = b"ZQgoneND79";
+    /// The planted secrets a byte check looks for: short values a node advertised (which the
+    /// compression of its record keeps readable) and the removed upstream's.
+    const PLANTED: [&[u8]; 4] = [NODE_PW, LEFT_PW, b"ZQgoneUP77", b"ZQgoneTK78"];
+
+    /// Whether the database file or its WAL holds `what`.
+    fn holds(file: &std::path::Path, what: &[u8]) -> bool {
+        ["", "-wal"].iter().any(|s| {
+            std::fs::read(format!("{}{s}", file.display()))
+                .is_ok_and(|b| b.windows(what.len()).any(|w| w == what))
+        })
+    }
+
+    /// The planted secrets `file` or its WAL holds, readable.
+    fn held(file: &std::path::Path) -> Vec<String> {
+        PLANTED
+            .iter()
+            .filter(|pw| holds(file, pw))
+            .map(|pw| String::from_utf8_lossy(pw).into_owned())
+            .collect()
+    }
+
+    /// What an older version wrote: the addresses as configured.
+    fn plant_old_store(file: &std::path::Path) {
+        {
+            let db = Arc::new(CmdbDb::open(file).unwrap());
+            let mut e = Engine::open(&db, 999_000).unwrap();
+            let mut r = Record::new("config", "upstream:nextdns", RecKind::Upstream, 999_000);
+            r.text("key", "upstream:nextdns")
+                .text("name", "nextdns")
+                .text("address", URL)
+                .text("protocol", "https");
+            let mut gone = Record::new("config", "upstream:oldone", RecKind::Upstream, 999_000);
+            gone.text("key", "upstream:oldone")
+                .text("name", "oldone")
+                .text("address", GONE_URL)
+                .text("protocol", "https");
+            let node = |key: &str, name: &str, address: &str| {
+                let mut n = Record::new("cluster", key, RecKind::Node, 999_000);
+                n.text("key", key)
+                    .text("name", name)
+                    .text("address", address)
+                    .text("role", "replica")
+                    .text("version", "1.0.0");
+                n
+            };
+            for (source, records) in [
+                ("config", vec![r, gone]),
+                (
+                    "cluster",
+                    vec![node("node:n2", "n2", NODE), node("node:n9", "n9", LEFT)],
+                ),
+            ] {
+                e.ingest(
+                    SourceBatch::new(SourceId::fixed(source), records, true, 999_000),
+                    999_000,
+                )
+                .unwrap();
+            }
+            e.flush(999_000, true).unwrap();
+        }
+        // The node addresses are short enough to stay readable in the compressed records.
+        assert!(
+            holds(file, NODE_PW) && holds(file, LEFT_PW),
+            "the planted addresses are readable in the file"
+        );
+    }
+
+    /// REQ: API-014, DSC-902 (ADR-1118, note of 2026-12-01) - an upstream record an older version
+    /// stored with the password in its address is rewritten at start, so an upgrade cleans the
+    /// store without waiting for a reload. The old value is left neither in unused space of the
+    /// database nor in its WAL (`secure_delete`, and a truncating checkpoint after the first
+    /// pass): checked on the running node once it publishes its first status, before the stop,
+    /// and again once it is closed.
+    #[test]
+    fn api_014_start_rewrites_an_upstream_address_stored_with_its_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        plant_old_store(&file);
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
+        let (mut a, inbox, snap, dbslot) = args(dir.path(), clock);
+        a.feeds.nodes = Some(Arc::new(|| {
+            vec![NodeRow {
+                id: "n2".into(),
+                address: NODE.into(),
+                primary: false,
+                version: "1.0.0".into(),
+            }]
+        }));
+        a.cfg.store(Arc::new(
+            wrendns_config::Loader::new()
+                .toml_str(
+                    "t",
+                    format!("[[upstream]]\nname = \"nextdns\"\nurl = \"{URL}\"\n"),
+                )
+                .load()
+                .unwrap()
+                .config,
+        ));
+        let h = spawn(a).unwrap();
+        let mut attrs = String::new();
+        let mut left_behind = Vec::new();
+        let mut running = vec!["not reached".to_owned()];
+        for _ in 0..100 {
+            std::thread::sleep(Duration::from_millis(50));
+            if let Some(db) = dbslot.load().as_ref() {
+                attrs = db
+                    .read(|o| o.record_get("config", "upstream:nextdns"))
+                    .unwrap()
+                    .map(|r| r.attrs)
+                    .unwrap_or_default();
+                // The start rewrite runs before the first pass; that pass checkpoints the WAL
+                // and then publishes the first status.
+                if attrs.contains("<redacted>") && snap.load().disk_bytes > 0 {
+                    left_behind = [("config", "upstream:oldone"), ("cluster", "node:n9")]
+                        .iter()
+                        .map(|(s, k)| db.read(|o| o.record_get(s, k)).unwrap().unwrap())
+                        .collect();
+                    // REQ: API-014 (review of 2026-12-01) - on the running node, before the
+                    // stop: the checkpoint after the pass did it, not the one at stop.
+                    running = held(&file);
+                    break;
+                }
+            }
+        }
+        inbox.stop();
+        h.join().unwrap();
+        assert!(
+            running.is_empty(),
+            "running: {running:?} in the file or its WAL"
+        );
+        // The records no source reports keep their rows, rewritten.
+        assert_eq!(left_behind.len(), 2);
+        for r in &left_behind {
+            assert!(
+                r.attrs.contains("<redacted>")
+                    && !r.attrs.contains("ZQgoneUP77")
+                    && !r.attrs.contains("ZQgoneTK78")
+                    && !r.attrs.contains("ZQgoneND79"),
+                "{}: {}",
+                r.skey,
+                r.attrs
+            );
+        }
+        assert!(
+            attrs.contains("https://me:<redacted>@doh.example/dns-query?token=<redacted>"),
+            "{attrs}"
+        );
+        assert!(
+            !attrs.contains("plantedpw4b2d") && !attrs.contains("plantedq9"),
+            "{attrs}"
+        );
+        // Once it is closed.
+        dbslot.store(Arc::new(None));
+        assert_eq!(held(&file), Vec::<String>::new(), "closed");
+    }
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-01) - a stop that comes before the first pass
+    /// still empties the WAL of the start rewrite: checked while the database is still open.
+    #[test]
+    fn api_014_a_stop_before_the_first_pass_still_empties_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        plant_old_store(&file);
+        let clock: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 1_000_000);
+        let (a, inbox, snap, dbslot) = args(dir.path(), clock);
+        // Stopped before it starts: the first `take` returns the stop, before any pass.
+        inbox.stop();
+        spawn(a).unwrap().join().unwrap();
+        assert_eq!(
+            snap.load().disk_bytes,
+            0,
+            "no pass ran (no status was published)"
+        );
+        assert!(dbslot.load().is_some(), "the database is still open");
+        assert_eq!(held(&file), Vec::<String>::new(), "open, after the stop");
+    }
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-01) - a truncating checkpoint another
+    /// connection kept from finishing is tried again on every later pass and warned about once;
+    /// once it finishes, it is not run again.
+    #[test]
+    fn api_014_an_unfinished_checkpoint_is_retried_and_said_once() {
+        let mut w = WalClean::default();
+        assert!(w.due());
+        assert!(w.answer(false), "the first `false` is said");
+        assert!(w.due(), "and tried again");
+        assert!(!w.answer(false), "said once");
+        assert!(w.due());
+        assert!(!w.answer(true));
+        assert!(!w.due(), "done");
     }
 }

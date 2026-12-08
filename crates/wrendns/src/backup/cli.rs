@@ -224,6 +224,10 @@ pub(crate) fn restore(
         eprintln!(
             "note: the backup came from a cluster member; cluster identity isn't in backups. Start this node, then `wrendns cluster init` or join it again (docs: Clusters)."
         );
+    } else {
+        eprintln!(
+            "note: if this single node serves DHCP, DHCP leases stay out of backups (and an old disk image or a backup taken before a lease-time raise without the typed action can hand one address to two devices); open DHCP -> Mark lease store restored before serving."
+        );
     }
     Ok(())
 }

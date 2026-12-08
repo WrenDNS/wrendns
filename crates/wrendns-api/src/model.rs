@@ -1762,6 +1762,44 @@ pub struct ClientInfo {
     /// seen), without the evidence (`GET /api/v1/clients/{id}/identity` has it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<DeviceIdentity>,
+    /// REQ: DSC-925 (T44.0) - when the name last changed (Unix seconds); absent when not known
+    /// (a name set before this was recorded). An edit of another field leaves it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1_764_460_800)]
+    pub name_changed_at: Option<i64>,
+    /// REQ: DSC-925 - what last changed the name: `admin_session`, `operator`, `agent`,
+    /// `api_token`, `basic`, `import`, `restore`, `config_file` (a configuration file read at
+    /// start or reload) or `unknown` (set before this was recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "admin_session")]
+    pub name_origin: Option<String>,
+    /// REQ: DSC-919 (T42.1) - the device's registry ID: opaque, minted once by the node and never
+    /// reissued; a rename, a MAC change and a group change keep it. Absent only before the node
+    /// gave the device one (a replica shows it once the primary has published it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60")]
+    pub id: Option<String>,
+    /// REQ: DSC-919 (T42.1) - the device is defined in a configuration file without `id`: its ID
+    /// is the one the node keeps for its name, so renaming it in the file makes a new device with
+    /// a new ID unless `id = "<id>"` is added to its entry first. Known on the node that takes the
+    /// writes; false elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub id_from_node_map: bool,
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand
+    /// (`[[client]] owner`). Shown only; it never names, matches or groups the device. At privacy
+    /// level 1 and above it is a hashed label (`ownerHidden`), as names are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Alex Example")]
+    pub owner: Option<String>,
+    /// REQ: DSC-919 (T31.10a) - `owner` is hashed (privacy level 1 and above): it cannot be read,
+    /// and a form must not send it back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_hidden: bool,
+    /// REQ: DSC-919, DSC-901 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint for
+    /// this device, when it wrote one: shown beside the configured name, never used for a DNS name,
+    /// a matcher, a group or a policy. The configured name always comes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmdb_hint: Option<crate::cmdb_hint_api::CmdbHintInfo>,
 }
 
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -1892,6 +1930,11 @@ pub struct ClientInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "home")]
     pub location: Option<String>,
+    /// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to (at most 128
+    /// bytes). Absent: the device keeps the owner it has; an empty string removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Alex Example")]
+    pub owner: Option<String>,
 }
 
 /// What a device change did, or would do with `dryRun=true` (AGT-002).
@@ -2120,8 +2163,13 @@ pub struct DiscoveryStatus {
     pub enabled: bool,
     /// Whether this node is the designated one (it runs the inventory and its workers).
     pub designated: bool,
-    /// The designated node's name, when `[discovery] node` is set.
+    /// The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+    /// label at level 1 and above (a node ID stays clear), the same label as the CMDB's status and
+    /// the node's own records (owner decision 2026-12-02).
     pub node: Option<String>,
+    /// Whether `node` is shown as a label rather than as the name (privacy level 1 and above, and
+    /// not a node ID): the page then says how to tell which node it is.
+    pub node_is_label: bool,
     /// The worker processes this node runs (none unless enabled and designated).
     pub workers: Vec<DiscoveryWorker>,
     /// REQ: DSC-004, DSC-014 (T25.6) — each `[[discovery.snmp_agent]]` the poller runs on this
@@ -2293,7 +2341,9 @@ pub struct SnmpTestResult {
     pub error: Option<String>,
     /// How long the test took, in milliseconds.
     pub duration_ms: Option<u64>,
-    /// The node that ran the test (the designated node, which may not be the one asked).
+    /// The node that ran the test (the designated node, which may not be the one asked), when
+    /// `[discovery] node` names it: its name at privacy level 0, its label at level 1 and above (a
+    /// node ID stays clear), as in the status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     /// What happens next, in a sentence.
@@ -2414,6 +2464,10 @@ pub struct LocalName {
     pub records: Vec<RecordInput>,
     /// `file` (read-only here) or `api`.
     pub source: String,
+    /// REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named
+    /// companion entry and cannot be edited or deleted through `/api/v1/records`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 /// The servers a domain is sent to (`PUT /api/v1/forwards/{domain}`).
@@ -3116,6 +3170,39 @@ pub struct DhcpLease {
     /// each answers AAAA and an `ip6.arpa` PTR under `dnsName`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ipv6: Vec<String>,
+    /// REQ: OPS-008 (T51.3 stage 2) — true when this lease matches a configured DHCP reservation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reserved: bool,
+    /// REQ: OPS-008 (T51.3 stage 2) — the serving node name for own DHCP leases (`source = "dhcp"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
+    /// `abandoned`) for own DHCP leases (`source = "dhcp"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+}
+
+/// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool configured on a network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDhcpPool {
+    /// Pool name from `[[dhcp.pool]]`.
+    pub name: String,
+    /// First address in the dynamic range.
+    pub range_start: String,
+    /// Last address in the dynamic range.
+    pub range_end: String,
+    /// Runtime state (`off`, `listen_only`, `serving`).
+    pub state: String,
+    /// Active leases in this pool.
+    pub active: u32,
+    /// Usable dynamic addresses in this pool.
+    pub total: u32,
+    /// True when the router also reports DHCP enabled on an overlapping range.
+    pub router_dhcp_overlap: bool,
+    /// REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or CIDRs; non-empty marks a relayed pool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_agents: Vec<String>,
 }
 
 /// REQ: API-013 (T22.2) — a network: a LAN or VLAN a router reported, or a client group's
@@ -3162,6 +3249,9 @@ pub struct NetworkInfo {
     pub used_percent: f64,
     /// Of `devices`, those outside the DHCP pool (fixed addresses and reservations).
     pub outside_pool: u64,
+    /// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool on this network, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhcp_pool: Option<NetworkDhcpPool>,
 }
 
 /// Names a list shares with another (OBS-009).
@@ -4208,9 +4298,11 @@ pub struct AffinityPage {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct HealthReason {
-    /// `degraded` or `severe`.
+    /// `degraded` or `severe`; `info` for a note that leaves the level as it is
+    /// (`update_helper_units_outdated`).
     pub level: String,
-    /// Stable: `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
+    /// Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,
+    /// `update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,
     /// `sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,
     /// `slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,
     /// `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
@@ -4431,6 +4523,21 @@ pub struct ClusterFailover {
     /// a restart or an upgrade of either node is not counted). Empty when all are steady.
     #[serde(default)]
     pub unstable_voters: Vec<UnstableVoter>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — the node ID of the fallback: the node that stands first if
+    /// the primary fails. The primary chooses it automatically and names it in each renewal. Null
+    /// when no replica can hold the role (none up, eligible, out of maintenance and granting).
+    pub fallback: Option<String>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — the fallback's site, the name the Cluster page shows for it.
+    /// Null when `fallback` is null.
+    pub fallback_site: Option<String>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — since when the fallback has been named, in Unix ms. On the
+    /// primary, when it named the node; on a replica, when this node first heard the name. Null
+    /// when `fallback` is null.
+    pub fallback_since: Option<u64>,
+    /// REQ: CLU-005 (T24.46, ADR-1130) — on a replica: the epoch of the primary's renewal in which
+    /// this node last heard the name, while that naming matches its vote. Null on the primary, and
+    /// when no name is held.
+    pub fallback_heard_epoch: Option<u64>,
 }
 
 /// REQ: CLU-005 (T24.38, ADR-1018) — a voter this node reaches only some of the time.
@@ -4650,7 +4757,8 @@ pub struct ClusterEvent {
     /// RFC 3339.
     pub at: String,
     /// `joined`, `connected`, `disconnected`, `restarted`, `published`, `applied`,
-    /// `sync_failed`, `rejected`.
+    /// `sync_failed`, `rejected`, and `fallback_named` (T24.46, ADR-1130: the primary's choice of
+    /// the fallback changed; a routine change, so no alert and no audit entry).
     pub kind: String,
     pub node_id: String,
     pub detail: String,
@@ -5222,6 +5330,9 @@ mod dhcp_lease_tests {
             dns_name: None,
             offline,
             ipv6: Vec::new(),
+            reserved: false,
+            node: None,
+            state: None,
         };
         let on = serde_json::to_value(lease(true)).expect("serializes");
         let off = serde_json::to_value(lease(false)).expect("serializes");
@@ -5323,6 +5434,12 @@ pub struct SinkEntry {
     pub reason: Option<String>,
     /// Events dropped since this node started (the buffer was full, or a batch was refused).
     pub dropped: u64,
+    /// REQ: API-016, API-014 (ADR-1129) - set on a sink stored through the API that the sink of
+    /// the same name in the configuration file hides (it is not running, and `source` is `api`).
+    /// The list has two items of that name: the file's and this one. `DELETE /api/v1/sinks/{name}`
+    /// removes this stored copy and leaves the file's sink as it is. Absent otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_by_file: bool,
 }
 
 /// REQ: API-016 (T23.11) — `GET /api/v1/sinks`.

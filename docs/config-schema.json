@@ -116,6 +116,10 @@
         "trust_edns_mac_from": []
       }
     },
+    "cloud": {
+      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nsettings (`[cloud]`): replicated configuration holding `lan_networks` only. Serialized\nonly when set (CLU-010).",
+      "$ref": "#/$defs/CloudConfig"
+    },
     "cluster": {
       "description": "Cluster identity (full cluster settings arrive with M5).",
       "$ref": "#/$defs/ClusterConfig",
@@ -146,12 +150,27 @@
       "description": "REQ: DSC-901, DSC-906 (T31.2, ADR-1005) — the CMDB (`[cmdb]`): off by default, runs on the\nnode `[discovery]` designates, admin-only writes. Serialized only when set (CLU-010).",
       "$ref": "#/$defs/CmdbConfig"
     },
+    "cmdb_feed": {
+      "description": "REQ: DSC-918 (T31.9b, ADR-1118 point 4) — the observation feed the CMDB companion pulls\n(`[cmdb_feed]`): off by default, produced on the node `[discovery]` designates, admin-only\nwrites. Serialized only when set (CLU-010).",
+      "$ref": "#/$defs/CmdbFeedConfig"
+    },
+    "companion": {
+      "description": "REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS\nshell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for\nevery member's build to announce the `companions` feature (CLU-010).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CompanionConfig"
+      }
+    },
     "config_version": {
       "description": "Schema version of this file (currently 1).",
       "type": "integer",
       "format": "uint32",
       "default": 1,
       "minimum": 0
+    },
+    "dhcp": {
+      "description": "REQ: OPS-008, OPS-905, CLU-903 (T51.3, ADR-1132) - the DHCPv4 server (`[dhcp]`): off by\ndefault, pools and reservations shared by the cluster. Stored and validated only in this\nstage. Serialized only when set (CLU-010).",
+      "$ref": "#/$defs/DhcpConfig"
     },
     "discovery": {
       "description": "REQ: DSC-001 (T25.2, ADR-907) — the network inventory (`[discovery]`): off by default,\none designated node, admin-only writes. Serialized only when set (CLU-010).",
@@ -332,6 +351,7 @@
       "$ref": "#/$defs/NodeConfig",
       "default": {
         "data_dir": "/var/lib/wrendns",
+        "dhcp_serve": false,
         "drain_delay_secs": 0,
         "maintenance_default_secs": 3600,
         "name": "",
@@ -946,6 +966,16 @@
           "description": "REQ: API-902 (T27.13, ADR-956 §6) — an admin changed a guarded setting (a listener, the API\naddress, TLS, proxies, secret keys, cluster, restart): once when it is applied or staged and\nagain on its outcome (confirmed, rolled back with the reason, restarting), from the audit\nlog's `settings.guarded*` records, so a second channel sees what an attacker with an admin\nsession does.",
           "type": "string",
           "const": "guarded_setting_changed"
+        },
+        {
+          "description": "REQ: API-910 (T43.6, ADR-1124 point 19) — an update rollout stopped with a node restored or\none that could not be restored (warning; once per rollout). The primary sends it through\nevery alert destination whatever the rules: a rule for it can only add destinations, never\ntake one away.",
+          "type": "string",
+          "const": "update_failed"
+        },
+        {
+          "description": "REQ: API-910 (T43.6, ADR-1124 points 18 and 19, design 5.2) — the primary performed an\nupdate's start, Retry or Continue (the account, the node it was entered on, the kind of\nproof, the operation), or locked a node's forwarded proofs after too many failures (info;\nonce each, from the primary's audit log). The primary sends it through every alert\ndestination whatever the rules (a rule for it can only add destinations): it is how an admin\nlearns of an update they did not make.",
+          "type": "string",
+          "const": "update_action"
         }
       ]
     },
@@ -1438,6 +1468,14 @@
             "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
           }
         },
+        "id": {
+          "description": "REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device's opaque registry ID: `ci_` or `dev_`\nfollowed by 32 lowercase hexadecimal characters. The node mints it once and never reissues\nit; it stays the same through a rename, a MAC change and a group change. Leave it out and\nthe node gives the entry one (kept on the node by the entry's name, so a rename in the file\nmakes a new device); copy the line the web UI offers into the entry to keep it for good.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
         "kind": {
           "description": "REQ: OBS-025 (T13.3) — what kind of device it is (`camera`, `tv`, ...), which wins\nover any guess; `unknown` stops the guessing.",
           "anyOf": [
@@ -1468,6 +1506,14 @@
         "name": {
           "description": "Device name, shown everywhere and usable in `$client=` rules.",
           "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "owner": {
+          "description": "REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the person the device belongs to, set by hand\n(at most 128 bytes). Shown with the device and nothing else: it never names a device in DNS,\nmatches a client or chooses a group. At privacy level 1 and above the web UI and the API\nshow it hashed, as they show names.",
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         }
       },
@@ -1521,6 +1567,20 @@
           "default": [],
           "items": {
             "description": "IP network, e.g. \"192.168.0.0/16\" or \"fd00::/8\" (a bare address means a single host).",
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "CloudConfig": {
+      "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
+      "type": "object",
+      "properties": {
+        "lan_networks": {
+          "description": "Additional CIDRs refused as relayed source addresses (`spec/14` §12.2), beyond the\nbuilt-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.",
+          "type": "array",
+          "items": {
             "type": "string"
           }
         }
@@ -1712,6 +1772,228 @@
       },
       "additionalProperties": false
     },
+    "CmdbFeedConfig": {
+      "description": "REQ: DSC-918 — the observation feed (`[cmdb_feed]`).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Turn the observation feed on, for a paired CMDB companion. Off by default: nothing is\nproduced and nothing is kept. It sends device names and addresses, so it cannot be on at\n`telemetry.qlog.privacy_level` 2 or 3 (at 1 names are hashed).",
+          "type": "boolean",
+          "default": false
+        },
+        "ring_mib": {
+          "description": "The memory the producer keeps unread observations in, in MiB (1 to 16). When it is full\nthe oldest go and the companion takes a snapshot. Nothing is written to disk.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 2,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "CompanionConfig": {
+      "description": "One registered companion entry (`[[companion]]`, ADR-1121 point 2).",
+      "type": "object",
+      "properties": {
+        "address": {
+          "description": "IPv4/IPv6 addresses of the companion host (used for the managed DNS record and checked\nagainst forbidden address classes and cluster member addresses).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
+        },
+        "allow_relay": {
+          "description": "Whether the companion is reachable over a relayed shell (stage 2; off by default).",
+          "type": "boolean"
+        },
+        "blocked_paths": {
+          "description": "Up to 8 path prefixes blocked by the stage 2 proxy.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "cert_warn_days": {
+          "description": "Optional certificate expiry warning threshold in days (1..=60; default is 1/3 lifetime).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "claims": {
+          "description": "Optional claims carried in handoff tickets (`name`, `email`, `address`).",
+          "type": "array",
+          "default": [
+            "name"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "enabled": {
+          "description": "Whether this companion is active (disabled keeps the entry and its managed DNS record).",
+          "type": "boolean"
+        },
+        "header_timeout_s": {
+          "description": "Upstream response-header timeout in seconds (5..=120, default 30).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "icon": {
+          "description": "Node icon name from `Icon.svelte` (never supplied as an image by the companion).",
+          "type": "string",
+          "default": "inventory",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "id": {
+          "description": "Unique identifier (`^[a-z][a-z0-9-]{1,31}$`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "label": {
+          "description": "Display label in the shell navigation (1..=32 ASCII chars).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_role": {
+          "description": "Minimum WrenDNS role required to see and open this companion.",
+          "$ref": "#/$defs/CompanionRole"
+        },
+        "pages": {
+          "description": "Up to 16 menu pages exposed by the companion.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CompanionPage"
+          }
+        },
+        "product": {
+          "description": "Product ID for a licensed companion (`^[a-z][a-z0-9.-]{1,63}$`). Requires a linked cluster\nand a valid cloud-signed entitlement (T36.18 / T31.21) before enabling.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "record": {
+          "description": "Whether WrenDNS manages the local DNS record for `upstream`'s host (`managed` or `own`).",
+          "$ref": "#/$defs/CompanionRecord"
+        },
+        "request_headers": {
+          "description": "Extra request headers forwarded in stage 2 (`^x-[a-z0-9-]{1,40}$`).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "scopes": {
+          "description": "Scopes granted to this companion's token from the closed allow-list.",
+          "type": "array",
+          "default": [
+            "companion:self"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "section": {
+          "description": "Navigation section in the shell menu.",
+          "$ref": "#/$defs/CompanionSection"
+        },
+        "tls_pin": {
+          "description": "TLS trust pin(s) for `https://` upstreams: `webpki` (default) or `ca_spki:<64-hex>`.",
+          "type": "array",
+          "default": [
+            "webpki"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "upstream": {
+          "description": "Companion origin (`https://host[:port]`, or `http://host[:port]` as a weakening for\nnon-framed health/tab-only entries). No path, userinfo, query or fragment; IP literals are\nrefused under option A.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "upstream",
+        "label"
+      ]
+    },
+    "CompanionPage": {
+      "description": "One navigation entry exposed by a companion inside the shell (§7.14.12, §8.2).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Stable page ID (`^[a-z][a-z0-9-]{0,31}$`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "label": {
+          "description": "ASCII menu label (1 to 32 chars from `[A-Za-z0-9 \\-_.&()]`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "path": {
+          "description": "Companion path starting with `/` (at most 256 bytes, no query/control/`..`).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "path"
+      ]
+    },
+    "CompanionRecord": {
+      "description": "How the companion's hostname resolves on the home network (§7.2, §7.3).",
+      "oneOf": [
+        {
+          "description": "WrenDNS creates and maintains a managed local A/AAAA (+ PTR) record for the companion's\nhostname pointing to `address`.",
+          "type": "string",
+          "const": "managed"
+        },
+        {
+          "description": "The admin manages DNS for the companion's hostname externally; WrenDNS creates no record.",
+          "type": "string",
+          "const": "own"
+        }
+      ]
+    },
+    "CompanionRole": {
+      "description": "Minimum WrenDNS role required to see and open a companion (§8.2).",
+      "type": "string",
+      "enum": [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    },
+    "CompanionSection": {
+      "description": "Which navigation section of the WrenDNS shell holds the companion's entries (§8.2).",
+      "type": "string",
+      "enum": [
+        "Monitor",
+        "Devices",
+        "Filtering & DNS",
+        "System",
+        "Companions"
+      ]
+    },
     "ContentLevel": {
       "description": "REQ: FLT-902 (ADR-994) — a group's filtering level.",
       "oneOf": [
@@ -1782,6 +2064,234 @@
           "type": "string",
           "const": "unknown"
         }
+      ]
+    },
+    "DhcpConfig": {
+      "description": "The `[dhcp]` section.",
+      "type": "object",
+      "properties": {
+        "eligible_nodes": {
+          "description": "The nodes that may serve DHCP, by node name or cluster node ID. Empty means every eligible\nnon-witness cluster member (or this node when standalone). Serving on a cluster with more\nthan one eligible node requires at least three voters (ADR-1132 decision 2a, T51.7).",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "enabled": {
+          "description": "Allow this cluster's DHCP server to exist. Off by default: with it off no DHCP task starts\nand no socket opens. A node that is allowed starts listen-only and serves only after its own\nchecks pass and an administrator switches it on (a guarded action).",
+          "type": "boolean",
+          "default": false
+        },
+        "pool": {
+          "description": "Address pools.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DhcpPoolConfig"
+          }
+        },
+        "reservation": {
+          "description": "Fixed addresses by MAC.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DhcpReservation"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "DhcpPoolConfig": {
+      "description": "One address pool (the options of `docs/design/dhcp.md` section 5).",
+      "type": "object",
+      "properties": {
+        "dns": {
+          "description": "DNS servers (option 6). Empty: the serving nodes' own addresses.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        },
+        "domain": {
+          "description": "The domain name (option 15). Left out: none is sent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "exclusions": {
+          "description": "Addresses inside the range that are never handed out: single addresses (`192.0.2.5`) or\nranges (`192.0.2.10-192.0.2.20`).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "lease_time_secs": {
+          "description": "The lease time in seconds (option 51): 60 to 2592000 (30 days). Default one day.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 86400,
+          "minimum": 0
+        },
+        "listen_only_min_secs": {
+          "description": "The least time, in seconds, the node listens before the switch-on is offered: 600 to 86400.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 600,
+          "minimum": 0
+        },
+        "mclt_secs": {
+          "description": "The maximum client lead time in seconds: 300 to 86400. Default 900 (15 minutes).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 900,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The pool's name: lowercase letters, digits and hyphens, 1 to 32 characters, unique.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "network": {
+          "description": "The network the pool serves, as an IPv4 CIDR (`192.0.2.0/24`): it gives the subnet mask\n(option 1). Prefix 8 to 30.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ntp": {
+          "description": "NTP servers (option 42).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        },
+        "previous_lease_time_secs": {
+          "description": "The longest lease time this pool gave before the last time it was lowered, in seconds. Set\nby the system in the same change that lowers `lease_time_secs` (a lowered value never\nforgets what clients may still hold). Left out: never lowered.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "previous_mclt_secs": {
+          "description": "The MCLT before the last time it was lowered, set the same way.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "range_end": {
+          "description": "The last address handed out, inside the network, not before `range_start`.",
+          "type": "string",
+          "format": "ipv4"
+        },
+        "range_start": {
+          "description": "The first address handed out, inside the network.",
+          "type": "string",
+          "format": "ipv4"
+        },
+        "relay_agents": {
+          "description": "REQ: OPS-008 (T51.8; ADR-1132 point 4) — DHCP relay agents (`giaddr`) allowed to forward\nrequests into this pool: IPv4 addresses (`10.20.0.1`) or IPv4 CIDRs (`10.20.0.0/24`).\nEmpty: direct LAN pool only. Non-empty: relayed pool matched by `giaddr`, with replies\nsent unicast to `giaddr:67` and local-interface checks skipped for this subnet.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "router": {
+          "description": "The default router (option 3), inside the network. Left out: none is sent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "search": {
+          "description": "The domain search list (option 119).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "t1_secs": {
+          "description": "The renewal time T1 in seconds (option 58). Left out: half the lease time.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "t2_secs": {
+          "description": "The rebinding time T2 in seconds (option 59). Left out: seven eighths of the lease time.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "network",
+        "range_start",
+        "range_end"
+      ]
+    },
+    "DhcpReservation": {
+      "description": "A fixed address for one device, by MAC.",
+      "type": "object",
+      "properties": {
+        "client": {
+          "description": "The `[[client]]` this reservation belongs to, by its `id`. Only a link for the screens: a\nreservation never changes the client's group and never writes the CMDB.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "hostname": {
+          "description": "The host name the device is told (option 12): one DNS label. Left out: the device's own.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ip": {
+          "description": "The address, inside a pool's network. Unique.",
+          "type": "string",
+          "format": "ipv4"
+        },
+        "mac": {
+          "description": "The device's MAC, `aa:bb:cc:dd:ee:ff` (stored lowercase). Unique.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "note": {
+          "description": "A note for people, at most 128 characters. Untrusted text.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mac",
+        "ip"
       ]
     },
     "DiscoveryConfig": {
@@ -3534,6 +4044,11 @@
           "default": "/var/lib/wrendns",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
+        "dhcp_serve": {
+          "description": "REQ: OPS-905, API-901 (T51.3, ADR-1132; owner Q2 Option A) - this node's own intent to\nserve DHCP. Node-local, never shared. May be set in the config file or via the guarded\n`dhcp-serve` entry; the node still starts listen-only at every start and serves only after\nits switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi\noverlap), raising `DHCPServingHeldBack` until clear.",
+          "type": "boolean",
+          "default": false
+        },
         "drain_delay_secs": {
           "description": "REQ: OPS-007 — on shutdown, keep answering this many seconds after reporting not ready,\nso load balancers and Kubernetes Services stop sending queries first (the Helm charts\nset 5). 0 stops as soon as in-flight lookups finish. At most 60.",
           "type": "integer",
@@ -4284,6 +4799,10 @@
             "null"
           ],
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "config_backup": {
+          "description": "REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1135) — UniFi only: take encrypted read-only\nconfiguration snapshots (sorted JSON, diff only, never restored, at most 50 versions per\ndevice) during router polls. Off by default.",
+          "type": "boolean"
         },
         "interval_secs": {
           "description": "Seconds between reads.",

@@ -13,6 +13,7 @@
 //!   that can't renew stops publishing before anyone else can be elected. DNS keeps answering
 //!   throughout (CLU-004): none of this is on the query path.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -20,8 +21,10 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, info, warn};
 
-use crate::election::{Ask, Ballot, Elector, LEASE_MS, Out, Reply};
-use crate::net::Cluster;
+use crate::election::{
+    Ask, Ballot, Choice, Contender, Elector, LEASE_MS, Out, Reply, choose_fallback,
+};
+use crate::net::{Cluster, Member};
 use crate::node::{Identity, Role};
 
 /// The vote RPC.
@@ -38,11 +41,15 @@ const RELOAD: Duration = Duration::from_secs(5);
 
 /// The cluster's voters (eligible nodes and witnesses), sorted.
 pub fn voters(id: &Identity) -> Vec<String> {
-    let mut v: Vec<String> = id
-        .registry()
-        .into_iter()
-        .filter(crate::node::NodeRecord::voter)
-        .map(|n| n.node_id)
+    voters_of(&id.registry())
+}
+
+/// The voters of a registry already read (one read of `nodes.json` per tick, not one per use).
+fn voters_of(registry: &[crate::node::NodeRecord]) -> Vec<String> {
+    let mut v: Vec<String> = registry
+        .iter()
+        .filter(|n| n.voter())
+        .map(|n| n.node_id.clone())
         .collect();
     v.sort();
     v.dedup();
@@ -102,9 +109,12 @@ pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, Str
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (reply, ballot) = if let Some(el) = guard.as_mut() {
-        let (reply, outs) = el.on_ask(&ask, now);
-        let changed = outs.contains(&Out::Persist);
-        (reply, changed.then(|| el.ballot.clone()))
+        // Stored (or refused) before the vote leaves this node.
+        let reply = answer_with_election(el, &ask, now, |b| cluster.identity.save_ballot(b))?;
+        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — an ask at a higher epoch steps down a
+        // leader inside `on_ask`; refresh the snapshot under the election lock before returning.
+        cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
+        (reply, None)
     } else {
         let mut b = load_ballot(cluster, now);
         let before = b.clone();
@@ -126,6 +136,53 @@ pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, Str
         cluster.note_vote(&ask.candidate, ask.epoch);
     }
     serde_json::to_vec(&reply).map_err(|e| e.to_string())
+}
+
+/// REQ: CLU-005 (fork #264) - the running election's answer to `ask`: decides it, and keeps the
+/// decision only when a ballot that changed is stored. When `store` fails the ballot and the phase
+/// are put back as they were and the answer is an error: nothing was granted. Without this the
+/// ballot in memory would run ahead of the disk, and the next ask of the same candidate (a retry)
+/// would be granted with no vote on disk, which a restart could then forget (a second vote for the
+/// epoch: I1 of `docs/design/election-fallback.md`).
+fn answer_with_election(
+    el: &mut Elector,
+    ask: &Ask,
+    now: u64,
+    store: impl FnOnce(&Ballot) -> Result<(), String>,
+) -> Result<Reply, String> {
+    // The whole elector: `on_ask` also moves the naming, the window and the epoch seen, and a
+    // refused answer must leave none of them changed.
+    let saved = el.clone();
+    let (reply, outs) = el.on_ask(ask, now);
+    if outs.contains(&Out::Persist)
+        && let Err(e) = store(&el.ballot)
+    {
+        *el = saved;
+        return Err(e);
+    }
+    Ok(reply)
+}
+
+/// REQ: CLU-005 (fork #264) - a node whose own ballot could not be stored sends nothing this turn.
+/// `outs` came from a turn that changed the ballot (it holds `Out::Persist`): the node's vote for
+/// itself, or for the epoch it leads. Its asks must not leave before that vote is on disk, or
+/// others could vote for it, and a restart that forgot the vote could give the epoch to another node
+/// (one vote per voter per epoch). So the `Send`s are dropped, the ballot is put back as it was
+/// before the turn (`before`), and a pre-vote or real round that the turn started is given up:
+/// the node tries again after `retry_ms`. A leader keeps its phase: its lease comes only from rounds
+/// that went out, and none did, so it stops being writable when its last lease ends (a leader's
+/// lease rests on a stored ballot). Other outputs (`Elected`, `StepDown`) stay.
+pub fn withhold_unstored(
+    el: &mut Elector,
+    before: &Ballot,
+    mut outs: Vec<Out>,
+    now: u64,
+    retry_ms: u64,
+) -> Vec<Out> {
+    outs.retain(|o| !matches!(o, Out::Send { .. } | Out::Persist));
+    el.ballot = before.clone();
+    el.give_up_round(now, retry_ms);
+    outs
 }
 
 /// REQ: CLU-005 (ADR-960) — a node with no running election (manual mode, or not a voter)
@@ -221,6 +278,7 @@ pub async fn run(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
     let mut id = cluster.identity.reload();
     let mut reloaded = tokio::time::Instant::now();
     let mut stamp = meta_stamp(&cluster);
+    let mut primary = PrimaryState::default();
     loop {
         let reply = tokio::select! {
             _ = stop.changed() => return,
@@ -236,7 +294,7 @@ pub async fn run(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>) {
             reloaded = tokio::time::Instant::now();
             stamp = now_stamp;
         }
-        let outs = step(&cluster, &id, reply, now_ms());
+        let outs = step(&cluster, &id, reply, now_ms(), &mut primary);
         dispatch(&cluster, &id, outs, &tx);
     }
 }
@@ -248,8 +306,36 @@ fn meta_stamp(cluster: &Cluster) -> Option<std::time::SystemTime> {
         .ok()
 }
 
+/// REQ: CLU-005 (fork #264) - durable before any request for votes leaves this node: stores the
+/// ballot when the turn changed it, and when that fails withholds the turn's asks
+/// ([`withhold_unstored`]).
+fn store_or_withhold(
+    cluster: &Cluster,
+    el: &mut Elector,
+    before: &Ballot,
+    outs: Vec<Out>,
+    now: u64,
+    retry_ms: u64,
+) -> Vec<Out> {
+    if outs.contains(&Out::Persist)
+        && let Err(e) = cluster.identity.save_ballot(&el.ballot)
+    {
+        warn!(
+            "cluster: can't store this node's ballot, so no vote request leaves it this turn: {e}"
+        );
+        return withhold_unstored(el, before, outs, now, retry_ms);
+    }
+    outs
+}
+
 /// One turn of the election, under its lock: returns what to send and do.
-fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u64) -> Vec<Out> {
+fn step(
+    cluster: &Cluster,
+    id: &Identity,
+    reply: Option<(String, Reply)>,
+    now: u64,
+    primary: &mut PrimaryState,
+) -> Vec<Out> {
     let mut guard = cluster
         .election
         .lock()
@@ -257,13 +343,18 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
     if !active(id) {
         // Manual mode: roles change only by `promote` (ADR-051).
         *guard = None;
+        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — dropped elector clears the lease snapshot
+        // under the election lock.
+        cluster.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
         drop(guard);
         // REQ: CLU-005 (T24.26): leaving automatic mode ends a lapse without a "renewed" claim.
         cluster.end_lease_lapse_for_manual_mode();
         cluster.set_lease_ok(true);
+        manual_view(cluster, id, primary, now);
         return Vec::new();
     }
-    let voters = voters(id);
+    let registry = id.registry();
+    let voters = voters_of(&registry);
     // Only a node holding the cluster key may stand: a winner must be able to sign.
     let can_lead = id.meta.eligible && !id.meta.witness && id.holds_ca();
     if guard
@@ -309,11 +400,15 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
             );
         }
         info!(voters = el.voters.len(), can_lead, "automatic failover on");
+        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — rebuilt or resumed elector clears the lease
+        // snapshot until a majority grants a fresh round.
+        cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
         *guard = Some(el);
     }
     let Some(el) = guard.as_mut() else {
         return Vec::new();
     };
+    let stored_ballot = el.ballot.clone();
     let local = cluster.local_state();
     el.applied = (local.epoch, local.applied_seq);
     // REQ: OPS-010 (ADR-118) — in maintenance this node votes but doesn't stand; a primary
@@ -337,18 +432,29 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
         .filter(|m| cluster.may_announce_epoch(&m.node_id))
         .map(|m| m.epoch)
         .fold(cluster.role().1, u64::max);
-    let mut outs = el.observe(seen);
+    let mut outs = el.observe(seen, now);
     if let Some((from, r)) = reply {
         cluster.note_voter_reply(&from, r.granted, r.epoch);
         outs.extend(el.on_reply(&from, &r, now));
+        // REQ: CLU-005 (ADR-1130, 3b) - the grant times on the election clock, which the choice of
+        // the fallback needs (the wall-clock `last_grant_ms` jumps when NTP sets the time).
+        if r.granted && el.leading().is_some() {
+            primary.granted_ms.insert(from, now);
+        }
     }
+    name_for_tick(cluster, id, &registry, el, primary, now);
     let jitter = rand::random::<u64>() % (LEASE_MS / 2);
     // REQ: CLU-005 (T24.26) — the round a leader is about to leave, for the debug line below.
     let before = leader_round(el);
     outs.extend(el.tick(now, jitter));
     log_round(el, before, now);
+    let outs = store_or_withhold(cluster, el, &stored_ballot, outs, now, jitter);
+    // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — update the DHCP-readable lease snapshot under
+    // the election lock after every turn.
+    cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
     // A primary writes only while its lease holds.
     cluster.set_lease_ok(!cluster.is_primary() || el.writable(now));
+    let (fb_name, fb_since, fb_epoch) = fallback_known(el, primary, now);
     cluster.set_failover_view(FailoverView {
         active: true,
         voters: el.voters.clone(),
@@ -361,13 +467,11 @@ fn step(cluster: &Cluster, id: &Identity, reply: Option<(String, Reply)>, now: u
         },
         ballot_epoch: el.ballot.epoch,
         ballot_for: el.ballot.candidate.clone(),
+        own_choice: el.leading().is_some(),
+        fallback: fb_name,
+        fallback_since_ms: fb_since,
+        fallback_heard_epoch: fb_epoch,
     });
-    // Durable before any request for votes leaves this node.
-    if outs.contains(&Out::Persist)
-        && let Err(e) = cluster.identity.save_ballot(&el.ballot)
-    {
-        warn!("cluster: can't store this node's ballot: {e}");
-    }
     outs
 }
 
@@ -435,25 +539,38 @@ fn dispatch(
                     match c.call(&to, KIND, body, ASK_DEADLINE).await {
                         Ok(b) => match serde_json::from_slice::<Reply>(&b) {
                             Ok(r) => {
+                                let took_ms =
+                                    u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                                c.record_elect_ask_rtt(took_ms, true);
                                 debug!(
                                     voter = %to,
                                     round = ask.round,
                                     pre = ask.pre,
                                     granted = r.granted,
-                                    took_ms = u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX),
+                                    took_ms,
                                     "cluster: vote answer"
                                 );
                                 let _ = tx.send((to, r)).await;
                             }
-                            Err(e) => debug!(voter = %to, "cluster: vote answer unreadable: {e}"),
+                            Err(e) => {
+                                let took_ms =
+                                    u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                                c.record_elect_ask_rtt(took_ms, false);
+                                debug!(voter = %to, "cluster: vote answer unreadable: {e}");
+                            }
                         },
-                        Err(e) => debug!(
-                            voter = %to,
-                            round = ask.round,
-                            pre = ask.pre,
-                            took_ms = u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX),
-                            "cluster: no vote answer: {e}"
-                        ),
+                        Err(e) => {
+                            let took_ms =
+                                u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            c.record_elect_ask_rtt(took_ms, false);
+                            debug!(
+                                voter = %to,
+                                round = ask.round,
+                                pre = ask.pre,
+                                took_ms,
+                                "cluster: no vote answer: {e}"
+                            );
+                        }
                     }
                 });
             }
@@ -534,11 +651,185 @@ pub struct FailoverView {
     pub lease_ms_left: u64,
     pub ballot_epoch: u64,
     pub ballot_for: String,
+    /// REQ: CLU-005 (ADR-1130, 3g) - the replica named as the election's fallback: the one this
+    /// node names (when it is the primary, also in manual failover), or the one it last heard in a
+    /// renewal it granted (a replica, only while that naming matches its ballot). `None`: none.
+    pub fallback: Option<String>,
+    /// Whether `fallback` is this node's own choice as the leading primary (or the manual-mode
+    /// primary), not a naming heard from another primary: only that goes into a heartbeat.
+    pub own_choice: bool,
+    /// When the name was given (on the primary) or first heard (on a replica), in Unix ms.
+    pub fallback_since_ms: Option<u64>,
+    /// On a replica: the epoch of the primary whose renewal named the fallback.
+    pub fallback_heard_epoch: Option<u64>,
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - what the primary keeps between ticks to name its fallback.
+#[derive(Debug, Default)]
+struct PrimaryState {
+    choice: Choice,
+    /// When this node was first seen leading (election clock).
+    led_since_ms: Option<u64>,
+    /// When each voter last granted this node a reply (election clock).
+    granted_ms: BTreeMap<String, u64>,
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - the primary names its fallback once per tick, before `tick` builds
+/// the renewal that carries the name; a node that does not lead names nobody.
+fn name_for_tick(
+    cluster: &Cluster,
+    id: &Identity,
+    registry: &[crate::node::NodeRecord],
+    el: &mut Elector,
+    primary: &mut PrimaryState,
+    now: u64,
+) {
+    if el.leading().is_some() {
+        el.fallback = name_fallback(cluster, id, registry, primary, true, now);
+    } else {
+        *primary = PrimaryState::default();
+        el.fallback = None;
+    }
+}
+
+/// REQ: CLU-005 (ADR-1130, 3f) - manual mode: nobody stands, but a primary still names the replica
+/// that would be the fallback, for the Cluster page (heartbeats carry it).
+fn manual_view(cluster: &Cluster, id: &Identity, primary: &mut PrimaryState, now: u64) {
+    let name = if cluster.is_primary() {
+        name_fallback(cluster, id, &id.registry(), primary, false, now)
+    } else {
+        *primary = PrimaryState::default();
+        None
+    };
+    let since = name
+        .as_ref()
+        .map(|_| wall_since(now, primary.choice.since_ms));
+    cluster.set_failover_view(FailoverView {
+        own_choice: true,
+        fallback: name,
+        fallback_since_ms: since,
+        ..FailoverView::default()
+    });
+}
+
+/// REQ: CLU-005 (ADR-1130, 3g) - the fallback as this node knows it, with since when (Unix ms) and
+/// the epoch heard: the one it names (a primary), or the one it last heard in a renewal it granted
+/// (a replica, while that naming matches its ballot).
+fn fallback_known(
+    el: &Elector,
+    primary: &PrimaryState,
+    now: u64,
+) -> (Option<String>, Option<u64>, Option<u64>) {
+    if el.leading().is_some() {
+        let name = primary.choice.fallback.clone();
+        let since = name
+            .as_ref()
+            .map(|_| wall_since(now, primary.choice.since_ms));
+        (name, since, None)
+    } else if let Some(n) = el.valid_naming()
+        && n.fallback.is_some()
+    {
+        (
+            n.fallback.clone(),
+            Some(wall_since(now, n.heard_ms)),
+            Some(n.epoch),
+        )
+    } else {
+        (None, None, None)
+    }
+}
+
+/// The wall-clock time (Unix ms) of a moment on the election clock.
+fn wall_since(now: u64, then: u64) -> u64 {
+    crate::net::wall_ms().saturating_sub(now.saturating_sub(then))
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - the replicas the primary may name: eligible and not a witness in
+/// the registry (the test of `answer`), not this node, up, not in maintenance, and `present` in
+/// the election. Pure but for `present`, so the rules are tested without a network.
+pub fn contenders(
+    registry: &[crate::node::NodeRecord],
+    members: &[Member],
+    self_id: &str,
+    gitops: bool,
+    wall_now: u64,
+    present: impl Fn(&str) -> bool,
+) -> Vec<Contender> {
+    members
+        .iter()
+        .filter(|m| m.node_id != self_id)
+        .filter(|m| {
+            registry
+                .iter()
+                .any(|n| n.node_id == m.node_id && n.eligible && !n.witness)
+        })
+        .filter(|m| m.up(wall_now) && m.in_maintenance(wall_now).is_none())
+        .filter(|m| present(&m.node_id))
+        .map(|m| Contender {
+            id: m.node_id.clone(),
+            applied: (m.applied_epoch.unwrap_or(m.epoch), m.applied_seq),
+            git_first: gitops && m.config_source == "gitops",
+        })
+        .collect()
+}
+
+/// REQ: CLU-005 (ADR-1130, 3b) - chooses the fallback for this tick and records the event when the
+/// name changes. `require_grants` is false in manual mode, which has no renewals: a replica is
+/// then present when it is up.
+fn name_fallback(
+    cluster: &Cluster,
+    id: &Identity,
+    registry: &[crate::node::NodeRecord],
+    st: &mut PrimaryState,
+    require_grants: bool,
+    now: u64,
+) -> Option<String> {
+    let led_since = *st.led_since_ms.get_or_insert(now);
+    // "Present in the election": it granted a renewal within a lease, or this primary has led for
+    // less than one lease (nobody had a chance to grant yet).
+    let recent_lead = now.saturating_sub(led_since) < LEASE_MS;
+    let granted = &st.granted_ms;
+    let gitops = id.meta.config_authority == "gitops";
+    let list = contenders(
+        registry,
+        &cluster.members(),
+        &id.meta.node_id,
+        gitops,
+        crate::net::wall_ms(),
+        |n| {
+            !require_grants
+                || recent_lead
+                || granted
+                    .get(n)
+                    .is_some_and(|t| now.saturating_sub(*t) <= LEASE_MS)
+        },
+    );
+    let next = choose_fallback(&st.choice, &list, now);
+    if next.fallback != st.choice.fallback {
+        match &next.fallback {
+            Some(n) => {
+                let why = if list.iter().any(|c| c.id == *n && c.git_first) {
+                    "Git-managed"
+                } else {
+                    "most caught up"
+                };
+                cluster.event("fallback_named", &id.meta.node_id, format!("{n} is the fallback: {why}"));
+            }
+            None => cluster.event(
+                "fallback_named",
+                &id.meta.node_id,
+                "no replica can be the fallback: none is up, eligible, out of maintenance and granting",
+            ),
+        }
+    }
+    st.choice = next;
+    st.choice.fallback.clone()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::election::Phase;
 
     // REQ: CLU-005 (ADR-960) — a node in manual mode refuses a real vote but answers a pre-vote.
     #[test]
@@ -549,6 +840,7 @@ mod tests {
             round: 1,
             pre,
             applied: (0, 0),
+            fallback: None,
         };
         let mut b = Ballot::default();
         let r = decide_without_election(&mut b, &ask(false), 1_000, false);
@@ -564,6 +856,7 @@ mod tests {
             round: 1,
             pre: false,
             applied: (0, 0),
+            fallback: None,
         };
         let mut b = Ballot::default();
         assert!(decide_without_election(&mut b, &mk(1, "a"), 1_000, true).granted);
@@ -580,6 +873,255 @@ mod tests {
         assert!(!resumes_as_primary(Role::Replica, 1, true));
         assert!(!resumes_as_primary(Role::Primary, 0, true));
         assert!(!resumes_as_primary(Role::Primary, 1, false));
+    }
+
+    fn voter(id: &str) -> Elector {
+        let ids: Vec<String> = ["x", "y", "z"].iter().map(|v| (*v).to_owned()).collect();
+        Elector::new(id, ids, true, Ballot::default())
+    }
+
+    fn real_ask(epoch: u64, who: &str) -> Ask {
+        Ask {
+            epoch,
+            candidate: who.into(),
+            round: 1,
+            pre: false,
+            applied: (0, 0),
+            fallback: None,
+        }
+    }
+
+    // REQ: CLU-005 (fork #264) - when the node's own ballot can't be stored, the asks of that turn
+    // don't leave it: the sends are dropped, the ballot is as it was, the round is given up, and
+    // the node can still vote once in the epoch it asked for (one vote per voter per epoch).
+    #[test]
+    fn clu_005_fork_264_a_ballot_that_cannot_be_stored_sends_nothing() {
+        let mut x = voter("x");
+        let before = x.ballot.clone();
+        let _ = x.tick(0, 0);
+        let Phase::PreCandidate { round, .. } = x.phase else {
+            panic!("a pre-vote")
+        };
+        let granted = Reply {
+            round,
+            granted: true,
+            epoch: 0,
+        };
+        // The real round starts: its own vote changes the ballot, and its asks go to y and z.
+        let outs = x.on_reply("y", &granted, 10);
+        assert!(outs.contains(&Out::Persist));
+        assert_eq!(
+            outs.iter()
+                .filter(|o| matches!(o, Out::Send { ask, .. } if !ask.pre))
+                .count(),
+            2
+        );
+        assert_eq!(x.ballot.candidate, "x");
+        // The store fails.
+        let outs = withhold_unstored(&mut x, &before, outs, 10, 1_000);
+        assert!(
+            outs.iter()
+                .all(|o| !matches!(o, Out::Send { .. } | Out::Persist)),
+            "{outs:?}"
+        );
+        assert_eq!(
+            x.ballot, before,
+            "the vote for itself is gone with the asks"
+        );
+        assert_eq!(x.phase, Phase::Follower, "the candidacy is given up");
+        // It doesn't try again before the retry, and can still vote once in epoch 1.
+        assert!(x.tick(500, 0).is_empty(), "waits for its retry");
+        let (r, _) = x.on_ask(&real_ask(1, "z"), 600);
+        assert!(r.granted, "its vote for epoch 1 is still free");
+        let (r, _) = x.on_ask(&real_ask(1, "y"), 601);
+        assert!(!r.granted, "and only once");
+        // After the retry it stands again, for the next epoch.
+        let outs = x.tick(1_200 + LEASE_MS, 0);
+        assert!(
+            outs.iter().any(|o| matches!(o, Out::Send { .. })),
+            "{outs:?}"
+        );
+    }
+
+    // REQ: CLU-005 (fork #264) - an answer whose vote can't be stored grants nothing, and the next
+    // ask of the same candidate is not granted from memory either; once the store works it is.
+    #[test]
+    fn clu_005_fork_264_an_answer_whose_vote_cannot_be_stored_grants_nothing() {
+        let mut y = voter("y");
+        let failing = |_: &Ballot| Err("disk full".to_owned());
+        for t in [1_000, 2_000] {
+            let r = answer_with_election(&mut y, &real_ask(1, "z"), t, failing);
+            assert_eq!(r, Err("disk full".to_owned()));
+            assert_eq!(y.ballot, Ballot::default(), "the vote isn't kept in memory");
+        }
+        // A pre-vote changes nothing and needs no store.
+        let pre = Ask {
+            pre: true,
+            ..real_ask(1, "z")
+        };
+        assert!(
+            answer_with_election(&mut y, &pre, 2_500, failing)
+                .unwrap()
+                .granted
+        );
+        // The store works again: the vote is granted, stored, and kept.
+        let stored = std::cell::RefCell::new(None);
+        let r = answer_with_election(&mut y, &real_ask(1, "z"), 3_000, |b| {
+            *stored.borrow_mut() = Some(b.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(r.granted);
+        assert_eq!(
+            stored.borrow().as_ref().map(|b| b.candidate.as_str()),
+            Some("z")
+        );
+        assert_eq!((y.ballot.epoch, y.ballot.candidate.as_str()), (1, "z"));
+    }
+
+    // REQ: CLU-005 (fork #264, ADR-1130) - an answer that is refused because its vote could not be
+    // stored leaves the whole elector as it was: the naming, the window and the epoch seen too.
+    #[test]
+    fn clu_005_fork_264_a_refused_answer_leaves_the_naming_and_the_window_alone() {
+        let mut y = voter("y");
+        let named = Ask {
+            fallback: Some("q".into()),
+            ..real_ask(5, "z")
+        };
+        let r = answer_with_election(&mut y, &named, 1_000, |_| Err("disk full".to_owned()));
+        assert_eq!(r, Err("disk full".to_owned()));
+        assert!(y.naming.is_none(), "no naming from a refused ask");
+        assert_eq!(y.max_epoch, 0, "no epoch seen from a refused ask");
+        assert_eq!(y.ballot, Ballot::default());
+    }
+
+    fn record(id: &str, eligible: bool, witness: bool) -> crate::node::NodeRecord {
+        crate::node::NodeRecord {
+            node_id: id.into(),
+            site: String::new(),
+            eligible,
+            advertise: Vec::new(),
+            joined: 0,
+            witness,
+            ephemeral: false,
+        }
+    }
+
+    fn member(id: &str, epoch: u64, applied_epoch: Option<u64>, seq: u64) -> Member {
+        Member {
+            node_id: id.into(),
+            last_seen_ms: 1_000_000,
+            epoch,
+            applied_epoch,
+            applied_seq: seq,
+            ..Member::default()
+        }
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3b) - a witness, a node that is down, one in maintenance, the primary
+    // itself and a replica that granted nothing for a lease are never contenders.
+    #[test]
+    fn clu_005_fallback_a_witness_is_never_named() {
+        let registry = [
+            record("a", true, false),
+            record("b", true, false),
+            record("c", true, false),
+            record("d", true, false),
+            record("e", true, false),
+            record("w", false, true),
+        ];
+        let mut members = vec![
+            member("b", 1, Some(1), 5),
+            member("c", 1, Some(1), 5),
+            member("d", 1, Some(1), 5),
+            member("e", 1, Some(1), 5),
+            member("w", 1, Some(1), 9),
+        ];
+        members[1].last_seen_ms = 0; // c: not heard for a long time
+        members[2].maintenance = Some(crate::net::MaintenanceWindow {
+            since_ms: 0,
+            until_ms: u64::MAX,
+            ..Default::default()
+        });
+        // (`members[2]` is d)
+        let wall = 1_001_000;
+        let list = contenders(&registry, &members, "a", false, wall, |_| true);
+        let ids: Vec<&str> = list.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["b", "e"],
+            "no witness, no down node, none in maintenance"
+        );
+        // A replica that granted nothing for a lease is not present: it is renamed.
+        let present = |n: &str| n != "b";
+        let list = contenders(&registry, &members, "a", false, wall, present);
+        assert_eq!(
+            list.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["e"]
+        );
+        let held = Choice {
+            fallback: Some("b".into()),
+            since_ms: 0,
+            behind_since_ms: None,
+        };
+        assert_eq!(
+            choose_fallback(&held, &list, 5).fallback.as_deref(),
+            Some("e")
+        );
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3b) - the rank is the data epoch and the applied seq the vote check
+    // compares, not `Member::epoch` (the larger of the role epoch and the data epoch).
+    #[test]
+    fn clu_005_fallback_the_rank_uses_the_data_epoch() {
+        let registry = [
+            record("a", true, false),
+            record("b", true, false),
+            record("c", true, false),
+        ];
+        // Both report epoch 5 (a role epoch). b's data is from epoch 2 with seq 90; c's from epoch
+        // 3 with seq 1: c is the more caught up, as the vote check sees it.
+        let members = [member("b", 5, Some(2), 90), member("c", 5, Some(3), 1)];
+        let list = contenders(&registry, &members, "a", false, 1_000_500, |_| true);
+        assert_eq!(list[0].applied, (2, 90));
+        assert_eq!(list[1].applied, (3, 1));
+        assert_eq!(
+            choose_fallback(&Choice::default(), &list, 0)
+                .fallback
+                .as_deref(),
+            Some("c")
+        );
+        // A node that does not send the field is ranked by `Member::epoch`.
+        let members = [member("b", 5, None, 90), member("c", 5, Some(3), 1)];
+        let list = contenders(&registry, &members, "a", false, 1_000_500, |_| true);
+        assert_eq!(list[0].applied, (5, 90));
+    }
+
+    // REQ: CLU-005 (ADR-1130, 3b) - under a `gitops` authority a Git-managed replica is flagged to
+    // rank first; under a `file` authority nobody is.
+    #[test]
+    fn clu_005_fallback_gitops_flags_the_git_managed_contender() {
+        let registry = [
+            record("a", true, false),
+            record("b", true, false),
+            record("c", true, false),
+        ];
+        let mut c = member("c", 1, Some(1), 1);
+        c.config_source = "gitops".into();
+        let members = [member("b", 1, Some(1), 9), c];
+        let git = contenders(&registry, &members, "a", true, 1_000_500, |_| true);
+        assert_eq!(
+            git.iter().map(|c| c.git_first).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(
+            choose_fallback(&Choice::default(), &git, 0)
+                .fallback
+                .as_deref(),
+            Some("c")
+        );
+        let file = contenders(&registry, &members, "a", false, 1_000_500, |_| true);
+        assert!(file.iter().all(|c| !c.git_first));
     }
 
     /// REQ: CLU-005 (ADR-154, GitHub issue #3) — an emergency primary hands over only under
@@ -607,5 +1149,279 @@ mod tests {
         }
         // The reasons name the way out where there is one.
         assert!(refusals[0].is_some_and(|r| r.contains("promote")));
+    }
+
+    fn auto_three_voter_cluster() -> (tempfile::TempDir, Arc<Cluster>, Identity, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut id = Identity::init(dir.path(), "test", vec![], "").unwrap();
+        let me = id.meta.node_id.clone();
+        id.save_registry(&[
+            record(&me, true, false),
+            record("node-b", true, false),
+            record("witness-w", false, true),
+        ])
+        .unwrap();
+        id.save_failover("auto").unwrap();
+        id = id.reload();
+        let cluster = Cluster::new(id.clone(), "0.1.0");
+        (dir, cluster, id, me)
+    }
+
+    /// Drives a freshly created 3-voter primary cluster through one renewal round so it holds a
+    /// live leadership lease snapshot at `now`, returning `(epoch, expected_lease_until)`.
+    fn elect_primary_with_live_snapshot(
+        cluster: &Cluster,
+        id: &Identity,
+        primary: &mut PrimaryState,
+        now: u64,
+    ) -> (u64, u64) {
+        let outs = step(cluster, id, None, now, primary);
+        assert_eq!(
+            cluster.lease_snapshot().lease_until_ms,
+            0,
+            "resumed primary has zero snapshot before a majority grants"
+        );
+        let ask = outs
+            .iter()
+            .find_map(|o| match o {
+                Out::Send { ask, .. } => Some(ask.clone()),
+                _ => None,
+            })
+            .expect("resumed primary sends a renewal round");
+        let reply = Reply {
+            round: ask.round,
+            granted: true,
+            epoch: ask.epoch,
+        };
+        let _ = step(
+            cluster,
+            id,
+            Some(("node-b".into(), reply)),
+            now + 50,
+            primary,
+        );
+        let expected_until = now + LEASE_MS - crate::election::MARGIN_MS;
+        let snap = cluster.lease_snapshot();
+        assert_eq!(snap.clock_id, crate::clock::id());
+        assert_eq!(snap.epoch, ask.epoch);
+        assert_eq!(snap.lease_until_ms, expected_until);
+        (ask.epoch, expected_until)
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — elector snapshot populates when a majority
+    /// grants a Leader round, hashes voters deterministically independent of order, and validates
+    /// `clock_id`, epoch, `voters_hash`, and boot-clock expiry.
+    #[test]
+    fn clu_903_lease_snapshot_populated_on_leader_and_matches_voters_hash() {
+        let (_dir, cluster, id, me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let now = 10_000;
+        let (epoch, until) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, now);
+        let snap = cluster.lease_snapshot();
+        let h_a = crate::election::voters_hash([me.as_str(), "node-b", "witness-w"]);
+        let h_b = crate::election::voters_hash(["witness-w", me.as_str(), "node-b", "node-b"]);
+        assert_eq!(h_a, h_b, "voters_hash is order- and duplicate-independent");
+        assert_eq!(snap.voters_hash, h_a);
+        assert!(snap.is_live(crate::clock::id(), epoch, h_a, until - 1));
+        assert!(!snap.is_live(crate::clock::id(), epoch, h_a, until));
+        assert!(!snap.is_live(crate::clock::id().wrapping_add(1), epoch, h_a, now));
+        assert!(!snap.is_live(crate::clock::id(), epoch + 1, h_a, now));
+        let other_voters = crate::election::voters_hash([me.as_str(), "node-b", "node-c"]);
+        assert!(!snap.is_live(crate::clock::id(), epoch, other_voters, now));
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 1: observing a higher epoch from a voter
+    /// via `observe_peer_epoch` clears the snapshot and steps down the elector immediately before
+    /// the next failover tick; a non-voter is ignored.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_observe_peer_epoch() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        // Unknown / non-voter peer must NOT clear the snapshot.
+        assert!(!cluster.observe_peer_epoch("resolver-pod", epoch + 5));
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        // Voter peer with higher epoch fences immediately.
+        assert!(cluster.observe_peer_epoch("node-b", epoch + 1));
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        assert_eq!(cluster.role(), (Role::Replica, epoch + 1));
+        let guard = cluster.election.lock().unwrap();
+        assert_eq!(
+            guard.as_ref().map(crate::election::Elector::leading),
+            Some(None),
+            "elector stepped down immediately inside observe_peer_epoch"
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 2: receiving a higher-epoch `elect.ask`
+    /// in `failover::answer` steps down the leader and clears the snapshot immediately under the
+    /// election lock.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_higher_epoch_ask_in_answer() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        // Advance past the self-granted ballot lease so `node-b`'s higher-epoch ask is granted.
+        {
+            let mut guard = cluster.election.lock().unwrap();
+            if let Some(el) = guard.as_mut() {
+                el.ballot.lease_until_ms = 0;
+            }
+        }
+        let ask = Ask {
+            epoch: epoch + 1,
+            candidate: "node-b".into(),
+            round: 99,
+            pre: false,
+            applied: (epoch + 1, 0),
+            fallback: None,
+        };
+        let body = serde_json::to_vec(&ask).unwrap();
+        let reply_bytes = answer(&cluster, "node-b", &body).unwrap();
+        let reply: Reply = serde_json::from_slice(&reply_bytes).unwrap();
+        assert!(reply.granted);
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 3: receiving a refused `Reply` carrying a
+    /// higher epoch in `failover::step` steps down the leader and clears the snapshot.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_higher_epoch_reply_in_step() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        let refusal = Reply {
+            round: 1,
+            granted: false,
+            epoch: epoch + 1,
+        };
+        let outs = step(
+            &cluster,
+            &id,
+            Some(("node-b".into(), refusal)),
+            10_500,
+            &mut primary,
+        );
+        assert!(
+            outs.iter()
+                .any(|o| matches!(o, Out::StepDown { epoch: e } if *e == epoch))
+        );
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 4: dropping the elector when leaving
+    /// automatic mode (`!active(id)`) clears the snapshot.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_when_elector_dropped_for_manual_mode() {
+        let (_dir, cluster, mut id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let _ = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        id.save_failover("manual").unwrap();
+        id = id.reload();
+        let outs = step(&cluster, &id, None, 11_000, &mut primary);
+        assert_eq!(outs, Vec::<Out>::new());
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 5: rebuilding the elector when the voter
+    /// set changes clears the snapshot until the new voter set grants a fresh round.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_when_elector_rebuilt_for_voter_change() {
+        let (_dir, cluster, mut id, me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let _ = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        // Add a fourth voter: `step` rebuilds the elector and resumes with `lease_until_ms == 0`.
+        id.save_registry(&[
+            record(&me, true, false),
+            record("node-b", true, false),
+            record("node-c", true, false),
+            record("witness-w", false, true),
+        ])
+        .unwrap();
+        id = id.reload();
+        let _ = step(&cluster, &id, None, 11_000, &mut primary);
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 6: `Elector::resume`, `Follower`,
+    /// `PreCandidate`, and `Candidate` phases all yield a cleared snapshot.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_resume_and_non_leader_phases() {
+        let mut el = voter("x");
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        // PreCandidate phase (from tick after election timeout).
+        let _ = el.tick(30_000, 0);
+        assert!(matches!(
+            el.phase,
+            crate::election::Phase::PreCandidate { .. }
+        ));
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        // Candidate phase (after a majority pre-vote grant from voter "y").
+        let crate::election::Phase::PreCandidate {
+            round: pre_round, ..
+        } = el.phase
+        else {
+            unreachable!()
+        };
+        let _ = el.on_reply(
+            "y",
+            &Reply {
+                round: pre_round,
+                granted: true,
+                epoch: 0,
+            },
+            30_050,
+        );
+        assert!(matches!(el.phase, crate::election::Phase::Candidate { .. }));
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+        // Resumed primary has `lease_until_ms == 0` -> cleared until renewed.
+        el.resume(5);
+        assert_eq!(
+            el.lease_snapshot(42),
+            crate::election::LeaseSnapshot::CLEARED
+        );
+    }
+
+    /// REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — path 7: demoting role via `Cluster::set_role`
+    /// clears the lease snapshot immediately.
+    #[test]
+    fn clu_903_lease_snapshot_cleared_on_set_role_demotion() {
+        let (_dir, cluster, id, _me) = auto_three_voter_cluster();
+        let mut primary = PrimaryState::default();
+        let (epoch, _) = elect_primary_with_live_snapshot(&cluster, &id, &mut primary, 10_000);
+        assert!(cluster.lease_snapshot().lease_until_ms > 0);
+        cluster.set_role(Role::Replica, epoch + 1).unwrap();
+        assert_eq!(
+            cluster.lease_snapshot(),
+            crate::election::LeaseSnapshot::CLEARED
+        );
     }
 }

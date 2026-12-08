@@ -98,6 +98,202 @@ test.describe('api_016 telemetry in the UI', () => {
     }
   });
 
+  // REQ: API-014, CLU-004 (ADR-1118, review of 2026-12-01) — a sink made in the UI by an older
+  // version and left out at upgrade (a `?secret=` in its URL): the list shows why it isn't running,
+  // and the editor offers Remove, which sends the DELETE. Mocked like the set-by-file test above.
+  test('api_014 a left-out sink shows why and can be removed', async ({ browser }) => {
+    const page = await signIn(browser, ADMIN);
+    const reason = 'left out at load, not running: `url` carries a credential (https://c.example/in?secret=<redacted>)';
+    const definition = { type: 'webhook', url: 'https://c.example/in?secret=<redacted>' };
+    let removed = false;
+    const deletes: string[] = [];
+    try {
+      await page.route('**/api/v1/config/entries?kind=sink', (route) =>
+        route.fulfill({
+          json: { items: removed ? [] : [{ kind: 'sink', name: 'old', source: 'added', definition, redacted: ['url'], setByFile: [] }] },
+        }),
+      );
+      await page.route('**/api/v1/sinks', (route) =>
+        route.fulfill({
+          json: {
+            filesDir: '/var/lib/wrendns/sinks',
+            items: removed
+              ? []
+              : [{ name: 'old', type: 'webhook', source: 'api', location: 'https://c.example/in?secret=<redacted>', definition, running: false, reason, dropped: 0, tokenSource: 'none' }],
+          },
+        }),
+      );
+      await page.route('**/api/v1/sinks/old', (route) => {
+        if (route.request().method() !== 'DELETE') return route.continue();
+        deletes.push(route.request().url());
+        removed = true;
+        return route.fulfill({ json: { applied: true, configVersion: 2, before: definition, after: null, warnings: [] } });
+      });
+      await page.reload();
+      await expect(page.getByTestId('telemetry-tab')).toBeVisible({ timeout: 30_000 });
+      const state = page.getByTestId('sink-state').filter({ hasText: 'old' });
+      await expect(state).toContainText('not running on this node');
+      await expect(state).toContainText('left out at load');
+      const row = page.getByTestId('entry-row').filter({ hasText: 'old' });
+      await expect(row).toContainText('?secret=<redacted>');
+      await row.getByRole('button', { name: 'Remove' }).click();
+      await expect.poll(() => deletes.length, { timeout: 10_000 }).toBe(1);
+      expect(new URL(deletes[0]).pathname).toBe('/api/v1/sinks/old');
+      await expect(page.getByTestId('entry-row').filter({ hasText: 'old' })).toHaveCount(0, { timeout: 10_000 });
+    } finally {
+      await page.close();
+    }
+  });
+
+  // REQ: API-016, API-014 (ADR-1129) — a sink stored through the API that a sink of the same name in the
+  // files hides: the list shows it beside the file's sink, marked hidden and not running; an admin's
+  // Remove asks first (the file's sink stays) and then sends the DELETE; the file's sink is untouched.
+  // Mocked like the tests above (the suite's own server has no sink defined in its file): this proves the
+  // page; what the server accepts and keeps is covered by the Rust tests (sink_settings_tests.rs). The
+  // confirmation shows the dry run's impact and warnings, not a fixed text.
+  test('api_016 a sink hidden by the configuration file is marked and its stored copy can be removed', async ({ browser }) => {
+    const page = await signIn(browser, ADMIN);
+    const reason = 'hidden by the sink of the same name in the configuration file, not running';
+    const fileDef = { type: 'webhook', url: 'https://f.example/in' };
+    const storedDef = { type: 'webhook', url: 'https://stored.example/in' };
+    let removed = false;
+    const deletes: string[] = [];
+    const dryRuns: string[] = [];
+    try {
+      await page.route('**/api/v1/config/entries?kind=sink', (route) =>
+        route.fulfill({ json: { items: [{ kind: 'sink', name: 'from-file', source: 'file', definition: fileDef, redacted: [], setByFile: [] }] } }),
+      );
+      await page.route('**/api/v1/sinks', (route) =>
+        route.fulfill({
+          json: {
+            filesDir: '/var/lib/wrendns/sinks',
+            items: [
+              { name: 'from-file', type: 'webhook', source: 'file', location: 'https://f.example/in', definition: fileDef, running: true, dropped: 0, tokenSource: 'none' },
+              ...(removed
+                ? []
+                : [{ name: 'from-file', type: 'webhook', source: 'api', location: 'https://stored.example/in', definition: storedDef, running: false, reason, dropped: 0, tokenSource: 'none', hiddenByFile: true }]),
+            ],
+          },
+        }),
+      );
+      await page.route('**/api/v1/sinks/from-file**', (route) => {
+        if (route.request().method() !== 'DELETE') return route.continue();
+        const url = route.request().url();
+        if (new URL(url).searchParams.get('dryRun') === 'true') {
+          dryRuns.push(url);
+          return route.fulfill({
+            json: {
+              applied: false,
+              configVersion: 1,
+              before: storedDef,
+              after: null,
+              impact: 'Removes the stored copy; the sink defined in the file stays and keeps running.',
+              warnings: ['Members whose configuration files do not define `from-file` run this stored sink: there it stops.'],
+            },
+          });
+        }
+        deletes.push(url);
+        removed = true;
+        return route.fulfill({ json: { applied: true, configVersion: 2, before: storedDef, after: null, warnings: [] } });
+      });
+      await page.reload();
+      await expect(page.getByTestId('telemetry-tab')).toBeVisible({ timeout: 30_000 });
+      const states = page.getByTestId('sink-state').filter({ hasText: 'from-file' });
+      await expect(states).toHaveCount(2);
+      const hidden = page.locator('[data-testid="sink-state"][data-hidden="true"]');
+      await expect(hidden.getByTestId('sink-hidden-badge')).toHaveText('hidden by the configuration file');
+      await expect(hidden).toContainText('not running on this node');
+      await expect(hidden).toContainText(reason);
+      const mine = page.locator('[data-testid="sink-state"]:not([data-hidden])').filter({ hasText: 'from-file' });
+      await expect(mine).toContainText('running on this node');
+      await expect(mine.getByTestId('sink-hidden-remove')).toHaveCount(0);
+      // Asked first, and Cancel sends nothing.
+      await hidden.getByTestId('sink-hidden-remove').click();
+      await expect(hidden.getByTestId('sink-hidden-confirm-text')).toContainText('sink defined in the file stays and keeps running');
+      await expect(hidden.getByTestId('sink-hidden-warning')).toContainText('do not define `from-file`');
+      expect(dryRuns).toHaveLength(1);
+      await hidden.getByTestId('sink-hidden-cancel').click();
+      await expect(hidden.getByTestId('sink-hidden-confirm-text')).toHaveCount(0);
+      expect(deletes).toHaveLength(0);
+      // Confirmed: the DELETE goes out, and the hidden item is gone while the file's sink stays.
+      await hidden.getByTestId('sink-hidden-remove').click();
+      await hidden.getByTestId('sink-hidden-confirm').click();
+      await expect.poll(() => deletes.length, { timeout: 10_000 }).toBe(1);
+      expect(new URL(deletes[0]).pathname).toBe('/api/v1/sinks/from-file');
+      await expect(page.locator('[data-testid="sink-state"][data-hidden="true"]')).toHaveCount(0, { timeout: 10_000 });
+      await expect(page.getByTestId('sink-state').filter({ hasText: 'from-file' })).toHaveCount(1);
+      await expect(page.getByTestId('sink-state').filter({ hasText: 'from-file' })).toContainText('running on this node');
+    } finally {
+      await page.close();
+    }
+  });
+
+  // REQ: API-016, API-014 (ADR-1129) - a refused delete (Git authority, or the row already gone) is shown in
+  // words, the confirmation closes, and the list is read again. Mocked; the server side is in the Rust tests.
+  for (const [code, detail, shown] of [
+    ['gitops_managed', 'the configuration comes from Git: this sink cannot be deleted here', 'the configuration comes from Git: this sink cannot be deleted here'],
+    ['set_by_file', 'sink `from-file` is defined in the configuration files, which win: it is read-only here', 'The configuration file sets `from-file`, and it wins over the UI and the API.'],
+  ] as const) {
+    test(`api_016 a refused delete of a hidden sink (${code}) is shown and the list is read again`, async ({ browser }) => {
+      const page = await signIn(browser, ADMIN);
+      const fileDef = { type: 'webhook', url: 'https://f.example/in' };
+      const hiddenItem = { name: 'from-file', type: 'webhook', source: 'api', location: 'https://stored.example/in', definition: { type: 'webhook' }, running: false, reason: 'hidden', dropped: 0, tokenSource: 'none', hiddenByFile: true };
+      let lists = 0;
+      // gitops_managed is refused by the dry run too, before anything is planned; set_by_file lets the
+      // dry run succeed and is refused by the confirmed DELETE.
+      const refusedAtDryRun = code === 'gitops_managed';
+      try {
+        await page.route('**/api/v1/config/entries?kind=sink', (route) =>
+          route.fulfill({ json: { items: [{ kind: 'sink', name: 'from-file', source: 'file', definition: fileDef, redacted: [], setByFile: [] }] } }),
+        );
+        await page.route('**/api/v1/sinks', (route) => {
+          lists += 1;
+          return route.fulfill({
+            json: {
+              filesDir: '/var/lib/wrendns/sinks',
+              items: [{ name: 'from-file', type: 'webhook', source: 'file', location: 'https://f.example/in', definition: fileDef, running: true, dropped: 0, tokenSource: 'none' }, hiddenItem],
+            },
+          });
+        });
+        await page.route('**/api/v1/sinks/from-file**', (route) => {
+          if (route.request().method() !== 'DELETE') return route.continue();
+          const dryRun = new URL(route.request().url()).searchParams.get('dryRun') === 'true';
+          if (dryRun && !refusedAtDryRun) {
+            return route.fulfill({ json: { applied: false, configVersion: 1, before: {}, after: null, impact: 'Removes the stored copy.', warnings: [] } });
+          }
+          return route.fulfill({ status: 409, contentType: 'application/problem+json', json: { type: 'about:blank', title: code, status: 409, code, detail } });
+        });
+        await page.reload();
+        const hidden = page.locator('[data-testid="sink-state"][data-hidden="true"]');
+        await expect(hidden).toBeVisible({ timeout: 30_000 });
+        if (refusedAtDryRun) {
+          // The refusal comes from the first click (the ask): the error is shown, nothing is offered to confirm.
+          const before = lists;
+          await hidden.getByTestId('sink-hidden-remove').click();
+          await expect(page.getByText(shown, { exact: false })).toBeVisible({ timeout: 10_000 });
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toHaveCount(0);
+          await expect(hidden.getByTestId('sink-hidden-confirm')).toHaveCount(0);
+          await expect(hidden.getByTestId('sink-hidden-remove')).toBeVisible();
+          await expect.poll(() => lists, { timeout: 10_000 }).toBeGreaterThan(before);
+        } else {
+          await hidden.getByTestId('sink-hidden-remove').click();
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toBeVisible({ timeout: 10_000 });
+          const before = lists;
+          await hidden.getByTestId('sink-hidden-confirm').click();
+          await expect(page.getByText(shown, { exact: false })).toBeVisible({ timeout: 10_000 });
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toHaveCount(0);
+          await expect.poll(() => lists, { timeout: 10_000 }).toBeGreaterThan(before);
+          // A fresh Remove (askRemove) clears the old error when it starts; the dry run succeeds, so the ask is shown.
+          await hidden.getByTestId('sink-hidden-remove').click();
+          await expect(page.getByText(shown, { exact: false })).toHaveCount(0);
+          await expect(hidden.getByTestId('sink-hidden-confirm-text')).toBeVisible();
+        }
+      } finally {
+        await page.close();
+      }
+    });
+  }
+
   test('obs_006 otlp header from a stored secret', async ({ browser }) => {
     const page = await signIn(browser, ADMIN);
     try {
@@ -226,6 +422,19 @@ test.describe('api_016 telemetry in the UI', () => {
       await expect(op.getByRole('button', { name: 'Add sink' })).toHaveCount(0);
       await expect(op.getByTestId('otlp-edit')).toHaveCount(0);
       await expect(op.getByTestId('otlp-readonly')).toBeVisible();
+      // REQ: API-016, API-014 (ADR-1129) — a hidden stored copy is shown to an operator, read-only.
+      await op.route('**/api/v1/sinks', (route) =>
+        route.fulfill({
+          json: {
+            filesDir: '/var/lib/wrendns/sinks',
+            items: [{ name: 'hid', type: 'webhook', source: 'api', location: 'https://s.example/in', definition: { type: 'webhook' }, running: false, reason: 'hidden', dropped: 0, tokenSource: 'none', hiddenByFile: true }],
+          },
+        }),
+      );
+      await op.reload();
+      await expect(op.getByTestId('sink-hidden-badge')).toBeVisible({ timeout: 30_000 });
+      await expect(op.getByTestId('sink-hidden-remove')).toHaveCount(0);
+      await op.unroute('**/api/v1/sinks');
       // The server says no whatever the page does.
       const csrf = await csrfOf(op);
       expect((await op.request.get('/api/v1/sinks')).status()).toBe(200);

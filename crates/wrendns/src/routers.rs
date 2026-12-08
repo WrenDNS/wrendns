@@ -109,6 +109,9 @@ struct Polled {
     networks: Vec<Network>,
     /// Optional reads that didn't work (logged once, so a key without access is noticed).
     notes: Vec<String>,
+    /// REQ: OPS-905 (T51.3 stage 3) — whether `rest/networkconf` failed or returned an unparsable
+    /// DHCP range on this poll (counts as unreadable for the DHCP switch-on guard, not empty).
+    networks_unreadable: bool,
     /// REQ: T8.2 (ADR-166) — UniFi's offline clients that are known by name: they name an
     /// address in the query log, but they aren't "seen", so device identification doesn't
     /// count them.
@@ -392,13 +395,14 @@ pub(crate) fn unifi_offline(held: &Seen, known: Seen) -> Seen {
     out
 }
 
-/// REQ: API-013 (T22.2) — UniFi's networks in a `rest/networkconf` answer: the ones with a
-/// subnet (not WAN or VPN); `ip_subnet` is the gateway's address with the prefix
-/// (`192.0.2.1/24`).
-pub(crate) fn unifi_networks(v: &Value, router: &str) -> Vec<Network> {
+/// REQ: API-013, OPS-905 (T22.2, T51.3 stage 3) — UniFi's networks in a `rest/networkconf`
+/// answer: the ones with a subnet (not WAN or VPN), plus a flag that is `true` when the payload
+/// could not be parsed or any `dhcpd_enabled` network had a missing/unparsable DHCP range.
+pub(crate) fn unifi_networks_checked(v: &Value, router: &str) -> (Vec<Network>, bool) {
     let Some(data) = v.get("data").and_then(Value::as_array) else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
+    let mut unreadable = false;
     let mut out: Vec<Network> = data
         .iter()
         .filter_map(|n| {
@@ -434,6 +438,14 @@ pub(crate) fn unifi_networks(v: &Value, router: &str) -> Vec<Network> {
                     .flatten()
                     .and_then(|s| s.trim().parse::<Ipv4Addr>().ok())
             };
+            let dhcp_start = addr_of("dhcpd_start");
+            let dhcp_stop = addr_of("dhcpd_stop");
+            if dhcp {
+                match (dhcp_start, dhcp_stop) {
+                    (Some(s), Some(e)) if u32::from(s) <= u32::from(e) => {}
+                    _ => unreadable = true,
+                }
+            }
             Some(Network {
                 router: router.to_owned(),
                 name: first_name(n, &["name"]).unwrap_or_else(|| format!("{subnet}/{prefix}")),
@@ -441,15 +453,23 @@ pub(crate) fn unifi_networks(v: &Value, router: &str) -> Vec<Network> {
                 subnet,
                 prefix,
                 gateway: Some(gateway),
-                dhcp_start: addr_of("dhcpd_start"),
-                dhcp_stop: addr_of("dhcpd_stop"),
+                dhcp_start,
+                dhcp_stop,
                 domain: first_str(n, &["domain_name"]),
                 purpose,
             })
         })
         .collect();
     out.sort_by_key(|n| (u32::from(n.subnet), n.prefix));
-    out
+    (out, unreadable)
+}
+
+/// REQ: API-013 (T22.2) — UniFi's networks in a `rest/networkconf` answer: the ones with a
+/// subnet (not WAN or VPN); `ip_subnet` is the gateway's address with the prefix
+/// (`192.0.2.1/24`).
+#[cfg(test)]
+pub(crate) fn unifi_networks(v: &Value, router: &str) -> Vec<Network> {
+    unifi_networks_checked(v, router).0
 }
 
 /// OPNsense leases in a search answer (Dnsmasq, Kea, or ISC field names).
@@ -658,12 +678,13 @@ async fn read_unifi(
         sta,
         users: user_rows.clone().map(Arc::new),
     });
-    let networks = optional(
+    let (networks, networks_unreadable) = match optional(
         "networks (rest/networkconf)",
         call(client, auth.get(&format!("{api}/rest/networkconf"))?).await,
-    )
-    .map(|v| unifi_networks(&v, router))
-    .unwrap_or_default();
+    ) {
+        Some(v) => unifi_networks_checked(&v, router),
+        None => (Vec::new(), true),
+    };
     // REQ: T8.2 (ADR-166) — offline clients, when `offline_days` keeps any: the console filters
     // its history by the window before answering, and every dated row is checked against it.
     let mut known = Seen::new();
@@ -693,6 +714,7 @@ async fn read_unifi(
     Ok(Polled {
         networks,
         notes,
+        networks_unreadable,
         offline,
         v6,
         session: keep.share.then(|| UnifiSession {
@@ -705,26 +727,23 @@ async fn read_unifi(
     })
 }
 
-/// One poll of a UniFi console or Network application.
-async fn poll_unifi(
+/// REQ: DSC-001 (T50.1, ADR-1135) — authenticates to a UniFi OS console or Network application
+/// (API key or local user cookie) and returns a ready [`UnifiSession`].
+pub(crate) async fn unifi_connect(
     client: &wrendns_filter::fetch::Client,
     c: &RouterConfig,
     store: &crate::secrets::SecretStore,
-    keep: Keep,
-) -> Result<Polled, String> {
+) -> Result<UnifiSession, String> {
     let base = c.url.trim_end_matches('/');
     let site = c.site.as_deref().unwrap_or("default");
     if let Some(key) = secret(c.api_key_file.as_ref(), c.api_key_ref.as_ref(), store)? {
-        return read_unifi(
-            client,
-            &UnifiAuth::Key(zeroize::Zeroizing::new(key.expose().to_owned())),
-            &format!("{base}/proxy/network"),
-            site,
-            &c.name,
-            c.offline_days,
-            keep,
-        )
-        .await;
+        return Ok(UnifiSession {
+            root: format!("{base}/proxy/network"),
+            site: site.to_owned(),
+            auth: Arc::new(UnifiAuth::Key(zeroize::Zeroizing::new(
+                key.expose().to_owned(),
+            ))),
+        });
     }
     let user = c
         .username
@@ -752,20 +771,41 @@ async fn poll_unifi(
                 "{base}{login}: HTTP {status} (check the username and password)"
             ));
         }
-        return read_unifi(
-            client,
-            &UnifiAuth::Cookie(zeroize::Zeroizing::new(cookies(&headers))),
-            &format!("{base}{prefix}"),
-            site,
-            &c.name,
-            c.offline_days,
-            keep,
-        )
-        .await;
+        return Ok(UnifiSession {
+            root: format!("{base}{prefix}"),
+            site: site.to_owned(),
+            auth: Arc::new(UnifiAuth::Cookie(zeroize::Zeroizing::new(cookies(
+                &headers,
+            )))),
+        });
     }
     Err(format!(
         "{base}: neither a UniFi OS console nor a Network application"
     ))
+}
+
+/// One poll of a UniFi console or Network application.
+async fn poll_unifi(
+    client: &wrendns_filter::fetch::Client,
+    c: &RouterConfig,
+    store: &crate::secrets::SecretStore,
+    keep: Keep,
+) -> Result<Polled, String> {
+    let session = unifi_connect(client, c, store).await?;
+    let keep_with_backup = Keep {
+        share: keep.share || c.config_backup,
+        raw_clients: keep.raw_clients,
+    };
+    read_unifi(
+        client,
+        &session.auth,
+        &session.root,
+        &session.site,
+        &c.name,
+        c.offline_days,
+        keep_with_backup,
+    )
+    .await
 }
 
 /// One poll of an OPNsense box.
@@ -970,6 +1010,10 @@ fn rebuild(order: &[String], parts: &HashMap<String, Polled>, view: &ArcSwap<Lea
     all.sort_by_key(|(rank, i, _, _)| (*rank, *i));
     let mut m = Leases::new();
     for (_, _, router, (mac, ip, name)) in all {
+        // REQ: ADR-907 (T51.3 stage 3) — skip this node's DHCP "Check now" probe MAC.
+        if crate::dhcp::probe::is_probe_mac_str(mac) {
+            continue;
+        }
         match m.get_mut(ip) {
             None => {
                 m.insert(
@@ -1120,6 +1164,9 @@ fn match_home_assistant(
 #[derive(Debug, Default)]
 pub(crate) struct Board {
     statuses: std::sync::Mutex<HashMap<String, RouterStatus>>,
+    /// REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` failed or had an
+    /// unparsable DHCP range on their last poll.
+    networks_unreadable: std::sync::Mutex<HashMap<String, bool>>,
     /// REQ: DSC-009 (ADR-912) — what the inventory thread reads on top of the polls.
     share: Arc<ArcSwap<Shared>>,
 }
@@ -1139,6 +1186,28 @@ impl Board {
             .clone()
     }
 
+    /// REQ: OPS-905 (T51.3 stage 3) — names of routers whose `rest/networkconf` read failed or
+    /// returned an unparsable DHCP range.
+    pub(crate) fn networks_unreadable(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .networks_unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|&(_, v)| *v)
+            .map(|(k, _)| k.clone())
+            .collect();
+        out.sort();
+        out
+    }
+
+    pub(crate) fn set_networks_unreadable(&self, name: &str, unreadable: bool) {
+        self.networks_unreadable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_owned(), unreadable);
+    }
+
     pub(crate) fn put(&self, name: &str, status: RouterStatus) {
         self.statuses
             .lock()
@@ -1148,6 +1217,10 @@ impl Board {
 
     fn keep_only(&self, names: &[String]) {
         self.statuses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|n, _| names.iter().any(|k| k == n));
+        self.networks_unreadable
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|n, _| names.iter().any(|k| k == n));
@@ -1498,6 +1571,7 @@ fn publish(slots: &HashMap<String, Slot>, board: &Board) {
             Some((d, _)) if s.config.kind == RouterKind::HomeAssistant => (d.len(), 0),
             _ => (s.part.seen.len(), s.part.networks.len()),
         };
+        board.set_networks_unreadable(name, s.skipped.is_none() && s.part.networks_unreadable);
         board.put(
             name,
             RouterStatus {
@@ -1591,9 +1665,28 @@ pub(crate) async fn run(
         tokio::select! {
             _ = stop.changed() => return,
             Some(d) = done_rx.recv() => {
-                finish(&mut slots, d, Instant::now());
-                while let Ok(d) = done_rx.try_recv() {
-                    finish(&mut slots, d, Instant::now());
+                let mut completed = vec![d];
+                while let Ok(more) = done_rx.try_recv() {
+                    completed.push(more);
+                }
+                let now_done = Instant::now();
+                for d in completed {
+                    let name = d.name.clone();
+                    let ok_routed = matches!(d.result, Ok(Read::Routed(_)));
+                    finish(&mut slots, d, now_done);
+                    if ok_routed
+                        && let Some(slot) = slots.get(&name)
+                        && slot.config.kind == RouterKind::Unifi
+                        && slot.config.config_backup
+                        && let Some(session) = slot.part.session.clone()
+                    {
+                        tokio::spawn(crate::device_backups::auto_snapshot(
+                            Arc::clone(&src),
+                            slot.config.clone(),
+                            session,
+                            Arc::clone(&resolver),
+                        ));
+                    }
                 }
             }
             () = src.routers_changed.notified() => { poked = true; }

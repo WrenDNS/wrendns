@@ -11,6 +11,7 @@ use wrendns_cluster::wire::{UpdateJobMsg, UpdateRolloutMsg, UpdateStepMsg};
 use super::order::{Order, Reason, Snapshot, check_job_verb, check_step, observe_claims};
 use super::view::{HelperState, Probe, StatusView, derive, read_status};
 use super::*;
+use crate::updatehelper::UNITS_VERSION;
 
 const NOW: u64 = 1_796_040_000_000;
 const JOB_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -573,7 +574,7 @@ fn ops_903_the_helper_state_and_its_switches() {
             false,
             true,
             Probe::Answered,
-            Some(status_with(1, false, false, false)),
+            Some(status_with(UNITS_VERSION, false, false, false)),
             true,
             None
         )
@@ -582,7 +583,7 @@ fn ops_903_the_helper_state_and_its_switches() {
     );
     assert_eq!(
         st(
-            Some(status_with(1, false, false, false)),
+            Some(status_with(UNITS_VERSION, false, false, false)),
             true,
             Probe::Failed,
             true
@@ -591,7 +592,7 @@ fn ops_903_the_helper_state_and_its_switches() {
         HelperState::Unreachable
     );
     let off = st(
-        Some(status_with(1, false, true, false)),
+        Some(status_with(UNITS_VERSION, false, true, false)),
         true,
         Probe::Answered,
         true,
@@ -599,7 +600,7 @@ fn ops_903_the_helper_state_and_its_switches() {
     assert_eq!(off.state, HelperState::Off);
     assert_eq!(off.off_by, vec!["file"]);
     let off = st(
-        Some(status_with(1, true, false, true)),
+        Some(status_with(UNITS_VERSION, true, false, true)),
         true,
         Probe::Answered,
         false,
@@ -615,8 +616,33 @@ fn ops_903_the_helper_state_and_its_switches() {
         .state,
         HelperState::UnitsOutdated
     );
+    // REQ: OPS-903 (ADR-1125 point 30) — units version 2 (no restart of a tripped socket) is
+    // outdated for this binary too.
+    assert_eq!(
+        st(
+            Some(status_with(2, false, false, false)),
+            true,
+            Probe::Answered,
+            true
+        )
+        .state,
+        HelperState::UnitsOutdated
+    );
+    // REQ: OPS-903 (ADR-1125 point 26) — units version 1 (its services start without
+    // CAP_SETUID) is outdated for this binary: the node shows the root command that writes
+    // version 2.
+    assert_eq!(
+        st(
+            Some(status_with(1, false, false, false)),
+            true,
+            Probe::Answered,
+            true
+        )
+        .state,
+        HelperState::UnitsOutdated
+    );
     let present = st(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Answered,
         true,
@@ -625,7 +651,7 @@ fn ops_903_the_helper_state_and_its_switches() {
     let msg = helper_msg(&present);
     assert_eq!(msg.state, "present");
     assert_eq!(msg.helper_version, "1.4.0");
-    assert_eq!(msg.units, 1);
+    assert_eq!(msg.units, UNITS_VERSION);
     let api = api_status(&off);
     assert!(api.switches.marker && api.switches.environment && !api.switches.file);
     assert!(!api.from_ui);
@@ -654,7 +680,7 @@ fn ops_903_how_words_the_step_by_the_helper() {
     );
     assert!(!stable.contains("--channel"), "{stable}");
     let unreachable = v(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Failed,
         true,
@@ -664,8 +690,15 @@ fn ops_903_how_words_the_step_by_the_helper() {
         t.contains("sudo systemctl restart wrendns-update.socket wrendns-update-job.socket"),
         "{t}"
     );
+    // REQ: OPS-903 (ADR-1125 point 30) — the note says a tripped socket comes back by itself and
+    // where root sees the sockets' state.
+    assert!(
+        t.contains("starts again by itself within about a minute"),
+        "{t}"
+    );
+    assert!(t.contains("sudo wrendns update-helper status"), "{t}");
     let locked = v(
-        Some(status_with(1, true, false, false)),
+        Some(status_with(UNITS_VERSION, true, false, false)),
         true,
         Probe::Answered,
         true,
@@ -674,7 +707,7 @@ fn ops_903_how_words_the_step_by_the_helper() {
     assert!(t.contains("locked off on this node by root"), "{t}");
     assert!(t.contains("sudo wrendns update-helper disable"), "{t}");
     let ui_off = v(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Answered,
         false,
@@ -689,7 +722,7 @@ fn ops_903_how_words_the_step_by_the_helper() {
     );
     assert!(how("native", "edge", Some(&outdated)).contains("--channel edge --restart"));
     let present = v(
-        Some(status_with(1, false, false, false)),
+        Some(status_with(UNITS_VERSION, false, false, false)),
         true,
         Probe::Answered,
         true,
@@ -741,6 +774,8 @@ fn test_paths(dir: &std::path::Path) -> Paths {
         main_socket: dir.join("main.sock"),
         job_socket: dir.join("job.sock"),
         status: dir.join("status.json"),
+        busy_reads: 3,
+        busy_every: std::time::Duration::from_millis(20),
     }
 }
 
@@ -931,7 +966,7 @@ async fn ops_903_the_node_sends_ready_once_it_serves() {
     std::fs::write(
         &p.status,
         format!(
-            r#"{{"version":1,"helper_version":"1.4.0","units":1,"switches":{{"marker":false,"file":false,"environment":false}},
+            r#"{{"version":1,"helper_version":"1.4.0","units":{UNITS_VERSION},"switches":{{"marker":false,"file":false,"environment":false}},
             "job":{{"id":"{job}","origin":"helper","state":"waiting_ready","from_version":"1.3.0","to_version":"1.4.0","started":100}}}}"#
         ),
     )
@@ -1691,4 +1726,146 @@ async fn clu_902_busy_reads_the_status_again_before_ending_the_window() {
     std::fs::write(&p.status, &old).unwrap();
     assert!(busy_settles(&src, "r1", &p.status, 3, every).await);
     assert!(u128::from(order::BUSY_READS) * order::BUSY_EVERY.as_millis() >= 10_000);
+}
+
+// REQ: CLU-902, OPS-010 (ADR-1125 point 23a) — a repeated `update.step` that moves the kept window's
+// end writes no new window: `Maintenance::extend`, not `start` (no second `maintenance.entered`
+// marker, no "started" line, the starts count unchanged), and the window's start stays.
+#[tokio::test]
+async fn clu_902_a_repeated_step_order_extends_the_window_without_a_new_one() {
+    use crate::update_node::order::{STEP_WINDOW_MS, start_step_window_at};
+    let dir = tempfile::tempdir().unwrap();
+    let src = sources_with(dir.path(), None, true);
+    let now = crate::maintenance::now_ms();
+    let o = Order {
+        sent_ms: now,
+        ..order()
+    };
+    start_step_window_at(&src, &o, now).unwrap();
+    assert_eq!(src.maintenance.starts(), 1);
+    let first = src.maintenance.current(now).unwrap();
+    start_step_window_at(&src, &o, now + 60_000).unwrap();
+    let w = src.maintenance.current(now).unwrap();
+    assert_eq!(src.maintenance.starts(), 1, "extended, not started again");
+    assert_eq!(w.since_ms, first.since_ms, "the window's start stays");
+    assert_eq!(w.until_ms, now + 60_000 + STEP_WINDOW_MS);
+    // On disk too: a restart reads the later end.
+    let on_disk: crate::maintenance::Window =
+        serde_json::from_slice(&std::fs::read(dir.path().join("maintenance.json")).unwrap())
+            .unwrap();
+    assert_eq!(on_disk.until_ms, w.until_ms);
+    // An end already later is left as it is.
+    start_step_window_at(&src, &o, now + 30_000).unwrap();
+    assert_eq!(src.maintenance.current(now).unwrap().until_ms, w.until_ms);
+    src.maintenance.end().unwrap();
+    assert!(
+        !src.maintenance.extend(now + 1).unwrap(),
+        "no window: nothing written"
+    );
+    assert!(src.maintenance.current(now).is_none());
+}
+
+// REQ: CLU-902 (ADR-1125 point 23b) — a well-formed, fresh order from a member that cannot be the
+// one this node knows as primary is refused from memory: no snapshot (no read of `cluster.json` and
+// `nodes.json` each), the reason the full check gives, from a registry read at most once in 5 s.
+#[tokio::test]
+async fn clu_902_an_order_from_a_member_that_cannot_be_primary_reads_no_snapshot() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let c = lone_primary(dir.path());
+    let src = sources_with(dir.path(), Some(Arc::clone(&c)), true);
+    for step in 1..=5 {
+        let body = serde_json::to_vec(&Order {
+            sent_ms: crate::maintenance::now_ms(),
+            epoch: c.role().1,
+            step,
+            ..order()
+        })
+        .unwrap();
+        let a = order::handle(
+            Arc::clone(&src),
+            Arc::clone(&c),
+            "stranger".into(),
+            order::KIND_STEP.into(),
+            body,
+        )
+        .await
+        .unwrap();
+        let a: serde_json::Value = serde_json::from_slice(&a).unwrap();
+        assert_eq!(a["reason"], "not_registered", "{a}");
+    }
+    assert_eq!(src.update_limits.snapshots.load(Ordering::Relaxed), 0);
+    assert_eq!(src.update_limits.registry_reads.load(Ordering::Relaxed), 1);
+    // The memory test itself: only a connected member announcing primary at the highest epoch
+    // seen, on a node that is not primary, goes on to the full check.
+    let s = snap();
+    let could = |role: Role, epoch: u64, peer: &str| {
+        order::could_be_known_primary(&s.members, &s.me, role, epoch, peer, s.now_ms)
+    };
+    assert!(could(Role::Replica, s.epoch, "pi-a"));
+    for peer in ["pi-c", "stranger", s.me.as_str()] {
+        assert!(!could(Role::Replica, s.epoch, peer), "{peer}");
+    }
+    assert!(!could(Role::Replica, s.epoch + 1, "pi-a"));
+    for role in [Role::Primary, Role::Emergency] {
+        assert!(!could(role, s.epoch, "pi-a"), "{role:?}");
+    }
+}
+
+// REQ: CLU-902 (ADR-1125 points 21j, 22b and 23c) — through `take`: the helper answers `busy` to the
+// step's install while its `status.json` names a job from before the step's window: after the reads
+// the window ends (nothing of that job would end it).
+#[tokio::test]
+async fn clu_902_take_with_busy_and_an_older_job_ends_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = test_paths(dir.path());
+    let src = sources_with(dir.path(), None, true);
+    let now = crate::maintenance::now_ms();
+    let single = UpdateRolloutMsg {
+        id: "r1".into(),
+        epoch: 1,
+        rev: 2,
+        state: "running".into(),
+        current: 1,
+        steps: vec![UpdateStepMsg {
+            number: 1,
+            node_id: "local".into(),
+            state: "ordered".into(),
+            ..UpdateStepMsg::default()
+        }],
+        ..UpdateRolloutMsg::default()
+    };
+    let old = format!(
+        r#"{{"version":1,"units":1,"job":{{"id":"{JOB_B}","state":"committed","from_version":"1.3.0","to_version":"1.4.0","started":{}}}}}"#,
+        now / 1000 - 86_400
+    );
+    std::fs::write(&p.status, old).unwrap();
+    let got = fake_helper(
+        &p.main_socket,
+        vec![r#"{"ok":false,"code":"busy","sentence":"a job is under way"}"#],
+    );
+    let body = serde_json::to_vec(&Order {
+        step: 1,
+        epoch: 1,
+        sent_ms: now,
+        ..order()
+    })
+    .unwrap();
+    let a = order::handle_local_at(
+        Arc::clone(&src),
+        "local".into(),
+        single,
+        order::KIND_STEP.into(),
+        body,
+        p.clone(),
+    )
+    .await;
+    assert_eq!(a, serde_json::json!({"ok": true, "outcome": "asked"}));
+    let window = || src.maintenance.current(crate::maintenance::now_ms());
+    assert!(window().is_some(), "written before the helper is asked");
+    assert!(until(|| got.lock().unwrap().len() == 1).await);
+    assert!(
+        until(|| window().is_none()).await,
+        "busy with a job from before the window: it ends"
+    );
 }

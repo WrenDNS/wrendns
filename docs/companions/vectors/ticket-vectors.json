@@ -1,0 +1,1435 @@
+{
+  "schema": "wrendns.companion.ticket-vectors/1",
+  "contract": 1,
+  "now": 1795860000,
+  "now_rfc3339": "2026-11-28T10:00:00.000Z",
+  "issuer": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+  "companion_id": "xdr",
+  "members": [
+    {
+      "node": "pi-01",
+      "api": [
+        "https://pi-01.home.example.net:8443"
+      ],
+      "tls_pins": [
+        "webpki"
+      ]
+    },
+    {
+      "node": "pi-02",
+      "api": [
+        "https://pi-02.home.example.net:8443"
+      ],
+      "tls_pins": [
+        "webpki"
+      ]
+    }
+  ],
+  "jwks": {
+    "keys": [
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "FlBktFQepOVqHXSeW97W2LjXlgN2iDIXuauL_yFQO9U",
+        "kid": "jHFfFidIV0hem3Z5C1QDuQ",
+        "alg": "EdDSA",
+        "use": "sig",
+        "node": "pi-01",
+        "status": "current"
+      },
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "xVS7WIwvzKXoKEVh3Dmwz4QAvxs2bQD455w2_6UnMBk",
+        "kid": "uSBowTPwM81sK40jMUPuIg",
+        "alg": "EdDSA",
+        "use": "sig",
+        "node": "pi-02",
+        "status": "current"
+      },
+      {
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": "Pjh7WTK5iYbOX6QPrXQ5xuxsbXz91L-ELoMEv3AnNv8",
+        "kid": "t4_q2dW36eU0_aCGNKuPDg",
+        "alg": "EdDSA",
+        "use": "sig",
+        "node": "node-a",
+        "status": "current"
+      }
+    ]
+  },
+  "vectors": [
+    {
+      "id": "valid_signin_unlinked",
+      "description": "Valid signin ticket from pi-01 on an unlinked cluster (no tenant claim)",
+      "check": 0,
+      "expect": {
+        "ok": true,
+        "purpose": "signin"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "L68-29P70r_jAl8x_Byh9A",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiTDY4LTI5UDcwcl9qQWw4eF9CeWg5QSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJXUGlIX0otd2tndlpsNldDXy1hbC13In0.PiBTflBgW8xdQKo6HS4u_mmHrw_BWFt9tZesC7QAEq3vE6YaZfSjFgRWSvs1x_QsnbPYgJo0948RDhowiMDmAg"
+    },
+    {
+      "id": "valid_signin_linked_first_link",
+      "description": "Valid signin ticket from pi-02 introducing a cloud tenant for the first time (P4 records tenant)",
+      "check": 0,
+      "expect": {
+        "ok": true,
+        "purpose": "signin",
+        "recorded_tenant": "ten_example_01"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "cb1LXdhx9DQfT1kovl1EGQ",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJ1U0Jvd1RQd004MXNLNDBqTVVQdUlnIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAyIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiY2IxTFhkaHg5RFFmVDFrb3ZsMUVHUSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJBSDZVbW9VSnVKaGtlRElzdWRQcGhRIiwidGVuYW50IjoidGVuX2V4YW1wbGVfMDEifQ.4dtBxQsS7BqdgPMkSyJre0shSyMXMdYP-7orggsr2AP1dOP52stvzVX-HIareKhGPfQ4JHQeaIhPvP-abcWxDw"
+    },
+    {
+      "id": "valid_signin_linked_matching_tenant",
+      "description": "Valid signin ticket with tenant matching previously recorded tenant",
+      "check": 0,
+      "expect": {
+        "ok": true,
+        "purpose": "signin",
+        "recorded_tenant": "ten_example_01"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "i2TnfeLW4JS0msATPIPolA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": "ten_example_01",
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiaTJUbmZlTFc0SlMwbXNBVFBJUG9sQSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJzeERVcWZod2hKQmVjWXJIODdoSnFRIiwidGVuYW50IjoidGVuX2V4YW1wbGVfMDEiLCJlbWFpbCI6ImFsaWNlQGV4YW1wbGUubmV0In0.JGtqWtJ4iExAubgv8SJujnKRL6f2kvJzOCTSZO3v9bgwhjs04OVQWFqkBXEoodXekMLskys2d76clRXfDf4FCA"
+    },
+    {
+      "id": "valid_signin_clock_skew_upper_bound",
+      "description": "Valid signin ticket at exact +10 s clock skew leeway (iat = now + 10, auth_time = iat + 10)",
+      "check": 0,
+      "expect": {
+        "ok": true,
+        "purpose": "signin"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "j9dQhmFjcCnDgEuhfDzOTQ",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NjAwMjAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MDAwMSwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiajlkUWhtRmpjQ25EZ0V1aGZEek9UUSIsImlhdCI6MTc5NTg2MDAxMCwiZXhwIjoxNzk1ODYwMDcwLCJqdGkiOiJOSm14NnBIZUxUeE5DbUFCbWZQWnFnIn0.nSwFaOggGB80E_zKwyuWrfIwqeTb61rnuOzS0j6sv-KhdPQCD03NEjD6PdwtW7LjklSf_TFIRa8HO55JCflMCQ"
+    },
+    {
+      "id": "valid_signin_exp_lower_bound",
+      "description": "Valid signin ticket at exact -10 s expiry leeway (exp = now - 10, exp - iat = 60)",
+      "check": 0,
+      "expect": {
+        "ok": true,
+        "purpose": "signin"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "0tdrgrqJydm8Dhw8uvJPGg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiMHRkcmdycUp5ZG04RGh3OHV2SlBHZyIsImlhdCI6MTc5NTg1OTkzMCwiZXhwIjoxNzk1ODU5OTkwLCJqdGkiOiJYa0lQVUtJdzVkSllBeW1QUTRCdlRnIn0.H1bS5SQT7V4f-0TYeGq-40Wl8OqTNlHggyS1VWb0iM9b5Bwn0QpLJhVgP4WX9DF5XWjr3eADGAJidiw9OQQMAg"
+    },
+    {
+      "id": "valid_step_up_frame",
+      "description": "Valid frame step_up ticket matching live session and pending step-up action",
+      "check": 0,
+      "expect": {
+        "ok": true,
+        "purpose": "step_up",
+        "effective_action": "isolate_host"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "VzmMaD8nGI-oteS8AQCcyA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "step_up",
+            "mode": "frame",
+            "expires_at": 1795860120,
+            "action": "isolate_host",
+            "reason": "Isolate host 192.0.2.50",
+            "require_second_factor": true
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": {
+          "source": "wrendns",
+          "iss": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+          "sub": "user:usr_01",
+          "sid": "FgPKnu6FD7d0q9OO8jwtsA",
+          "node": "pi-01"
+        },
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6IlZ6bU1hRDhuR0ktb3RlUzhBUUNjeUEiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiTHVjc0EzSTM0MW5wMXlITG45R0pzQSIsInN0ZXBfdXBfYXQiOjE3OTU4NTk5OTgsInN0ZXBfdXBfYW1yIjpbInB3ZCIsIm90cCJdLCJzdGVwX3VwX2FjdGlvbiI6Imlzb2xhdGVfaG9zdCJ9.1EyGS5QBWZlDocbmJ3YFFj0CRAvj3S6LoRPgk47pPYFH4ntVNBTkrnnbYltF12Eu3aV0EkvRwPdushBN13scAA"
+    },
+    {
+      "id": "valid_step_up_tab_action_from_record",
+      "description": "Valid tab step_up ticket without step_up_action claim; effective action taken from pending step-up record (P2)",
+      "check": 0,
+      "expect": {
+        "ok": true,
+        "purpose": "step_up",
+        "effective_action": "isolate_host"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "onuZZH36VQHHUWlRMqg3Zw",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "step_up",
+            "mode": "tab",
+            "return": "https://192.0.2.11:8053",
+            "route": "/alerts/4711",
+            "action": "isolate_host",
+            "reason": "Isolate host 192.0.2.50",
+            "require_second_factor": true,
+            "expires_at": 1795860600
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": {
+          "source": "wrendns",
+          "iss": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+          "sub": "user:usr_01",
+          "sid": "FgPKnu6FD7d0q9OO8jwtsA",
+          "node": "pi-01"
+        },
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6Im9udVpaSDM2VlFISFVXbFJNcWczWnciLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoidmZBc1h2VmlwUWctTTNRdmFhNTNkZyIsInN0ZXBfdXBfYXQiOjE3OTU4NTk5OTUsInN0ZXBfdXBfYW1yIjpbIm9pZGMiLCJtZmEiXX0.EKwEFfdTSoAfXFoU0B3qjfhPeWE-qOIq8swoMaMnUQKZSk9C8xkUNPMW0WyAwbBq-B7ucl0r9-Hd_JA_h_W1Ag"
+    },
+    {
+      "id": "fail_check1_oversized",
+      "description": "Check 1: ticket exceeds 4096 bytes",
+      "check": 1,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "6xI9aT-UhFxlS4ujl8g18A",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiNnhJOWFULVVoRnhsUzR1amw4ZzE4QSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJ5V25xRllwcTM0U05pMWpuZHowVEdRIiwicGFkIjoiYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEifQ.Saqzq2efNHLFYjtYdw6j5F3eAHDt1-pTTUJu6E9CHhnnYnnUErk6K-IcYYeI787g_-P6LZ81SnUL1Dcpk9TZBw"
+    },
+    {
+      "id": "fail_check1_two_parts",
+      "description": "Check 1: JWS does not have three dot-separated base64url parts",
+      "check": 1,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "muhZVo8__dUMp84eEDX6ww",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoibXVoWlZvOF9fZFVNcDg0ZUVEWDZ3dyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJjdGgyYmNQcGpTV1pVcklJclVhMzVBIn0"
+    },
+    {
+      "id": "fail_check1_bad_typ",
+      "description": "Check 1: header typ is not wrendns-companion-ticket+jwt",
+      "check": 1,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "a95MIdiB1bYOPR0kXUt_Bg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImpIRmZGaWRJVjBoZW0zWjVDMVFEdVEifQ.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiYTk1TUlkaUIxYllPUFIwa1hVdF9CZyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiItYzkyLTk1MG40SlNCYjhrLVBEWFp3In0.EDGyzRR3TDWOKAMof4waLghblYzGWuNxpbgzQwUA_48ninvXp4_t2MUpXTDnBWsyaTju1D8ol_1NzZ7ZEtzNCg"
+    },
+    {
+      "id": "fail_check1_bad_alg",
+      "description": "Check 1: header alg is not EdDSA",
+      "check": 1,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "MLTY0sSpdr_awUHobJniAg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJIUzI1NiIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiTUxUWTBzU3Bkcl9hd1VIb2JKbmlBZyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJiZk1sZm1KQUZOLVpDVVowQ1hzVHhBIn0.cMvs-Sr6AgkKLZ4bEnOv3IEt-GeYynTdjPdoeCKtXdTXadEyRMXDCDhZMfsTFwsaD2pZWDRdO_uXsevlITcEBA"
+    },
+    {
+      "id": "fail_check1_extra_header_member",
+      "description": "Check 1: header contains forbidden extra member (jku)",
+      "check": 1,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "GBjdK6kebC4cyW1C3SSyDA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIiwiamt1IjoiaHR0cHM6Ly9waS0wMS5ob21lLmV4YW1wbGUubmV0L2p3a3MuanNvbiJ9.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiR0JqZEs2a2ViQzRjeVcxQzNTU3lEQSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiI3NUZTd1BYM1A5UmJfZmdfcXhCaUpRIn0.q_ds_Ff-xJS0G9827GFq_8i_qXMywlTe3eb17zmSHtLG1tuOh_izVsNlwx_r61HWDXJ8E7WMxLyqvYECtxfAAQ"
+    },
+    {
+      "id": "fail_check2_unknown_kid",
+      "description": "Check 2: header kid is not present in companion key set",
+      "check": 2,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_key"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "booj52eyBn_DwmranwW6lw",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJFTDJYMWdjTmFsMkw0MDhNRjR2RzFnIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiYm9vajUyZXlCbl9Ed21yYW53VzZsdyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJYdTBkX3M2V0ZRSHBHakRuQml6QUpRIn0.QXXbyyZkyXIIPZ34F9O5ZcjzxDJ1wGLDGHjD-Nmc-iMvMdLttNw3GSOjzYa3E-mC4Lu8DTuA4dkZD-sHf0YVAg"
+    },
+    {
+      "id": "fail_check3_kid_wrong_node",
+      "description": "Check 3: kid belongs to pi-01 but ticket node claim names pi-02",
+      "check": 3,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_key"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "xpmarRW5qYGzL0RNlb-z_A",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAyIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoieHBtYXJSVzVxWUd6TDBSTmxiLXpfQSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJNTmVjRzE2Z3ZXT1puMmZ4N0VrTGtRIn0.XfKpFOtz1sDcCFaaLe3X3dfmEscObzqTqlA1Fnwgrr4zR7WA5lTe8VFN5NPcc38Yc26XHoBYl7TW-LyG28kmDw"
+    },
+    {
+      "id": "fail_check3_non_member_node",
+      "description": "Check 3: kid belongs to node-a and node claim names node-a, but node-a is not in members",
+      "check": 3,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_key"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "BUS9e3XEDvM_Mu_bQsvRgw",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJ0NF9xMmRXMzZlVTBfYUNHTkt1UERnIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6Im5vZGUtYSIsInZpYSI6ImxhbiIsImtpbmQiOiJ1c2VyIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJyb2xlIjoiYWRtaW4iLCJwZXJtcyI6W10sImFtciI6WyJwd2QiLCJvdHAiXSwiYXV0aF90aW1lIjoxNzk1ODU5ODgwLCJzaWQiOiJGZ1BLbnU2RkQ3ZDBxOU9POGp3dHNBIiwic2Vzc2lvbl9leHAiOjE3OTU4NjM2MDAsInB1cnBvc2UiOiJzaWduaW4iLCJub25jZSI6IkJVUzllM1hFRHZNX011X2JRc3ZSZ3ciLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiaWo1X2g3aFpZQ1BkRnR6LVpvNE5GdyJ9.LMtR-P_eIPiK8AaWHzSOTRZx5ahTF6iQqVbgHdecOMntz9431ChXvEqQdDAOdDveoMvdZSrSh8Dap3NDUrdtDg"
+    },
+    {
+      "id": "fail_check4_bad_signature",
+      "description": "Check 4: Ed25519 signature bytes tampered",
+      "check": 4,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "Hi5vnGaz7NYtICqkJm6o5A",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiSGk1dm5HYXo3Tll0SUNxa0ptNm81QSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJDR1pQR2RZXzlHSHFlWVJqcm10N2V3In0.eqw1StpsS84jTW00QruhaXR3oUS-Srve9fQIaiU6To_Rqq_XeTgVk4btvMR9DobmEWteOCFBfm2aqxM2id-8BA"
+    },
+    {
+      "id": "fail_check5_wrong_iss",
+      "description": "Check 5: iss does not match pairing bundle issuer",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "1XDgiD5tBWMrJ4i_qvz-jA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzpvdGhlcmNsdXN0ZXIwMDAwMDAwMDAwMDAiLCJhdWQiOiJ3cmVuZG5zLWNvbXBhbmlvbjp4ZHIiLCJub2RlIjoicGktMDEiLCJ2aWEiOiJsYW4iLCJraW5kIjoidXNlciIsInN1YiI6InVzZXI6dXNyXzAxIiwibmFtZSI6ImFsaWNlIiwicm9sZSI6ImFkbWluIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTg4MCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsInNlc3Npb25fZXhwIjoxNzk1ODYzNjAwLCJwdXJwb3NlIjoic2lnbmluIiwibm9uY2UiOiIxWERnaUQ1dEJXTXJKNGlfcXZ6LWpBIiwiaWF0IjoxNzk1ODYwMDAwLCJleHAiOjE3OTU4NjAwNjAsImp0aSI6Img1Y29Xb3BaRnhRWlRjdkRNQW5sY1EifQ.11af2-CLlNVZTdR-4Wpz85UPpeQfN0dkAifUfD_NFsNdPkdCK-bTLdl6VQ2vp8CIzgZhoDUCwo7_DNcEr2Q1Bw"
+    },
+    {
+      "id": "fail_check5_wrong_aud",
+      "description": "Check 5: aud names another companion",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "Jgs_apNKwn2qoV-LN4CRKA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246Y21kYiIsIm5vZGUiOiJwaS0wMSIsInZpYSI6ImxhbiIsImtpbmQiOiJ1c2VyIiwic3ViIjoidXNlcjp1c3JfMDEiLCJuYW1lIjoiYWxpY2UiLCJyb2xlIjoiYWRtaW4iLCJwZXJtcyI6W10sImFtciI6WyJwd2QiLCJvdHAiXSwiYXV0aF90aW1lIjoxNzk1ODU5ODgwLCJzaWQiOiJGZ1BLbnU2RkQ3ZDBxOU9POGp3dHNBIiwic2Vzc2lvbl9leHAiOjE3OTU4NjM2MDAsInB1cnBvc2UiOiJzaWduaW4iLCJub25jZSI6Ikpnc19hcE5Ld24ycW9WLUxONENSS0EiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiN1BFd0NqMWhwd2pDN19DUjFtZXduQSJ9.WIg6gpob7-LADDaiqrxLmSaFvwZvSDAVrYcXPX6HO3hqrF_fpbBoilue3jvrrOAR3Wgw-smAvrl6UkXyjOSJBw"
+    },
+    {
+      "id": "fail_check5_aud_array",
+      "description": "Check 5: aud is an array instead of a single string",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "Uv0vRWqsn7rbXCYcXy5n6w",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjpbIndyZW5kbnMtY29tcGFuaW9uOnhkciJdLCJub2RlIjoicGktMDEiLCJ2aWEiOiJsYW4iLCJraW5kIjoidXNlciIsInN1YiI6InVzZXI6dXNyXzAxIiwibmFtZSI6ImFsaWNlIiwicm9sZSI6ImFkbWluIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTg4MCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsInNlc3Npb25fZXhwIjoxNzk1ODYzNjAwLCJwdXJwb3NlIjoic2lnbmluIiwibm9uY2UiOiJVdjB2Uldxc243cmJYQ1ljWHk1bjZ3IiwiaWF0IjoxNzk1ODYwMDAwLCJleHAiOjE3OTU4NjAwNjAsImp0aSI6Ikd4NDZsNFVtV1ZoVHQ0emlTc3FIN3cifQ.6PjIGH-esh-FyfQJBOMegJXafyy2OpstB9gk7ri0wCrouFf_nXNrbNxRF0OsxoRpvLBYuNOqNOaMZ6djPjmNDQ"
+    },
+    {
+      "id": "fail_check5_wrong_via",
+      "description": "Check 5: via is relay instead of lan in v1 ticket",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "9cn2Y6-KntEDxOgF5Nr51g",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoicmVsYXkiLCJraW5kIjoidXNlciIsInN1YiI6InVzZXI6dXNyXzAxIiwibmFtZSI6ImFsaWNlIiwicm9sZSI6ImFkbWluIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTg4MCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsInNlc3Npb25fZXhwIjoxNzk1ODYzNjAwLCJwdXJwb3NlIjoic2lnbmluIiwibm9uY2UiOiI5Y24yWTYtS250RUR4T2dGNU5yNTFnIiwiaWF0IjoxNzk1ODYwMDAwLCJleHAiOjE3OTU4NjAwNjAsImp0aSI6IllZcE5HX0ZWY2ZoWkFZZ3BoYjlEZ1EifQ.rWINbc6UawdZr8UYweB-z6GMurXvMqhlNJJScpwRHdatAUbnM3rrfFQaZDkc7--cTSdJjWyXe1D7GujXDpmBBQ"
+    },
+    {
+      "id": "fail_check5_wrong_kind",
+      "description": "Check 5: kind is client instead of user",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "En8isbmNyxD0Me27B2niaQ",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6ImNsaWVudCIsInN1YiI6InVzZXI6dXNyXzAxIiwibmFtZSI6ImFsaWNlIiwicm9sZSI6ImFkbWluIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTg4MCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsInNlc3Npb25fZXhwIjoxNzk1ODYzNjAwLCJwdXJwb3NlIjoic2lnbmluIiwibm9uY2UiOiJFbjhpc2JtTnl4RDBNZTI3QjJuaWFRIiwiaWF0IjoxNzk1ODYwMDAwLCJleHAiOjE3OTU4NjAwNjAsImp0aSI6IkwxRGg3TzNOTnFoN3g5a0hvUnQ2OHcifQ.H3-cD3Un9bu5_UFTRtHVfmiphY8wocgpq4SPrOVDnssTJvMYYL3FAfR5rtPaHV_AXR07vl61hkkK55Xq7T_-Ag"
+    },
+    {
+      "id": "fail_check5_wrong_role",
+      "description": "Check 5: role is outside viewer|operator|admin",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "A9UdnhJ8l1vakD76ARozag",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJzdXBlcmFkbWluIiwicGVybXMiOltdLCJhbXIiOlsicHdkIiwib3RwIl0sImF1dGhfdGltZSI6MTc5NTg1OTg4MCwic2lkIjoiRmdQS251NkZEN2QwcTlPTzhqd3RzQSIsInNlc3Npb25fZXhwIjoxNzk1ODYzNjAwLCJwdXJwb3NlIjoic2lnbmluIiwibm9uY2UiOiJBOVVkbmhKOGwxdmFrRDc2QVJvemFnIiwiaWF0IjoxNzk1ODYwMDAwLCJleHAiOjE3OTU4NjAwNjAsImp0aSI6InlNUTRtc1JJRkJXTzZjdURmRmkzV1EifQ.lF7WTRJUk9bedYb1nqAExlUcVPddkyRGCjG2GKD1Kl06sjWoJ-0g91LtsL7g_kHid4_1O8WIfQymPoQO9xTFAQ"
+    },
+    {
+      "id": "fail_check5_empty_amr",
+      "description": "Check 5: amr array is empty",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "y_W1gmq9IFY-_0VU5TEZ3A",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbXSwiYXV0aF90aW1lIjoxNzk1ODU5ODgwLCJzaWQiOiJGZ1BLbnU2RkQ3ZDBxOU9POGp3dHNBIiwic2Vzc2lvbl9leHAiOjE3OTU4NjM2MDAsInB1cnBvc2UiOiJzaWduaW4iLCJub25jZSI6InlfVzFnbXE5SUZZLV8wVlU1VEVaM0EiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiZVlKUjFRY3NhN0dZYnNBV0tOdkY1USJ9.5QH-6ohDYI2ycXoRjAiv0qX3dTeRvYeFgBbwQYYogZajdE5p4zBmSibAJ9ITnCrKovnsTuMENiqyfMK_76J2AA"
+    },
+    {
+      "id": "fail_check5_forbidden_cip",
+      "description": "Check 5: ticket includes forbidden cip claim",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "JW1f1oLRIyP5FkcjMVa8ag",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiSlcxZjFvTFJJeVA1Rmtjak1WYThhZyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJOYW5fNERQSjlkbXlNUV9ScGstT01RIiwiY2lwIjoiMTkyLjAuMi41MCJ9.VTIdCB2dthni_h2zaPB24u4EUK82pqklkYFGqRmguI3GXvzaD3M0uykuOQFXwpX5X2Om9ghVThju76z8EdGRBw"
+    },
+    {
+      "id": "fail_check5_step_up_missing_claims",
+      "description": "Check 5: purpose=step_up without required step_up_at and step_up_amr",
+      "check": 5,
+      "expect": {
+        "ok": false,
+        "status": 400,
+        "code": "ticket_invalid"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "jXt2gyNDB2-Cc4U-dZUPqQ",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "step_up",
+            "mode": "frame",
+            "expires_at": 1795860120,
+            "action": "isolate_host",
+            "reason": "Isolate host 192.0.2.50",
+            "require_second_factor": true
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6ImpYdDJneU5EQjItQ2M0VS1kWlVQcVEiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoibGNiWDFjZl82OWxLR0ZUOVV1c216ZyJ9.KHNRc9JK3hfI5gGO8De3LI_5Eo7FuKvpmOce77dmKtidWD8-6wBOlzfMG5PwHomOId95czdS-JEflbAGj8XJDQ"
+    },
+    {
+      "id": "fail_check6_future_iat",
+      "description": "Check 6: iat is more than 10 s in the future (iat = now + 11) -> ticket_time",
+      "check": 6,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_time"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "cuTXy1geNgCGKJljisbJWg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiY3VUWHkxZ2VOZ0NHS0psamlzYkpXZyIsImlhdCI6MTc5NTg2MDAxMSwiZXhwIjoxNzk1ODYwMDcxLCJqdGkiOiJmTkx3aHFiaTJLdElxT2NpdWs3dUlBIn0.N4xw4WKp2j3XXJ0DelqmByZa7dRUWAnVBdlyxau4R5jehQFR2dOoc8IlYxrWSdenHmqaXCgrzHYnWqMt-0D_Bw"
+    },
+    {
+      "id": "fail_check6_auth_time_after_iat",
+      "description": "Check 6: auth_time > iat + 10 -> ticket_time",
+      "check": 6,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_time"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "n4ZvxrZ7WMAP2hunl9JNxg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NjAwMTEsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoibjRadnhyWjdXTUFQMmh1bmw5Sk54ZyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJobG9maS14bjVxTUhGeDJ4ZUViMTF3In0.ABnavSNhNKOBFngp8-GfM7JgEQwP6zETXfBPUsN0joBnxxJIi7Y4Hxe2d1q2BDvpaBsSLfdwIGi0_eQfEktPDQ"
+    },
+    {
+      "id": "fail_check6_expired_exp",
+      "description": "Check 6: exp < now - 10 -> ticket_expired",
+      "check": 6,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_expired"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "JsyqdUWwxoiyKywzQYlKGA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiSnN5cWRVV3d4b2l5S3l3elFZbEtHQSIsImlhdCI6MTc5NTg1OTkyOSwiZXhwIjoxNzk1ODU5OTg5LCJqdGkiOiIxdHM0cXctNlhXdEozcW9qeTJodk5BIn0.OdVkDh2FW-Vrc1ZHXZqRGYkBryDuwkqkELjUrd3OmshnGN9t6bNdTBiWo8-ZHCtgiDEbmbeNYlQeyGuHyLBUAA"
+    },
+    {
+      "id": "fail_check6_exp_window_over_60",
+      "description": "Check 6: exp - iat > 60 (61 s lifetime) -> ticket_expired",
+      "check": 6,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_expired"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "e0fUIlMyhVoVkPbVaOGAcA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiZTBmVUlsTXloVm9Wa1BiVmFPR0FjQSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYxLCJqdGkiOiJpakhTX3ZEb1N2NXk3WWtaMjdRcjhnIn0.yiLKMnhBUiNTdXtfskKkI6zUrnkLJbv-NclTguirBNfDU3lt6oHmsXMruwd2h6mo-_f-IxeYClb9KKhZRIP3DA"
+    },
+    {
+      "id": "fail_check6_session_expired",
+      "description": "Check 6: session_exp <= now -> ticket_expired",
+      "check": 6,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_expired"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "EUnEoyGOyf-QZZLofPGQTQ",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MDAwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiRVVuRW95R095Zi1RWlpMb2ZQR1FUUSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJfNzdOQmhEWmxaOFk1Wld6dlgzRHJBIn0.sUGTYbatpxaPoAVs2pUy55TCXpfxWkJDQRd36rJzsnC6j0N7C_msu14onq3zfdkpi--dBaiESLUENgVAZuy4Bw"
+    },
+    {
+      "id": "fail_check6_time_precedes_expired",
+      "description": "Check 6 order: both iat > now + 10 and session_exp <= now -> ticket_time wins",
+      "check": 6,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_time"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "Di2kdTSksZ_yZ-gJnjdlLg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg1OTk5NSwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiRGkya2RUU2tzWl95Wi1nSm5qZGxMZyIsImlhdCI6MTc5NTg2MDAxMSwiZXhwIjoxNzk1ODYwMDcxLCJqdGkiOiJTT2loR2c5bldYUVFjU1dFaXU1YVVnIn0.GSbqbybtmIClsWKZE6NEa8gXtIDsH3Ng1Da7Bkv2dmzQ18shlh9NxkChsG9eyzdObdmCgV7jD6fgselzx7OpCQ"
+    },
+    {
+      "id": "fail_check7_replayed_jti",
+      "description": "Check 7: jti already seen (runs before check 8 even when nonce is absent/consumed)",
+      "check": 7,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_replayed"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [],
+        "expired_pre_sessions": [],
+        "seen_jtis": [
+          {
+            "jti": "7DhIKaOhGYr-8_GYMNhovA",
+            "until": 1795860080
+          }
+        ],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiTTR5N3JkWTYyS3MtZm5nWURFYW5lQSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiI3RGhJS2FPaEdZci04X0dZTU5ob3ZBIn0.-LjtbzOfyVibFURQ6rxSFzwrTRfW5RW22SRTkMv7QhwaWnDLiGnDNbTjMDW_XOP8rob7BTlIS1J_KkTgBDKICQ"
+    },
+    {
+      "id": "fail_check8_unknown_nonce",
+      "description": "Check 8: nonce does not match any live or remembered pre-session",
+      "check": 8,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_nonce"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoidzZqS1JfcEJTT25FRVFyb3BTdDRlUSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiItczNmaGJDbkpmZ3E5RE8wVjBZZFhnIn0.D3V-R3Eus7a20I7Li27bgrqo0dDKiN-2vXUjqcwrE02cRKUtaYdbPsT_Dn6k4g7u23pR8OABFV_v53whZP-NDQ"
+    },
+    {
+      "id": "fail_check8_wrong_binding",
+      "description": "Check 8: nonce exists for another browser binding cookie (must fail ticket_nonce without consuming it)",
+      "check": 8,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_nonce"
+      },
+      "state": {
+        "binding": "2dMGPsE8M2-TfArvafj3cTfZNjevHy_xgXu6dJu4I80",
+        "pre_sessions": [
+          {
+            "nonce": "2S4NUJ8KzqzPxkULK97xfg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiMlM0TlVKOEt6cXpQeGtVTEs5N3hmZyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJoUmMwVTctcWxnVURQVHMwcTkwcFRnIn0.gk53jxPgfEkU1nG-mPvWgObUfPMAhAnjvYy1LzutXfKmM9E83_AYSjxvAoKuzFjYndLcv4lVmaEpE1JqonbyCQ"
+    },
+    {
+      "id": "fail_check8_wrong_purpose",
+      "description": "Check 8: pre-session purpose is signin while ticket purpose is step_up",
+      "check": 8,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "ticket_nonce"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "ULAx0U77oZwUTPSZH5cVfA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": {
+          "source": "wrendns",
+          "iss": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+          "sub": "user:usr_01",
+          "sid": "FgPKnu6FD7d0q9OO8jwtsA",
+          "node": "pi-01"
+        },
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6IlVMQXgwVTc3b1p3VVRQU1pINWNWZkEiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiMDhMWGU2U1J6bXVhd3c3OThEOTc5USIsInN0ZXBfdXBfYXQiOjE3OTU4NTk5OTksInN0ZXBfdXBfYW1yIjpbInB3ZCIsIm90cCJdfQ.URzonM7hoqXDpljT10jksFFjLtYw8zHmSVKSSooQKeDlLkn55gfozRYnQ8w2L4JXjGoSfdtbvetHAcAWxZvrDA"
+    },
+    {
+      "id": "fail_check8_presession_expired",
+      "description": "Check 8: matching browser binding pre-session ended within 10-minute remembered window -> presession_expired",
+      "check": 8,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "presession_expired"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [],
+        "expired_pre_sessions": [
+          {
+            "nonce": "1EzKaqUypAKoIR3Gvvi1Vw",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "tab",
+            "return": "https://192.0.2.11:8053",
+            "route": "/alerts/4711",
+            "ended_at": 1795859970,
+            "remember_until": 1795860570
+          }
+        ],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiMUV6S2FxVXlwQUtvSVIzR3Z2aTFWdyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJpOWZiZ3VaTmlZSjdlQ3kydlY0OHNnIn0.sZBlZCT1KFj5MvzLoPGuNfmrKsZhxDkYiDROSt-9pn0Lq0Rm3gVwHh5aybzEmX5q1HyCVr73sX7IOba9BrBTAA"
+    },
+    {
+      "id": "fail_check9_unlinked_after_linked",
+      "description": "Check 9 (P4): cluster had recorded tenant ten_example_01 but ticket has no tenant",
+      "check": 9,
+      "expect": {
+        "ok": false,
+        "status": 403,
+        "code": "ticket_tenant"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "fNKo4TfEa0Gx8ruEXFfIpg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": "ten_example_01",
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiZk5LbzRUZkVhMEd4OHJ1RVhGZklwZyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiIwRDJQLWhpVlBTaV9jRUhuaE9qSVNBIn0.fd44hYlz-u7y1suBQvc7-gY4Z-DgoZr0ikXzLt3p6R5hrmUBSW9DiSlukPs1Qc4Cu4_xNiIL3L2x023T71MgCQ"
+    },
+    {
+      "id": "fail_check9_changed_tenant",
+      "description": "Check 9 (P4): cluster had recorded tenant ten_example_01 but ticket carries ten_example_02",
+      "check": 9,
+      "expect": {
+        "ok": false,
+        "status": 403,
+        "code": "ticket_tenant"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "Zzj8NaUjTqFz1ngSS7LQsA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": "ten_example_01",
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiWnpqOE5hVWpUcUZ6MW5nU1M3TFFzQSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiIyYnhOV2l6bjN4amZPZ1RSTC0yZWl3IiwidGVuYW50IjoidGVuX2V4YW1wbGVfMDIifQ.dt6TJoSklu4wEEp8N9CplLmbuCVEb8TkuZWhg2Bi69hO4lDYro_b_I72ykv8p3SNDkEylkt4LNDUxtHUX428Ag"
+    },
+    {
+      "id": "fail_check10_step_up_no_session",
+      "description": "Check 10: step_up ticket with no live wrendns session (step-up never mints a session)",
+      "check": 10,
+      "expect": {
+        "ok": false,
+        "status": 403,
+        "code": "ticket_subject"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "OFmT5T3F5d00STV6dWJcig",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "step_up",
+            "mode": "frame",
+            "expires_at": 1795860120,
+            "action": "isolate_host",
+            "reason": "Isolate host 192.0.2.50",
+            "require_second_factor": true
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6Ik9GbVQ1VDNGNWQwMFNUVjZkV0pjaWciLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiR1phbXZoUlVVblFhcm54Y2ZweFQ0QSIsInN0ZXBfdXBfYXQiOjE3OTU4NTk5OTksInN0ZXBfdXBfYW1yIjpbInB3ZCIsIm90cCJdLCJzdGVwX3VwX2FjdGlvbiI6Imlzb2xhdGVfaG9zdCJ9.9O4BVkQUhqjDhPyZsXV5sk5a1h2WzR1W4NVBJfSuhy7QDFNCLCA5g6QyYWOFf5-cL5xIRMzcTgUAXoZOX9Y3Bw"
+    },
+    {
+      "id": "fail_check10_step_up_wrong_sid",
+      "description": "Check 10: step_up ticket sid differs from browser live wrendns session sid",
+      "check": 10,
+      "expect": {
+        "ok": false,
+        "status": 403,
+        "code": "ticket_subject"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "GcIFfLuAdCdq65FhbUXLFg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "step_up",
+            "mode": "frame",
+            "expires_at": 1795860120,
+            "action": "isolate_host",
+            "reason": "Isolate host 192.0.2.50",
+            "require_second_factor": true
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": {
+          "source": "wrendns",
+          "iss": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+          "sub": "user:usr_01",
+          "sid": "HAWk6XM3-70z9P-3LPuHuw",
+          "node": "pi-01"
+        },
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6IkdjSUZmTHVBZENkcTY1RmhiVVhMRmciLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiSzRwRjBnd0RlRnIyanVKU2JVX3FkdyIsInN0ZXBfdXBfYXQiOjE3OTU4NTk5OTksInN0ZXBfdXBfYW1yIjpbInB3ZCIsIm90cCJdLCJzdGVwX3VwX2FjdGlvbiI6Imlzb2xhdGVfaG9zdCJ9.puGkFJMN_G7zfELl9u3jNwQWBgpD9GCG4TzIig5TbkbpXubekIugC4iMXhTRtsspY57SmIvBhxlxY_7VShiRAA"
+    },
+    {
+      "id": "fail_check10_step_up_wrong_sub",
+      "description": "Check 10: step_up ticket user key (iss, sub) differs from live session",
+      "check": 10,
+      "expect": {
+        "ok": false,
+        "status": 403,
+        "code": "ticket_subject"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "FW7hz6TKrM-r4YGdNESm6A",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "step_up",
+            "mode": "frame",
+            "expires_at": 1795860120,
+            "action": "isolate_host",
+            "reason": "Isolate host 192.0.2.50",
+            "require_second_factor": true
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": {
+          "source": "wrendns",
+          "iss": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+          "sub": "user:usr_02",
+          "sid": "FgPKnu6FD7d0q9OO8jwtsA",
+          "node": "pi-01"
+        },
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6IkZXN2h6NlRLck0tcjRZR2RORVNtNkEiLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiZnRoVnRnUm1qVDhYdFNOcVdxMTZadyIsInN0ZXBfdXBfYXQiOjE3OTU4NTk5OTksInN0ZXBfdXBfYW1yIjpbInB3ZCIsIm90cCJdLCJzdGVwX3VwX2FjdGlvbiI6Imlzb2xhdGVfaG9zdCJ9.LrFq6UkooH1d9bGX1eRV_vuu8ncuzDZD7HiCs-F1MxNH8lVu4v-Sa88NtH3T77NEhtyf_5fQ_ZmWllunLQkMBg"
+    },
+    {
+      "id": "fail_check10_step_up_wrong_action",
+      "description": "Check 10: frame step_up ticket step_up_action does not match pending step-up record action",
+      "check": 10,
+      "expect": {
+        "ok": false,
+        "status": 403,
+        "code": "ticket_subject"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "W4pIfnqcynLRGa3l8iyNyg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "step_up",
+            "mode": "frame",
+            "expires_at": 1795860120,
+            "action": "isolate_host",
+            "reason": "Isolate host 192.0.2.50",
+            "require_second_factor": true
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": {
+          "source": "wrendns",
+          "iss": "wrendns:reg:3q2o7Yy4c2Zq0m9T1mB1Vw",
+          "sub": "user:usr_01",
+          "sid": "FgPKnu6FD7d0q9OO8jwtsA",
+          "node": "pi-01"
+        },
+        "ended_sessions": [],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InN0ZXBfdXAiLCJub25jZSI6Ilc0cElmbnFjeW5MUkdhM2w4aXlOeWciLCJpYXQiOjE3OTU4NjAwMDAsImV4cCI6MTc5NTg2MDA2MCwianRpIjoiNzBOQUdlcFFDMmpSSHY2Rk1nMVhpUSIsInN0ZXBfdXBfYXQiOjE3OTU4NTk5OTksInN0ZXBfdXBfYW1yIjpbInB3ZCIsIm90cCJdLCJzdGVwX3VwX2FjdGlvbiI6IndpcGVfbG9ncyJ9.kuajux3TCV6m_VdbdC1-D6jevFWqe-RfBYfS6GkqMQw-fP2aIc8QdKZNCasD0HGS7jRpnutALLQiwXICkPQ6Bg"
+    },
+    {
+      "id": "fail_check11_session_ended",
+      "description": "Check 11: remembered ended entry for sid with at >= ticket.iat -> session_ended",
+      "check": 11,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "session_ended"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "rOH10dIaRS22UNbZda6NDA",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [
+          {
+            "sid": "FgPKnu6FD7d0q9OO8jwtsA",
+            "node": "pi-01",
+            "at": 1795860000,
+            "remember_until": 1795860900
+          }
+        ],
+        "failing_nodes": []
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoick9IMTBkSWFSUzIyVU5iWmRhNk5EQSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJhUkdIZVZLNzNQQkdleE1WYjlDQlBBIn0.u47vbGtGStMb4KRIAHgAruLPS13lIFTL1OTsqajfR2jTZCYckqnGdYyEiVjBHnaYfIqn7nvrDTnnynLbHRo_Aw"
+    },
+    {
+      "id": "fail_check11_poll_failing",
+      "description": "Check 11: signing member pi-01 is in poll_failing state -> 503 poll_failing",
+      "check": 11,
+      "expect": {
+        "ok": false,
+        "status": 503,
+        "code": "poll_failing"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "TBfNAMTBqnmH-prsFpOEdg",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [],
+        "failing_nodes": [
+          "pi-01"
+        ]
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiVEJmTkFNVEJxbm1ILXByc0ZwT0VkZyIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJtMlB5YnlKUVNCdVo1NVJtY2xGWFlBIn0.wJCovvI3kZCmBHb7aSEnq8vNB2rKxjwnuO6EDun2TjuG3nSaQ8pde6wXAXDsQmk28S2ItaCMoDveVpjj-JfiBQ"
+    },
+    {
+      "id": "fail_check11_ended_precedes_poll_failing",
+      "description": "Check 11 order: both session_ended and poll_failing present -> session_ended wins",
+      "check": 11,
+      "expect": {
+        "ok": false,
+        "status": 401,
+        "code": "session_ended"
+      },
+      "state": {
+        "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+        "pre_sessions": [
+          {
+            "nonce": "Zmu-LT5I8Z-OZTclMAlinQ",
+            "binding": "93Dxpc6w6C3lml2tz5w9gXhjWeQPlPBjEXYoJY12hdI",
+            "purpose": "signin",
+            "mode": "frame",
+            "expires_at": 1795860120
+          }
+        ],
+        "expired_pre_sessions": [],
+        "seen_jtis": [],
+        "recorded_tenant": null,
+        "current_session": null,
+        "ended_sessions": [
+          {
+            "sid": "FgPKnu6FD7d0q9OO8jwtsA",
+            "node": "pi-01",
+            "at": 1795860001,
+            "remember_until": 1795860900
+          }
+        ],
+        "failing_nodes": [
+          "pi-01"
+        ]
+      },
+      "ticket": "eyJhbGciOiJFZERTQSIsInR5cCI6IndyZW5kbnMtY29tcGFuaW9uLXRpY2tldCtqd3QiLCJraWQiOiJqSEZmRmlkSVYwaGVtM1o1QzFRRHVRIn0.eyJpc3MiOiJ3cmVuZG5zOnJlZzozcTJvN1l5NGMyWnEwbTlUMW1CMVZ3IiwiYXVkIjoid3JlbmRucy1jb21wYW5pb246eGRyIiwibm9kZSI6InBpLTAxIiwidmlhIjoibGFuIiwia2luZCI6InVzZXIiLCJzdWIiOiJ1c2VyOnVzcl8wMSIsIm5hbWUiOiJhbGljZSIsInJvbGUiOiJhZG1pbiIsInBlcm1zIjpbXSwiYW1yIjpbInB3ZCIsIm90cCJdLCJhdXRoX3RpbWUiOjE3OTU4NTk4ODAsInNpZCI6IkZnUEtudTZGRDdkMHE5T084and0c0EiLCJzZXNzaW9uX2V4cCI6MTc5NTg2MzYwMCwicHVycG9zZSI6InNpZ25pbiIsIm5vbmNlIjoiWm11LUxUNUk4Wi1PWlRjbE1BbGluUSIsImlhdCI6MTc5NTg2MDAwMCwiZXhwIjoxNzk1ODYwMDYwLCJqdGkiOiJESjRXay1Ld2dHVWRwYVNmQjh2MVVnIn0.EkRtyg29whEpl-Z4sWYxdXNl_s71wPjTnpowWrSqAVJ9AkDf_8QVZXUCLoxW706axxTVq6kktVMSEEbUbXC0AQ"
+    }
+  ]
+}

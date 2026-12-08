@@ -48,6 +48,11 @@ pub(crate) struct Paths {
     pub(crate) main_socket: PathBuf,
     pub(crate) job_socket: PathBuf,
     pub(crate) status: PathBuf,
+    /// REQ: CLU-902 (ADR-1125 point 22b) — after `busy` to an install, how many reads of `status.json`,
+    /// and how far apart, before the step's window ends ([`order::BUSY_READS`] and
+    /// [`order::BUSY_EVERY`]; tests shorten them).
+    pub(crate) busy_reads: u32,
+    pub(crate) busy_every: Duration,
 }
 
 /// The installed paths.
@@ -56,6 +61,8 @@ pub(crate) fn paths() -> Paths {
         main_socket: PathBuf::from("/run/wrendns-update.sock"),
         job_socket: PathBuf::from("/run/wrendns-update-job.sock"),
         status: PathBuf::from("/var/lib/wrendns-update/status.json"),
+        busy_reads: order::BUSY_READS,
+        busy_every: order::BUSY_EVERY,
     }
 }
 
@@ -245,8 +252,10 @@ pub(crate) fn how(install: &str, channel: &str, helper: Option<&HelperView>) -> 
         HelperState::Absent => format!(
             "This node can't install updates from here yet. Run this once on it: {by_hand}. It installs the small update helper; after that, Update works from here."
         ),
+        // REQ: OPS-903 (ADR-1125 point 30) — the remedy: a tripped socket comes back by itself on
+        // units version 3, and root's restart and status for anything else.
         HelperState::Unreachable => format!(
-            "The update helper on this node does not answer: its sockets are stopped or failed. Restart them on the node: sudo systemctl restart wrendns-update.socket wrendns-update-job.socket. To update by hand meanwhile: {by_hand}."
+            "The update helper on this node does not answer: its sockets are stopped or failed. A socket systemd stopped after too many connections starts again by itself within about a minute (units version 3 or later); otherwise restart them on the node: sudo systemctl restart wrendns-update.socket wrendns-update-job.socket (sudo wrendns update-helper status shows their state). To update by hand meanwhile: {by_hand}."
         ),
         HelperState::UnitsOutdated => format!(
             "The update helper's units on this node are older than this build needs. Run this once on it: {by_hand} (or sudo wrendns update-helper install). After that, Update works from here."

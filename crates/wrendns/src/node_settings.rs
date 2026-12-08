@@ -195,7 +195,7 @@ pub(crate) fn describe(
 /// node's section (`w.name` is the node).
 pub(crate) fn plan(src: &Sources, state: &State, w: &ManagedWrite) -> Result<ManagedPlan, Problem> {
     let section = settings_kinds::section(w.kind);
-    may_change(w.kind, w.role, w.agent.as_deref())?;
+    may_change_for_write(w.kind, w.role, w.role_name.as_deref(), w.agent.as_deref())?;
     let file = src.file_config.load_full();
     let me = node_name(&file);
     let node = w.name.trim().to_owned();
@@ -277,15 +277,18 @@ pub(crate) fn plan(src: &Sources, state: &State, w: &ManagedWrite) -> Result<Man
         candidate: merged,
         redirect: None,
         node: None,
+        hidden_by_file: false,
     })
 }
 
-/// Who may change a per-node section (ADR-1006): an agent never; the cache an operator or an admin
-/// (T27.2); the support and update switches an admin (T27.11). A write whose role an older node
-/// didn't send is refused until that node is upgraded.
-pub(crate) fn may_change(
+/// Who may change a per-node section (ADR-1006, ADR-1049): an agent never; the cache an operator,
+/// an admin, or a custom role authorized for `cache` on the primary (T27.2, T36.3); the support
+/// and update switches an admin only (T27.11). A write whose role an older node didn't send is
+/// refused until that node is upgraded.
+fn may_change_for_write(
     kind: ManagedKind,
     role: Option<Role>,
+    role_name: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(), Problem> {
     let section = settings_kinds::section(kind);
@@ -295,6 +298,16 @@ pub(crate) fn may_change(
             format!("agents can't change `[{section}]`"),
         )
         .hint("Ask an admin to make this change in the UI."));
+    }
+    // REQ: API-004 (T36.3) — custom roles authorized on the primary for `cache:update` /
+    // `cache:remove` may change `[cache]` (never `[support]` or `[updates]`, which stay
+    // built-in admin-only).
+    let is_custom = role_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|n| Role::parse(&n.to_ascii_lowercase()).is_none());
+    if kind == ManagedKind::Cache && is_custom {
+        return Ok(());
     }
     let lowest = if kind == ManagedKind::Cache {
         Role::Operator
@@ -314,7 +327,7 @@ pub(crate) fn may_change(
             ),
         )
         .hint("Upgrade that node first, or make the change on the primary.")),
-        Some(r) if r >= lowest => Ok(()),
+        Some(r) if !is_custom && r >= lowest => Ok(()),
         Some(_) => Err(Problem::new(
             Code::Forbidden,
             format!("only {who} can change `[{section}]` on a node"),

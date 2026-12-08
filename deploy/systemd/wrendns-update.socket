@@ -1,11 +1,16 @@
 # REQ: OPS-903 (ADR-1124 points 1 and 9; design docs/design/ui-updates.md 4.1) — the update
 # helper's main socket: one root `wrendns-update@.service` per connection, for `install` and
 # `status`. Only the node's group may connect; the helper serves only the node's uid
-# (SO_PEERCRED). Embedded in the binary (units version 1) and written only by root
+# (SO_PEERCRED). Embedded in the binary (units version 3) and written only by root
 # (`wrendns update-helper install`); @PREFIX@ is the install prefix.
 [Unit]
 Description=WrenDNS update helper socket (install and status)
 Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/design/ui-updates.md
+# When systemd stops this socket (a storm on a systemd before 255 trips the trigger limit below),
+# it starts the restart timer: 60 s later `update-helper restart-sockets` restarts a socket in
+# Result=trigger-limit-hit that is still enabled. Nothing runs while the socket is healthy, and a
+# socket an administrator stopped is not failed (ADR-1125 point 30).
+OnFailure=wrendns-update-restart.timer
 
 [Socket]
 ListenStream=/run/wrendns-update.sock
@@ -16,9 +21,20 @@ Accept=yes
 MaxConnections=4
 # Far above what MaxConnections and the helper's own limits allow a well-behaved node: the
 # trigger limit is not the rate control, and a socket that trips it stops listening until root
-# restarts it (the node then reports update_helper_unreachable).
-TriggerLimitIntervalSec=10s
-TriggerLimitBurst=1000
+# restarts it (the node then reports update_helper_unreachable). Every connection counts,
+# those refused at MaxConnections too: 6,000 in 60 s is nearly three times the 2,100 of T43.2's
+# flood however fast systemd takes them, with at most 4 root instances at once.
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=6000
+# The rate at which systemd takes connections at all: 150 per 2 s, systemd's own default from
+# 255, stated so the arithmetic does not rest on a distribution's default. Any 60 s then holds at
+# most 31 x 150 = 4,650 connections, under the 6,000 above, so a storm from the node cannot stop
+# the socket. systemd before 255 has no such limit (it logs these two keys as unknown and
+# ignores them); there a storm stops the socket within seconds, after about 75 to 90 root
+# instances (ADR-1125 point 26f), and the restart timer above starts it again 60 s later: at most
+# one restart a minute, each opening one more window of this limit (ADR-1125 point 30).
+PollLimitIntervalSec=2s
+PollLimitBurst=150
 
 [Install]
 WantedBy=sockets.target

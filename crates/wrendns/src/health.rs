@@ -18,6 +18,8 @@ use wrendns_api::model::{ClusterView, Health, HealthReason, ListInfo, TimeBucket
 
 pub(crate) const DEGRADED: &str = "degraded";
 pub(crate) const SEVERE: &str = "severe";
+/// REQ: API-910 (T43.6) — a note that is shown and leaves the level as it is.
+pub(crate) const INFO: &str = "info";
 /// SERVFAIL shares (percent) over the last 5 minutes that degrade or are severe...
 pub(crate) const SERVFAIL_DEGRADED: f64 = 5.0;
 pub(crate) const SERVFAIL_SEVERE: f64 = 25.0;
@@ -220,6 +222,59 @@ pub(crate) fn cmdb_reasons(s: &wrendns_api::cmdb_api::CmdbStatus) -> Vec<HealthR
     out
 }
 
+/// REQ: DSC-918 (T31.9b; design section 3.3) — the observation feed runs and no companion has
+/// pulled for 24 hours (since the producer started or since the last pull): one degraded reason,
+/// never a DNS one. `quiet_ms` is how long it has been, when it is at least 24 hours.
+pub(crate) fn feed_reasons(quiet_ms: Option<i64>) -> Vec<HealthReason> {
+    let Some(ms) = quiet_ms else {
+        return Vec::new();
+    };
+    vec![reason(
+        DEGRADED,
+        "cmdb_feed_unpulled",
+        format!(
+            "the observation feed is on and no CMDB companion has pulled it for {} hours. DNS is unaffected",
+            ms / 3_600_000
+        ),
+        "#/settings",
+    )]
+}
+
+/// REQ: DSC-918 (T31.9b review; ADR-1118 note (m)) - the latest batch of a source left records out
+/// of the observation feed for want of room (the snapshot store's cap or the tracked records' cap):
+/// new devices are then not sent to the companion. One degraded reason, never a DNS one. Its words
+/// name the limit that was hit (T31.9b third review): the snapshot store, which `ring_mib` raises
+/// only above 4 (the store holds at least 4 MiB), or the tracked records, which no setting raises.
+pub(crate) fn feed_full_reasons(left_out: Option<crate::cmdb::feed::LeftOut>) -> Vec<HealthReason> {
+    let Some(l) = left_out.filter(|l| l.total() > 0) else {
+        return Vec::new();
+    };
+    let mut why: Vec<String> = Vec::new();
+    if l.room > 0 {
+        why.push(format!(
+            "{} for want of room in the snapshot store (it holds `[cmdb_feed] ring_mib` and at least 4 MiB, so only a `ring_mib` above 4 adds room)",
+            l.room
+        ));
+    }
+    if l.tracked > 0 {
+        why.push(format!(
+            "{} because the producer already tracks the most records it keeps ({}; no setting raises it: fewer sources or smaller networks do)",
+            l.tracked,
+            crate::cmdb::feed::MAX_TRACKED
+        ));
+    }
+    vec![reason(
+        DEGRADED,
+        "cmdb_feed_full",
+        format!(
+            "the observation feed leaves {} source records out, so they are not sent to the CMDB companion (a new device may be among them): {}. DNS is unaffected",
+            l.total(),
+            why.join("; ")
+        ),
+        "#/settings",
+    )]
+}
+
 /// REQ: DSC-908, CLD-920 (ADR-1096 point 5; T36.10a0) — a change the upgrade gate is holding back
 /// because a member's build does not know the new section or secret kind: degraded, DNS
 /// unaffected. `holds` are the refusals' words, which name the member and its version.
@@ -304,6 +359,29 @@ pub(crate) fn anchor_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthRe
         .into_iter()
         .map(|(code, text)| reason(DEGRADED, code, text, "#/settings?tab=queries"))
         .collect()
+}
+
+/// REQ: CLD-912 (T36.18, ADR-1062 point 2) — an expired platform key manifest
+/// (`platform_keys_expired`) or stale platform freshness (`platform_stale`): degraded, DNS
+/// unaffected. Never raised on an unlinked offline node on first boot.
+pub(crate) fn platform_reasons(items: Vec<(&'static str, String)>) -> Vec<HealthReason> {
+    items
+        .into_iter()
+        .map(|(code, text)| reason(DEGRADED, code, text, "#/settings?tab=cloud"))
+        .collect()
+}
+
+/// REQ: API-004, CLD-902 (T36.6 AC 8, ADR-1051 point 6) — an unacknowledged Certificate
+/// Transparency alert raises a severe health reason and blocks relayed sign-in until acknowledged
+/// on the LAN (DNS answering is unaffected).
+pub(crate) fn cloud_ct_alert_reason(detail: Option<&str>) -> HealthReason {
+    let summary = match detail.filter(|d| !d.trim().is_empty()) {
+        Some(d) => format!(
+            "Unacknowledged Certificate Transparency alert ({d}): relayed sign-in is blocked until acknowledged on the local network."
+        ),
+        None => "Unacknowledged Certificate Transparency alert: relayed sign-in is blocked until acknowledged on the local network.".to_owned(),
+    };
+    reason(SEVERE, "cloud_ct_alert", summary, "#/settings?tab=cloud")
 }
 
 fn reason(level: &str, code: &str, summary: String, link: &str) -> HealthReason {
@@ -846,7 +924,12 @@ pub(crate) fn summarize(
     missing_nodes: Vec<String>,
     checked_at: String,
 ) -> Health {
-    let rank = |r: &HealthReason| u8::from(r.level == SEVERE);
+    // REQ: API-910 (T43.6) — severe, then degraded, then `info` notes last.
+    let rank = |r: &HealthReason| match r.level.as_str() {
+        SEVERE => 2u8,
+        INFO => 0,
+        _ => 1,
+    };
     reasons.sort_by(|a, b| {
         rank(b)
             .cmp(&rank(a))
@@ -855,7 +938,9 @@ pub(crate) fn summarize(
     });
     let level = if reasons.iter().any(|r| r.level == SEVERE) {
         SEVERE
-    } else if reasons.is_empty() {
+    } else if reasons.iter().all(|r| r.level == INFO) {
+        // REQ: API-910 (T43.6, design 8.2) — an `info` note (`update_helper_units_outdated`) is
+        // shown, and leaves the level healthy.
         "healthy"
     } else {
         DEGRADED
@@ -1138,6 +1223,31 @@ mod tests {
             cert_days_left: cert_days,
             ..wrendns_api::model::ProbeResult::default()
         }
+    }
+
+    // REQ: API-910 (T43.6, design 8.2) — an `info` note leaves the level healthy and is listed after
+    // the degraded and severe reasons, whatever its node or code.
+    #[test]
+    fn api_910_info_notes_rank_below_degraded() {
+        let r = vec![
+            reason(INFO, "a_note", "n".into(), ""),
+            reason(DEGRADED, "z_fault", "d".into(), ""),
+            reason(SEVERE, "zz_down", "s".into(), ""),
+        ];
+        assert_eq!(
+            codes(&summarize(r, vec![], String::new())),
+            vec![
+                ("severe", "zz_down"),
+                ("degraded", "z_fault"),
+                ("info", "a_note")
+            ]
+        );
+        let h = summarize(
+            vec![reason(INFO, "a_note", "n".into(), "")],
+            vec![],
+            String::new(),
+        );
+        assert_eq!(h.level, "healthy");
     }
 
     // REQ: OBS-020 (ADR-107) — a probe failing twice degrades; every listener failing is

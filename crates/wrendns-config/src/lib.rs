@@ -15,7 +15,10 @@
 
 pub mod categories;
 pub mod cmdb;
+pub mod cmdb_feed;
+pub mod companion;
 pub mod credentials;
+pub mod dhcp;
 pub mod discovery;
 pub mod dns_provider;
 mod env;
@@ -38,6 +41,12 @@ use std::path::Path;
 use toml::{Table, Value};
 
 pub use cmdb::CmdbConfig;
+pub use cmdb_feed::CmdbFeedConfig;
+pub use companion::{
+    CompanionConfig, CompanionPage, CompanionRecord, CompanionRole, CompanionSection,
+    ParsedUpstream, companion_widened,
+};
+pub use dhcp::{DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac};
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,
     SnmpVersion, UnifiReads,
@@ -50,8 +59,8 @@ pub use schema::*;
 pub use types::{ByteSize, Cidr, SafeString, SourceSpec, parse_rfc3339, parse_source};
 pub use validate::{
     MAX_LISTS, MAX_PUBLIC_URL, MatchKey, UPSTREAM_SCHEMES, addrs_clash, check_public_url,
-    dnstap_address_ok, otlp_errors, probe_target, provider_errors as oidc_provider_errors,
-    sink_errors, valid_list_name,
+    cloud_lan_network_ok, dnstap_address_ok, otlp_errors, probe_target,
+    provider_errors as oidc_provider_errors, sink_errors, valid_list_name,
 };
 
 /// A config problem located by its key path (e.g. `upstream[1].url`, `cache.bogus`).
@@ -219,6 +228,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "clients",
         "discovery",
         "cmdb",
+        "cmdb_feed",
         "cache",
         "support",
         "updates",
@@ -229,6 +239,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "slo",
         "probe",
         "upstream_check",
+        "cloud",
     ] {
         if let Some(Value::Table(t)) = root.get(section) {
             keys.extend(t.keys().map(|k| format!("{section}.{k}")));

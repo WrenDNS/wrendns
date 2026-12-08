@@ -18,7 +18,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use wrendns_config::Config;
 
-use super::model::{RecKind, Record, SourceBatch, norm_port};
+use super::model::{RecKind, Record, SourceBatch, SourceId, norm_port};
 use crate::devices::Leases;
 use crate::discovery::inventory::{NameKind, Observation, Source};
 
@@ -121,6 +121,7 @@ pub(crate) fn records_from_observations(
             && !r.attrs.contains_key("name")
         {
             r.text("name", name.clone());
+            r.name_kind = Some(*kind);
             if is_hostname_kind(*kind) && !r.attrs.contains_key("hostname") {
                 r.text("hostname", name.clone());
             }
@@ -208,28 +209,56 @@ pub(crate) fn from_lease_view(
     by_router
         .into_iter()
         .map(|(router, obs)| {
-            let source = match kinds.get(&router) {
-                Some(k) => format!("{k}:{router}"),
-                None => "lease".to_owned(),
+            let origin = match kinds.get(&router) {
+                Some(k) => SourceId::named(k, &router),
+                None => SourceId::fixed("lease"),
             };
-            SourceBatch {
-                records: records_from_observations(&obs, &source, now),
-                source,
-                complete: true,
-                at: now,
-            }
+            let records = records_from_observations(&obs, &origin.key(), now);
+            SourceBatch::new(origin, records, true, now)
         })
         .collect()
 }
 
-/// A feed's observations as one complete batch under `source`.
-pub(crate) fn batch_from_observations(obs: &[Observation], source: &str, now: i64) -> SourceBatch {
-    SourceBatch {
-        source: source.to_owned(),
-        complete: true,
-        records: records_from_observations(obs, source, now),
-        at: now,
+/// REQ: OPS-008, DSC-918 (T51.5) — WrenDNS's own DHCPv4 leases as `dhcp:<node>` complete batches
+/// (class 1 bindings, router-alias name rank). Probe MACs, expired leases, and offline rows are
+/// excluded by [`crate::discovery::sources::lease_observations`]. Always emits a batch for
+/// `default_node` so cleared/expired leases mark missing and produce `Op::Gone`.
+pub(crate) fn from_dhcp_leases(view: &Leases, default_node: &str, now: i64) -> Vec<SourceBatch> {
+    let obs = crate::discovery::sources::lease_observations(
+        view,
+        Source::Dhcp,
+        u64::try_from(now).unwrap_or(0),
+    );
+    let mut by_node: BTreeMap<String, Vec<Observation>> = BTreeMap::new();
+    by_node.entry(default_node.to_owned()).or_default();
+    for o in obs {
+        let node = o
+            .name_origin
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_node)
+            .to_owned();
+        by_node.entry(node).or_default().push(o);
     }
+    by_node
+        .into_iter()
+        .map(|(node, obs)| {
+            let origin = SourceId::named("dhcp", &node);
+            let records = records_from_observations(&obs, &origin.key(), now);
+            SourceBatch::new(origin, records, true, now)
+        })
+        .collect()
+}
+
+/// A feed's observations as one complete batch under `origin` (its parts as the caller knows
+/// them: the router's or agent's configured name is never parsed out of a composed key).
+pub(crate) fn batch_from_observations(
+    obs: &[Observation],
+    origin: SourceId,
+    now: i64,
+) -> SourceBatch {
+    let records = records_from_observations(obs, &origin.key(), now);
+    SourceBatch::new(origin, records, true, now)
 }
 
 // -- config and cluster ------------------------------------------------------------------------
@@ -304,9 +333,12 @@ pub(crate) fn from_config(cfg: &Config, node: &str, now: i64) -> SourceBatch {
             now,
         );
         let url = u.url.as_str();
+        // REQ: API-014 (ADR-1118, note of 2026-12-01) - the address as `redact_url` shows it: a
+        // password (else a user name) and secret query values never reach the store, the CMDB's
+        // routes or a search.
         r.text("key", format!("upstream:{}", u.name))
             .text("name", u.name.as_str())
-            .text("address", url)
+            .text("address", wrendns_config::credentials::url_shown(url))
             .text(
                 "protocol",
                 url.split_once("://").map_or("", |(s, _)| s).to_owned(),
@@ -333,12 +365,7 @@ pub(crate) fn from_config(cfg: &Config, node: &str, now: i64) -> SourceBatch {
             .text("node", node);
         records.push(r);
     }
-    SourceBatch {
-        source: "config".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("config"), records, true, now)
 }
 
 /// A cluster member, as the CMDB needs it.
@@ -356,26 +383,27 @@ pub(crate) fn from_cluster(nodes: &[NodeRow], now: i64) -> SourceBatch {
         .iter()
         .map(|n| {
             let mut r = Record::new("cluster", &format!("node:{}", n.id), RecKind::Node, now);
+            // REQ: API-014 - an advertised address is a URL (`[cluster.init] advertise`): kept as
+            // `redact_url` shows it, as an upstream's is.
             r.text("key", format!("node:{}", n.id))
                 .text("name", n.id.clone())
-                .text("address", n.address.clone())
+                .text(
+                    "address",
+                    wrendns_config::credentials::url_shown(&n.address),
+                )
                 .text("role", if n.primary { "primary" } else { "replica" })
                 .text("version", n.version.clone());
             r
         })
         .collect();
-    SourceBatch {
-        source: "cluster".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("cluster"), records, true, now)
 }
 
 /// A network a router reported or this node is on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NetRow {
-    pub(crate) source: String,
+    /// The router's `#networks` feed, or this node's own networks under `cluster`.
+    pub(crate) source: SourceId,
     pub(crate) name: String,
     pub(crate) cidr: String,
     pub(crate) vlan: Option<u16>,
@@ -387,11 +415,12 @@ pub(crate) struct NetRow {
 /// Networks as batches, one per source (a router's networks, or this node's interfaces under
 /// `cluster`). A network is one CI by its CIDR and VLAN whoever reports it.
 pub(crate) fn from_networks(rows: &[NetRow], now: i64) -> Vec<SourceBatch> {
-    let mut by: BTreeMap<String, Vec<Record>> = BTreeMap::new();
+    let mut by: BTreeMap<String, (SourceId, Vec<Record>)> = BTreeMap::new();
     for n in rows {
+        let source = n.source.key();
         let key = format!("network:{}|{}", n.cidr, n.vlan.unwrap_or(0));
         let mut r = Record::new(
-            &n.source,
+            &source,
             &format!("net:{}|{}", n.cidr, n.name),
             RecKind::Network,
             now,
@@ -405,15 +434,13 @@ pub(crate) fn from_networks(rows: &[NetRow], now: i64) -> Vec<SourceBatch> {
         r.opt_text("gateway", n.gateway.clone());
         r.opt_text("domain", n.domain.clone());
         r.opt_text("purpose", n.purpose.clone());
-        by.entry(n.source.clone()).or_default().push(r);
+        by.entry(source)
+            .or_insert_with(|| (n.source.clone(), Vec::new()))
+            .1
+            .push(r);
     }
-    by.into_iter()
-        .map(|(source, records)| SourceBatch {
-            source,
-            complete: true,
-            records,
-            at: now,
-        })
+    by.into_values()
+        .map(|(origin, records)| SourceBatch::new(origin, records, true, now))
         .collect()
 }
 
@@ -450,12 +477,7 @@ pub(crate) fn from_queries(clients: &[([u8; 16], u64)], cfg: &Config, now: i64) 
         records.push(r);
     }
     records.sort_by(|a, b| a.key.cmp(&b.key));
-    SourceBatch {
-        source: "queries".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("queries"), records, true, now)
 }
 
 /// A workload of the Kubernetes feature, as the CMDB needs it.
@@ -484,12 +506,7 @@ pub(crate) fn from_workloads(rows: &[WorkloadRow], now: i64) -> SourceBatch {
             r
         })
         .collect();
-    SourceBatch {
-        source: "k8s".to_owned(),
-        complete: true,
-        records,
-        at: now,
-    }
+    SourceBatch::new(SourceId::fixed("k8s"), records, true, now)
 }
 
 #[cfg(test)]
@@ -648,6 +665,75 @@ cidr = "192.168.1.0/24"
         );
     }
 
+    /// REQ: API-014, DSC-902 (ADR-1118, note of 2026-12-01) - an upstream's (and a node's) address
+    /// is kept without its credentials: the password (else the user name) and secret query values
+    /// become the marker; an address with none is kept as configured.
+    #[test]
+    fn api_014_upstream_address_holds_no_credential() {
+        let cfg = wrendns_config::Loader::new()
+            .toml_str(
+                "t",
+                r#"
+[[upstream]]
+name = "pw"
+url = "https://me:s3cretpw@doh.example/dns-query"
+[[upstream]]
+name = "user"
+url = "https://tokenuser@doh.example/dns-query"
+[[upstream]]
+name = "q"
+url = "https://doh.example/dns-query?key=s3cretkey&x=1"
+[[upstream]]
+name = "plain"
+url = "tls://1.1.1.1:853"
+"#,
+            )
+            .load()
+            .unwrap()
+            .config;
+        let b = from_config(&cfg, "dns1", secs(NOW));
+        let addr = |n: &str| {
+            b.records
+                .iter()
+                .find(|r| r.key == format!("upstream:{n}"))
+                .unwrap()
+                .attrs["address"]
+                .clone()
+        };
+        assert_eq!(
+            addr("pw"),
+            serde_json::json!("https://me:<redacted>@doh.example/dns-query")
+        );
+        assert_eq!(
+            addr("user"),
+            serde_json::json!("https://<redacted>@doh.example/dns-query")
+        );
+        assert_eq!(
+            addr("q"),
+            serde_json::json!("https://doh.example/dns-query?key=<redacted>&x=1")
+        );
+        assert_eq!(addr("plain"), serde_json::json!("tls://1.1.1.1:853"));
+        let nodes = from_cluster(
+            &[NodeRow {
+                id: "dns1".into(),
+                address: "https://n:s3cretnode@10.0.0.2:7443".into(),
+                primary: true,
+                version: "0.8.0".into(),
+            }],
+            secs(NOW),
+        );
+        assert_eq!(
+            nodes.records[0].attrs["address"],
+            serde_json::json!("https://n:<redacted>@10.0.0.2:7443")
+        );
+        let all =
+            serde_json::to_string(&b.records.iter().map(|r| &r.attrs).collect::<Vec<_>>()).unwrap();
+        assert!(
+            !all.contains("s3cret") && !all.contains("tokenuser"),
+            "{all}"
+        );
+    }
+
     /// REQ: DSC-902 - the queries source keeps private addresses outside the container ranges (or the
     /// configured subnets), carries no count, and is keyless.
     #[test]
@@ -712,7 +798,7 @@ cidr = "192.168.1.0/24"
         let mut written = 0;
         for cycle in 0..3i64 {
             let at = secs(NOW) + cycle * 60;
-            let b = batch_from_observations(&ha, "home_assistant:ha", at);
+            let b = batch_from_observations(&ha, SourceId::named("home_assistant", "ha"), at);
             let r = e.ingest(b, at).unwrap();
             if cycle > 0 {
                 written += r.written + r.went_absent;

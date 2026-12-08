@@ -29,12 +29,12 @@ import brand  # noqa: E402  (the brand's tokens, fonts and logos, from brand/: c
 PAGES = ["index.html", "start.html", "download.html", "support.html", "thanks.html", "privacy.html", "terms.html", "faq.html", "kubernetes.html","install.html", "how-it-works.html", "groups.html", "agents.html", "monitoring.html", "map.html", "kubernetes-workloads.html", "failover-drills.html", "tour.html",
          # ADR-122 — the Guides menu.
          "guides.html", "guide-settings.html", "guide-cluster.html", "guide-kubernetes.html", "guide-upgrades.html",
-         "guide-blocking.html", "guide-devices.html", "guide-encrypted.html", "guide-changes.html", "guide-monitoring.html",
+         "guide-blocking.html", "guide-devices.html", "guide-dhcp.html", "guide-encrypted.html", "guide-changes.html", "guide-monitoring.html",
          "guide-users.html",
          "config.html", "helm-values.html", "glossary.html", "performance.html", "standards.html", "decisions.html", "nerds.html",
          # The Developers section (Reference menu): how to work on and extend WrenDNS.
          "developers.html", "dev-gates.html", "dev-budgets.html", "dev-api.html", "dev-cluster.html", "dev-icons.html",
-         "dev-ui-tests.html", "dev-svelte.html"]
+         "dev-ui-tests.html", "dev-svelte.html", "companions.html"]
 STATUS_ORDER = {"supported": 0, "partial": 1, "planned": 2}
 
 

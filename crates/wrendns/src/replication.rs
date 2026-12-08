@@ -99,7 +99,18 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_dns_delegation(&v) {
         out.push(Feature::DnsProviderDelegation);
     }
+    if shared_uses_cloud(&v) {
+        out.push(Feature::Cloud);
+    }
     out
+}
+
+/// Whether a shared configuration (as JSON) has a non-empty `[cloud] lan_networks` list.
+fn shared_uses_cloud(v: &serde_json::Value) -> bool {
+    v.get("cloud")
+        .and_then(|c| c.get("lan_networks"))
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
 }
 
 /// Whether a shared configuration (as JSON) has a `delegated` `[[dns_provider]]` entry.
@@ -163,7 +174,58 @@ pub(crate) fn effective(file: &Config) -> Config {
             }
         }
     }
-    unpinned(file)
+    with_device_ids(file, crate::client_ids::mints())
+}
+
+/// REQ: DSC-919 (T42.1, ADR-1118 point 3) - [`unpinned`], after every configured device was given
+/// its registry ID: on the node that takes the writes (a standalone node or the primary), a device
+/// with none gets one, stored, and the configuration is built again with it. A replica, an
+/// emergency primary and a resolver pod mint nothing: they take the IDs the primary publishes.
+/// REQ: DSC-919 (review of T42.1) - nor does a process that does not hold the data directory
+/// (`mints` false: a command-line load), which applies the stored IDs and writes nothing.
+pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
+    let cfg = unpinned(file);
+    if !(mints && takes_writes(file)) {
+        return cfg;
+    }
+    let cfg = if crate::client_ids::mint(&cfg) {
+        unpinned(file)
+    } else {
+        cfg
+    };
+    // REQ: DSC-919 (T31.10a) - the CMDB hints of devices that are gone are dropped, so the hints
+    // never outgrow the registry (they are not configuration: nothing is built again).
+    crate::cmdb_hint::prune(&cfg);
+    cfg
+}
+
+/// REQ: DSC-919 (second review of T42.1) - the server's first build (`cfg`, of `file`) is made
+/// before it holds the data directory, so it minted nothing. Once it holds it (`mints`), every
+/// device without an ID gets one, `state.db` made for them on a node's very first start, and the
+/// configuration is built again: the node serves nothing without its devices' IDs. A pinned
+/// primary mints for what it would publish once unpinned, as a reload does.
+pub(crate) fn ids_at_start(file: &Config, cfg: Config, mints: bool) -> Config {
+    if !mints || !takes_writes(file) {
+        return cfg;
+    }
+    let pinned = identity(file).is_some_and(|id| matches!(id.meta.role, Some(node::Role::Primary)))
+        && rollout::pinned_manifest(&node::dir_of(data_dir(file))).is_some();
+    let wrote = if pinned {
+        crate::client_ids::mint_with(&unpinned(file), true)
+    } else {
+        crate::client_ids::mint_with(&cfg, true)
+    };
+    if wrote { effective(file) } else { cfg }
+}
+
+/// REQ: DSC-919 (T42.1) - whether this node mints registry IDs: a standalone node or the primary,
+/// never a replica, an emergency primary or a resolver pod.
+pub(crate) fn takes_writes(file: &Config) -> bool {
+    !file.cluster.ephemeral
+        && match identity(file) {
+            None => true,
+            Some(id) => matches!(id.meta.role, Some(Role::Primary)),
+        }
 }
 
 /// REQ: CLU-013 — [`effective`] as if the cluster weren't pinned: what the primary would
@@ -959,6 +1021,11 @@ async fn import_identities(
     for id in &rep.signed_out {
         auth.forget_basic(*id);
     }
+    // REQ: API-004, CLU-003 (T36.3) — a replicated custom-role change or user-role change
+    // clears cached HTTP Basic results so updated permissions take effect immediately.
+    if rep.roles_changed {
+        auth.clear_basic_cache();
+    }
     if !rep.replaced_local.is_empty() {
         warn!(users = ?rep.replaced_local, "cluster: users made on this node now use the primary's account of the same name");
     }
@@ -1307,6 +1374,17 @@ impl Primary {
         })
     }
 
+    /// REQ: DSC-919 (T42.1, CLU-010) - whether every member knows the registry IDs on `[[client]]`
+    /// (health names a member that does not while it holds them back).
+    fn ids_known(&self) -> bool {
+        crate::upgrade_gate::enforce(Some(self.cluster.as_ref()), Feature::RegistryIds).is_ok()
+    }
+
+    /// REQ: DSC-919 (T31.10a, CLU-010) - whether every member knows `[[client]] owner`.
+    fn owners_known(&self) -> bool {
+        crate::upgrade_gate::enforce(Some(self.cluster.as_ref()), Feature::ClientOwners).is_ok()
+    }
+
     /// The pinned manifest the primary serves, when pinned.
     fn pinned_manifest(&self) -> Option<ClusterManifest> {
         self.ro.pinned.as_ref()?;
@@ -1330,6 +1408,8 @@ impl Primary {
     async fn gather(&mut self) -> Gather {
         let cfg = self.sources.config.load_full();
         let inherited = self.inherited.as_ref();
+        // REQ: DSC-919 (T42.1) - the IDs held out of the shared configuration, for the blob.
+        let mut shared_ids = Vec::new();
         // What to publish: this node's configuration and newest snapshot; an emergency
         // primary's last authoritative version unchanged; or a pinned version's content.
         let content = if self.emergency || self.ro.pinned.is_some() {
@@ -1366,7 +1446,19 @@ impl Primary {
             });
             (bytes, filter)
         } else {
-            let shared = serde_json::to_vec(&shared_part(&cfg)).unwrap_or_default();
+            let mut shared_v = shared_part(&cfg);
+            // REQ: DSC-919 (T42.1, CLU-010) - a member that does not know the registry IDs
+            // refuses a device that carries one: the IDs stay out until every member knows
+            // them, and travel in the node-managed blob meanwhile.
+            if !self.ids_known() {
+                shared_ids = crate::client_ids::strip_shared(&mut shared_v);
+            }
+            // REQ: DSC-919 (T31.10a, CLU-010) - nor one with an owner: the owners stay out until
+            // every member knows the field (they are shown only, so a member shows none meanwhile).
+            if !self.owners_known() {
+                crate::client_ids::strip_owners(&mut shared_v);
+            }
+            let shared = serde_json::to_vec(&shared_v).unwrap_or_default();
             let compiled = self.sources.lists.load_full().and_then(|l| {
                 l.compiled
                     .lock()
@@ -1491,9 +1583,31 @@ impl Primary {
             let blob = self.nm_cache.as_ref().map(|(_, b, _)| b.clone());
             // REQ: DSC-908 (ADR-1104 point 5) - the start-up hold keeps the locations out of the
             // blob too (the cache keeps the full export, so the release needs no new write).
+            // REQ: DSC-919 (T42.1, CLU-010) - and the devices' IDs move to their own entries
+            // while a member does not know them.
+            let ids_known = self.ids_known();
+            let owners_known = self.owners_known();
+            // The IDs held out of the shared configuration need a blob to travel in.
+            let blob = match blob {
+                None if !ids_known && !shared_ids.is_empty() => {
+                    Some(crate::node_managed::encode(&[]))
+                }
+                b => b,
+            };
             match blob {
-                Some(b) if crate::upgrade_gate::HOLD.active() => {
-                    let held = crate::node_managed::strip_held(&b);
+                Some(b) if crate::upgrade_gate::HOLD.active() || !ids_known || !owners_known => {
+                    let mut held = b;
+                    if crate::upgrade_gate::HOLD.active() {
+                        held = crate::node_managed::strip_held(&held);
+                    }
+                    if !ids_known {
+                        held = crate::node_managed::strip_ids(&held, &shared_ids);
+                    }
+                    // REQ: DSC-919 (T31.10a, CLU-010) - an older member refuses a `client` row
+                    // with an owner when it adopts the rows.
+                    if !owners_known {
+                        held = crate::client_ids::strip_owners_blob(&held);
+                    }
                     let hh = hash(&held);
                     (Some(held), hh)
                 }
@@ -2922,13 +3036,16 @@ device_domain = \"home.arpa\"
                 () = held => {}
             }
         }
+        // The detached write ends as soon as the condition holds; the deadline only bounds a
+        // busy runner (a blocking commit and a reload queued behind other tests' work).
         let mut applied = false;
-        for _ in 0..100 {
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < until {
             if h.src.config.load().location.len() == 1 && h.src.config_writes.try_lock().is_ok() {
                 applied = true;
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(
             applied,

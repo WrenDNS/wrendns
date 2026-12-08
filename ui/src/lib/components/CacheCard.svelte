@@ -125,7 +125,7 @@
     </div>
   {/if}
 
-  <form class="row" onsubmit={lookup}>
+  <form class="row my3" onsubmit={lookup}>
     <input class="grow mono" aria-label="Name to look up" placeholder="www.example.com" bind:value={name} />
     <button>Look up</button>
   </form>
@@ -141,7 +141,7 @@
               <tr>
                 <td>{e.node ?? 'this node'}</td>
                 <td>{e.qtype}{#if e.dnssecOk}<span class="muted small"> (DO)</span>{/if}</td>
-                <td>{e.rcode} · {e.answers} answer{e.answers === 1 ? '' : 's'}{#if e.authentic}<span class="badge ok">validated</span>{/if}</td>
+                <td>{e.rcode} · {e.answers} answer{e.answers === 1 ? '' : 's'}{#if e.authentic}<span class="badge ok ml2">validated</span>{/if}</td>
                 <td class="small">{ttl(e.ttlLeftSeconds)}</td>
                 <td class="num">{num(e.hits)}</td>
               </tr>
@@ -153,7 +153,7 @@
   {/if}
 
   {#if writable}
-    <div class="row">
+    <div class="row my3">
       <label class="small"><input type="checkbox" bind:checked={subtree} /> and everything under it</label>
       {#if stats.length > 1}
         <select aria-label="Node" bind:value={node}>
@@ -170,9 +170,10 @@
       {/if}
     </div>
     {#if showMore}
-      <div class="row" data-testid="cache-flush-more">
+      <div class="row my3" data-testid="cache-flush-more">
         <input
-          class="mono type"
+          class="mono"
+          size="14"
           list="cache-flush-types"
           aria-label="Query type"
           data-testid="cache-flush-type"
@@ -196,13 +197,13 @@
         <button disabled={busy} onclick={() => ask('Flush negative answers', { kind: 'negative' })}>Flush negative answers…</button>
         <button disabled={busy} onclick={() => ask('Flush failed lookups', { kind: 'bogus' })}>Flush failed lookups…</button>
       </div>
-      <div class="row" data-testid="cache-flush-recursor">
+      <div class="row my3" data-testid="cache-flush-recursor">
         <span class="small muted">Recursive resolver:</span>
         <button disabled={busy} onclick={() => ask("Flush the recursor's zone cuts", { recursor: 'cuts' })}>Flush zone cuts…</button>
         <button disabled={busy} onclick={() => ask("Flush the recursor's round-trip times", { recursor: 'rtts' })}>Flush round-trip times…</button>
       </div>
       {#if pending}
-        <div class="row" data-testid="cache-flush-confirm">
+        <div class="row my3" data-testid="cache-flush-confirm">
           <span class="small">{pending.label}{node ? ` on ${node}` : ' on every node'}?</span>
           <button class="danger" disabled={busy} onclick={() => run(pending!.body)}>Yes, flush</button>
           <button class="link" onclick={() => (pending = null)}>Cancel</button>
@@ -223,22 +224,3 @@
     what a name resolves to, use Names on your network.
   </p>
 </section>
-
-<style>
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    align-items: center;
-    margin: 12px 0;
-  }
-  .grow {
-    flex: 1 1 220px;
-  }
-  .type {
-    width: 150px;
-  }
-  .badge {
-    margin-left: 6px;
-  }
-</style>

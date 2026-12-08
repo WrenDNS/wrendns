@@ -612,9 +612,7 @@ mod tests {
     /// collector.
     #[test]
     fn obs_017_one_recent_exemplar_per_bucket() {
-        let _key = crate::privacy::TEST_KEY_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _key = crate::privacy::test_key_lock();
         let (shared, mut s) = sink("");
         let t0 = 1_791_000_000_000_000;
         let n = name("shop.example");
@@ -669,9 +667,7 @@ mod tests {
     /// at most 512.
     #[test]
     fn obs_030_the_exemplar_ring_is_bounded_and_newest_first() {
-        let _key = crate::privacy::TEST_KEY_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _key = crate::privacy::test_key_lock();
         let (shared, mut s) = sink("");
         let t0 = 1_791_000_000_000_000;
         let n = name("shop.example");
@@ -727,9 +723,7 @@ mod tests {
     /// names and clients as the privacy level keeps them, so the trace ID matches the log.
     #[test]
     fn obs_017_traces_sampled_slow_and_private() {
-        let _key = crate::privacy::TEST_KEY_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _key = crate::privacy::test_key_lock();
         let (shared, mut s) = sink(
             "[telemetry.otlp]\nendpoint = \"http://otel:4318\"\ntraces_sample_every = 3\ntraces_slow_ms = 100\n",
         );

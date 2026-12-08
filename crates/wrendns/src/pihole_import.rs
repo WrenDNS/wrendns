@@ -615,7 +615,24 @@ pub(crate) fn build(
             ));
             continue;
         }
-        let exists = current.client.iter().any(|x| x.name.as_str() == name);
+        let held = current.client.iter().find(|x| x.name.as_str() == name);
+        let exists = held.is_some();
+        // REQ: DSC-919 (review of T42.1) - as `PUT /clients/{id}`: a new device's name must not
+        // read as another device's ID.
+        if !exists && wrendns_config::is_device_id(name) {
+            items.push(skip(
+                "device",
+                name,
+                "the name has the form of a device ID (ci_… or dev_… with 32 hexadecimal characters); rename it in Pi-hole",
+            ));
+            continue;
+        }
+        // REQ: DSC-919 (T42.1) - a device the import changes keeps its registry ID; a new one gets
+        // one now.
+        let mut c = c.clone();
+        c.id = held
+            .and_then(|x| x.id.clone())
+            .or_else(|| Some(crate::client_ids::new_safe_id()));
         write_item(
             &mut items,
             &mut writes,
@@ -624,7 +641,7 @@ pub(crate) fn build(
             name,
             exists,
             false,
-            json_of(c)?,
+            json_of(&c)?,
         );
         set_detail(
             &mut items,
@@ -1052,6 +1069,19 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
         .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
     crate::api_backend::refuse_unadopted(&src, &state)?;
     let file = crate::api_backend::plan_files(&src);
+    // REQ: DSC-925 (T44.0) - the devices the import names: their names' origin is the import.
+    // Left before the store write, so a reload that runs between the write and this request's
+    // own reload (a timer, a file watcher) still finds it; withdrawn when the write fails.
+    let data_dir = src.config.load().node.data_dir.to_string();
+    let named: Vec<&str> = plan
+        .writes
+        .iter()
+        .filter(|w| w.kind == managed::CLIENT)
+        .map(|w| w.name.as_str())
+        .collect();
+    for n in &named {
+        crate::client_names::hint(&data_dir, n, crate::client_names::NameOrigin::Import);
+    }
     let version = {
         let state = Arc::clone(&state);
         let file = Arc::clone(&file);
@@ -1059,7 +1089,21 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
         let plan = plan.clone();
         tokio::task::spawn_blocking(move || commit(&state, &file, &plan, &by, now()))
             .await
-            .map_err(|e| Problem::internal(format!("request worker failed: {e}")))??
+            .map_err(|e| Problem::internal(format!("request worker failed: {e}")))
+            .and_then(|r| r)
+    };
+    let version = match version {
+        Ok(v) => v,
+        Err(e) => {
+            for n in &named {
+                crate::client_names::withdraw(
+                    &data_dir,
+                    n,
+                    crate::client_names::NameOrigin::Import,
+                );
+            }
+            return Err(e);
+        }
     };
     crate::api_backend::provenance(&by, version);
     // The plan is spent once its change is stored, whatever the reload says.
@@ -1085,6 +1129,34 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
         "counts": plan.counts,
         "source": plan.source,
     }))
+}
+
+/// A worker's successful conversion of a v5 export to `toml`.
+#[cfg(test)]
+pub(crate) fn wire_for_test(toml: &str) -> Wire {
+    Wire {
+        ok: true,
+        error: None,
+        toml: toml.to_owned(),
+        version: "v5".into(),
+        notes: Vec::new(),
+        counts: String::new(),
+        samples: Vec::new(),
+    }
+}
+
+/// REQ: DSC-925 (T44.0) - a kept plan for a conversion's TOML, as a preview of an upload would
+/// leave it; its ID, for [`apply`].
+#[cfg(test)]
+pub(crate) fn plan_for_test(src: &Sources, toml: &str, by: &str) -> String {
+    let state = src.auth.get().map(|a| Arc::clone(a.state())).unwrap();
+    let file = crate::api_backend::plan_files(src);
+    let wire = wire_for_test(toml);
+    let at = now();
+    let plan = build(&file, &state, wire, None, at, by).unwrap();
+    let id = plan.id.clone();
+    keep(plan, at);
+    id
 }
 
 #[cfg(test)]

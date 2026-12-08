@@ -44,6 +44,7 @@ jobs:
       cluster3: ${{ steps.paths.outputs.cluster3 }}
       keepalived: ${{ steps.paths.outputs.keepalived }}
       home-assistant: ${{ steps.paths.outputs.home-assistant }}
+      dhcp: ${{ steps.paths.outputs.dhcp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
@@ -75,6 +76,7 @@ jobs:
                   "crates/wrendns-api/**",
                   "crates/wrendns-store/**",
                   "crates/wrendns-config/**",
+                  "crates/wrendns-observation/**",
                   "Cargo.lock",
                   "Dockerfile",
                   "deploy/cluster3/**",
@@ -94,6 +96,18 @@ jobs:
                   "deploy/ha-test/**",
                   "crates/wrendns-api/src/pihole_api.rs",
                   ".github/workflows/_home-assistant.yml",
+              ],
+              "dhcp": [
+                  "crates/wrendns-dhcp/**",
+                  "crates/wrendns-net/**",
+                  "crates/wrendns-store/src/dhcp*",
+                  "crates/wrendns-config/src/dhcp*",
+                  "crates/wrendns-api/src/dhcp*",
+                  "crates/wrendns/src/dhcp/**",
+                  "crates/wrendns/src/guarded/dhcp*",
+                  "Cargo.lock",
+                  "deploy/dhcp/**",
+                  ".github/workflows/_dhcp.yml",
               ],
           }
 
@@ -149,7 +163,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with: { toolchain: "1.99.0", components: rustfmt }
+        with: { components: rustfmt }
       - run: cargo fmt --all --check
 
   clippy:
@@ -164,7 +178,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with: { toolchain: "1.99.0", components: clippy }
+        with: { components: clippy }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -184,8 +198,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: cargo test --workspace
@@ -204,6 +216,35 @@ jobs:
           set -o pipefail
           cargo test --release -p wrendns-cluster --test sim -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
       # Job logs need a token to read; annotations don't. Surface failing tests there.
+      - name: Annotate failing tests
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "panicked at|^test .* \.\.\. FAILED|^    [a-z0-9_]+(::[a-z0-9_]+)+$" "$RUNNER_TEMP/test.log" \
+            | head -20 | while IFS= read -r line; do echo "::error title=test failure::$line"; done
+
+  # REQ: CLU-903, T51.1, ADR-1134 — parallel 2,000-schedule DHCP failover simulation on ARM64
+  # (~2-3 min) on every main build. Full 10,000 schedules run on tagged releases (release.yml) and
+  # 20,000 schedules run nightly (nightly.yml).
+  dhcp-sim:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: wrendns-dhcp-sim (2k schedules, release)
+        env:
+          DHCP_SIM_SCHEDULES: "2000"
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log"
       - name: Annotate failing tests
         if: failure()
         shell: bash
@@ -235,8 +276,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: sh .github/scripts/apt-install.sh dnsperf
@@ -299,7 +338,7 @@ jobs:
       - run: python3 scripts/check-private.py
         env:
           WRENDNS_PRIVACY_DENYLIST_TEXT: ${{ secrets.PRIVACY_DENYLIST }}
-          WRENDNS_PRIVACY_REQUIRED: ${{ github.repository == 'nbacheller/wrendns' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+          WRENDNS_PRIVACY_REQUIRED: ${{ (github.repository == 'WrenDNS/wrendns' || github.repository == 'nbacheller/wrendns') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
       # REQ: OBS-005 — the Grafana dashboard is regenerated from deploy/grafana/build.py.
       - run: python3 deploy/grafana/build.py --check
       # T10.6 — every P0 requirement has tests or evidence, and docs/v1-requirements.md is current.
@@ -343,8 +382,6 @@ jobs:
       - name: Build (fails over the size budget)
         run: npm run build
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # REQ: API-902 (T27.13) - the e2e server has the guarded framework's test rows and restart hook
@@ -389,8 +426,6 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run build
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # REQ: API-902 (T27.13) - the e2e server has the guarded framework's test rows and restart hook
@@ -505,12 +540,10 @@ jobs:
       - name: ct install (every ci/*-values.yaml)
         run: KUBECONFIG="$RUNNER_TEMP/kubeconfig" ct install --config ct.yaml --all --helm-extra-set-args "--set=image.pullPolicy=IfNotPresent"
 
-  # REQ: OPS-004 — the Pi/Linux paths end to end on a disposable runner: the Compose bundle
-  # (host network, healthcheck, hardening) and install.sh + the systemd unit (signed fake
-  # release, DNS on port 53, upgrade in place, tampered releases refused).
-  # Helm scaled mode on kind is the job `native-helm` below: kind needs a privileged node
-  # container with its own systemd, which an unprivileged container does not give.
-  native:
+  # REQ: OPS-903, NFR-003 — the update helper's tests that need root, in a job of their own: they
+  # compile the unit tests, which `native` does not otherwise build, so beside it they made it
+  # run past its limit. Same events and runners as `native`.
+  helper-root:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
     # OPS-004: the self-hosted runners when the repo variable names them (trusted events; pull
     # requests only while WRENDNS_PR_RUNNER is set, never from forks or Dependabot: they build third-party code), else GitHub-hosted.
@@ -518,21 +551,14 @@ jobs:
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && vars.WRENDNS_PR_RUNNER || '"ubuntu-latest"') || vars.WRENDNS_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
-    # The cluster e2e's maintenance steps (T13.4) add about six minutes; the moved part took about
-    # 23 minutes on a hosted runner. The update helper's root step (T43.2) builds the unit tests
-    # in this profile: about 28 minutes more on a self-hosted runner (CI 2026-11-30).
-    timeout-minutes: 100
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
-      # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
-      - run: cargo build --profile bench-fast -p wrendns --features wedge-test
       # REQ: OPS-903, NFR-003 (T43.2 AC 7 and 12; ADR-1125 point 15l) — the update helper's tests
       # that drop to another uid are #[ignore]d in the unprivileged test jobs (listed there as
       # ignored, never passed unrun) and run here as root, with the module's other tests and the
@@ -540,8 +566,8 @@ jobs:
       # nothing passes with 0 tests, so each run must report tests passed.
       # `--color never`: the job sets CARGO_TERM_COLOR=always, and cargo's coloured "Executable"
       # does not match the pattern (CI 2026-11-30: both paths empty, then "sudo: '': command not
-      # found"). `--features wedge-test` as in the build above, so the integration test reuses
-      # the binary built there instead of linking another. Each path is checked on its own:
+      # found"). `--features wedge-test` as in `native`'s build, so both jobs test the same
+      # binary. Each path is checked on its own:
       # `set -e` does not stop on the first command of an `&&` list.
       - name: update helper children (as root)
         run: |
@@ -564,6 +590,34 @@ jobs:
           }
           as_root "$exe" --include-ignored updatehelper::tests::children
           as_root "$it" --include-ignored
+
+  # REQ: OPS-004 — the Pi/Linux paths end to end on a disposable runner: the Compose bundle
+  # (host network, healthcheck, hardening) and install.sh + the systemd unit (signed fake
+  # release, DNS on port 53, upgrade in place, tampered releases refused).
+  # Helm scaled mode on kind is the job `native-helm` below: kind needs a privileged node
+  # container with its own systemd, which an unprivileged container does not give.
+  native:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
+    # OPS-004: the self-hosted runners when the repo variable names them (trusted events; pull
+    # requests only while WRENDNS_PR_RUNNER is set, never from forks or Dependabot: they build third-party code), else GitHub-hosted.
+    # Each runner has its own network namespace now, so this job's fixed host ports no longer collide.
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && vars.WRENDNS_PR_RUNNER || '"ubuntu-latest"') || vars.WRENDNS_RUNNER || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+    # The cluster e2e's maintenance steps (T13.4) add about six minutes; the moved part took about
+    # 23 minutes on a hosted runner. The update helper's root tests are the job `helper-root`
+    # above: built here, their second compile took this job past its limit on busy runners
+    # (CI 2026-12-01: 62 minutes for that step alone, the job cancelled at 100).
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.environment == 'github-hosted'
+      # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
+      - run: cargo build --profile bench-fast -p wrendns --features wedge-test
       - name: Compose bundle
         run: |
           sh .github/scripts/apt-install.sh dnsutils minisign
@@ -670,8 +724,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
@@ -693,14 +745,12 @@ jobs:
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && vars.WRENDNS_PR_RUNNER || '"ubuntu-latest"') || vars.WRENDNS_RUNNER || '"ubuntu-latest"') }}
     permissions:
       contents: read
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: cargo build --profile bench-fast -p wrendns
@@ -752,14 +802,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build the musl image
         run: docker buildx build --platform linux/amd64 --build-arg PROFILE=bench-fast --load -t wrendns:ci .
       - name: Workers in the image (discovery handshake, Pi-hole import)
         run: bash deploy/worker-image-e2e.sh wrendns:ci
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: Worker tests on an optimized build
@@ -778,8 +826,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: bash deploy/snmp-e2e.sh
@@ -840,5 +886,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.home-assistant == 'true'
     uses: ./.github/workflows/_home-assistant.yml
+    permissions:
+      contents: read
+
+  # REQ: OPS-008, OPS-905, CLU-903 (T51.3) — real DHCPv4 clients (udhcpc, dhcpcd), Kea foreign
+  # server, NET_BIND_SERVICE-only check, and dm-flakey power-cut test (deploy/dhcp).
+  dhcp-e2e:
+    needs: changes
+    if: needs.changes.outputs.dhcp == 'true'
+    uses: ./.github/workflows/_dhcp.yml
     permissions:
       contents: read

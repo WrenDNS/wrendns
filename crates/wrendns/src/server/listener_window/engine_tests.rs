@@ -74,6 +74,7 @@ fn admin() -> GuardedCaller {
             kind: "session",
             remote: Some("192.0.2.10".to_owned()),
             reason: None,
+            relay: None,
         },
         username: "alice".to_owned(),
         session: Some("sess-alice".to_owned()),
@@ -183,6 +184,7 @@ async fn api_902_bad_listener_rolls_back_and_dns_keeps_answering() {
         cfg: Mutex::new(Some(Arc::new(cfg.clone()))),
         on_reload: Some(hook),
         entry: Mutex::default(),
+        ..StubHost::default()
     });
     let engine = Engine::new(
         "pi-a".to_owned(),

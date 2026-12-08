@@ -27,9 +27,6 @@ concurrency:
 
 permissions: {}
 
-env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/wrendns
-
 jobs:
   # One build identity for every architecture of this commit, computed once.
   version:
@@ -48,6 +45,8 @@ jobs:
       # `true` on main and on `v*` tags (pushed, or started there by the release workflow, T9.26):
       # the only refs that push images and sign them. Any other ref builds and tests only.
       publish: ${{ steps.v.outputs.publish }}
+      owner_lower: ${{ steps.v.outputs.owner_lower }}
+      image: ${{ steps.v.outputs.image }}
     steps:
       # The whole history, not one commit: the dependency layer's stamp below is the time of the
       # last commit that changed the dependency inputs, which a one-commit checkout cannot find
@@ -82,6 +81,9 @@ jobs:
           if [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else echo "publish=false" >> "$GITHUB_OUTPUT"; fi
+          owner_lower="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "owner_lower=$owner_lower" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/$owner_lower/wrendns" >> "$GITHUB_OUTPUT"
 
   # One leg per platform, each on its own runner. The build stage is cross-compiled, so an arm leg
   # needs no arm runner; QEMU is only for running the arm image in the smoke test (T0.4 AC: runs on
@@ -103,6 +105,7 @@ jobs:
       # Pushes this platform's image by digest (main and tags only).
       packages: write
     env:
+      IMAGE: ${{ needs.version.outputs.image }}
       PLATFORM: ${{ matrix.platform }}
       ARCH: ${{ matrix.arch }}
       OUT: bin/leg
@@ -115,7 +118,7 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         if: matrix.arch != 'amd64'
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # REQ: OPS-004 (ADR-1075, T39.5) - buildx's `type=gha` cache reads the Actions runtime token
       # and URLs from the environment, and a step's shell does not have them unless an action
@@ -301,12 +304,13 @@ jobs:
       # repository is public (the steps at the end of this job).
       attestations: write
     env:
+      IMAGE: ${{ needs.version.outputs.image }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digest-*
@@ -392,7 +396,7 @@ jobs:
   # `helm install wrendns oci://ghcr.io/<owner>/charts/wrendns --version <v>`. Main
   # publishes `<chart version>-edge.<run>` (appVersion edge); a `v*` tag publishes that version.
   chart:
-    needs: merge
+    needs: [version, merge]
     # A push to main or a v* tag, or the same started by the release workflow (T9.26).
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
@@ -408,7 +412,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
-          OWNER: ${{ github.repository_owner }}
+          OWNER: ${{ needs.version.outputs.owner_lower }}
         run: |
           base=$(awk '/^version:/ {print $2}' deploy/helm/wrendns/Chart.yaml)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; app="$v"

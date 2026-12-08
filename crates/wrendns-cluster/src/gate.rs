@@ -73,11 +73,44 @@ pub enum Feature {
     /// ADR-1124 point 11): nothing is replicated; a member that does not announce it is updated by
     /// hand, and the primary hands over only to members that announce it.
     UiUpdates,
+    /// The registry ID on `[[client]]` (`id`, DSC-919, T42.1, ADR-1118 point 3): `client` refuses
+    /// unknown fields, so an older member refuses a shared configuration whose devices carry one.
+    /// Until every member announces this, the primary publishes the devices without it and the IDs
+    /// travel in the node-managed blob's `client_id` entries, which an older member skips.
+    RegistryIds,
+    /// The owner on `[[client]]` (`owner`, DSC-919, T31.10a, ADR-1118 point 2): `client` refuses
+    /// unknown fields, so an older member refuses a shared configuration whose devices carry one.
+    /// Until every member announces this, the primary publishes the devices without it and the API
+    /// refuses to set one.
+    ClientOwners,
+    /// REQ: CLU-903, CLU-010 (T51.6; ADR-1132) — DHCP lease replication (`Body::Dhcp` frames,
+    /// serving record, generations, and the DHCP-first member removal gate). An older member skips
+    /// tag 8 frames and cannot acknowledge leases or removals, so a cluster with any member that
+    /// does not announce this refuses DHCP replication / serving.
+    DhcpReplication,
+    /// REQ: OPS-008, CLU-010 (T51.8; ADR-1132 point 4; owner decision 2026-12-05) — `relay_agents`
+    /// on `[[dhcp.pool]]`: `DhcpPoolConfig` has `deny_unknown_fields`, so an older replica refuses
+    /// the whole pool entry if `relay_agents` is non-empty.
+    DhcpRelay,
+    /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
+    /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
+    /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
+    /// so linking and `[cloud]` changes wait until every member announces this.
+    Cloud,
+    /// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) — the `[[companion]]` shared registry.
+    /// An older member refuses the unknown `companion` key, so the first companion waits until
+    /// every member announces this.
+    Companions,
+    /// REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — custom RBAC roles replicated with
+    /// identities (`custom_roles` table) and carried as `role_name` on forwarded writes. An older
+    /// member would drop custom roles and fall back on unknown role names, so creating or
+    /// assigning a custom role waits until every member announces this.
+    CustomRoles,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 17] = [
+    pub const ALL: [Feature; 24] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -95,6 +128,13 @@ impl Feature {
         Self::OwnFetchBypass,
         Self::GeoipDatabases,
         Self::UiUpdates,
+        Self::RegistryIds,
+        Self::ClientOwners,
+        Self::DhcpReplication,
+        Self::DhcpRelay,
+        Self::Cloud,
+        Self::Companions,
+        Self::CustomRoles,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -117,6 +157,13 @@ impl Feature {
             Self::OwnFetchBypass => "own_fetch_bypass",
             Self::GeoipDatabases => "geoip_databases",
             Self::UiUpdates => "ui_updates",
+            Self::RegistryIds => "registry_ids",
+            Self::ClientOwners => "client_owners",
+            Self::DhcpReplication => "dhcp_replication",
+            Self::DhcpRelay => "dhcp_relay",
+            Self::Cloud => "cloud",
+            Self::Companions => "companions",
+            Self::CustomRoles => "custom_roles",
         }
     }
 
@@ -142,6 +189,13 @@ impl Feature {
             Self::OwnFetchBypass => "the switch for the node's own downloads past its block lists",
             Self::GeoipDatabases => "the city and network-owner GeoIP databases",
             Self::UiUpdates => "updates from the web UI",
+            Self::RegistryIds => "the device IDs of configured devices",
+            Self::ClientOwners => "the owners of configured devices",
+            Self::DhcpReplication => "DHCP lease replication",
+            Self::DhcpRelay => "relayed DHCP pools",
+            Self::Cloud => "WrenDNS Cloud",
+            Self::Companions => "companion pages",
+            Self::CustomRoles => "custom roles",
         }
     }
 }
@@ -156,7 +210,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 17] = [
+const ANNOUNCED: [Feature; 24] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -174,6 +228,13 @@ const ANNOUNCED: [Feature; 17] = [
     Feature::OwnFetchBypass,
     Feature::GeoipDatabases,
     Feature::UiUpdates,
+    Feature::RegistryIds,
+    Feature::ClientOwners,
+    Feature::DhcpReplication,
+    Feature::DhcpRelay,
+    Feature::Cloud,
+    Feature::Companions,
+    Feature::CustomRoles,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -317,7 +378,14 @@ mod tests {
                 "qlog_answers".to_owned(),
                 "own_fetch_bypass".to_owned(),
                 "geoip_databases".to_owned(),
-                "ui_updates".to_owned()
+                "ui_updates".to_owned(),
+                "registry_ids".to_owned(),
+                "client_owners".to_owned(),
+                "dhcp_replication".to_owned(),
+                "dhcp_relay".to_owned(),
+                "cloud".to_owned(),
+                "companions".to_owned(),
+                "custom_roles".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -398,6 +466,44 @@ mod tests {
         assert_eq!(r.blockers[0].node, "pi-c");
     }
 
+    // REQ: DSC-919 (T42.1) - this build announces `registry_ids`, and a member whose build does not
+    // holds the IDs out of the shared configuration.
+    #[test]
+    fn dsc_919_the_gate_lists_a_member_without_registry_ids() {
+        assert!(knows(&own_features(), Feature::RegistryIds));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::UiUpdates]);
+        let ms = [
+            ("pi-a", "1.4.0", all.as_slice()),
+            ("pi-b", "1.3.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::RegistryIds).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.3.0, which does not know the device IDs of configured devices; upgrade it first"
+        );
+    }
+
+    // REQ: DSC-919 (T31.10a) - this build announces `client_owners`, and a member whose build does
+    // not holds the owners out of the shared configuration.
+    #[test]
+    fn dsc_919_the_gate_lists_a_member_without_client_owners() {
+        assert!(knows(&own_features(), Feature::ClientOwners));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::RegistryIds]);
+        let ms = [
+            ("pi-a", "1.5.0", all.as_slice()),
+            ("pi-b", "1.4.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::ClientOwners).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.4.0, which does not know the owners of configured devices; upgrade it first"
+        );
+    }
+
     // REQ: DSC-908 - a registered member that never connected counts as not knowing.
     #[test]
     fn dsc_908_a_registered_member_that_never_reported_blocks() {
@@ -405,5 +511,92 @@ mod tests {
         assert_eq!(r.blockers[0].node, "node-c");
         assert!(r.to_string().contains("unknown version"), "{r}");
         assert!(check_members(&[], &[], Feature::PemSecrets).is_ok());
+    }
+
+    // REQ: CLU-010, CLU-903 (T51.6 AC4) — this build announces `dhcp_replication`, and a member
+    // whose build does not (or a registered member that has never reported) is refused.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_dhcp_replication() {
+        assert!(knows(&own_features(), Feature::DhcpReplication));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::ClientOwners]);
+        let ms = [
+            ("pi-a", "1.6.0", all.as_slice()),
+            ("pi-b", "1.5.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::DhcpReplication).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.5.0, which does not know DHCP lease replication; upgrade it first"
+        );
+        let r = check_members(&[], &["pi-c".to_owned()], Feature::DhcpReplication).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: CLU-010, OPS-008 (T51.8) — this build announces `dhcp_relay`, and a member whose build
+    // does not is refused.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_dhcp_relay() {
+        assert!(knows(&own_features(), Feature::DhcpRelay));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::DhcpReplication]);
+        let ms = [
+            ("pi-a", "1.6.0", all.as_slice()),
+            ("pi-b", "1.5.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::DhcpRelay).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.5.0, which does not know relayed DHCP pools; upgrade it first"
+        );
+    }
+
+    // REQ: CLD-902, CLU-010 (T36.5, ADR-1120 point 5) — this build announces `cloud`, and a
+    // member whose build does not (or a registered member that has never reported) blocks the gate.
+    #[test]
+    fn cld_902_the_gate_lists_a_member_without_cloud() {
+        assert!(knows(&own_features(), Feature::Cloud));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Locations, Feature::DhcpReplication]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::Cloud).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know WrenDNS Cloud; upgrade it first"
+        );
+        let r = check_members(&[], &["pi-c".to_owned()], Feature::Cloud).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — this build announces `custom_roles`,
+    // and a member whose build does not (or a registered member that has never reported) blocks
+    // the gate.
+    #[test]
+    fn clu_010_the_gate_lists_a_member_without_custom_roles() {
+        assert!(knows(&own_features(), Feature::CustomRoles));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::Cloud, Feature::Companions]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::CustomRoles).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know custom roles; upgrade it first"
+        );
+        let r = check_members(&[], &["pi-c".to_owned()], Feature::CustomRoles).unwrap_err();
+        assert_eq!(r.blockers[0].node, "pi-c");
     }
 }

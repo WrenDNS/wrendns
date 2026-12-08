@@ -20,6 +20,10 @@ pub(super) struct RouterView {
     pub(super) leases: Vec<DhcpLease>,
     /// Each router's status, by name.
     pub(super) statuses: Vec<(String, RouterStatus)>,
+    /// REQ: OPS-905 (T51.3 stage 3) — routers whose `rest/networkconf` read failed or returned
+    /// an unparsable DHCP range.
+    #[serde(default)]
+    pub(super) networks_unreadable: Vec<String>,
 }
 
 /// This node's part: what its own reads found (rows from `[[router]]`, not interfaces, groups
@@ -41,6 +45,7 @@ pub(super) fn own_view(b: &dyn Backend) -> RouterView {
             .into_iter()
             .map(|e| (e.name, e.status))
             .collect(),
+        networks_unreadable: b.router_networks_unreadable(),
     }
 }
 
@@ -128,6 +133,7 @@ mod tests {
             devices: 0,
             used_percent: 0.0,
             outside_pool: 0,
+            dhcp_pool: None,
         }
     }
 
@@ -143,6 +149,9 @@ mod tests {
             dns_name: None,
             offline,
             ipv6: Vec::new(),
+            reserved: false,
+            node: None,
+            state: None,
         }
     }
 
@@ -260,6 +269,7 @@ mod tests {
             networks: vec![net("LAN", "192.168.1.0/24", "router")],
             leases: vec![lease("192.168.1.2", "router", false)],
             statuses: vec![("udm".into(), status("this node", "ok"))],
+            networks_unreadable: Vec::new(),
         };
         let text = serde_json::to_string(&v).unwrap();
         assert!(

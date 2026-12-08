@@ -26,7 +26,8 @@ Environment=WRENDNS_INSTALL=native
 # hand has no supervisor.
 Environment=WRENDNS_SUPERVISOR=systemd
 
-# Port 53 without root: only this capability, nothing else.
+# Ports 53 (DNS) and 67 (DHCPv4, when enabled) without root: only this capability, nothing else.
+# DHCPv4 uses IP_PKTINFO and SO_BROADCAST (no raw sockets, no CAP_NET_RAW; docs/design/dhcp.md §7).
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
@@ -54,7 +55,7 @@ RemoveIPC=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged
-# Netlink is needed for the neighbor table (MAC addresses).
+# Netlink is needed for the neighbor table (MAC addresses and passive DHCP conflict checks).
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 UMask=0027
 

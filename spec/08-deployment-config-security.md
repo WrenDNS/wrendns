@@ -118,7 +118,9 @@ services:
 - **Audit log (API-006):** append-only and hash-chained (each entry includes the previous hash), replicated.
 - **Vulnerability process:** `SECURITY.md`, private advisories, a 90-day disclosure policy.
 
-## 7. DHCP (OPS-008, descoped)
+## 7. DHCP (OPS-008, descoped; restored 2026-12-03, ADR-1132)
+**Restored 2026-12-03 (ADR-1132, owner decision):** WrenDNS may serve DHCPv4, opt-in and off by default; the design is `docs/design/dhcp.md` and the build is M51. The text below is the original, kept for the record; where it says one node and no failover protocol, ADR-1132 and the note replace it.
+
 **Descoped (ADR-091):** WrenDNS doesn't run a DHCP server; the router does. Device names come from the router's DHCP clients (`[[router]]`) and mDNS. The original text, for the record:
 
 DHCPv4 server (static leases, options 3/6/15/42/119, lease file), disabled by default. In clusters, DHCP runs on exactly one designated node (no DHCP failover protocol in v1; documented). Leases feed client naming cluster-wide.

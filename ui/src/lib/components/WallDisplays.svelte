@@ -4,6 +4,7 @@
   // once, when it's made.
   import { api, type S } from '../api';
   import { ago, dateTime } from '../format';
+  import { copyText } from '../theme';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
@@ -58,12 +59,7 @@
     }
   }
   async function copy(n: S['NewDisplay']) {
-    try {
-      await navigator.clipboard.writeText(link(n));
-      copied = true;
-    } catch {
-      copied = false;
-    }
+    copied = await copyText(link(n));
   }
 </script>
 
@@ -75,7 +71,7 @@
     anything. Limit it to the screen's address if you can; revoke it here to sign the screen out.
   </p>
   <ErrorNote {error} />
-  <form class="row" onsubmit={create}>
+  <form class="row-end" onsubmit={create}>
     <label class="small">Name <input bind:value={name} placeholder="hallway" maxlength="64" required data-testid="display-name" /></label>
     <label class="small">Only from <input bind:value={networks} placeholder="10.20.2.40, 10.0.0.0/24 (optional)" data-testid="display-networks" /></label>
     <label class="small">Ends after <input bind:value={days} inputmode="numeric" placeholder="days (optional)" size="10" /></label>
@@ -84,7 +80,7 @@
   {#if made}
     <div class="notice ok" data-testid="display-link">
       <p><strong>{made.info.name}</strong>: open this on the wall's browser. It's shown only now.</p>
-      <p class="mono small link">{link(made)}</p>
+      <p class="mono small break-all link">{link(made)}</p>
       <button type="button" class="small" onclick={() => made && copy(made)}>{copied ? 'Copied' : 'Copy the link'}</button>
     </div>
   {/if}
@@ -110,15 +106,3 @@
     </div>
   {/if}
 </section>
-
-<style>
-  .row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 12px;
-    align-items: end;
-  }
-  .link {
-    word-break: break-all;
-  }
-</style>

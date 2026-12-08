@@ -26,4 +26,10 @@ jobs:
         with:
           persist-credentials: false
       - name: "Three nodes: join, replicate, fail over, restart (deploy/cluster3)"
+        env:
+          KEEP: "1"
         run: bash deploy/cluster3/e2e.sh
+      - name: "Three nodes: WrenDNS Cloud enrolment, countersigning, isolation, unlink (T36.5 AC 7)"
+        env:
+          WRENDNS_IMAGE: wrendns:cluster3-test
+        run: bash deploy/cluster3/cloud_e2e.sh

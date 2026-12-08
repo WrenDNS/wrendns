@@ -84,9 +84,13 @@ const TABLE: &[(&str, Class)] = &[
     ("auth.oidc.provider[].username_claim", Plain),
     ("auth.oidc.public_url", Url),
     ("client[].groups[]", Name(C::Group)),
+    // REQ: DSC-919 (T42.1) - the registry device ID: a stable key for the device, given a pseudonym.
+    ("client[].id", Name(C::Device)),
     ("client[].location", Scan),
     ("client[].match[]", NameOrAddress(C::Device)),
     ("client[].name", Name(C::Device)),
+    // REQ: DSC-919 (T31.10a) - the device's owner: a person's name, given a pseudonym.
+    ("client[].owner", Name(C::User)),
     ("clients.infrastructure[]", Scan),
     ("clients.trust_edns_mac_from[]", Scan),
     ("cache.max_bytes", Plain),
@@ -108,6 +112,42 @@ const TABLE: &[(&str, Class)] = &[
     ("cluster.name", Name(C::Cluster)),
     ("cluster.rollout.canaries[]", Name(C::Node)),
     ("cluster.site", Name(C::Cluster)),
+    // REQ: CLD-902, OPS-011 (T36.5, ADR-1120 point 5) — additional LAN CIDRs for relayed traffic.
+    ("cloud.lan_networks[]", Scan),
+    // REQ: API-906, OPS-011 (T31.20; ADR-1121) - companion pages in shared configuration.
+    ("companion[].address[]", Scan),
+    ("companion[].blocked_paths[]", Plain),
+    ("companion[].claims[]", Plain),
+    ("companion[].icon", Plain),
+    ("companion[].id", Plain),
+    ("companion[].label", Free),
+    ("companion[].pages[].id", Plain),
+    ("companion[].pages[].label", Free),
+    ("companion[].pages[].path", Plain),
+    ("companion[].product", Plain),
+    ("companion[].request_headers[]", Plain),
+    ("companion[].scopes[]", Plain),
+    ("companion[].tls_pin[]", Scan),
+    ("companion[].upstream", Scan),
+    // REQ: OPS-008, OPS-011 (T51.3, ADR-1132) - DHCPv4 pool and reservation configuration.
+    ("dhcp.eligible_nodes[]", Name(C::Node)),
+    ("dhcp.pool[].dns[]", Scan),
+    ("dhcp.pool[].domain", Scan),
+    ("dhcp.pool[].exclusions[]", Scan),
+    ("dhcp.pool[].name", Plain),
+    ("dhcp.pool[].network", Scan),
+    ("dhcp.pool[].ntp[]", Scan),
+    ("dhcp.pool[].range_end", Scan),
+    ("dhcp.pool[].range_start", Scan),
+    // REQ: OPS-008, OPS-011 (T51.8) - authorized DHCPv4 relay-agent IPv4 addresses.
+    ("dhcp.pool[].relay_agents[]", Scan),
+    ("dhcp.pool[].router", Scan),
+    ("dhcp.pool[].search[]", Scan),
+    ("dhcp.reservation[].client", Name(C::Device)),
+    ("dhcp.reservation[].hostname", Name(C::Device)),
+    ("dhcp.reservation[].ip", Scan),
+    ("dhcp.reservation[].mac", Scan),
+    ("dhcp.reservation[].note", Free),
     // REQ: CLD-904 (T36.10b) - a DNS provider names an account and a zone; the credential is a
     // stored secret's name (`credential_ref`), never a value, and the table has no `_file`.
     ("dns_provider[].algorithm", Plain),
@@ -456,10 +496,12 @@ pub fn schema_info() -> &'static SchemaInfo {
     })
 }
 
-/// A key that looks like a credential: the second net, whatever the table says. `*_file`, `*_path`,
-/// `*_scheme` and `*_ref` fields name where a secret is, or how it is sent, and aren't secrets
-/// themselves.
-fn credential_name(key: &str) -> bool {
+/// Whether a key's name says it holds a credential (a secret, a password, a token, key material,
+/// a cookie): the second net, whatever the table says. `*_file`, `*_path`, `*_scheme`, `*_ref` and
+/// `*_refs` fields name where a secret is, or how it is sent, and aren't secrets themselves. Shared
+/// with the observation feed's raw-record redaction (DSC-918), which adds its own words so that
+/// exemption never applies to a device's raw record.
+pub fn credential_name(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     // REQ: OPS-014 (ADR-903 §4) — `*_ref` and `header_refs` name a stored secret: a name, not
     // the value.

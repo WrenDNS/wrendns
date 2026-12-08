@@ -33,13 +33,18 @@ use crate::problem::{Code, Problem};
 /// dropped. Health reasons never mark DNS unhealthy.
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // independent facts the page shows
 pub struct CmdbStatus {
     /// `[cmdb] enabled`.
     pub enabled: bool,
     /// Whether this node is the designated one (the node `[discovery]` designates).
     pub designated: bool,
-    /// The designated node's name, when `[discovery] node` names one.
+    /// The designated node, when `[discovery] node` names one: its name at privacy level 0, its
+    /// label at level 1 (a node ID stays clear), the same label as the node's own records.
     pub node: Option<String>,
+    /// Whether `node` is shown as a label rather than as the name (privacy level 1, and not a node
+    /// ID): the page then says how to tell which node it is.
+    pub node_is_label: bool,
     /// Whether the CMDB's thread runs here.
     pub running: bool,
     /// The end of the 24 h learning period (Unix seconds), while it runs.
@@ -235,6 +240,11 @@ pub struct CmdbCiDetail {
     pub pins: Vec<CmdbPin>,
     /// Ids merged into this CI that still redirect.
     pub aliases: Vec<CmdbAlias>,
+    /// REQ: DSC-918 (T31.9b eighth review) - which labels the sources and keys are shown with:
+    /// `0` at privacy level 0, else the level and a keyed check value that changes when the node
+    /// takes a new hash key. Send it back as `labels` with a link, unlink or split.
+    #[schema(example = "1.Kq3V9xR2mT7c")]
+    pub labels: String,
 }
 
 /// A record by its source and key.
@@ -255,6 +265,14 @@ pub struct CmdbRecordRef {
 #[serde(deny_unknown_fields)]
 pub struct CmdbLinkRequest {
     pub record: CmdbRecordRef,
+    /// REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+    /// from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+    /// changed since (a new hash key, or another privacy level), the change is refused with
+    /// `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+    /// names a record is simply not found (404).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "1.Kq3V9xR2mT7c")]
+    pub labels: Option<String>,
 }
 
 /// Body of `POST /api/v1/cmdb/cis/{id}/unlink`: take a record away from the device in the path.
@@ -262,6 +280,14 @@ pub struct CmdbLinkRequest {
 #[serde(deny_unknown_fields)]
 pub struct CmdbUnlinkRequest {
     pub record: CmdbRecordRef,
+    /// REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+    /// from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+    /// changed since (a new hash key, or another privacy level), the change is refused with
+    /// `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+    /// names a record is simply not found (404).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "1.Kq3V9xR2mT7c")]
+    pub labels: Option<String>,
 }
 
 /// Body of `POST /api/v1/cmdb/cis/{id}/merge`: fold the device in the path into another.
@@ -279,6 +305,14 @@ pub struct CmdbMergeRequest {
 #[serde(deny_unknown_fields)]
 pub struct CmdbSplitRequest {
     pub records: Vec<CmdbRecordRef>,
+    /// REQ: DSC-918 (T31.9b eighth review) - the `labels` of the detail the record was chosen
+    /// from. At privacy level 1 sources and keys are shown as labels; when the node's labels have
+    /// changed since (a new hash key, or another privacy level), the change is refused with
+    /// `labels_changed` (409) and the page reloads. Optional: without it, a label that no longer
+    /// names a record is simply not found (404).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "1.Kq3V9xR2mT7c")]
+    pub labels: Option<String>,
 }
 
 /// One record a change moves.
@@ -346,6 +380,9 @@ pub struct CmdbWrite {
     pub by: String,
     /// Why, as the user gave it (`X-Wrendns-Reason`), kept with the pin and the audit entry.
     pub reason: Option<String>,
+    /// REQ: DSC-918 (T31.9b eighth review) - the labels the page chose the records with
+    /// (`CmdbCiDetail::labels`), when it sent them.
+    pub labels: Option<String>,
 }
 
 /// The query of `GET /api/v1/cmdb/cis`.
@@ -390,7 +427,8 @@ pub(crate) fn write_routes(backend: Shared, auth: Arc<Auth>) -> Router {
 }
 
 /// This node doesn't run the CMDB: it is off, or another node is the designated one. 503, with a
-/// hint that names the node (DNS is unaffected, CLU-004).
+/// hint that names the node as the status's `node` shows it (its label at privacy level 1; DNS is
+/// unaffected, CLU-004).
 pub fn not_here(enabled: bool, designated_node: Option<&str>) -> Problem {
     let detail = if enabled {
         "this node doesn't run the CMDB".to_owned()
@@ -529,6 +567,7 @@ async fn run(
     ext: axum::http::Extensions,
     request: String,
     op: CmdbOp,
+    labels: Option<String>,
     target: String,
 ) -> Response {
     let p = match principal(&ext) {
@@ -574,6 +613,7 @@ async fn run(
         dry_run,
         by: actor.name.clone(),
         reason: actor.reason.clone(),
+        labels,
     };
     match backend.cmdb_manual(w).await {
         Ok(r) => {
@@ -666,6 +706,7 @@ pub(crate) async fn cmdb_link(
             key: req.record.key,
             to: id.clone(),
         },
+        req.labels,
         id,
     )
     .await
@@ -726,6 +767,7 @@ pub(crate) async fn cmdb_unlink(
             key: req.record.key,
             device: id.clone(),
         },
+        req.labels,
         id,
     )
     .await
@@ -781,6 +823,7 @@ pub(crate) async fn cmdb_merge(
             from: id.clone(),
             into: req.into,
         },
+        None,
         id,
     )
     .await
@@ -846,6 +889,7 @@ pub(crate) async fn cmdb_split(
             device: id.clone(),
             records: req.records,
         },
+        req.labels,
         id,
     )
     .await

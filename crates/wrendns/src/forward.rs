@@ -52,6 +52,11 @@ pub(crate) enum Write {
         /// credential is then refused (409 `upgrade_required`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<Role>,
+        /// REQ: API-004 (T36.3; ADR-1049 point 6) — canonical role name (`viewer`, `operator`,
+        /// `admin`, or custom role slug) so the primary resolves custom-role create vs update
+        /// permissions under `If-Match`. Absent from older nodes (N−1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role_name: Option<String>,
         /// REQ: API-014 — the agent token's name when an agent made it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
@@ -68,6 +73,22 @@ pub(crate) enum Write {
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         simulate: Option<SimulateOpts>,
+        /// REQ: DSC-925 (T44.0) - the entry node's word for the caller (absent from an older node:
+        /// `unknown`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+        /// REQ: DSC-919 (review of T42.1) - the registry ID the path named: the primary finds the
+        /// device by it under its write lock. Absent from an older node, and when the path named a
+        /// device by name; an older primary ignores it (the field is not denied).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// REQ: API-004 (T36.3) — caller's built-in role (`Role::Viewer` for custom roles).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<Role>,
+        /// REQ: API-004 (T36.3; ADR-1049 point 6) — canonical role name so the primary enforces
+        /// custom-role `clients:create` vs `clients:update` under `If-Match`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role_name: Option<String>,
     },
     /// REQ: OBS-014 (ADR-103) — acknowledging anomalies (not configuration, so a Git-managed cluster takes it too).
     AnomalyAck(AnomalyAckWrite),
@@ -81,6 +102,9 @@ pub(crate) enum Write {
     /// on the primary, which owns the ownership ledger. Gated by `Feature::DnsProviderLedger` before it
     /// is sent (an older primary refuses the unknown write).
     DnsProvider(DnsProviderOp),
+    /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
+    /// here, never read: an older primary refuses the unknown write (the replica says 503).
+    CmdbHint(wrendns_api::cmdb_hint_api::CmdbHintWrite),
 }
 
 /// REQ: API-014 (ADR-903 §4) — what forward logging shows of a write: everything but a
@@ -97,6 +121,7 @@ impl std::fmt::Debug for Write {
                 by,
                 simulate,
                 role,
+                role_name,
                 agent,
                 node_view,
             } => f
@@ -109,6 +134,7 @@ impl std::fmt::Debug for Write {
                 .field("by", by)
                 .field("simulate", simulate)
                 .field("role", role)
+                .field("role_name", role_name)
                 .field("agent", agent)
                 .field("node_view", node_view)
                 .finish(),
@@ -119,19 +145,44 @@ impl std::fmt::Debug for Write {
                 expect,
                 by,
                 simulate,
+                origin,
+                id,
+                role,
+                role_name,
             } => f
                 .debug_struct("Client")
                 .field("name", name)
-                .field("input", input)
+                // REQ: DSC-919 (review of T31.10a) - the owner is a person's name: whether one
+                // was sent is logged, never the name itself.
+                .field(
+                    "input",
+                    &input.as_ref().map(|i| {
+                        let mut i = i.clone();
+                        i.owner = i
+                            .owner
+                            .map(|o| if o.is_empty() { o } else { "<set>".to_owned() });
+                        i
+                    }),
+                )
                 .field("dry_run", dry_run)
                 .field("expect", expect)
                 .field("by", by)
                 .field("simulate", simulate)
+                .field("origin", origin)
+                .field("id", id)
+                .field("role", role)
+                .field("role_name", role_name)
                 .finish(),
             Self::AnomalyAck(a) => f.debug_tuple("AnomalyAck").field(a).finish(),
             Self::ListsRefresh(a) => f.debug_tuple("ListsRefresh").field(a).finish(),
             Self::SnmpTest(a) => f.debug_tuple("SnmpTest").field(a).finish(),
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
+            // The hint's own fields are not logged.
+            Self::CmdbHint(a) => f
+                .debug_struct("CmdbHint")
+                .field("id", &a.id)
+                .field("by", &a.by)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -147,6 +198,7 @@ impl From<ManagedWrite> for Write {
             by: w.by,
             simulate: w.simulate,
             role: w.role,
+            role_name: w.role_name,
             agent: w.agent,
             node_view: w.node_view,
         }
@@ -162,6 +214,10 @@ impl From<ClientWrite> for Write {
             expect: w.expect,
             by: w.by,
             simulate: w.simulate,
+            origin: w.origin,
+            id: w.id,
+            role: w.role,
+            role_name: w.role_name,
         }
     }
 }
@@ -247,6 +303,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
             by,
             simulate,
             role,
+            role_name,
             agent,
             node_view,
         } => {
@@ -256,6 +313,8 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Zone => "zone",
                 ManagedKind::Location => "location",
                 ManagedKind::DnsProvider => "dns_provider",
+                ManagedKind::DhcpPool => "dhcp_pool",
+                ManagedKind::DhcpReservation => "dhcp_reservation",
                 ManagedKind::Rule => "rule",
                 ManagedKind::Upstream => "upstream",
                 ManagedKind::UpstreamGroup => "upstream_group",
@@ -281,6 +340,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Clients => "clients",
                 ManagedKind::Discovery => "discovery",
                 ManagedKind::Cmdb => "cmdb",
+                ManagedKind::CmdbFeed => "cmdb_feed",
                 ManagedKind::Cache => "cache",
                 ManagedKind::Support => "support",
                 ManagedKind::Updates => "updates",
@@ -309,6 +369,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                     // REQ: API-014, CLU-010 (T23.2) — the rules are checked again here, with
                     // the role the entry node vouches for (none from an older node).
                     role,
+                    role_name,
                     agent,
                     // REQ: OBS-007, API-905 - the node the write came from, by its certificate.
                     origin: Some(peer.to_owned()),
@@ -325,6 +386,10 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
             expect,
             by,
             simulate,
+            origin,
+            id,
+            role,
+            role_name,
         } => {
             let deleting = input.is_none();
             let r = local
@@ -335,6 +400,10 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                     expect,
                     by: format!("{by} via {via}"),
                     simulate,
+                    origin,
+                    id,
+                    role,
+                    role_name,
                 })
                 .await
                 .map(|c| serde_json::to_value(c).unwrap_or_default());
@@ -344,6 +413,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::ListsRefresh(w) => return apply_lists_refresh(src, local, peer, via, w).await,
         Write::SnmpTest(w) => return apply_snmp_test(src, local, peer, via, w).await,
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
+        Write::CmdbHint(w) => return apply_cmdb_hint(src, local, peer, via, w).await,
     };
     match result {
         Ok(c) => {
@@ -356,6 +426,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                     kind: "cluster",
                     remote: Some(format!("node {peer}")),
                     reason: None,
+                    relay: None,
                 };
                 // REQ: API-014 — the second audit record is redacted like the first.
                 let detail = match kind {
@@ -396,6 +467,7 @@ async fn apply_ack(
             kind: "cluster",
             remote: Some(format!("node {peer}")),
             reason: None,
+            relay: None,
         };
         let target = match ids.as_slice() {
             [one] => one.clone(),
@@ -439,6 +511,7 @@ async fn apply_lists_refresh(
             remote: Some(format!("node {peer}")),
             // REQ: AGT-005 — the reason the user gave on the entry node.
             reason,
+            relay: None,
         };
         auth.record(
             &actor,
@@ -474,6 +547,7 @@ async fn apply_snmp_test(
             kind: "cluster",
             remote: Some(format!("node {peer}")),
             reason,
+            relay: None,
         };
         auth.record(
             &actor,
@@ -489,6 +563,45 @@ async fn apply_snmp_test(
     }
     match r {
         Ok(res) => Answer::Ok(serde_json::to_value(res).unwrap_or_default()),
+        Err(p) => Answer::Err(p.into()),
+    }
+}
+
+/// REQ: DSC-919 (T31.10a) - a forwarded display hint (`cmdb_hint`), stored here (the primary) and audited with the
+/// caller and the entry node.
+async fn apply_cmdb_hint(
+    src: &Sources,
+    local: &Shared,
+    peer: &str,
+    via: &str,
+    mut w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+) -> Answer {
+    // REQ: DSC-919, API-014 (review 2 of T31.10a) - checked as it came, before the entry node is
+    // added to the writer, so a writer taken directly is taken through a member too.
+    if let Err(p) = wrendns_api::cmdb_hint_api::recheck(&w) {
+        return Answer::Err(p.into());
+    }
+    let by = w.by.clone();
+    let id = w.id.clone();
+    w.by = wrendns_api::cmdb_hint_api::by_via(&by, via);
+    let r = local.write_cmdb_hint(w).await;
+    if let (Ok(c), Some(auth)) = (&r, src.auth.get()) {
+        let actor = Actor {
+            name: format!("{by} via {via}"),
+            kind: "cluster",
+            remote: Some(format!("node {peer}")),
+            reason: None,
+            relay: None,
+        };
+        auth.record(
+            &actor,
+            "client.cmdb_hint",
+            &id,
+            &serde_json::json!({ "before": c.before, "after": c.after, "configVersion": c.config_version }),
+        );
+    }
+    match r {
+        Ok(c) => Answer::Ok(serde_json::to_value(c).unwrap_or_default()),
         Err(p) => Answer::Err(p.into()),
     }
 }
@@ -582,6 +695,11 @@ pub(crate) const SETTINGS_KINDS_SINCE: (u64, u64, u64) = (0, 8, 0);
 /// refused while any member runs an older version (`members_too_old`). It is the release that
 /// carries the section, the same as `SETTINGS_KINDS_SINCE`; the workspace version is that release.
 pub(crate) const DISCOVERY_SINCE: (u64, u64, u64) = (0, 8, 0);
+/// REQ: DSC-918 (T31.9b, ADR-1118, CLU-010) — the first version that knows the observation feed's
+/// settings kind and section: an older member refuses the section (`deny_unknown_fields`), so the
+/// first write waits until every member runs this version (409 `members_too_old`). The workspace
+/// version is that release.
+pub(crate) const OBSERVATION_FEED_SINCE: (u64, u64, u64) = (1, 1, 0);
 /// REQ: FLT-901, FLT-902 (T24.29, ADR-994 item 7) — the first version that reads a group's `content`
 /// and `safe_search_engines`; the workspace version is that release. A node of the previous version
 /// rejects a group entry with a field it doesn't know, so a group entry that carries one waits until
@@ -674,6 +792,7 @@ fn settings_kinds_understood(
             | ManagedKind::Clients
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
+            | ManagedKind::CmdbFeed
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
@@ -712,6 +831,8 @@ fn settings_kinds_understood(
     }
     let since = if matches!(kind, ManagedKind::Discovery | ManagedKind::Cmdb) {
         DISCOVERY_SINCE
+    } else if kind == ManagedKind::CmdbFeed {
+        OBSERVATION_FEED_SINCE
     } else {
         SETTINGS_KINDS_SINCE
     };
@@ -736,6 +857,25 @@ fn settings_kinds_understood(
     .hint("Upgrade the primary first, then make this change again."))
 }
 
+/// REQ: API-004, CLU-010 (T36.3; ADR-1049 point 6) — a write carrying a custom role name goes
+/// only to a primary (and cluster) that announces `custom_roles`: an older primary would ignore
+/// `role_name` and skip create-vs-update checks.
+fn custom_role_understood(cluster: &Cluster, role_name: Option<&str>) -> Result<(), Problem> {
+    let is_custom = role_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|s| Role::parse(&s.to_ascii_lowercase()).is_none());
+    if !is_custom {
+        return Ok(());
+    }
+    crate::upgrade_gate::enforce(Some(cluster), wrendns_cluster::gate::Feature::CustomRoles)
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named before forwarding custom-role writes. DNS is unaffected.",
+            )
+        })
+}
+
 /// Forwards a configuration write. REQ: API-014 — the primary's answer is redacted again here
 /// (an older primary's isn't): it becomes this node's response, audit record, and stored
 /// idempotency response.
@@ -745,6 +885,7 @@ pub(crate) async fn managed(
     w: ManagedWrite,
 ) -> Result<ConfigChange, Problem> {
     let kind = w.kind;
+    custom_role_understood(&cluster, w.role_name.as_deref())?;
     if let Some(p) = &primary {
         markers_understood(&cluster, p, kind, w.body.as_ref())?;
         settings_kinds_understood(&cluster, p, kind, w.body.as_ref())?;
@@ -805,7 +946,29 @@ pub(crate) async fn client(
     primary: Option<String>,
     w: ClientWrite,
 ) -> Result<ClientChange, Problem> {
+    custom_role_understood(&cluster, w.role_name.as_deref())?;
+    // REQ: DSC-919, CLU-010 (T31.10a) - an older primary refuses a device with an `owner`: said
+    // here, before it is sent (the primary checks again).
+    if w.input
+        .as_ref()
+        .is_some_and(|i| i.owner.as_deref().is_some_and(|o| !o.trim().is_empty()))
+    {
+        crate::upgrade_gate::enforce(Some(&cluster), wrendns_cluster::gate::Feature::ClientOwners)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why)
+                    .hint("Upgrade the member named, then set the owner again. DNS is unaffected.")
+            })?;
+    }
     send(&cluster, primary, w.into()).await
+}
+
+/// REQ: DSC-919 (T31.10a) - forwards a display hint (`cmdb_hint`) to the primary.
+pub(crate) async fn cmdb_hint(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
+) -> Result<wrendns_api::cmdb_hint_api::CmdbHintChange, Problem> {
+    send(&cluster, primary, Write::CmdbHint(w)).await
 }
 
 #[cfg(test)]
@@ -848,6 +1011,7 @@ mod tests {
             by: "alice".into(),
             simulate: None,
             role: Some(Role::Admin),
+            role_name: None,
             agent: None,
             node_view: None,
         };
@@ -895,6 +1059,7 @@ mod tests {
             by: "alice".into(),
             simulate: None,
             role: Some(Role::Admin),
+            role_name: None,
             agent: None,
             // The replica's own view: no tap in its files, its confirmed one to be run.
             node_view: Some(serde_json::json!({
@@ -944,6 +1109,7 @@ mod tests {
                     by: "olive".into(),
                     simulate: None,
                     role,
+                    role_name: None,
                     agent: agent.map(str::to_owned),
                     node_view: None,
                 }
@@ -1264,6 +1430,7 @@ mod tests {
                 until_s: None,
             }),
             role: Some(Role::Operator),
+            role_name: Some("dns-editor".into()),
             agent: Some("helper".into()),
             origin: None,
             node_view: None,
@@ -1276,6 +1443,7 @@ mod tests {
             by,
             simulate,
             role,
+            role_name,
             agent,
             ..
         } = back
@@ -1287,10 +1455,10 @@ mod tests {
             (ManagedKind::Forward, Some(7), "alice")
         );
         assert_eq!(simulate.and_then(|s| s.window).as_deref(), Some("24h"));
-        // REQ: API-014 (T23.2) — the role and the agent cross the channel.
+        // REQ: API-014 (T23.2), API-004 (T36.3) — the role, role_name, and agent cross the channel.
         assert_eq!(
-            (role, agent.as_deref()),
-            (Some(Role::Operator), Some("helper"))
+            (role, role_name.as_deref(), agent.as_deref()),
+            (Some(Role::Operator), Some("dns-editor"), Some("helper"))
         );
         // REQ: OBS-024 — a write from an older node (no `simulate`, no role) still reads.
         let old = br#"{"write":"managed","kind":"forward","name":"x","body":null,"dry_run":true,"expect":null,"by":"bob"}"#;
@@ -1299,5 +1467,292 @@ mod tests {
         };
         assert!(simulate.is_none());
         assert!(role.is_none());
+    }
+
+    /// REQ: DSC-919 (review of T31.10a) - forward logging (`Write`'s `Debug`) says whether a device
+    /// write carries an owner, never the owner's name.
+    #[test]
+    fn dsc_919_forward_logging_keeps_the_owner_out() {
+        let input: ClientInput = serde_json::from_value(serde_json::json!({
+            "match": ["192.0.2.60"],
+            "owner": "Alex Example"
+        }))
+        .unwrap();
+        let w = Write::Client {
+            name: "laptop".into(),
+            input: Some(input),
+            dry_run: false,
+            expect: None,
+            by: "alice".into(),
+            simulate: None,
+            origin: None,
+            id: None,
+            role: None,
+            role_name: None,
+        };
+        let logged = format!("{w:?}");
+        assert!(!logged.contains("Alex"), "{logged}");
+        assert!(logged.contains("<set>"), "{logged}");
+        assert!(logged.contains("192.0.2.60"), "{logged}");
+    }
+
+    /// REQ: DSC-919, API-014 (review 2 of T31.10a) - the primary checks a forwarded hint as it
+    /// came, before it adds the entry node to the writer: an actor name the primary takes
+    /// directly (up to 256 bytes) is taken through a member too, one longer is refused, and an
+    /// entry node's long name is cut, not a reason to refuse.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dsc_919_a_forwarded_hint_takes_the_writers_full_name() {
+        use wrendns_api::cmdb_hint_api::CmdbHintWrite;
+        let h = crate::credential_tests::harness(
+            "[[client]]\nname = \"printer\"\nmatch = [\"192.0.2.70\"]\nid = \"dev_abababababababababababababababab\"\n",
+        );
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let w = |by: String| CmdbHintWrite {
+            id: "dev_abababababababababababababababab".into(),
+            uid: "ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0".into(),
+            name: "Office printer".into(),
+            class: None,
+            by,
+            role: Some(Role::Operator),
+            agent: None,
+        };
+        let long_via = "n".repeat(10_000);
+        for via in ["pi", long_via.as_str()] {
+            let a = apply(
+                &h.src,
+                &local,
+                "node-b",
+                via,
+                Write::CmdbHint(w("a".repeat(256))),
+            )
+            .await;
+            assert!(matches!(a, Answer::Ok(_)), "via {} bytes: {a:?}", via.len());
+        }
+        let a = apply(
+            &h.src,
+            &local,
+            "node-b",
+            "pi",
+            Write::CmdbHint(w("a".repeat(257))),
+        )
+        .await;
+        let Answer::Err(p) = a else {
+            panic!("a 257-byte writer was taken")
+        };
+        assert_eq!(Problem::from(p).code, Code::InvalidParameter);
+    }
+
+    /// REQ: API-004 (T36.3 AC 2; ADR-1049 point 6) — create vs update is enforced on the primary
+    /// under `If-Match`, both directly and when forwarded through `forward::apply`. A custom role
+    /// with `records:update` (no `records:create`) gets 403 on a new record and 200 on an existing
+    /// record, gets 412 `VersionConflict` on a stale `If-Match`, and gets 403 on DELETE without
+    /// `records:remove`.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn api_004_custom_role_create_vs_update_on_primary_and_forwarded() {
+        let h = crate::credential_tests::harness("");
+        h.auth
+            .state()
+            .create_role(
+                "record-updater",
+                "Updates existing records only",
+                &["records:read".into(), "records:update".into()],
+                1_000,
+            )
+            .unwrap();
+        h.auth
+            .state()
+            .create_role(
+                "record-creator",
+                "Creates new records only",
+                &["records:read".into(), "records:create".into()],
+                1_001,
+            )
+            .unwrap();
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let rec = |ip: &str| serde_json::json!({ "records": [{ "type": "A", "value": ip }] });
+        let seed = local
+            .write_managed(ManagedWrite {
+                kind: ManagedKind::Record,
+                name: "existing.lan".into(),
+                body: Some(rec("192.0.2.10")),
+                dry_run: false,
+                expect: None,
+                by: "admin".into(),
+                simulate: None,
+                role: Some(Role::Admin),
+                role_name: Some("admin".into()),
+                agent: None,
+                origin: None,
+                node_view: None,
+            })
+            .await
+            .expect("seed existing record");
+        let v1 = seed.config_version;
+
+        // Direct on primary: `record-updater` CANNOT create a new record (dry_run or real).
+        for dry_run in [true, false] {
+            let err = local
+                .write_managed(ManagedWrite {
+                    kind: ManagedKind::Record,
+                    name: "new.lan".into(),
+                    body: Some(rec("192.0.2.20")),
+                    dry_run,
+                    expect: Some(v1),
+                    by: "bob".into(),
+                    simulate: None,
+                    role: Some(Role::Viewer),
+                    role_name: Some("record-updater".into()),
+                    agent: None,
+                    origin: None,
+                    node_view: None,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, Code::Forbidden, "dry_run={dry_run}: {err:?}");
+            assert!(err.detail.contains("records:create"), "{}", err.detail);
+        }
+
+        // Direct on primary: `record-updater` CAN update the existing record under current If-Match.
+        let updated = local
+            .write_managed(ManagedWrite {
+                kind: ManagedKind::Record,
+                name: "existing.lan".into(),
+                body: Some(rec("192.0.2.11")),
+                dry_run: false,
+                expect: Some(v1),
+                by: "bob".into(),
+                simulate: None,
+                role: Some(Role::Viewer),
+                role_name: Some("record-updater".into()),
+                agent: None,
+                origin: None,
+                node_view: None,
+            })
+            .await
+            .expect("record-updater updates existing record");
+        assert!(updated.applied);
+        assert!(updated.config_version > v1);
+
+        // Stale If-Match returns 412 VersionConflict before create-vs-update decision.
+        let stale = local
+            .write_managed(ManagedWrite {
+                kind: ManagedKind::Record,
+                name: "new.lan".into(),
+                body: Some(rec("192.0.2.21")),
+                dry_run: false,
+                expect: Some(v1),
+                by: "bob".into(),
+                simulate: None,
+                role: Some(Role::Viewer),
+                role_name: Some("record-updater".into()),
+                agent: None,
+                origin: None,
+                node_view: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(stale.code, Code::VersionConflict, "{stale:?}");
+
+        // `record-creator` CANNOT update an already-existing record.
+        let err = local
+            .write_managed(ManagedWrite {
+                kind: ManagedKind::Record,
+                name: "existing.lan".into(),
+                body: Some(rec("192.0.2.12")),
+                dry_run: false,
+                expect: None,
+                by: "carol".into(),
+                simulate: None,
+                role: Some(Role::Viewer),
+                role_name: Some("record-creator".into()),
+                agent: None,
+                origin: None,
+                node_view: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, Code::Forbidden, "{err:?}");
+        assert!(err.detail.contains("records:update"), "{}", err.detail);
+
+        // Forwarded via `forward::apply`: create refused, update allowed, delete refused.
+        let fw_create = apply(
+            &h.src,
+            &local,
+            "node-b",
+            "pi",
+            Write::Managed {
+                kind: ManagedKind::Record,
+                name: "forwarded-new.lan".into(),
+                body: Some(rec("192.0.2.30")),
+                dry_run: false,
+                expect: None,
+                by: "bob".into(),
+                simulate: None,
+                role: Some(Role::Viewer),
+                role_name: Some("record-updater".into()),
+                agent: None,
+                node_view: None,
+            },
+        )
+        .await;
+        let Answer::Err(p) = fw_create else {
+            panic!("expected forwarded create to be refused")
+        };
+        assert_eq!(p.code, Code::Forbidden);
+
+        let fw_update = apply(
+            &h.src,
+            &local,
+            "node-b",
+            "pi",
+            Write::Managed {
+                kind: ManagedKind::Record,
+                name: "existing.lan".into(),
+                body: Some(rec("192.0.2.13")),
+                dry_run: false,
+                expect: None,
+                by: "bob".into(),
+                simulate: None,
+                role: Some(Role::Viewer),
+                role_name: Some("record-updater".into()),
+                agent: None,
+                node_view: None,
+            },
+        )
+        .await;
+        let Answer::Ok(c) = fw_update else {
+            panic!("expected forwarded update to succeed: {fw_update:?}")
+        };
+        assert_eq!(c["applied"], true, "{c}");
+
+        let fw_delete = apply(
+            &h.src,
+            &local,
+            "node-b",
+            "pi",
+            Write::Managed {
+                kind: ManagedKind::Record,
+                name: "existing.lan".into(),
+                body: None,
+                dry_run: false,
+                expect: None,
+                by: "bob".into(),
+                simulate: None,
+                role: Some(Role::Viewer),
+                role_name: Some("record-updater".into()),
+                agent: None,
+                node_view: None,
+            },
+        )
+        .await;
+        let Answer::Err(p) = fw_delete else {
+            panic!("expected forwarded delete to be refused")
+        };
+        assert_eq!(p.code, Code::Forbidden);
     }
 }

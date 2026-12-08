@@ -63,6 +63,9 @@ pub(crate) fn validate(
     for (path, msg) in crate::dns_provider::problems(cfg) {
         r.err(path, msg);
     }
+    for (path, msg) in crate::companion::problems(cfg) {
+        r.err(path, msg);
+    }
     watchdog(cfg, &mut r);
     alerts(cfg, &mut r);
     slo(cfg, &mut r);
@@ -96,7 +99,54 @@ pub(crate) fn validate(
     secret_references(cfg, &mut r);
     discovery(cfg, &mut r);
     cmdb(cfg, &mut r);
+    cmdb_feed(cfg, &mut r);
+    // REQ: OPS-008, OPS-905, CLU-903 (T51.3) - `[dhcp]`.
+    let (dhcp_errors, dhcp_warnings) = crate::dhcp::problems(cfg);
+    for (path, msg) in dhcp_errors {
+        r.err(path, msg);
+    }
+    r.warnings.extend(dhcp_warnings);
+    // REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — `[cloud]`.
+    cloud(cfg, &mut r);
     r.warnings
+}
+
+/// REQ: CLD-902, CLD-901 (`spec/14` §12.2) — validates one `[cloud] lan_networks` CIDR against
+/// the same prefix floor as `wrendns_tunnel::relay::Net::parse`: IPv4 `/8..=32`, IPv6 `/32..=128`.
+pub fn cloud_lan_network_ok(s: &str) -> Result<(), String> {
+    let (a, p) = s
+        .split_once('/')
+        .ok_or_else(|| "expected address/prefix (e.g. 203.0.113.0/24)".to_owned())?;
+    let addr: std::net::IpAddr = a.parse().map_err(|_| "not an IP address".to_owned())?;
+    if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("not a prefix length".to_owned());
+    }
+    let prefix: u8 = p.parse().map_err(|_| "not a prefix length".to_owned())?;
+    let (min, max) = if addr.is_ipv4() { (8, 32) } else { (32, 128) };
+    if prefix > max {
+        return Err(format!("prefix longer than /{max} is refused"));
+    }
+    if prefix < min {
+        return Err(format!("prefix shorter than /{min} is refused"));
+    }
+    Ok(())
+}
+
+// REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2) — `[cloud] lan_networks`: up to 64 CIDRs,
+// each matching the tunnel relay prefix floor (IPv4 /8..=32, IPv6 /32..=128).
+fn cloud(cfg: &Config, r: &mut Report<'_>) {
+    let nets = &cfg.cloud.lan_networks;
+    if nets.len() > crate::schema::MAX_CLOUD_LAN_NETWORKS {
+        r.err(
+            "cloud.lan_networks",
+            format!("at most {} networks", crate::schema::MAX_CLOUD_LAN_NETWORKS),
+        );
+    }
+    for (i, entry) in nets.iter().enumerate() {
+        if let Err(why) = cloud_lan_network_ok(entry) {
+            r.err(format!("cloud.lan_networks[{i}]"), why);
+        }
+    }
 }
 
 // REQ: UPS-011 (T7.16) — TLS settings only for TLS upstreams; both halves of a client
@@ -415,6 +465,13 @@ fn routers(cfg: &Config, r: &mut Report<'_>) {
             r.err(
                 format!("{p}.offline_days"),
                 "at most 365 days (0: only the connected clients)",
+            );
+        }
+        // REQ: DSC-001 (T50.1, ADR-1131 point 16, ADR-1135) — configuration backups are UniFi only.
+        if x.config_backup && x.kind != crate::schema::RouterKind::Unifi {
+            r.err(
+                format!("{p}.config_backup"),
+                "configuration backups are only supported for UniFi routers (`type = \"unifi\"`)",
             );
         }
         if x.tls_insecure_skip_verify {
@@ -1848,6 +1905,17 @@ pub fn provider_errors(p: &crate::OidcProvider) -> Vec<String> {
         warnings: Vec::new(),
     };
     provider(p, "provider", &mut report);
+    // REQ: API-014 - the list shows the issuer redacted, and an editor sends it back: the marker
+    // is never stored as part of the URL (a file's provider is held to this by `marker_paths`).
+    if crate::credentials::url_has_marker(p.issuer.as_str()) {
+        report.err(
+            "provider.issuer",
+            format!(
+                "`{}` is what a redacted copy shows, not a value: set the credential itself",
+                crate::credentials::MARKER
+            ),
+        );
+    }
     errors.iter().map(ToString::to_string).collect()
 }
 
@@ -2594,6 +2662,23 @@ fn cmdb(cfg: &Config, r: &mut Report<'_>) {
     }
 }
 
+// REQ: DSC-918 (T31.9b, ADR-1118 note (c), ADR-1005 section 12) — `[cmdb_feed]`: the ring's size in
+// its range, and no enable at privacy level 2 or more (the feed sends device names and addresses; at
+// level 1 names are hashed).
+fn cmdb_feed(cfg: &Config, r: &mut Report<'_>) {
+    use crate::cmdb_feed as f;
+    let d = &cfg.cmdb_feed;
+    if !(f::RING_MIN_MIB..=f::RING_MAX_MIB).contains(&d.ring_mib) {
+        r.err("cmdb_feed.ring_mib", "from 1 to 16 (MiB)");
+    }
+    if d.enabled && cfg.telemetry.qlog.privacy_level >= 2 {
+        r.err(
+            "cmdb_feed.enabled",
+            "the observation feed sends device names and addresses, which telemetry.qlog.privacy_level 2 and 3 hide: set it to 0 or 1 first",
+        );
+    }
+}
+
 // REQ: DSC-004, DSC-007 (T25.6, ADR-908, ADR-1001) — `[[discovery.snmp_credential]]`: a label name,
 // one version's fields, supported protocols only (the refused ones are named with their reason),
 // and secrets as files (an inline value is an unknown key, so it fails to load).
@@ -2908,6 +2993,7 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
     }
     let mut names = HashSet::new();
     let mut keys: std::collections::HashMap<MatchKey, usize> = std::collections::HashMap::new();
+    let mut ids: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (i, c) in cfg.client.iter().enumerate() {
         let p = format!("client[{i}]");
         if c.name.is_empty() {
@@ -2917,6 +3003,51 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                 format!("{p}.name"),
                 format!("duplicate client `{}`", c.name),
             );
+        }
+        // REQ: DSC-919 (T42.1, ADR-1118 point 3) - the registry ID's form, and one device per ID.
+        if let Some(id) = &c.id {
+            if !crate::schema::is_device_id(id) {
+                r.err(
+                    format!("{p}.id"),
+                    "must be `ci_` or `dev_` followed by 32 lowercase hexadecimal characters (0-9, a-f)",
+                );
+            } else if let Some(other) = ids.insert(id.as_str(), i) {
+                r.err(
+                    format!("{p}.id"),
+                    format!("`{id}` is already the ID of client[{other}]"),
+                );
+            }
+        }
+        // REQ: DSC-919 (T31.10a) - the owner is a person's name set by hand: not blank, and short.
+        if let Some(o) = &c.owner {
+            if o.trim().is_empty() {
+                r.err(
+                    format!("{p}.owner"),
+                    "must not be empty (leave the line out for no owner)",
+                );
+            } else if o.len() > crate::schema::OWNER_MAX {
+                r.err(
+                    format!("{p}.owner"),
+                    format!("at most {} bytes", crate::schema::OWNER_MAX),
+                );
+            } else if o
+                .chars()
+                .any(wrendns_observation::safe_string::is_hidden_format)
+            {
+                // REQ: DSC-015 (review of T31.10a) - the hint's name is cleaned of these; an owner
+                // set by hand is refused instead, so what is shown is what was typed.
+                r.err(
+                    format!("{p}.owner"),
+                    "must not hold hidden or text-direction characters (zero-width, soft hyphen, bidirectional controls, tags)",
+                );
+            }
+        }
+        // A name of the ID's form would read as an ID in `/api/v1/clients/{id}`: the ID wins there.
+        if crate::schema::is_device_id(&c.name) {
+            r.warn(format!(
+                "{p}.name: `{}` has the form of a device ID; the API reads it as an ID first, so name the device differently",
+                c.name
+            ));
         }
         if c.match_keys.is_empty() {
             r.err(
@@ -3486,5 +3617,100 @@ mod tests {
             "-----BEGIN CERTIFICATE-----\nMAMCAQU=\n"
         ));
         assert!(!valid_pem_certificate(""));
+    }
+
+    // REQ: API-014 - a provider made in the UI never stores the marker in its issuer: the list
+    // shows the issuer redacted, and the editor sends back what it shows.
+    #[test]
+    fn api_014_a_ui_provider_refuses_a_redacted_issuer() {
+        let p = |issuer: &str| -> crate::OidcProvider {
+            serde_json::from_value(serde_json::json!({
+                "id": "idp",
+                "issuer": issuer,
+                "client_id": "c",
+                "default_role": "viewer"
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            super::provider_errors(&p("https://id.example/realms/home")),
+            Vec::<String>::new()
+        );
+        for shown in [
+            "https://me:<redacted>@id.example/realms/home",
+            "https://id.example/realms/home?client_secret=<redacted>",
+        ] {
+            let e = super::provider_errors(&p(shown));
+            assert!(
+                e.iter().any(|m| m.contains("provider.issuer")),
+                "{shown}: {e:?}"
+            );
+        }
+    }
+
+    // REQ: CLD-902, CLD-901 (`spec/14` §12.2) — `[cloud] lan_networks` enforces IPv4 /8..=32,
+    // IPv6 /32..=128, CIDR syntax, unknown-field denial, and the 64-entry cap.
+    #[test]
+    fn cld_902_cloud_lan_networks_validation() {
+        let ok = crate::Loader::new()
+            .toml_str(
+                "t",
+                "[cloud]\nlan_networks = [\"198.51.100.0/24\", \"10.0.0.0/8\", \"203.0.113.5/32\", \"2001:db8::/32\", \"2001:db8::1/128\"]\n",
+            )
+            .load()
+            .expect("valid CIDRs within prefix floors");
+        assert_eq!(ok.config.cloud.lan_networks.len(), 5);
+        assert!(ok.config.file_set.iter().any(|k| k == "cloud.lan_networks"));
+
+        for bad in [
+            "198.51.100.1",       // bare IP without prefix
+            "0.0.0.0/0",          // IPv4 prefix < 8
+            "198.0.0.0/7",        // IPv4 prefix < 8
+            "198.51.100.0/33",    // IPv4 prefix > 32
+            "2001:db8::/31",      // IPv6 prefix < 32
+            "::/0",               // IPv6 prefix < 32
+            "2001:db8::/129",     // IPv6 prefix > 128
+            "198.51.100.0/+24",   // non-digit prefix
+            "not-an-ip/24",       // malformed IP
+            "198.51.100.0/24/16", // extra slash
+        ] {
+            let toml = format!("[cloud]\nlan_networks = [\"{bad}\"]\n");
+            let errs = crate::Loader::new()
+                .toml_str("t", &toml)
+                .load()
+                .unwrap_err();
+            assert!(
+                errs.iter().any(|e| e.path == "cloud.lan_networks[0]"),
+                "expected error for `{bad}`, got {errs:?}"
+            );
+        }
+
+        // Unknown field in `[cloud]` is rejected (`deny_unknown_fields`).
+        let unknown = crate::Loader::new()
+            .toml_str("t", "[cloud]\nallow_relay = true\n")
+            .load()
+            .unwrap_err();
+        assert!(
+            unknown
+                .iter()
+                .any(|e| e.to_string().contains("allow_relay")),
+            "{unknown:?}"
+        );
+
+        // Cap at 64 entries: 64 passes, 65 fails.
+        let ok64: Vec<String> = (0..64).map(|i| format!("\"198.51.100.{i}/32\"")).collect();
+        let toml64 = format!("[cloud]\nlan_networks = [{}]\n", ok64.join(", "));
+        assert!(crate::Loader::new().toml_str("t", &toml64).load().is_ok());
+
+        let bad65: Vec<String> = (0..65).map(|i| format!("\"198.51.100.{i}/32\"")).collect();
+        let toml65 = format!("[cloud]\nlan_networks = [{}]\n", bad65.join(", "));
+        let errs = crate::Loader::new()
+            .toml_str("t", &toml65)
+            .load()
+            .unwrap_err();
+        assert!(
+            errs.iter().any(|e| e.path == "cloud.lan_networks"),
+            "{errs:?}"
+        );
     }
 }

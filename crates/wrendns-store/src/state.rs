@@ -6,6 +6,7 @@
 //! a short statement, made from a blocking thread.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -202,7 +203,106 @@ const MIGRATIONS: &[&str] = &[
     // issuer's sessions nor maps its subjects onto existing users. NULL: made before this.
     "ALTER TABLE users ADD COLUMN oidc_issuer TEXT;
     ALTER TABLE sessions ADD COLUMN oidc_issuer TEXT;",
+    // 16: REQ: API-910 (T43.6, ADR-1124 point 18) — when the account's authenticator was stored
+    // (Unix seconds), set by every call that stores a TOTP secret, so a code from an authenticator
+    // added less than 24 hours ago is no proof for an update. NULL: stored before this build, which
+    // counts as stored when this node first ran it (`TOTP_BASELINE`, written here once).
+    "ALTER TABLE users ADD COLUMN totp_enrolled_at INTEGER;
+    INSERT OR IGNORE INTO meta (key, value)
+        VALUES ('totp_enrolled_baseline', CAST(strftime('%s', 'now') AS TEXT));",
+    // 17: REQ: API-004, API-016, CLD-902 (T36.6, ADR-1049, ADR-1065, ADR-1067) — session provenance
+    // (`session_origin`, `auth_kind`, `host_class`, `node_factor_verified`, `made_on_lan`,
+    // `hosted_subject`), the hosted subject-to-role table, pending approvals, node-held passkeys,
+    // and node-local hosted settings (`max_role`, CT-alert block, custom hosts, sync allowlist).
+    "ALTER TABLE sessions ADD COLUMN session_origin TEXT NOT NULL DEFAULT 'lan';
+    ALTER TABLE sessions ADD COLUMN auth_kind TEXT NOT NULL DEFAULT 'password';
+    ALTER TABLE sessions ADD COLUMN host_class TEXT NOT NULL DEFAULT 'direct';
+    ALTER TABLE sessions ADD COLUMN node_factor_verified INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sessions ADD COLUMN made_on_lan INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE sessions ADD COLUMN hosted_subject TEXT;
+    CREATE TABLE hosted_subjects (
+        subject TEXT PRIMARY KEY,
+        issuer TEXT NOT NULL,
+        role TEXT NOT NULL,
+        email TEXT,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        approved_by TEXT NOT NULL,
+        approved_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        totp_secret BLOB,
+        totp_enabled INTEGER NOT NULL DEFAULT 0,
+        totp_last_step INTEGER NOT NULL DEFAULT 0,
+        totp_enrolled_at INTEGER,
+        origin TEXT NOT NULL DEFAULT 'local'
+    );
+    CREATE TABLE hosted_pending (
+        subject TEXT PRIMARY KEY,
+        issuer TEXT NOT NULL,
+        email TEXT,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        remote TEXT
+    );
+    CREATE TABLE hosted_passkeys (
+        credential_id TEXT PRIMARY KEY,
+        subject TEXT NOT NULL REFERENCES hosted_subjects(subject) ON DELETE CASCADE,
+        label TEXT NOT NULL,
+        rp_id TEXT NOT NULL,
+        alg TEXT NOT NULL,
+        public_key BLOB NOT NULL,
+        sign_count INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER
+    );
+    CREATE INDEX hosted_passkeys_subject ON hosted_passkeys(subject);
+    CREATE TABLE hosted_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        max_role TEXT NOT NULL DEFAULT 'operator',
+        ct_alert_active INTEGER NOT NULL DEFAULT 0,
+        ct_alert_reason TEXT,
+        ct_alert_since INTEGER,
+        ct_alert_acked_by TEXT,
+        ct_alert_acked_at INTEGER,
+        verified_custom_hosts TEXT NOT NULL DEFAULT '[]',
+        sync_allowlist TEXT NOT NULL DEFAULT '[\"rule\",\"group\",\"list\",\"schedule\",\"alert_rule\",\"special\"]'
+    );
+    INSERT INTO hosted_settings (id) VALUES (1);",
+    // 18: REQ: DSC-001, OPS-014 (T50.1, ADR-1131 point 16, ADR-1135) — encrypted configuration
+    // backups of external devices (UniFi first), node-local, diff-only, never restored, at most
+    // 50 versions per `(router, device_key)`.
+    "CREATE TABLE device_config_backups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        router TEXT NOT NULL,
+        device_key TEXT NOT NULL,
+        device_label TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        taken_at INTEGER NOT NULL,
+        content_hash BLOB NOT NULL,
+        secrets_hash BLOB NOT NULL,
+        redacted_bytes INTEGER NOT NULL,
+        key_id BLOB NOT NULL,
+        nonce BLOB NOT NULL,
+        ciphertext BLOB NOT NULL,
+        UNIQUE (router, device_key, version)
+    );
+    CREATE INDEX device_config_backups_lookup
+        ON device_config_backups(router, device_key, version DESC);",
+    // 19: custom RBAC roles (T36.3, API-004, ADR-1049 points 5, 6): per-object-kind permission
+    // sets replicated ahead of users and hosted subjects in Identities.
+    "CREATE TABLE custom_roles (
+        name TEXT PRIMARY KEY COLLATE NOCASE,
+        description TEXT NOT NULL DEFAULT '',
+        permissions TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        updated INTEGER NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'local'
+    );",
 ];
+
+/// REQ: API-910 (T43.6, ADR-1124 point 18) — the `meta` key holding when this node first ran a
+/// build that records `totp_enrolled_at` (Unix seconds): a row without it counts as enrolled then.
+pub const TOTP_BASELINE: &str = "totp_enrolled_baseline";
 
 /// REQ: API-014 — the migration that purges the old idempotency records.
 const PURGE_IDEMPOTENCY: usize = 10;
@@ -259,13 +359,25 @@ fn write_tx(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
 
 pub mod acks;
 pub mod audit;
+pub mod hosted;
 pub mod identity;
 pub mod managed;
+pub mod roles;
 pub mod secrets;
 pub use acks::AnomalyAck;
 pub use audit::{AuditEntry, NewAudit, Verify};
-pub use identity::{IdRecovery, IdToken, IdUser, Identities, ImportReport};
+pub use hosted::{
+    DEFAULT_SYNC_ALLOWLIST, HostedPasskey, HostedPending, HostedSettings, HostedSubject,
+    SessionMeta,
+};
+pub use identity::{
+    IdHostedPasskey, IdHostedSubject, IdRecovery, IdRole, IdToken, IdUser, Identities, ImportReport,
+};
 pub use managed::{Managed, ManagedError, Replay};
+pub use roles::{
+    BUILTIN_ROLES, CustomRole, MAX_CUSTOM_ROLES, MAX_DESCRIPTION_CHARS, RoleError, is_builtin_role,
+    normalize_role_slug,
+};
 pub use secrets::{SecretRow, Stamp};
 
 /// A user row.
@@ -290,6 +402,9 @@ pub struct User {
     pub oidc_provider: Option<String>,
     /// The issuer that link was made at (`None`: made before issuers were recorded).
     pub oidc_issuer: Option<String>,
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — when the TOTP secret was stored (Unix seconds;
+    /// `None`: stored before this build, see [`TOTP_BASELINE`]).
+    pub totp_enrolled_at: Option<u64>,
 }
 
 /// A session row (the session ID itself is never stored, only its hash).
@@ -302,8 +417,22 @@ pub struct Session {
     pub last_seen: u64,
     /// The OIDC provider this session came from, if any.
     pub oidc_provider: Option<String>,
+    /// The OIDC issuer this session came from, if any.
+    pub oidc_issuer: Option<String>,
     /// REQ: OBS-035 (T14.13) — a display session: the display token it was opened with.
     pub display_token: Option<String>,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — `"lan"` or `"relayed"`.
+    pub session_origin: String,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — `"password"`, `"oidc"`, `"hosted_oidc"`, or `"display"`.
+    pub auth_kind: String,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — `"direct"`, `"hosted"`, or `"custom_verified"`.
+    pub host_class: String,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — whether a node-held second factor was verified.
+    pub node_factor_verified: bool,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — true only when created directly on the LAN.
+    pub made_on_lan: bool,
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — portal-minted subject for hosted OIDC sessions.
+    pub hosted_subject: Option<String>,
 }
 
 /// An API token row (the secret is never stored, only its hash).
@@ -348,6 +477,32 @@ pub struct PiholeApiRow {
     pub max_pause_minutes: u32,
 }
 
+/// REQ: DSC-001 (T50.1 AC3, ADR-1135) — at most 50 versions kept per `(router, device_key)`.
+pub const MAX_DEVICE_BACKUP_VERSIONS: usize = 50;
+
+/// REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — metadata of one stored encrypted device config
+/// snapshot (no ciphertext or secret bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceBackupMeta {
+    pub router: String,
+    pub device_key: String,
+    pub device_label: String,
+    pub version: u64,
+    pub taken_at: u64,
+    pub content_hash: Vec<u8>,
+    pub secrets_hash: Vec<u8>,
+    pub redacted_bytes: u64,
+    pub key_id: Vec<u8>,
+}
+
+/// REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — one encrypted device configuration backup row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceBackupRow {
+    pub meta: DeviceBackupMeta,
+    pub nonce: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+}
+
 /// Errors from the state database.
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -363,7 +518,18 @@ pub type Result<T> = std::result::Result<T, StateError>;
 #[derive(Debug)]
 pub struct State {
     conn: Mutex<Connection>,
+    /// REQ: API-014 (ADR-1118) - a [`State::checkpoint_brief`] that another connection kept from
+    /// finishing: it is owed until one finishes.
+    owed: AtomicBool,
 }
+
+/// How long a statement waits for another connection's lock (`busy_timeout`).
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// REQ: API-014 (ADR-1118, review of 2026-12-02) - how long [`State::checkpoint_brief`] waits for
+/// another connection: short, so a reader elsewhere never holds an API answer for the full
+/// [`BUSY_TIMEOUT`] while this connection's mutex is held.
+const BRIEF_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 
 fn u(v: i64) -> u64 {
     u64::try_from(v).unwrap_or(0)
@@ -390,7 +556,7 @@ impl State {
         // database open the same file from different threads at start). The busy timeout is set
         // before any statement: a journal-mode change can return SQLITE_BUSY without the handler.
         let _first_open = FIRST_OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         enable_wal(&conn)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -432,6 +598,7 @@ impl State {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            owed: AtomicBool::new(false),
         })
     }
 
@@ -441,6 +608,36 @@ impl State {
     /// finishing.
     pub fn checkpoint(&self) -> Result<bool> {
         self.with(checkpoint_truncate)
+    }
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-02) - [`State::checkpoint`] that waits at most
+    /// [`BRIEF_BUSY_TIMEOUT`] for another connection (the busy timeout is restored afterwards), so
+    /// the caller and every other user of this connection are held for no longer. `false` (or an
+    /// error): it did not finish, and it is owed ([`State::checkpoint_owed`]) until one of these
+    /// finishes.
+    pub fn checkpoint_brief(&self) -> Result<bool> {
+        let done = self.with(|c| {
+            c.busy_timeout(BRIEF_BUSY_TIMEOUT)?;
+            let done = match checkpoint_truncate(c) {
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::DatabaseBusy =>
+                {
+                    Ok(false)
+                }
+                other => other,
+            };
+            c.busy_timeout(BUSY_TIMEOUT)?;
+            done
+        });
+        self.owed
+            .store(!matches!(done, Ok(true)), Ordering::Relaxed);
+        done
+    }
+
+    /// REQ: API-014 (ADR-1118) - whether the last [`State::checkpoint_brief`] did not finish, so
+    /// one is to be run again (from a periodic task, or at the next change that needs one).
+    pub fn checkpoint_owed(&self) -> bool {
+        self.owed.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -565,7 +762,8 @@ impl State {
     }
 
     const USER_COLS: &'static str = "id, username, password_hash, role, totp_secret, totp_enabled, \
-        totp_last_step, allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_issuer";
+        totp_last_step, allow_basic_api, disabled, created, password_changed, oidc_provider, oidc_issuer, \
+        totp_enrolled_at";
 
     fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         Ok(User {
@@ -582,6 +780,7 @@ impl State {
             password_changed: u(r.get(10)?),
             oidc_provider: r.get(11)?,
             oidc_issuer: r.get(12)?,
+            totp_enrolled_at: r.get::<_, Option<i64>>(13)?.map(u),
         })
     }
 
@@ -681,15 +880,34 @@ impl State {
         })
     }
 
-    /// Sets (or clears) the TOTP secret and whether it's enforced.
-    pub fn set_totp(&self, id: i64, secret: Option<&[u8]>, enabled: bool) -> Result<bool> {
+    /// Sets (or clears) the TOTP secret and whether it's enforced. REQ: API-910 (T43.6, ADR-1124
+    /// point 18) — every call that stores a secret records `now` as `totp_enrolled_at` (a reset by
+    /// another administrator included), so a re-enrolment starts the 24 hours again; clearing the
+    /// secret clears the time.
+    pub fn set_totp(
+        &self,
+        id: i64,
+        secret: Option<&[u8]>,
+        enabled: bool,
+        now: u64,
+    ) -> Result<bool> {
         self.with(|c| {
             c.execute(
-                "UPDATE users SET totp_secret = ?2, totp_enabled = ?3, totp_last_step = 0 WHERE id = ?1",
-                params![id, secret, enabled],
+                "UPDATE users SET totp_secret = ?2, totp_enabled = ?3, totp_last_step = 0,
+                 totp_enrolled_at = ?4 WHERE id = ?1",
+                params![id, secret, enabled, secret.map(|_| i(now))],
             )
             .map(|n| n == 1)
         })
+    }
+
+    /// REQ: API-910 (T43.6, ADR-1124 point 18) — when this node first ran a build that records
+    /// `totp_enrolled_at` ([`TOTP_BASELINE`]); `None` when it can't be read, and a row without the
+    /// time then never counts as old enough.
+    pub fn totp_baseline(&self) -> Result<Option<u64>> {
+        Ok(self
+            .meta_get(TOTP_BASELINE)?
+            .and_then(|v| v.trim().parse::<u64>().ok()))
     }
 
     /// Records an accepted TOTP step; false if `step` isn't newer (a replay).
@@ -760,11 +978,50 @@ impl State {
         expires: u64,
         remote: Option<&str>,
     ) -> Result<()> {
+        self.create_session_with_meta(
+            id_hash,
+            user_id,
+            csrf,
+            now,
+            expires,
+            remote,
+            SessionMeta::default(),
+        )
+    }
+
+    /// REQ: API-004, API-016 (T36.6, ADR-1049) — inserts a session recording how and where it was
+    /// created (`SessionMeta`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_with_meta(
+        &self,
+        id_hash: &[u8],
+        user_id: i64,
+        csrf: &str,
+        now: u64,
+        expires: u64,
+        remote: Option<&str>,
+        meta: SessionMeta<'_>,
+    ) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO sessions (id_hash, user_id, csrf, created, expires, last_seen, remote)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6)",
-                params![id_hash, user_id, csrf, i(now), i(expires), remote],
+                "INSERT INTO sessions (id_hash, user_id, csrf, created, expires, last_seen, remote,
+                     session_origin, auth_kind, host_class, node_factor_verified, made_on_lan,
+                     hosted_subject)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    id_hash,
+                    user_id,
+                    csrf,
+                    i(now),
+                    i(expires),
+                    remote,
+                    meta.origin,
+                    meta.auth_kind,
+                    meta.host_class,
+                    i64::from(meta.node_factor_verified),
+                    i64::from(meta.made_on_lan),
+                    meta.hosted_subject
+                ],
             )
             .map(|_| ())
         })
@@ -773,7 +1030,9 @@ impl State {
     pub fn session(&self, id_hash: &[u8]) -> Result<Option<Session>> {
         self.with(|c| {
             c.query_row(
-                "SELECT user_id, csrf, created, expires, last_seen, oidc_provider, display_token
+                "SELECT user_id, csrf, created, expires, last_seen, oidc_provider, oidc_issuer,
+                        display_token, session_origin, auth_kind, host_class,
+                        node_factor_verified, made_on_lan, hosted_subject
                  FROM sessions WHERE id_hash = ?1",
                 [id_hash],
                 |r| {
@@ -784,7 +1043,14 @@ impl State {
                         expires: u(r.get(3)?),
                         last_seen: u(r.get(4)?),
                         oidc_provider: r.get(5)?,
-                        display_token: r.get(6)?,
+                        oidc_issuer: r.get(6)?,
+                        display_token: r.get(7)?,
+                        session_origin: r.get(8)?,
+                        auth_kind: r.get(9)?,
+                        host_class: r.get(10)?,
+                        node_factor_verified: r.get::<_, i64>(11)? != 0,
+                        made_on_lan: r.get::<_, i64>(12)? != 0,
+                        hosted_subject: r.get(13)?,
                     })
                 },
             )
@@ -849,6 +1115,33 @@ impl State {
             )
         })
         .map(|n| n as u64)
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.6) — returns the `id_hash` values of a user's active
+    /// non-display sessions (excluding `keep` if given), so the companion ended-sessions ring can
+    /// record them on password change, role change, disable, or user deletion.
+    pub fn user_session_hashes(&self, user_id: i64, keep: Option<&[u8]>) -> Result<Vec<Vec<u8>>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id_hash FROM sessions WHERE user_id = ?1 AND (?2 IS NULL OR id_hash != ?2)
+                     AND display_token IS NULL",
+            )?;
+            let rows = st.query_map(params![user_id, keep], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.collect()
+        })
+    }
+
+    /// REQ: API-906 (T31.21, §7.14.6) — returns the `id_hash` values of non-display sessions that
+    /// are expired or idle as of `now`/`idle_before`, before [`Self::purge_sessions`] deletes them.
+    pub fn expired_session_hashes(&self, now: u64, idle_before: u64) -> Result<Vec<Vec<u8>>> {
+        self.with(|c| {
+            let mut st = c.prepare(
+                "SELECT id_hash FROM sessions WHERE display_token IS NULL
+                     AND (expires <= ?1 OR last_seen < ?2)",
+            )?;
+            let rows = st.query_map(params![i(now), i(idle_before)], |r| r.get::<_, Vec<u8>>(0))?;
+            rows.collect()
+        })
     }
 
     /// REQ: API-016 (T23.10) — ends every session that was opened through OIDC provider
@@ -1059,11 +1352,223 @@ impl State {
             .map(|n| n == 1)
         })
     }
+
+    // -- Device configuration backups (REQ: DSC-001, OPS-014; T50.1, ADR-1135) --------------------
+
+    /// Returns `(latest_version, latest_content_hash)` for `(router, device_key)`, or `None` when
+    /// no backup has been stored yet.
+    pub fn latest_device_backup_head(
+        &self,
+        router: &str,
+        device_key: &str,
+    ) -> Result<Option<(u64, Vec<u8>)>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT version, content_hash FROM device_config_backups
+                 WHERE router = ?1 AND device_key = ?2
+                 ORDER BY version DESC LIMIT 1",
+                params![router, device_key],
+                |r| {
+                    let v: i64 = r.get(0)?;
+                    let h: Vec<u8> = r.get(1)?;
+                    Ok((u(v), h))
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Inserts an encrypted device config backup atomically if `content_hash` differs from the
+    /// latest stored version (T50.1 AC2) and prunes older versions beyond `max_versions` (T50.1
+    /// AC3, default [`MAX_DEVICE_BACKUP_VERSIONS`] = 50). Returns `Ok(true)` if stored, `Ok(false)`
+    /// if unchanged.
+    pub fn insert_device_backup(&self, row: &DeviceBackupRow, max_versions: usize) -> Result<bool> {
+        let cap = max_versions.max(1);
+        let mut c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let latest: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT content_hash FROM device_config_backups
+                 WHERE router = ?1 AND device_key = ?2
+                 ORDER BY version DESC LIMIT 1",
+                params![row.meta.router, row.meta.device_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if latest.as_deref() == Some(row.meta.content_hash.as_slice()) {
+            tx.commit()?;
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO device_config_backups (
+                router, device_key, device_label, version, taken_at,
+                content_hash, secrets_hash, redacted_bytes, key_id, nonce, ciphertext
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                row.meta.router,
+                row.meta.device_key,
+                row.meta.device_label,
+                i(row.meta.version),
+                i(row.meta.taken_at),
+                row.meta.content_hash,
+                row.meta.secrets_hash,
+                i(row.meta.redacted_bytes),
+                row.meta.key_id,
+                row.nonce,
+                row.ciphertext,
+            ],
+        )?;
+        let keep = i64::try_from(cap).unwrap_or(50);
+        tx.execute(
+            "DELETE FROM device_config_backups
+             WHERE router = ?1 AND device_key = ?2
+               AND version NOT IN (
+                   SELECT version FROM device_config_backups
+                   WHERE router = ?1 AND device_key = ?2
+                   ORDER BY version DESC LIMIT ?3
+               )",
+            params![row.meta.router, row.meta.device_key, keep],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Lists stored backup versions (newest first) for `router`, optionally filtered to one
+    /// `device_key`.
+    pub fn list_device_backups(
+        &self,
+        router: &str,
+        device_key: Option<&str>,
+    ) -> Result<Vec<DeviceBackupMeta>> {
+        self.with(|c| {
+            let mut out = Vec::new();
+            let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<DeviceBackupMeta> {
+                Ok(DeviceBackupMeta {
+                    router: r.get(0)?,
+                    device_key: r.get(1)?,
+                    device_label: r.get(2)?,
+                    version: u(r.get(3)?),
+                    taken_at: u(r.get(4)?),
+                    content_hash: r.get(5)?,
+                    secrets_hash: r.get(6)?,
+                    redacted_bytes: u(r.get(7)?),
+                    key_id: r.get(8)?,
+                })
+            };
+            if let Some(dk) = device_key {
+                let mut st = c.prepare(
+                    "SELECT router, device_key, device_label, version, taken_at,
+                            content_hash, secrets_hash, redacted_bytes, key_id
+                     FROM device_config_backups
+                     WHERE router = ?1 AND device_key = ?2
+                     ORDER BY version DESC",
+                )?;
+                for item in st.query_map(params![router, dk], map_row)? {
+                    out.push(item?);
+                }
+            } else {
+                let mut st = c.prepare(
+                    "SELECT router, device_key, device_label, version, taken_at,
+                            content_hash, secrets_hash, redacted_bytes, key_id
+                     FROM device_config_backups
+                     WHERE router = ?1
+                     ORDER BY device_key ASC, version DESC",
+                )?;
+                for item in st.query_map(params![router], map_row)? {
+                    out.push(item?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Fetches one encrypted device backup row by `(router, device_key, version)`.
+    pub fn get_device_backup(
+        &self,
+        router: &str,
+        device_key: &str,
+        version: u64,
+    ) -> Result<Option<DeviceBackupRow>> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT router, device_key, device_label, version, taken_at,
+                        content_hash, secrets_hash, redacted_bytes, key_id, nonce, ciphertext
+                 FROM device_config_backups
+                 WHERE router = ?1 AND device_key = ?2 AND version = ?3",
+                params![router, device_key, i(version)],
+                |r| {
+                    Ok(DeviceBackupRow {
+                        meta: DeviceBackupMeta {
+                            router: r.get(0)?,
+                            device_key: r.get(1)?,
+                            device_label: r.get(2)?,
+                            version: u(r.get(3)?),
+                            taken_at: u(r.get(4)?),
+                            content_hash: r.get(5)?,
+                            secrets_hash: r.get(6)?,
+                            redacted_bytes: u(r.get(7)?),
+                            key_id: r.get(8)?,
+                        },
+                        nonce: r.get(9)?,
+                        ciphertext: r.get(10)?,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Deletes all stored encrypted configuration backups for `router`. Returns deleted row count.
+    pub fn delete_device_backups(&self, router: &str) -> Result<usize> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM device_config_backups WHERE router = ?1",
+                params![router],
+            )
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ: API-014 (ADR-1118, review of 2026-12-02) - with another connection holding a read,
+    /// `checkpoint_brief` gives up within a second (not the 5 s busy timeout), says it did not
+    /// finish and leaves it owed; the busy timeout is restored for the next statement; once the
+    /// reader is gone, the next one finishes and nothing is owed.
+    #[test]
+    fn api_014_checkpoint_brief_gives_up_quickly_and_stays_owed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.db");
+        let s = State::open(&path).unwrap();
+        s.put_managed("sink", "a", "{\"v\":1}", None, None, 1, "t")
+            .unwrap();
+        assert!(!s.checkpoint_owed());
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM managed;")
+            .unwrap();
+        s.put_managed("sink", "b", "{\"v\":2}", None, None, 1, "t")
+            .unwrap();
+        let started = std::time::Instant::now();
+        let done = s.checkpoint_brief().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!done, "a reader kept it from finishing");
+        assert!(s.checkpoint_owed());
+        let timeout: i64 = s
+            .with(|c| c.query_row("PRAGMA busy_timeout", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(timeout, 5000, "the busy timeout is restored");
+        reader.execute_batch("COMMIT").unwrap();
+        drop(reader);
+        assert!(s.checkpoint_brief().unwrap());
+        assert!(!s.checkpoint_owed());
+    }
 
     /// REQ: CLU-015 (T24.40, ADR-1019) - `insert_missing_managed_noted` adds only the rows a node
     /// does not hold, leaves its own rows and every other kind alone, records the note in the same
@@ -1318,7 +1823,7 @@ mod tests {
         );
 
         // TOTP steps only move forward.
-        s.set_totp(a.id, Some(b"secret"), true).unwrap();
+        s.set_totp(a.id, Some(b"secret"), true, 100).unwrap();
         assert!(s.advance_totp_step(a.id, 10).unwrap());
         assert!(!s.advance_totp_step(a.id, 10).unwrap(), "replay");
         assert!(!s.advance_totp_step(a.id, 9).unwrap());
@@ -1370,6 +1875,68 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(v, MIGRATIONS.len().to_string());
+        }
+    }
+
+    /// REQ: API-910 (T43.6 AC 4, ADR-1124 point 18) — the upgrade to `totp_enrolled_at`: a
+    /// database of the build before (schema 15) with an enrolled authenticator keeps its row with
+    /// no time, and the node records once when it first ran this build (a later open keeps it);
+    /// every call that stores a secret from then on records its time, and clearing the secret
+    /// clears it.
+    #[test]
+    fn api_910_totp_enrolled_at_migration() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                [],
+            )
+            .unwrap();
+            for sql in &MIGRATIONS[..15] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute("INSERT INTO meta (key, value) VALUES ('schema', '15')", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO users (username, password_hash, role, totp_secret, totp_enabled, created, password_changed)
+                 VALUES ('bob', 'h', 'admin', X'0102', 1, 1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let before = SystemTimeNow::secs();
+        let s = State::open(&path).unwrap();
+        let bob = s.user_by_name("bob").unwrap().unwrap();
+        assert_eq!(bob.totp_enrolled_at, None, "enrolled before this build");
+        assert!(bob.totp_enabled);
+        let base = s.totp_baseline().unwrap().unwrap();
+        assert!(
+            base >= before.saturating_sub(5) && base <= SystemTimeNow::secs() + 5,
+            "{base}"
+        );
+        s.meta_set(TOTP_BASELINE, Some("1000")).unwrap();
+        drop(s);
+        let s = State::open(&path).unwrap();
+        assert_eq!(s.totp_baseline().unwrap(), Some(1000), "written once");
+        s.set_totp(bob.id, Some(b"new"), true, 5000).unwrap();
+        assert_eq!(
+            s.user(bob.id).unwrap().unwrap().totp_enrolled_at,
+            Some(5000)
+        );
+        s.set_totp(bob.id, None, false, 6000).unwrap();
+        assert_eq!(s.user(bob.id).unwrap().unwrap().totp_enrolled_at, None);
+    }
+
+    struct SystemTimeNow;
+
+    impl SystemTimeNow {
+        fn secs() -> u64 {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
         }
     }
 
@@ -1428,5 +1995,75 @@ mod tests {
         );
         let end = State::open(&path).unwrap().config_version().unwrap();
         assert_eq!(end, start + threads * rounds);
+    }
+
+    /// REQ: DSC-001 (T50.1 AC2 & AC3, ADR-1135) — an unchanged configuration stores no new
+    /// version, and at most 50 versions are kept per `(router, device_key)`.
+    #[test]
+    fn dsc_001_t50_1_device_backups_dedup_and_cap_50() {
+        let s = State::in_memory().unwrap();
+        let make = |ver: u64, hash_byte: u8| DeviceBackupRow {
+            meta: DeviceBackupMeta {
+                router: "udm".into(),
+                device_key: "controller".into(),
+                device_label: "UniFi controller (default)".into(),
+                version: ver,
+                taken_at: 1_700_000_000 + ver,
+                content_hash: vec![hash_byte; 32],
+                secrets_hash: vec![1u8; 32],
+                redacted_bytes: 128,
+                key_id: vec![2u8; 8],
+            },
+            nonce: vec![3u8; 12],
+            ciphertext: vec![4u8; 64],
+        };
+
+        // AC2: first insert stores version 1; repeating same hash stores nothing.
+        assert!(
+            s.insert_device_backup(&make(1, 0xaa), MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap()
+        );
+        assert!(
+            !s.insert_device_backup(&make(2, 0xaa), MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap(),
+            "unchanged config must not store a new version"
+        );
+        let list = s.list_device_backups("udm", Some("controller")).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].version, 1);
+
+        // AC3: insert 59 more distinct versions (total 60) -> strictly capped at 50 (v11..=v60).
+        for v in 2u64..=60 {
+            #[allow(clippy::cast_possible_truncation)]
+            let inserted = s
+                .insert_device_backup(&make(v, v as u8), MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap();
+            assert!(inserted, "version {v} must be inserted");
+        }
+        let list = s.list_device_backups("udm", Some("controller")).unwrap();
+        assert_eq!(list.len(), MAX_DEVICE_BACKUP_VERSIONS);
+        assert_eq!(list.first().unwrap().version, 60);
+        assert_eq!(list.last().unwrap().version, 11);
+        assert!(
+            s.get_device_backup("udm", "controller", 10)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            s.get_device_backup("udm", "controller", 11)
+                .unwrap()
+                .is_some()
+        );
+
+        // Another device_key on the same router has its own independent 50-version cap.
+        let mut other = make(1, 0xff);
+        other.meta.device_key = "aa:bb:cc:dd:ee:01".into();
+        assert!(
+            s.insert_device_backup(&other, MAX_DEVICE_BACKUP_VERSIONS)
+                .unwrap()
+        );
+        assert_eq!(s.list_device_backups("udm", None).unwrap().len(), 51);
+        assert_eq!(s.delete_device_backups("udm").unwrap(), 51);
+        assert_eq!(s.list_device_backups("udm", None).unwrap().len(), 0);
     }
 }

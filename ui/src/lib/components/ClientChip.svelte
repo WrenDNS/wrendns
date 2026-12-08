@@ -4,7 +4,7 @@
   // the API; names are resolved when read, so the new name shows on past queries too.
   import { api, ApiError, type S } from '../api';
   import { href } from '../router.svelte';
-  import { session } from '../session.svelte';
+  import { can, canPerm, isCustomRole, permReason } from '../session.svelte';
   import Drawer from './Drawer.svelte';
   import HelpButton from './HelpButton.svelte';
   import ChangePreview from './ChangePreview.svelte';
@@ -12,6 +12,7 @@
   import Picker from './Picker.svelte';
   import { groupFromText, loadWorkloads, podAt, workloadOf } from '../workloads.svelte';
   import { routerKey, routerLabel } from '../router-name';
+  import { isHashed } from '../icons/map';
   import { labelOf, loadLocations, locationFromNetworks, locs } from '../locations.svelte';
 
   let {
@@ -60,9 +61,14 @@
   let kind = $state('');
   // REQ: DSC-910, DSC-914 (T36.10c) — the location the device is pinned to ('' = the one its address gives it).
   let location = $state('');
-  // REQ: FLT-006 (T24.9, ADR-973) — the name the router gave this address, as a label, and whether
-  // the device is also recognized by it (a `hostname:` key beside its address).
+  // REQ: DSC-919 (T31.10a) — the person the device belongs to. Sent only when changed ('' removes it);
+  // at privacy level 1 the stored one is hashed, so the field starts empty and only a typed owner replaces it.
+  let owner = $state('');
+  let ownerWas = $state('');
+  // REQ: FLT-006, OPS-008 (T24.9, T51.5, ADR-973) — the name the router or DHCP lease gave this
+  // address, as a label, and whether the device is also recognized by it (`hostname:` key).
   let routerName = $state<string | null>(null);
+  let routerSource = $state<string>('router');
   let routerMatch = $state(false);
   const article = (p: string) => (/^[aeiou]/i.test(p) ? 'an' : 'a');
   const kinds = ['phone', 'tablet', 'laptop', 'desktop', 'tv', 'streaming', 'speaker', 'console', 'camera', 'doorbell', 'plug', 'bulb', 'thermostat', 'hub', 'vacuum', 'printer', 'nas', 'network', 'appliance', 'wearable', 'car', 'other', 'unknown'];
@@ -72,7 +78,13 @@
   let error = $state('');
   let done = $state('');
 
-  const canEdit = $derived(session.user?.role === 'admin' || session.user?.role === 'operator');
+  const canEdit = $derived(can('operator'));
+  const custom = $derived(isCustomRole());
+  // REQ: API-004 (T36.3 AC 5) — custom role permissions on device/workload menu items.
+  const canWriteClient = $derived(canEdit || canPerm('clients', 'create') || canPerm('clients', 'update'));
+  const canWriteK8s = $derived(canEdit || canPerm('kubernetes', 'create') || canPerm('kubernetes', 'update'));
+  const clientWriteReason = $derived(custom && !canWriteClient ? permReason('clients', 'create', 'devices') : null);
+  const k8sWriteReason = $derived(custom && !canWriteK8s ? permReason('kubernetes', 'update', 'workloads') : null);
 
   function close() {
     open = false;
@@ -151,15 +163,20 @@
       groups = g.items;
       existing = c.items.find((x) => x.match.includes(ip)) ?? null;
       identity = id;
-      // A live row's name first: an offline row's address may have been reused since.
-      const suggested =
-        leases?.items.find((l) => l.ip === ip && !l.offline)?.hostname ??
-        leases?.items.find((l) => l.ip === ip)?.hostname;
+      // A live row's clear name first: an offline row's address may have been reused since, and a
+      // privacy-level-1 hashed lease name (`h<16hex>`) is never prefilled as a device name or matcher.
+      const clearName = (l: S['DhcpLease']) => (l.hostname && !isHashed(l.hostname) ? l.hostname : null);
+      const leaseMatch =
+        leases?.items.find((l) => l.ip === ip && !l.offline && clearName(l)) ??
+        leases?.items.find((l) => l.ip === ip && clearName(l));
+      const suggested = leaseMatch ? clearName(leaseMatch) ?? undefined : undefined;
+      const clearPropName = name && !isHashed(name) ? name : undefined;
       // A guess only pre-fills the form (owner, 2026-10-09): it never becomes a name by itself.
       const guess = id?.available && id.level !== 'unknown' ? (id.product ?? undefined) : undefined;
-      newName = existing?.name ?? name ?? suggested ?? guess ?? '';
+      newName = existing?.name ?? clearPropName ?? suggested ?? guess ?? '';
       const label = suggested ? routerLabel(suggested) : '';
       routerName = label || null;
+      routerSource = leaseMatch?.source ?? 'router';
       routerMatch = !!label && !!existing?.match.some((m) => m.toLowerCase() === routerKey(label));
       chosen = existing ? [...existing.groups] : ['default'];
       if (mode === 'groups' && id?.suggestedGroup && !chosen.includes(id.suggestedGroup)) {
@@ -168,6 +185,8 @@
       kind = existing?.kind ?? '';
       await loadLocations();
       location = existing?.locationPinned ? (existing.location ?? '') : '';
+      ownerWas = existing?.ownerHidden ? '' : (existing?.owner ?? '');
+      owner = ownerWas;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -189,6 +208,14 @@
   function pin(): string | undefined {
     // Without the list the control is hidden, so an existing pin is kept as it is.
     return (locs.items.length ? location : existing?.locationPinned ? existing.location : '') || undefined;
+  }
+
+  /** The owner to send: absent unless the field changed (absent keeps the stored one; '' removes it). */
+  function ownerChange(): string | undefined {
+    const o = owner.trim();
+    if (o === ownerWas.trim()) return undefined;
+    if (existing?.ownerHidden && !o) return undefined;
+    return o;
   }
 
   async function simulateChange(): Promise<S['Simulation'] | null | undefined> {
@@ -219,6 +246,7 @@
         groups: chosen.length ? chosen : ['default'],
         kind: kind || undefined,
         location: pin(),
+        owner: ownerChange(),
       });
       done =
         r.recentQueries > 0
@@ -250,12 +278,12 @@
   >
   {#if open}
     <span class="menu" role="menu" aria-label={`Device ${ip}`}>
-      {#if canEdit && workload}
+      {#if (canEdit || custom) && workload}
         <button role="menuitem" disabled title="Kubernetes names workloads">Name this device… <span class="muted small">(named by Kubernetes)</span></button>
-        <button role="menuitem" onclick={editWorkload}>Add to group…</button>
-      {:else if canEdit}
-        <button role="menuitem" onclick={() => edit('name')}>Name this device…</button>
-        <button role="menuitem" onclick={() => edit('groups')}>Add to group…</button>
+        <button role="menuitem" disabled={!canWriteK8s} title={k8sWriteReason ?? undefined} onclick={editWorkload}>Add to group…</button>
+      {:else if canEdit || custom}
+        <button role="menuitem" disabled={!canWriteClient} title={clientWriteReason ?? undefined} onclick={() => edit('name')}>Name this device…</button>
+        <button role="menuitem" disabled={!canWriteClient} title={clientWriteReason ?? undefined} onclick={() => edit('groups')}>Add to group…</button>
       {/if}
       <a role="menuitem" href={href('/queries', { client: workload ? workload.name : ip })} onclick={close}>Show queries</a>
     </span>
@@ -306,6 +334,15 @@
       <p class="notice">
         <b>{existing.name}</b> is defined in the configuration file, so it's changed there, not here.
       </p>
+      <!-- REQ: DSC-919 (T42.1) — before a rename in the file: without an `id` line it makes a new device. -->
+      {#if existing.id && existing.idFromNodeMap}
+        <p class="notice warn" data-testid="file-rename-new-device">
+          Renaming it in the file makes a new device with a new ID. To keep its ID <code>{existing.id}</code>, add
+          <code>id = "{existing.id}"</code> to its <code>[[client]]</code> entry first.<HelpButton id="device-id" />
+        </p>
+      {:else if existing.id}
+        <p class="muted small" data-testid="file-device-id">Its ID <code>{existing.id}</code> is in the file and stays when it is renamed there.</p>
+      {/if}
     {:else}
       <form class="stack" onsubmit={save}>
         <p class="muted small">
@@ -317,6 +354,12 @@
           <input name="device-name" bind:value={newName} placeholder="Living room TV" maxlength="64" required />
         </label>
         <HelpButton id="device-name" />
+        <!-- REQ: DSC-919 (T42.1) — a rename keeps the device's ID; said before it is saved. -->
+        {#if existing?.id && newName.trim() && newName.trim() !== existing.name}
+          <p class="notice" data-testid="rename-keeps-id">
+            Renaming keeps its device ID <code>{existing.id}</code>: anything that finds this device by its ID still finds it.<HelpButton id="device-id" />
+          </p>
+        {/if}
         {#if identity?.available && identity.level !== 'unknown' && identity.product && identity.source !== 'override'}
           <p class="muted small" data-testid="identity-suggestion">
             Looks like {article(identity.product)} {identity.product} ({identity.level}).
@@ -330,6 +373,15 @@
             {#each kinds as k (k)}<option value={k}>{k === 'unknown' ? 'unknown (stop guessing)' : k}</option>{/each}
           </select>
         </label>
+        <label>
+          Owner<HelpButton id="device-owner" />
+          <input
+            name="device-owner"
+            bind:value={owner}
+            maxlength="128"
+            placeholder={existing?.ownerHidden ? 'Hidden at this privacy level: type to replace' : 'Who it belongs to (optional)'}
+          />
+        </label>
         {#if locs.items.length}
           <label>
             Location<HelpButton id="location-pin" />
@@ -341,9 +393,9 @@
         {/if}
         {#if routerName}
           <label class="check" data-testid="router-name-match">
-            <input type="checkbox" bind:checked={routerMatch} /> Also recognize it by its router name (<code>{routerName}</code>)
+            <input type="checkbox" bind:checked={routerMatch} /> Also recognize it by its {routerSource === 'dhcp' ? 'DHCP' : 'router'} name (<code>{routerName}</code>)
           </label>
-          <p class="muted small">The router gave it that name. A device keeps its name when it gets a new address.</p>
+          <p class="muted small">{routerSource === 'dhcp' ? 'The DHCP lease gave it that name.' : 'The router gave it that name.'} A device keeps its name when it gets a new address.</p>
         {/if}
         <fieldset>
           <legend>Groups <span class="muted small">(first one's settings apply)</span><HelpButton id="device-groups" /></legend>

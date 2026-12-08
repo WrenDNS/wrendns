@@ -1,0 +1,10 @@
+<svg viewBox="0 0 320 150" role="img" width="320"><title>DHCPv4 DORA lease exchange after listen-only safety checks</title>
+<text x="48" y="16" text-anchor="middle" class="svg-text">Client :68</text><text x="268" y="16" text-anchor="middle" class="svg-text">WrenDNS :67</text>
+<path d="M48 24 V145 M268 24 V145" class="svg-ink" stroke-width="1"/>
+<path d="M48 40 L268 40" class="svg-stroke-brand" stroke-width="2"/><text x="158" y="35" text-anchor="middle" class="svg-sub">DISCOVER (broadcast)</text>
+<path d="M268 64 L48 64" class="svg-stroke-ok" stroke-width="2"/><text x="158" y="59" text-anchor="middle" class="svg-sub">OFFER (option 54 = node IP)</text>
+<path d="M48 88 L268 88" class="svg-stroke-brand" stroke-width="2"/><text x="158" y="83" text-anchor="middle" class="svg-sub">REQUEST (selected address)</text>
+<rect x="200" y="96" width="114" height="18" rx="4" class="svg-box"/><text x="257" y="109" text-anchor="middle" class="svg-sub">fsync dhcp.db</text>
+<path d="M268 128 L48 128" class="svg-stroke-ok" stroke-width="2"/><text x="158" y="123" text-anchor="middle" class="svg-sub">ACK (committed before send)</text>
+<text x="158" y="146" text-anchor="middle" class="svg-sub">Starts listen-only; serves only after guard passes.</text>
+</svg>

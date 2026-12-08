@@ -111,7 +111,8 @@ pub(crate) fn neighbour_observations(
     const USABLE: [u16; 4] = [0x02, 0x04, 0x08, 0x10];
     let mut out = Vec::new();
     for n in neigh {
-        if !USABLE.contains(&n.state) || n.mac == [0; 6] {
+        if !USABLE.contains(&n.state) || n.mac == [0; 6] || crate::dhcp::probe::is_probe_mac(n.mac)
+        {
             continue;
         }
         let IpAddr::V4(v4) = n.ip else {
@@ -149,6 +150,8 @@ pub(crate) fn lease_observations(view: &Leases, source: Source, now: u64) -> Vec
         .filter(|lease| !lease.offline)
         // REQ: DSC-008 — a lease past its expiry is not a current answer (ADR-902).
         .filter(|lease| lease.expires == 0 || lease.expires >= now)
+        // REQ: ADR-907 (T51.3 stage 3) — skip this node's DHCP "Check now" probe MAC.
+        .filter(|lease| !crate::dhcp::probe::is_probe_mac_str(&lease.mac))
         .map(|lease| {
             let mut o = Observation::new(source, now);
             o.mac = parse_mac(&lease.mac);

@@ -104,7 +104,8 @@ pub(crate) fn adopt(
         return Outcome::Failed;
     };
     let entries = match parse_shared(&bytes) {
-        Ok(Some(e)) => crate::node_managed::fold_pins(e),
+        // REQ: DSC-919 (T31.10a) - and the owners held out for an older member.
+        Ok(Some(e)) => crate::node_managed::fold_owners(crate::node_managed::fold_pins(e)),
         Ok(None) => return Outcome::NoRows,
         Err(why) => {
             warn!("the inherited cluster entries can't be adopted: {why}");
@@ -264,6 +265,22 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
             }
             return;
         }
+        // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name, and a reservation by MAC, go back to
+        // the files' entry of that name (or go).
+        managed::DHCP_POOL => {
+            cfg.dhcp.pool.retain(|p| p.name.as_str() != e.name);
+            if let Some(o) = own.dhcp.pool.iter().find(|p| p.name.as_str() == e.name) {
+                cfg.dhcp.pool.push(o.clone());
+            }
+            return;
+        }
+        managed::DHCP_RESERVATION => {
+            cfg.dhcp.reservation.retain(|r| r.name() != e.name);
+            if let Some(o) = own.dhcp.reservation.iter().find(|r| r.name() == e.name) {
+                cfg.dhcp.reservation.push(o.clone());
+            }
+            return;
+        }
         managed::DNSSEC => K::Dnssec,
         managed::FILTER => K::Filter,
         managed::DRILL => K::Drill,
@@ -315,6 +332,8 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::ZONE,
     managed::LOCATION,
     managed::DNS_PROVIDER,
+    managed::DHCP_POOL,
+    managed::DHCP_RESERVATION,
     managed::SLO,
     managed::PROBE,
     managed::UPSTREAM_CHECK,
@@ -743,6 +762,23 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DNS_PROVIDER, p.name.as_str(), b);
         }
     }
+    // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools by name and reservations by MAC; the files' win.
+    for p in &served.dhcp.pool {
+        if own.dhcp.pool.iter().any(|o| o.name == p.name) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(p) {
+            push(&mut out, managed::DHCP_POOL, p.name.as_str(), b);
+        }
+    }
+    for r in &served.dhcp.reservation {
+        if own.dhcp.reservation.iter().any(|o| o.name() == r.name()) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(r) {
+            push(&mut out, managed::DHCP_RESERVATION, &r.name(), b);
+        }
+    }
     // Sections the API replaces whole.
     macro_rules! whole {
         ($kind:expr, $a:expr, $b:expr) => {
@@ -768,6 +804,7 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
         (managed::CLIENTS, wrendns_api::ManagedKind::Clients),
         (managed::DISCOVERY, wrendns_api::ManagedKind::Discovery),
         (managed::CMDB, wrendns_api::ManagedKind::Cmdb),
+        (managed::CMDB_FEED, wrendns_api::ManagedKind::CmdbFeed),
         // REQ: DNS-011, FLT-004, CLU-014, OBS-016, OBS-020, OBS-019 (T27.11, T27.5) — the shared
         // tuning sections, by the fields the API edits (a field only the files set stays served).
         (managed::DNSSEC, wrendns_api::ManagedKind::Dnssec),
@@ -883,10 +920,13 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             managed::SPECIAL => cfg.special = own.special.clone(),
             managed::DISCOVERY => cfg.discovery = own.discovery.clone(),
             managed::CMDB => cfg.cmdb = own.cmdb.clone(),
+            managed::CMDB_FEED => cfg.cmdb_feed = own.cmdb_feed.clone(),
             managed::CLIENTS => cfg.clients.mdns = own.clients.mdns,
             managed::ZONE
             | managed::LOCATION
             | managed::DNS_PROVIDER
+            | managed::DHCP_POOL
+            | managed::DHCP_RESERVATION
             | managed::DNSSEC
             | managed::FILTER
             | managed::DRILL

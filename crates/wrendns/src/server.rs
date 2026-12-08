@@ -64,6 +64,15 @@ fn warn_ui_gates(file: &Config, effective: &Config) {
     }
 }
 
+/// REQ: DSC-919 (second review of T42.1) - `cfg`, the start's build of `files`, once the server
+/// holds the data directory: with every device's registry ID ([`crate::replication::ids_at_start`]).
+pub(crate) fn with_ids_at_start(files: &[PathBuf], cfg: Config) -> Config {
+    match load_files_quiet(files) {
+        Some(file) => crate::replication::ids_at_start(&file, cfg, crate::client_ids::mints()),
+        None => cfg,
+    }
+}
+
 /// Loads and validates `files` + environment only (without what the UI/API stored).
 pub(crate) fn load_files(files: &[PathBuf]) -> Option<Config> {
     load_files_logging(files, true)
@@ -364,7 +373,24 @@ fn spawn_neighbor_refresh(pipeline: Arc<Pipeline>, every: Duration) -> JoinHandl
                     Err(_) => last_kernel.clone(),
                 };
                 let leases = pipeline.router_leases.load();
-                pipeline.neighbors.replace(merged_macs(&kernel, &leases));
+                let dhcp = pipeline.dhcp_leases.load();
+                let mut combined = merged_macs(&kernel, &leases);
+                if !dhcp.is_empty() {
+                    let have: std::collections::HashSet<std::net::IpAddr> =
+                        combined.iter().map(|(ip, _)| ip.to_canonical()).collect();
+                    for l in dhcp.values().filter(|l| !l.offline) {
+                        let Some(mac) =
+                            crate::discovery::sources::parse_mac(&l.mac).filter(|m| *m != [0; 6])
+                        else {
+                            continue;
+                        };
+                        let ip = std::net::IpAddr::V4(l.ip);
+                        if !have.contains(&ip.to_canonical()) {
+                            combined.push((ip, mac));
+                        }
+                    }
+                }
+                pipeline.neighbors.replace(combined);
             }
             tokio::time::sleep(every).await;
         }
@@ -889,6 +915,9 @@ fn telemetry_at_start(t: &wrendns_config::TelemetryConfig) -> wrendns_config::Te
     t.sink.clear();
     t.managed_sink.clear();
     t.managed_otlp = None;
+    t.managed_sink_left_out.clear();
+    t.managed_otlp_left_out = None;
+    t.managed_sink_hidden.clear();
     t.otlp.endpoint = None;
     t.otlp.headers.clear();
     t.otlp.header_refs.clear();
@@ -1206,12 +1235,14 @@ pub(crate) fn internal_names(cfg: &Config) -> wrendns_telemetry::internal::Inter
     wrendns_telemetry::internal::InternalNames::new(names, true)
 }
 
-/// Starts the metrics and API listeners; both stop when `stop` turns true.
+/// Starts the metrics and API listeners; both stop when `stop` turns true. Returns the API TLS
+/// certificate store when HTTPS is configured, so the cloud tunnel's relayed UI acceptor can reuse
+/// it without re-reading disk.
 async fn start_http(
     cfg: &Config,
     sources: &Arc<http::Sources>,
     stop: &tokio::sync::watch::Receiver<bool>,
-) -> io::Result<()> {
+) -> io::Result<Option<crate::api_tls::ApiTlsSetup>> {
     let stopped = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|s| *s).await;
     };
@@ -1233,11 +1264,11 @@ async fn start_http(
                 Ok(Ok(a)) => a,
                 Ok(Err(e)) => {
                     error!("api disabled: cannot open the user database: {e}");
-                    return Ok(());
+                    return Ok(None);
                 }
                 Err(e) => {
                     error!("api disabled: {e}");
-                    return Ok(());
+                    return Ok(None);
                 }
             };
         let _purge =
@@ -1248,6 +1279,18 @@ async fn start_http(
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
         let _ = sources.auth.set(Arc::clone(&auth));
+        // REQ: DSC-919 (second review of T42.1) - the devices' registry IDs were given before this
+        // (`with_ids_at_start`, once the server held the data directory, a first start's
+        // `state.db` made for them): the configuration served here already has them.
+        // REQ: DSC-925 (T44.0) - when each device's name changed, from the configuration in force at
+        // start (a restore's marker, a file edited while the node was down).
+        {
+            let (src, cfg) = (Arc::clone(sources), sources.config.load_full());
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::client_names::reconcile_in(&src, &cfg);
+            })
+            .await;
+        }
         // REQ: DSC-001 (T25.2) — the `[discovery]` section as the files set it, at start. The files'
         // own copy is audited, never `cfg`, which may already hold what the API stored.
         let file = sources.file_config.load_full();
@@ -1270,13 +1313,16 @@ async fn start_http(
                 Ok(s) => Some(s),
                 Err(e) => {
                     error!("api disabled: its TLS certificate ([api] tls): {e}");
-                    return Ok(());
+                    return Ok(None);
                 }
             },
         };
         let bound = match &tls {
-            Some(t) => crate::api_tls::serve(addr, app, t, stopped(stop.clone())).await,
-            None => http::serve(addr, app, stopped(stop.clone())).await,
+            Some(t) => {
+                crate::api_tls::serve_api(addr, app, t, Arc::clone(sources), stopped(stop.clone()))
+                    .await
+            }
+            None => http::serve_api(addr, app, Arc::clone(sources), stopped(stop.clone())).await,
         }
         .map_err(|e| io::Error::new(e.kind(), format!("api {addr}: {e}")))?;
         let scheme = if tls.is_some() { "https" } else { "http" };
@@ -1297,8 +1343,9 @@ async fn start_http(
                 }
             }
         }
+        return Ok(tls);
     }
-    Ok(())
+    Ok(None)
 }
 
 /// REQ: API-902 (T27.13, ADR-956 §4) — builds the guarded engine and starts the probation watch: the
@@ -1595,15 +1642,29 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
             crate::geoip::Options::from_env(),
             crate::geoip::GeoIp::jitter_of(&crate::http::node_name(&cfg)),
         )),
+        cloud: Arc::default(),
+        platform: Arc::default(),
+        companions: Arc::default(),
     });
     // REQ: DSC-001 (T25.2, ADR-907) — the network inventory starts here only if `[discovery]` is
     // on and this node is the designated one (ephemeral pods and witnesses never are).
     // REQ: DSC-902 (T31.2) — the inventory pushes what it reads to the CMDB sink, when one runs.
     sources.discovery.set_cmdb_sink(sources.cmdb.sink());
+    sources
+        .discovery
+        .set_dhcp_leases(Arc::clone(&pipeline.dhcp_leases));
     reconcile_discovery(&sources, &pipeline, &cfg);
     // REQ: DSC-901 (T31.2, ADR-1005 section 1) — the CMDB starts here only if `[cmdb]` is on and this
     // node is the one `[discovery]` designates (even when discovery itself is off).
     reconcile_cmdb(&sources, &pipeline, &cfg);
+    // REQ: OPS-008, OPS-905 (T51.3 stage 2, ADR-1132) — the DHCP thread starts here only when
+    // `[dhcp] enabled` is true and this node is eligible.
+    reconcile_dhcp(&sources, &pipeline, &cfg);
+    // REQ: API-906 (T31.20; ADR-1121) — start the `wrendns-companion` thread only while at least
+    // one companion is enabled.
+    sources
+        .companions
+        .reconfigure(&cfg, crate::companions::member_ips_of(&sources));
     // REQ: API-902 (T27.14g0, ADR-1113) - announce the API URL to the cluster (the Hello and every
     // heartbeat carry it); `reload` refreshes it when the API address or scheme changes.
     if let Some(c) = sources.cluster.as_deref() {
@@ -1636,6 +1697,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
                     let cfg = s.config.load_full();
                     reconcile_discovery(&s, &p, &cfg);
                     reconcile_cmdb(&s, &p, &cfg);
+                    reconcile_dhcp(&s, &p, &cfg);
                 }
             }
         });
@@ -1654,6 +1716,9 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         // REQ: CLU-015 (ADR-903 §6) — the secrets replication task: publishes this node's head,
         // pulls from the primary, refills a locked primary, purges after a removal.
         crate::secrets::sync::spawn(Arc::clone(&sources), http_stopped.clone());
+        // REQ: CLD-902 (T36.5, ADR-1120 point 5) — replicates `cloud_binding` from the primary to
+        // full members outside the configuration manifest (push on connect/change, fetch on lag).
+        crate::cloud::sync::spawn(Arc::clone(&sources), http_stopped.clone());
         // REQ: DSC-906 (T31.2, ADR-1021) — the CMDB's authored data on the standby nodes.
         crate::cmdb::replication::spawn(Arc::clone(&sources), http_stopped.clone());
     }
@@ -1798,7 +1863,27 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         cfg.updates.index_url.as_ref().map(ToString::to_string),
         http_stopped.clone(),
     ));
-    start_http(&cfg, &sources, &http_stopped).await?;
+    let api_tls = start_http(&cfg, &sources, &http_stopped).await?;
+    // REQ: CLD-901, CLD-902 (T36.4, T36.5) — start the outbound WrenDNS Cloud tunnel lazily
+    // ONLY when linked (zero tasks/sockets/metrics when unlinked; off the DNS hot path, CLU-004).
+    sources
+        .cloud
+        .start_if_linked(&sources, &cfg, api_tls, http_stopped.clone());
+    // REQ: CLD-912, API-906, UPS-009, CLU-004 (T36.18, ADR-1062, ADR-1121 point 17) — attach
+    // `state.db` to the platform service to reload verified manifest/timestamp/entitlements and
+    // run the hourly HTTPS refresh loop completely off the DNS hot path.
+    if let Some(auth) = sources.auth.get() {
+        let platform = Arc::clone(&sources.platform);
+        let db_state = Arc::clone(auth.state());
+        let now = crate::cloud::platform::unix_now();
+        if let Err(why) = tokio::task::spawn_blocking(move || platform.attach_store(db_state, now))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+        {
+            warn!("platform: failed to load persisted state: {why}");
+        }
+    }
+    Arc::clone(&sources.platform).spawn_hourly_refresh(Arc::clone(&sources), http_stopped.clone());
     let neighbors =
         neighbor_refresh.map(|every| spawn_neighbor_refresh(Arc::clone(&pipeline), every));
     // Every listener is bound: ready for traffic (OPS-006), unless in maintenance (OPS-010).
@@ -1815,7 +1900,10 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         http_stopped.clone(),
     ));
     // REQ: CLU-902 (T43.5) — the update rollout: the primary (or a single node) drives it and
-    // carries its record; every other member keeps the primary's record.
+    // carries its record; every other member keeps the primary's record. REQ: API-910 (T43.6) —
+    // the primary checks an administrator's proof itself (`update_proof::verify`).
+    #[cfg(unix)]
+    crate::update_rollout::set_verifier(crate::update_proof::verify);
     #[cfg(unix)]
     tokio::spawn(crate::update_rollout::run(
         Arc::clone(&sources),
@@ -1900,6 +1988,10 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     // REQ: DSC-906 (T31.2) — the CMDB flushes its last-seen times and stops.
     let cmdb = Arc::clone(&sources.cmdb);
     let _ = tokio::task::spawn_blocking(move || cmdb.stop()).await;
+    // REQ: OPS-008 (T51.3 stage 2) — stop the DHCP thread cleanly before draining.
+    let _ = tokio::task::spawn_blocking(|| crate::dhcp::runtime::global().stop()).await;
+    // REQ: CLD-901 — drain and close the outbound cloud tunnel cleanly (no-op when unlinked).
+    sources.cloud.stop().await;
     // REQ: CLU-009 — a resolver pod leaves the cluster now rather than showing as down until
     // it expires (2 s at most; if the primary can't be reached, expiry still cleans up).
     // Before the stop signal: it closes the stream to the primary that the leave goes over.
@@ -2057,6 +2149,9 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dns_providers(cluster, current, new),
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
+        crate::upgrade_gate::enforce_cloud(cluster, current, new),
+        crate::upgrade_gate::enforce_companions(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -2196,6 +2291,19 @@ async fn reload(
     }
     reconcile_discovery(sources, pipeline, &new);
     reconcile_cmdb(sources, pipeline, &new);
+    reconcile_dhcp(sources, pipeline, &new);
+    sources
+        .companions
+        .reconfigure(&new, crate::companions::member_ips_of(sources));
+    // REQ: DSC-925 (T44.0) - a device name that changed in this reload is recorded with what changed
+    // it (the write's hint, else the files). Off the main loop's thread; DNS never waits on it.
+    {
+        let (src, cfg) = (Arc::clone(sources), new.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::client_names::reconcile_in(&src, &cfg);
+        })
+        .await;
+    }
     if let Some(a) = &sources.anomalies {
         a.reconfigure(&new);
     }
@@ -2247,6 +2355,8 @@ async fn reload(
     config_marker(sources, current, &new);
     sources.config.store(Arc::new(new.clone()));
     follow_allowed(sources, &new);
+    // REQ: CLD-901 (`spec/14` §6.1, §12.2) — refresh cloud tunnel LAN table & own node name.
+    sources.cloud.refresh_config(&new);
     sources.file_config.store(Arc::new(file));
     *current = new;
     // REQ: API-016 (T23.10, ADR-903 §7) — OIDC providers added, changed or removed (the files',
@@ -2353,8 +2463,11 @@ fn reconcile_cmdb(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let telemetry = Arc::clone(&pipeline.telemetry);
     let workloads = Arc::clone(&pipeline.workloads);
     let cluster = sources.cluster.clone();
+    // REQ: DSC-918 (T31.9b) - the observations' `source_instance` starts with the cluster's ID.
+    let prefix = cluster.as_ref().map(|c| c.identity.meta.cluster_id.clone());
     let feeds = crate::cmdb::thread::Feeds {
         routers: Some(Arc::clone(&pipeline.router_leases)),
+        dhcp: Some(Arc::clone(&pipeline.dhcp_leases)),
         mdns: Some(Arc::clone(&pipeline.mdns_names)),
         networks: Some(Arc::clone(&pipeline.router_networks)),
         clients: Some(Arc::new(move |now| {
@@ -2408,12 +2521,77 @@ fn reconcile_cmdb(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
         neighbours: true,
         own_networks: true,
         ifindex_root: None,
+        prefix,
     };
     // REQ: DSC-901 — the generation is taken here, in reload order; the blocking task applies it.
     let generation = rt.next_generation();
     // A stopping CMDB flushes and joins its thread: that happens off the runtime's workers.
     drop(tokio::task::spawn_blocking(move || {
         rt.reconcile(generation, &cfg, &data_dir, &own, feeds);
+    }));
+}
+
+/// REQ: OPS-008, OPS-905, CLU-004 (T51.3 stage 2, ADR-1132) — the DHCP listen-only thread starts,
+/// stops or restarts to match `cfg` and node eligibility. Called at start-up, on reload, and when
+/// cluster leadership changes.
+fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
+    let own = crate::discovery::runtime::own_of(sources.cluster.as_deref(), cfg);
+    let data_dir = std::path::PathBuf::from(cfg.node.data_dir.as_str());
+    let cfg_clone = cfg.clone();
+    let telemetry = Arc::clone(&pipeline.telemetry);
+    let router_networks = Arc::clone(&pipeline.router_networks);
+    let routers_board = Arc::clone(&sources.routers);
+    let configured_routers = cfg.router.clone();
+    let unifi_routers: Vec<String> = cfg
+        .router
+        .iter()
+        .filter(|r| r.kind == wrendns_config::RouterKind::Unifi)
+        .map(|r| r.name.as_str().to_owned())
+        .collect();
+    let feeds = crate::dhcp::thread::Feeds {
+        dns_clients: Arc::new(move |now| {
+            telemetry
+                .aggregates()
+                .last_hour_counts(u64::try_from(now).unwrap_or(0))
+        }),
+        router_networks: Arc::new(move || {
+            let nets = router_networks.load_full().as_ref().clone();
+            let snap = routers_board.snapshot();
+            let net_unreadable = routers_board.networks_unreadable();
+            let unifi_unreadable = configured_routers
+                .iter()
+                .filter(|r| r.kind == wrendns_config::RouterKind::Unifi)
+                .any(|r| {
+                    net_unreadable.iter().any(|u| u == r.name.as_str())
+                        || snap.get(r.name.as_str()).is_none_or(|st| {
+                            st.state == "failing" || st.state == "waiting" || st.error.is_some()
+                        })
+                });
+            (nets, unifi_unreadable)
+        }),
+        cluster: sources.cluster.clone(),
+        unifi_routers,
+        own_ips: Arc::new(|| {
+            wrendns_net::local_addrs()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|a| match a.ip {
+                    std::net::IpAddr::V4(v4) => Some(v4),
+                    std::net::IpAddr::V6(_) => None,
+                })
+                .collect()
+        }),
+        bind_addr: std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::UNSPECIFIED,
+            crate::dhcp::socket::DHCP_SERVER_PORT,
+        ),
+        lease_sink: Some(Arc::clone(&pipeline.dhcp_leases)),
+        lease_notify: Some(Arc::clone(&pipeline.dhcp_leases_changed)),
+    };
+    let rt = crate::dhcp::runtime::global();
+    let generation = rt.next_generation();
+    drop(tokio::task::spawn_blocking(move || {
+        rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
 }
 
@@ -2529,6 +2707,21 @@ mod tests {
 
     use super::*;
     use crate::pipeline::{Handler, Policy};
+
+    // REQ: API-016, API-014 (ADR-1129) - a stored sink hidden by a file's sink is not a setting read at
+    // start: its appearing or going is no change that needs a restart.
+    #[test]
+    fn api_016_a_hidden_stored_sink_is_not_a_change_read_at_start() {
+        let a = wrendns_config::TelemetryConfig::default();
+        let mut b = a.clone();
+        b.managed_sink_hidden.push(
+            serde_json::from_value(serde_json::json!({
+                "name": "x", "type": "webhook", "url": "https://a.example/in"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(telemetry_at_start(&a), telemetry_at_start(&b));
+    }
 
     // REQ: DNS-901 (ADR-1090 point 2) — a reload that leaves the file alone but changes what the
     // wildcard default resolves to must rebind the listener: the bound form carries the effective

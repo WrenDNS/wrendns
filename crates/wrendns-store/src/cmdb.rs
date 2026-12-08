@@ -422,6 +422,10 @@ fn tune(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
+    // REQ: API-014 (ADR-1118, note of 2026-12-01) - a rewritten or deleted record's old bytes are
+    // overwritten, as in the state database: an address an older version stored with its
+    // password leaves no copy in unused space once the start rewrites it.
+    conn.pragma_update(None, "secure_delete", "ON")?;
     Ok(())
 }
 
@@ -436,6 +440,57 @@ fn create_private(path: &Path) -> std::io::Result<()> {
         opts.mode(0o600);
     }
     opts.open(path).map(|_| ())
+}
+
+/// REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device CI a MAC selects in an existing `cmdb.db`,
+/// read without creating, migrating or writing anything: the interface CI that holds the MAC as a
+/// key, then the device it belongs to (or a device CI that holds the MAC itself). `None` for a MAC
+/// no CI holds, or one whose interface belongs to no device.
+#[derive(Debug)]
+pub struct DeviceLookup {
+    c: Connection,
+}
+
+impl DeviceLookup {
+    /// Opens `path` read-only; `Ok(None)` when there is no such file.
+    pub fn open(path: &Path) -> Result<Option<Self>> {
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let c = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        c.busy_timeout(Duration::from_secs(5))?;
+        Ok(Some(Self { c }))
+    }
+
+    /// The device CI `mac` (`aa:bb:cc:dd:ee:ff`, lower case) selects.
+    pub fn device_of_mac(&self, mac: &str) -> Result<Option<String>> {
+        let row: Option<(String, String, Option<String>)> = self
+            .c
+            .query_row(
+                "SELECT ci.id, ci.ty, ci.parent FROM ci_key JOIN ci ON ci.id = ci_key.ci
+                 WHERE ci_key.kind = 'mac' AND ci_key.value = ?1 ORDER BY ci.id LIMIT 1",
+                [mac],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((id, ty, parent)) = row else {
+            return Ok(None);
+        };
+        if ty == "device" {
+            return Ok(Some(id));
+        }
+        let Some(p) = parent else {
+            return Ok(None);
+        };
+        let ty: Option<String> = self
+            .c
+            .query_row("SELECT ty FROM ci WHERE id = ?1", [&p], |r| r.get(0))
+            .optional()?;
+        Ok((ty.as_deref() == Some("device")).then_some(p))
+    }
 }
 
 impl CmdbDb {
@@ -801,8 +856,9 @@ impl Ops<'_> {
         }
         if let Some(q) = q.map(str::trim).filter(|q| !q.is_empty()) {
             let like = format!("%{}%", like_escape(&q.to_ascii_lowercase()));
-            // `by_name` false (privacy level 1): ids, MACs, keys and addresses only, so a search cannot
-            // confirm that a name exists (ADR-1005 section 12).
+            // `by_name` false (privacy level 1): ids, MACs, serials and addresses only, so a search
+            // cannot confirm that a name exists (ADR-1005 section 12). A device key is not searched:
+            // its scope names a configured source (owner decision 2026-12-01, ADR-1118 note (m)).
             if by_name {
                 sql.push_str(
                     " AND (lower(COALESCE(c.name, '')) LIKE ? ESCAPE '\\' OR c.id LIKE ? ESCAPE '\\'
@@ -820,9 +876,9 @@ impl Ops<'_> {
             } else {
                 sql.push_str(
                     " AND (c.id LIKE ? ESCAPE '\\'
-                   OR EXISTS (SELECT 1 FROM ci_key k WHERE k.ci = c.id AND k.kind IN ('mac', 'serial', 'devkey') AND k.value LIKE ? ESCAPE '\\')
+                   OR EXISTS (SELECT 1 FROM ci_key k WHERE k.ci = c.id AND k.kind IN ('mac', 'serial') AND k.value LIKE ? ESCAPE '\\')
                    OR EXISTS (SELECT 1 FROM ci i JOIN ci_key k ON k.ci = i.id
-                      WHERE i.parent = c.id AND k.kind IN ('mac', 'serial', 'devkey') AND k.value LIKE ? ESCAPE '\\')
+                      WHERE i.parent = c.id AND k.kind IN ('mac', 'serial') AND k.value LIKE ? ESCAPE '\\')
                    OR EXISTS (SELECT 1 FROM record r JOIN addr a ON a.rid = r.rid
                       WHERE (r.dci = c.id OR r.ici = c.id) AND a.ip LIKE ? ESCAPE '\\'))",
                 );
@@ -1969,6 +2025,30 @@ impl Ops<'_> {
             params![rid, missed],
         )?;
         Ok(())
+    }
+
+    /// REQ: API-014 (ADR-1118) - passes the attributes of every record, whatever its source and
+    /// state (`present`, missed, `absent`), through `f`, and writes back those it changes (`Some`).
+    /// A rewritten record's hash is cleared, so its source's next report writes it again. Returns
+    /// how many were rewritten.
+    pub fn records_rewrite(&self, mut f: impl FnMut(&str) -> Option<String>) -> Result<usize> {
+        self.need_write()?;
+        let rows: Vec<(i64, String)> = {
+            let mut st = self.c.prepare("SELECT rid, attrs FROM record")?;
+            st.query_map([], |r| Ok((r.get(0)?, decode_attrs(r.get_ref(1)?))))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut n = 0;
+        for (rid, attrs) in rows {
+            if let Some(new) = f(&attrs).filter(|new| *new != attrs) {
+                self.c.execute(
+                    "UPDATE record SET attrs = ?2, hash = 0 WHERE rid = ?1",
+                    params![rid, encode_attrs(&new)],
+                )?;
+                n += 1;
+            }
+        }
+        Ok(n)
     }
 
     /// Calls `f` with every `(rid, last_seen)` of the `seen` table (the start-up read: two

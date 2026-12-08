@@ -47,6 +47,8 @@ pub(crate) struct SnmpSetup {
 pub(crate) struct Providers {
     /// The routers' lease view (`devices::Leases`, written by the router poller).
     pub(crate) routers: Option<Arc<ArcSwap<Leases>>>,
+    /// REQ: OPS-008, DSC-001 (T51.5) — active own DHCPv4 leases (class 1 source, privacy levels 0–1).
+    pub(crate) dhcp: Option<Arc<ArcSwap<Leases>>>,
     /// The passive mDNS lease view.
     pub(crate) mdns: Option<Arc<ArcSwap<Leases>>>,
     /// The subnets whose neighbours count (ADR-910).
@@ -70,6 +72,9 @@ pub(crate) struct Providers {
     pub(crate) reads: Option<ReadsInput>,
     /// REQ: DSC-902 (T31.2) — the CMDB sink: each SNMP poll is pushed there as a batch.
     pub(crate) cmdb: Option<Arc<crate::cmdb::inbox::SinkSlot>>,
+    /// REQ: DSC-925 (T44.0) - the configured local names by address, refreshed at each reload
+    /// (`None`: not read).
+    pub(crate) local_names: Option<Arc<ArcSwap<super::local_names::LocalNames>>>,
 }
 
 /// A running inventory thread.
@@ -191,7 +196,7 @@ async fn run(
                 if let Some(s) = providers.cmdb.as_ref().filter(|s| s.listening()) {
                     s.push(crate::cmdb::adapters::batch_from_observations(
                         &out.observations,
-                        &format!("snmp:{}", out.agent),
+                        crate::cmdb::model::SourceId::named("snmp", &out.agent),
                         i64::try_from(now).unwrap_or(i64::MAX),
                     ));
                 }
@@ -268,6 +273,12 @@ pub(crate) fn tick(inv: &mut Inventory, providers: &Providers, now: u64) {
         inv.apply(&lease_observations(&leases, Source::Router, now), now);
         inv.expire_source(Source::Router, now, ROUTER_MAX_AGE_SECS);
     }
+    // REQ: OPS-008, DSC-001 (T51.5) — own DHCPv4 leases as a class 1 inventory source.
+    if let Some(view) = &providers.dhcp {
+        let leases = view.load();
+        inv.apply(&lease_observations(&leases, Source::Dhcp, now), now);
+        inv.expire_source(Source::Dhcp, now, ROUTER_MAX_AGE_SECS);
+    }
     if let Some(view) = &providers.mdns {
         let leases = view.load();
         inv.apply(&lease_observations(&leases, Source::Mdns, now), now);
@@ -280,5 +291,11 @@ pub(crate) fn tick(inv: &mut Inventory, providers: &Providers, now: u64) {
         .as_ref()
         .map_or(ROUTER_MAX_AGE_SECS, |s| s.ctx.arp_max_age_secs());
     inv.expire_source(Source::SnmpArp, now, arp_max_age);
+    // REQ: DSC-925 (T44.0) - the node's own DNS name for each device's current address, after the
+    // sources above have settled which address is current.
+    if let Some(view) = &providers.local_names {
+        let names = view.load();
+        inv.set_local_names(&|ip| names.get(ip), now);
+    }
     inv.sweep(now, RETENTION_SECS, IMPORT_RETENTION_SECS);
 }

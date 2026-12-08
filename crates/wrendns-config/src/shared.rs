@@ -80,9 +80,26 @@ pub fn ignored_on_replica(own: &Config) -> Vec<String> {
         .collect()
 }
 
+/// REQ: CLU-010 — ensures a shared section that uses `skip_serializing_if = is_default` has a
+/// key in `merged` so a primary's section can replace it, or resets it to `default` when the
+/// primary omits it.
+fn ensure_default_section(
+    merged: &mut Map<String, Value>,
+    shared: &Map<String, Value>,
+    key: &str,
+    default: Value,
+) {
+    if shared.contains_key(key) {
+        merged.entry(key.to_owned()).or_insert(default);
+    } else {
+        merged.insert(key.to_owned(), default);
+    }
+}
+
 /// `local` with every shared section replaced by the primary's `shared`, validated as a
 /// whole. Unknown sections in `shared` (a newer primary) are an error, so a replica never
 /// silently drops settings it doesn't understand.
+#[allow(clippy::too_many_lines)]
 pub fn with_shared(local: &Config, shared: &Value) -> Result<Config, Vec<ConfigError>> {
     let Value::Object(shared) = shared else {
         return Err(vec![ConfigError::new(
@@ -125,24 +142,40 @@ pub fn with_shared(local: &Config, shared: &Value) -> Result<Config, Vec<ConfigE
     if let (Some(r), Some(Value::Object(c))) = (rollout, merged.get_mut("cluster")) {
         c.insert("rollout".into(), r);
     }
-    // REQ: CLU-010 — `[discovery]` is left out of a serialization at its defaults, so a node at
-    // its defaults has no key for it. The merge needs the key for the primary's set section to
-    // replace (the three-node run refused the primary's configuration on every replica), and a
-    // section the primary doesn't send is at its default, as the other shared sections are.
-    if let Ok(d) = serde_json::to_value(crate::discovery::DiscoveryConfig::default()) {
-        if shared.contains_key("discovery") {
-            merged.entry("discovery".to_owned()).or_insert(d);
-        } else {
-            merged.insert("discovery".to_owned(), d);
+    // REQ: CLU-010, DSC-901, DSC-918, OPS-008, CLD-902 — sections left out of serialization at
+    // their defaults have no key on a replica at defaults. Insert their default key so the
+    // primary's set section can replace it, or reset to default when the primary stops sending it.
+    for (key, default) in [
+        (
+            "discovery",
+            serde_json::to_value(crate::discovery::DiscoveryConfig::default()),
+        ),
+        (
+            "cmdb",
+            serde_json::to_value(crate::cmdb::CmdbConfig::default()),
+        ),
+        (
+            "cmdb_feed",
+            serde_json::to_value(crate::cmdb_feed::CmdbFeedConfig::default()),
+        ),
+        (
+            "dhcp",
+            serde_json::to_value(crate::dhcp::DhcpConfig::default()),
+        ),
+        ("cloud", serde_json::to_value(crate::CloudConfig::default())),
+    ] {
+        if let Ok(d) = default {
+            ensure_default_section(&mut merged, shared, key, d);
         }
     }
-    // REQ: CLU-010, DSC-901 — `[cmdb]` is left out at its defaults, as `[discovery]` is.
-    if let Ok(d) = serde_json::to_value(crate::cmdb::CmdbConfig::default()) {
-        if shared.contains_key("cmdb") {
-            merged.entry("cmdb".to_owned()).or_insert(d);
-        } else {
-            merged.insert("cmdb".to_owned(), d);
-        }
+    // REQ: CLU-010, API-906 (T31.20; ADR-1121) — `[[companion]]` is omitted at default (empty),
+    // so a replica at defaults needs the key present for a primary's `[[companion]]` to replace.
+    if shared.contains_key("companion") {
+        merged
+            .entry("companion".to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()));
+    } else {
+        merged.insert("companion".to_owned(), Value::Array(Vec::new()));
     }
     for (k, v) in shared {
         if NODE_LOCAL.contains(&k.as_str()) {
@@ -203,6 +236,55 @@ mod tests {
         // A used setting is sent.
         let p2 = load("[dnssec]\nmode = \"validate\"\n");
         assert!(shared_part(&p2).as_object().unwrap().contains_key("dnssec"));
+    }
+
+    // REQ: CLU-010, OPS-008 — `[dhcp]` stays out of shared_part at defaults, merges onto a
+    // default replica when set on the primary, and drops back to defaults when cleared.
+    #[test]
+    fn clu_010_dhcp_shared_config_merges_onto_default_replica() {
+        let default_cfg = load("");
+        assert!(
+            !shared_part(&default_cfg)
+                .as_object()
+                .unwrap()
+                .contains_key("dhcp")
+        );
+        let primary = load(
+            "[dhcp]\nenabled = true\n[[dhcp.pool]]\nname = \"lan\"\nnetwork = \"192.0.2.0/24\"\nrange_start = \"192.0.2.100\"\nrange_end = \"192.0.2.199\"\n",
+        );
+        let shared = shared_part(&primary);
+        assert!(shared.get("dhcp").is_some(), "{shared}");
+        let merged = with_shared(&default_cfg, &shared).unwrap();
+        assert!(merged.dhcp.enabled);
+        assert_eq!(merged.dhcp.pool.len(), 1);
+        assert_eq!(merged.dhcp.pool[0].name.as_str(), "lan");
+        // Clearing on the primary resets the replica to default.
+        let reset = with_shared(&merged, &shared_part(&default_cfg)).unwrap();
+        assert!(!reset.dhcp.enabled);
+        assert_eq!(reset.dhcp.pool.len(), 0);
+    }
+
+    // REQ: CLU-010, CLD-902 (ADR-1120 point 5) — `[cloud]` stays out of shared_part at defaults,
+    // replicates when non-default onto a default replica, and resets to default when cleared.
+    #[test]
+    fn cld_902_cloud_shared_config_merges_onto_default_replica() {
+        let default_cfg = load("");
+        assert!(
+            !shared_part(&default_cfg)
+                .as_object()
+                .unwrap()
+                .contains_key("cloud")
+        );
+        let primary = load("[cloud]\nlan_networks = [\"203.0.113.0/24\", \"2001:db8::/48\"]\n");
+        let shared = shared_part(&primary);
+        assert!(shared.get("cloud").is_some(), "{shared}");
+        let merged = with_shared(&default_cfg, &shared).unwrap();
+        assert_eq!(
+            merged.cloud.lan_networks,
+            vec!["203.0.113.0/24".to_owned(), "2001:db8::/48".to_owned()]
+        );
+        let reset = with_shared(&merged, &shared_part(&default_cfg)).unwrap();
+        assert_eq!(reset.cloud.lan_networks, Vec::<String>::new());
     }
 
     fn load(toml: &str) -> Config {

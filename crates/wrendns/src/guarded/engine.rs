@@ -527,6 +527,9 @@ impl Engine {
         if row.id == wrendns_config::guarded::DNSTAP {
             return super::dnstap::changes_file_field(&self.host.file_config(), value);
         }
+        if row.id == wrendns_config::guarded::COMPANIONS {
+            return super::companions::touches_file_entry(&self.host.file_config(), value);
+        }
         self.set_by_file(row)
     }
 
@@ -1358,6 +1361,7 @@ impl Engine {
         outcome: &str,
         weakening: bool,
     ) {
+        let reason = req.reason.clone().or_else(|| c.actor.reason.clone());
         self.audit_best_effort(
             &c.actor,
             "settings.guarded",
@@ -1369,12 +1373,33 @@ impl Engine {
                 "outcome": outcome,
                 "before": redact(before),
                 "after": redact(&req.value),
-                "reason": req.reason.clone().or_else(|| c.actor.reason.clone()),
+                "typedPhrase": req.confirm,
+                "reason": reason,
                 "weakening": weakening,
                 "sessionKey": c.session,
                 "remote": c.remote.map(|r| r.to_string()),
             }),
         );
+        // REQ: OPS-905, CLU-903 (T51.3 stage 3; owner Q1 Option B) — DHCP guarded rows also emit
+        // their domain audit actions (`dhcp.serving.enable`, `dhcp.store.restored`,
+        // `dhcp.wait.end`) carrying the exact typed confirmation phrase and any extra
+        // acknowledgements (such as an unreadable UniFi gateway under `WarnAndAudit`).
+        if outcome == "applied"
+            && let Some(action) = super::dhcp::domain_audit_action(row.id, &req.value)
+        {
+            let mut detail = json!({
+                "node": self.node,
+                "typedPhrase": req.confirm,
+                "reason": reason,
+                "after": redact(&req.value),
+            });
+            if !req.acknowledge.is_empty()
+                && let Some(obj) = detail.as_object_mut()
+            {
+                obj.insert("acknowledged".to_owned(), json!(req.acknowledge));
+            }
+            self.audit_best_effort(&c.actor, action, &self.target_name(row.id), &detail);
+        }
         store::record_outcome(
             &self.state,
             GuardedOutcome {
@@ -1395,6 +1420,37 @@ impl Engine {
         pre: &Preview,
         before: Value,
     ) -> Result<GuardedApplied, Problem> {
+        // REQ: API-906, API-902 (T31.20; ADR-1121 point 3, amends ADR-956 point 5) — `companions`
+        // is cluster-wide shared configuration written through the primary into `managed::COMPANION`.
+        if row.id == wrendns_config::guarded::COMPANIONS {
+            let (companions, adopt_records) =
+                super::companions::parse_apply(&req.value, &req.options)?;
+            let before_list = self.host.running_config().companion.clone();
+            self.host
+                .apply_companions(companions.clone(), adopt_records, &c.username)
+                .await?;
+            self.finish_audit(c, row, req, &before, "applied", pre.weakening);
+            let reason = req.reason.clone().or_else(|| c.actor.reason.clone());
+            for (action, comp_id) in super::companions::audit_deltas(&before_list, &companions) {
+                self.audit_best_effort(
+                    &c.actor,
+                    action,
+                    &comp_id,
+                    &json!({
+                        "id": comp_id,
+                        "node": self.node,
+                        "typedPhrase": req.confirm,
+                        "reason": reason,
+                    }),
+                );
+            }
+            return Ok(self.applied(
+                "applied",
+                row,
+                false,
+                "Companion pages registry updated across the cluster.".to_owned(),
+            ));
+        }
         let previous = self
             .effective_entries()
             .into_iter()
@@ -2286,6 +2342,7 @@ impl Engine {
                 kind: "session",
                 remote: a.remote.clone(),
                 reason: None,
+                relay: None,
             },
             username: a.admin.clone(),
             session: Some(format!("fwd:{}", a.admin)),

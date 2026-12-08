@@ -546,6 +546,107 @@ match = ["192.168.1.50"]
     }
 }
 
+/// REQ: DSC-919 (T42.1, AC 3) - a configured registry ID that does not match
+/// `^(ci|dev)_[0-9a-f]{32}$` is refused with the field named, so is one another device holds, and
+/// both prefixes of the right form load.
+#[test]
+fn dsc_919_a_bad_id_is_refused_with_the_field_named() {
+    for bad in [
+        "dev_0123",
+        "DEV_0123456789abcdef0123456789abcdef",
+        "dev_0123456789ABCDEF0123456789ABCDEF",
+        "ci_0123456789abcdef0123456789abcdef0",
+        "cmdb_0123456789abcdef0123456789abcdef",
+        "dev-0123456789abcdef0123456789abcdef",
+        "",
+    ] {
+        let errs = load_str(&format!(
+            "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nid = \"{bad}\"\n"
+        ))
+        .unwrap_err();
+        assert_eq!(paths(&errs), ["client[0].id"], "{bad}: {errs:?}");
+        assert!(
+            errs[0].message.contains("32 lowercase hexadecimal"),
+            "{}",
+            errs[0].message
+        );
+    }
+    let errs = load_str(
+        r#"
+[[client]]
+name = "tv"
+match = ["192.0.2.10"]
+id = "dev_0123456789abcdef0123456789abcdef"
+[[client]]
+name = "nas"
+match = ["192.0.2.11"]
+id = "dev_0123456789abcdef0123456789abcdef"
+"#,
+    )
+    .unwrap_err();
+    assert_eq!(paths(&errs), ["client[1].id"], "{errs:?}");
+    let ok = load_str(
+        r#"
+[[client]]
+name = "tv"
+match = ["192.0.2.10"]
+id = "dev_0123456789abcdef0123456789abcdef"
+[[client]]
+name = "nas"
+match = ["192.0.2.11"]
+id = "ci_0123456789abcdef0123456789abcdef"
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        ok.config.client[1].id.as_deref(),
+        Some("ci_0123456789abcdef0123456789abcdef")
+    );
+    assert!(wrendns_config::is_device_id(
+        "dev_0123456789abcdef0123456789abcdef"
+    ));
+    assert!(!wrendns_config::is_device_id(
+        "dev_0123456789abcdef0123456789abcde"
+    ));
+}
+
+/// REQ: DSC-919 (T31.10a, ADR-1118 point 2) - `[[client]] owner`: a person's name set by hand,
+/// kept as written; a blank or over-long one is refused at its path.
+#[test]
+fn dsc_919_owner_is_read_and_checked() {
+    let ok =
+        load_str("[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nowner = \"Alex Example\"\n")
+            .unwrap();
+    assert_eq!(ok.config.client[0].owner.as_deref(), Some("Alex Example"));
+    let none = load_str("[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\n").unwrap();
+    assert!(none.config.client[0].owner.is_none());
+    let long = "x".repeat(wrendns_config::OWNER_MAX + 1);
+    // REQ: DSC-015 (review of T31.10a) - hidden and text-direction characters are refused.
+    for bad in [
+        "",
+        "   ",
+        long.as_str(),
+        "Alex\u{202e}elpmaxE",
+        "\u{2066}Alex\u{2069}",
+        "Al\u{200b}ex",
+        "Al\u{00ad}ex",
+        "Alex\u{e0041}",
+    ] {
+        let errs = load_str(&format!(
+            "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nowner = \"{bad}\"\n"
+        ))
+        .unwrap_err();
+        assert_eq!(paths(&errs), ["client[0].owner"], "{bad:?}: {errs:?}");
+    }
+    let at_max = "x".repeat(wrendns_config::OWNER_MAX);
+    assert!(
+        load_str(&format!(
+            "[[client]]\nname = \"tv\"\nmatch = [\"192.0.2.10\"]\nowner = \"{at_max}\"\n"
+        ))
+        .is_ok()
+    );
+}
+
 #[test]
 fn flt_008_block_modes() {
     let loaded = load_str(
@@ -3039,4 +3140,187 @@ fn obs_902_geoip_databases_are_three_switches() {
         errs.iter().any(|e| e.message.contains("databases")),
         "{errs:?}"
     );
+}
+
+// REQ: OPS-008, OPS-905, CLU-903 (T51.3 stage 1, ADR-1132) - the `[dhcp]` section.
+const DHCP_TOML: &str = r#"
+[dhcp]
+enabled = true
+[[dhcp.pool]]
+name = "lan"
+network = "192.0.2.0/24"
+range_start = "192.0.2.100"
+range_end = "192.0.2.199"
+router = "192.0.2.1"
+dns = ["192.0.2.2"]
+domain = "home.arpa"
+lease_time_secs = 43200
+[[dhcp.reservation]]
+mac = "AA:BB:CC:DD:EE:01"
+ip = "192.0.2.50"
+hostname = "printer"
+"#;
+
+#[test]
+fn ops_008_config_with_dhcp_section_loads() {
+    let l = load_str(DHCP_TOML).unwrap();
+    let d = &l.config.dhcp;
+    assert!(d.enabled);
+    assert_eq!(d.pool.len(), 1);
+    assert_eq!(d.pool[0].lease_time_secs, 43_200);
+    assert_eq!(d.pool[0].mclt_secs, 900);
+    assert_eq!(d.reservation[0].name(), "aa:bb:cc:dd:ee:01");
+    // A section at its defaults is not shared (CLU-010); one that is set is.
+    assert!(
+        wrendns_config::shared::shared_part(&Config::default())
+            .get("dhcp")
+            .is_none()
+    );
+    assert!(
+        wrendns_config::shared::shared_part(&l.config)
+            .get("dhcp")
+            .is_some()
+    );
+}
+
+#[test]
+fn ops_008_pool_overlap_rejected() {
+    let t = format!(
+        "{DHCP_TOML}\n[[dhcp.pool]]\nname = \"b\"\nnetwork = \"192.0.2.0/24\"\nrange_start = \"192.0.2.150\"\nrange_end = \"192.0.2.220\"\n"
+    );
+    let e = load_str(&t).unwrap_err();
+    assert!(paths(&e).contains(&"dhcp.pool[1].range_start"), "{e:?}");
+}
+
+#[test]
+fn ops_008_pool_range_and_reservation_checked() {
+    let outside = DHCP_TOML.replace("192.0.2.199", "198.51.100.9");
+    assert!(paths(&load_str(&outside).unwrap_err()).contains(&"dhcp.pool[0].range_end"));
+    let stray = DHCP_TOML.replace("192.0.2.50", "198.51.100.50");
+    assert!(paths(&load_str(&stray).unwrap_err()).contains(&"dhcp.reservation[0].ip"));
+    let dup = format!(
+        "{DHCP_TOML}\n[[dhcp.reservation]]\nmac = \"aa-bb-cc-dd-ee-01\"\nip = \"192.0.2.51\"\n"
+    );
+    assert!(paths(&load_str(&dup).unwrap_err()).contains(&"dhcp.reservation[1].mac"));
+}
+
+#[test]
+fn clu_903_multiple_eligible_nodes_allowed_and_duplicates_rejected() {
+    let two = DHCP_TOML.replace(
+        "enabled = true",
+        "enabled = true\neligible_nodes = [\"a\", \"b\"]",
+    );
+    load_str(&two).unwrap();
+    let three = DHCP_TOML.replace(
+        "enabled = true",
+        "enabled = true\neligible_nodes = [\"a\", \"b\", \"c\"]",
+    );
+    load_str(&three).unwrap();
+    let dup = DHCP_TOML.replace(
+        "enabled = true",
+        "enabled = true\neligible_nodes = [\"a\", \"a\"]",
+    );
+    assert!(paths(&load_str(&dup).unwrap_err()).contains(&"dhcp.eligible_nodes[1]"));
+}
+
+#[test]
+fn ops_905_serving_flag_allowed_in_file_with_guard_recheck() {
+    // Owner Q2 Option A (decided 2026-12-05): file-set `node.dhcp_serve = true` is accepted;
+    // the DHCP thread always starts listen-only and re-checks the switch-on guard before serving.
+    let loaded = load_str("[node]\ndhcp_serve = true\n").unwrap();
+    assert!(loaded.config.node.dhcp_serve);
+    assert!(
+        loaded
+            .config
+            .file_set
+            .iter()
+            .any(|k| k == "node.dhcp_serve")
+    );
+    // False is the default, and the flag is node-local: never shared.
+    load_str("[node]\ndhcp_serve = false\n").unwrap();
+}
+
+#[test]
+fn ops_905_file_set_serving_flag_policy() {
+    use wrendns_config::dhcp::{FileServeFlagPolicy, file_serve_flag_error};
+
+    // File-set true is rejected under the conservative default (owner Q2 option B).
+    let mut from_file = load_str("[node]\ndhcp_serve = false\n").unwrap().config;
+    assert!(from_file.file_set.iter().any(|k| k == "node.dhcp_serve"));
+    from_file.node.dhcp_serve = true;
+    assert!(file_serve_flag_error(&from_file, FileServeFlagPolicy::RejectInFile).is_some());
+    assert!(
+        file_serve_flag_error(&from_file, FileServeFlagPolicy::AllowWithGuardRecheck).is_none()
+    );
+
+    // Guarded overlay sets `node.dhcp_serve = true` without adding `node.dhcp_serve` to `file_set`:
+    // passes validation under both policies.
+    let mut guarded_overlay = load_str(DHCP_TOML).unwrap().config;
+    assert!(
+        !guarded_overlay
+            .file_set
+            .iter()
+            .any(|k| k == "node.dhcp_serve")
+    );
+    guarded_overlay.node.dhcp_serve = true;
+    assert!(file_serve_flag_error(&guarded_overlay, FileServeFlagPolicy::RejectInFile).is_none());
+    wrendns_config::validate_config(&guarded_overlay).unwrap();
+}
+
+#[test]
+fn dsc_919_unknown_client_link_is_a_warning_not_an_error() {
+    let t = DHCP_TOML.replace(
+        "hostname = \"printer\"",
+        "client = \"ci_00000000000000000000000000000001\"",
+    );
+    let l = load_str(&t).unwrap();
+    assert!(
+        l.warnings.iter().any(|w| w.contains("ci_000000")),
+        "{:?}",
+        l.warnings
+    );
+    // A link to an existing client id is quiet, and changes no group.
+    let t = format!(
+        "{t}\n[[client]]\nname = \"Printer\"\nmatch = [\"192.0.2.50\"]\nid = \"ci_00000000000000000000000000000001\"\n"
+    );
+    let l = load_str(&t).unwrap();
+    assert!(
+        l.warnings.iter().all(|w| !w.contains("ci_000000")),
+        "{:?}",
+        l.warnings
+    );
+    assert_eq!(l.config.client[0].groups.len(), 0);
+}
+
+#[test]
+fn dsc_001_t50_1_router_config_backup_validation() {
+    // UniFi router accepts config_backup = true; default is false and omitted from JSON.
+    let loaded = load_str(
+        "[[router]]\nname = \"udm\"\ntype = \"unifi\"\nurl = \"https://192.168.1.1\"\napi_key_ref = \"udm\"\nconfig_backup = true\n",
+    )
+    .unwrap();
+    assert!(loaded.config.router[0].config_backup);
+
+    let default_loaded = load_str(
+        "[[router]]\nname = \"udm\"\ntype = \"unifi\"\nurl = \"https://192.168.1.1\"\napi_key_ref = \"udm\"\n",
+    )
+    .unwrap();
+    assert!(!default_loaded.config.router[0].config_backup);
+    let json = serde_json::to_string(&default_loaded.config.router[0]).unwrap();
+    assert!(
+        !json.contains("config_backup"),
+        "unexpected default field: {json}"
+    );
+
+    // Non-UniFi routers refuse config_backup = true with exact path.
+    for kind in ["opnsense", "home_assistant"] {
+        let errs = load_str(&format!(
+            "[[router]]\nname = \"r\"\ntype = \"{kind}\"\nurl = \"https://192.168.1.2\"\napi_key_ref = \"r\"\nconfig_backup = true\n",
+        ))
+        .unwrap_err();
+        assert!(
+            paths(&errs).contains(&"router[0].config_backup"),
+            "kind={kind}: {errs:?}"
+        );
+    }
 }

@@ -203,13 +203,40 @@ impl Maintenance {
         }
     }
 
-    /// Starts (or replaces) the window: on disk first, then not ready, heartbeats, elections.
-    pub(crate) fn start(&self, w: Window) -> std::io::Result<()> {
-        let json = serde_json::to_vec_pretty(&w).map_err(std::io::Error::other)?;
+    /// Writes the window to disk atomically.
+    fn save(&self, w: &Window) -> std::io::Result<()> {
+        let json = serde_json::to_vec_pretty(w).map_err(std::io::Error::other)?;
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, json)?;
         std::fs::File::open(&tmp)?.sync_all()?;
-        std::fs::rename(&tmp, &self.path)?;
+        std::fs::rename(&tmp, &self.path)
+    }
+
+    /// REQ: CLU-902, OPS-010 (ADR-1125 points 22a and 23a) — moves the end of the open window to
+    /// `until_ms`, nothing else: no new window (no `maintenance.entered` marker, no "started" line,
+    /// not counted in [`Self::starts`]). `false` when no window is open (nothing is written). Blocking
+    /// (a file write and its sync): call it off the async workers.
+    pub(crate) fn extend(&self, until_ms: u64) -> std::io::Result<bool> {
+        let Some(mut w) = self
+            .current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+        else {
+            return Ok(false);
+        };
+        w.until_ms = until_ms;
+        self.save(&w)?;
+        self.apply(Some(&w), w.handover);
+        tracing::debug!(until_ms, by = %w.by, "maintenance window extended");
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(w);
+        self.changed.notify_one();
+        Ok(true)
+    }
+
+    /// Starts (or replaces) the window: on disk first, then not ready, heartbeats, elections.
+    pub(crate) fn start(&self, w: Window) -> std::io::Result<()> {
+        self.save(&w)?;
         self.apply(Some(&w), w.handover);
         info!(
             until_ms = w.until_ms,
@@ -631,6 +658,7 @@ pub(crate) fn handle(
             kind: "cluster",
             remote: Some(format!("node {peer}")),
             reason: None,
+            relay: None,
         };
         auth.record(
             &actor,

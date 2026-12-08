@@ -12,6 +12,7 @@
   import Picker from './Picker.svelte';
   import SimulationCard from './SimulationCard.svelte';
   import { isRouterKey, routerKey, routerLabel, routerLabelOf } from '../router-name';
+  import { isHashed } from '../icons/map';
 
   let {
     domain = '',
@@ -72,7 +73,17 @@
     api.clients().then((c) => (devices = c.items)).catch(() => {});
     api
       .dhcpLeases()
-      .then((l) => (routerNames = [...new Set(l.items.map((x) => x.hostname ?? '').filter(Boolean).map(routerLabel))].filter(Boolean)))
+      .then(
+        (l) =>
+          (routerNames = [
+            ...new Set(
+              l.items
+                .map((x) => x.hostname ?? '')
+                .filter((h) => h && !isHashed(h))
+                .map(routerLabel),
+            ),
+          ].filter(Boolean)),
+      )
       .catch(() => {});
   });
 

@@ -12,6 +12,8 @@
   import Icon from './lib/components/Icon.svelte';
   import PauseControl from './lib/components/PauseControl.svelte';
   import AgentInbox from './lib/components/AgentInbox.svelte';
+  import UpdateHost from './lib/components/UpdateHost.svelte';
+  import { watchUpdateReturn } from './lib/updates.svelte';
   import HealthIcon from './lib/components/HealthIcon.svelte';
   import { health, watchHealth } from './lib/health.svelte';
   import AgentChanges from './pages/AgentChanges.svelte';
@@ -19,6 +21,17 @@
   import { currentMode, loadMode, setMode } from './lib/mode.svelte';
   import { loadIconPrefs } from './lib/icons/prefs.svelte';
   import GuardedConfirm from './pages/GuardedConfirm.svelte';
+  // REQ: API-906 (T31.22, ADR-1121) — companion pane host, menu store, and new-tab launch view.
+  import CompanionPane from './lib/components/CompanionPane.svelte';
+  import CompanionLaunch from './pages/CompanionLaunch.svelte';
+  import {
+    companionsState,
+    companionShellHash,
+    longestPrefixPage,
+    markCompanionMenuClick,
+    parseCompanionShellHash,
+    refreshCompanions,
+  } from './lib/companions.svelte';
   import Login from './pages/Login.svelte';
   import Setup from './pages/Setup.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -31,10 +44,12 @@
   import Clients from './pages/Clients.svelte';
   import Routers from './pages/Routers.svelte';
   import Networks from './pages/Networks.svelte';
-  // REQ: DSC-001 (T25.2) — the network inventory's settings and status, a lazy chunk.
-  import NetworkInventoryRoute from './pages/NetworkInventoryRoute.svelte';
-  import CmdbRoute from './pages/CmdbRoute.svelte';
-  import LocationsRoute from './pages/LocationsRoute.svelte';
+  // REQ: OPS-008 (T51.3, ADR-1132) — DHCPv4 pools and reservations.
+  import Dhcp from './pages/Dhcp.svelte';
+  // REQ: DSC-001 (T25.2) — the network inventory's settings and status.
+  import NetworkInventory from './pages/NetworkInventory.svelte';
+  import Cmdb from './pages/Cmdb.svelte';
+  import Locations from './pages/Locations.svelte';
   // REQ: OBS-901 (T26.3, ADR-958) — the live network map, a lazy chunk.
   import MapRoute from './pages/MapRoute.svelte';
   // REQ: OBS-902 (T26.5, ADR-958) — the world view, a lazy chunk with its map data.
@@ -65,13 +80,15 @@
     { path: '/clients', label: 'Clients', page: Clients, icon: 'clients', section: 'Devices' },
     // REQ: API-013 (T24.15) — the networks the routers report, beside Clients.
     { path: '/networks', label: 'Networks', page: Networks, icon: 'networks', section: 'Devices' },
+    // REQ: OPS-008 (T51.3, ADR-1132) — DHCPv4 address pools and reservations.
+    { path: '/dhcp', label: 'DHCP', page: Dhcp, icon: 'networks', section: 'Devices' },
     // REQ: DSC-001 (T25.2, ADR-907) — the network inventory: its settings (admins) and status.
-    { path: '/network-inventory', label: 'Network inventory', page: NetworkInventoryRoute, icon: 'inventory', section: 'Devices' },
+    { path: '/network-inventory', label: 'Network inventory', page: NetworkInventory, icon: 'inventory', section: 'Devices' },
     // REQ: DSC-901, DSC-902, DSC-903 (T31.2) — the CMDB: one record for each thing on the network, its sources
     // side by side, and the link, unlink, merge and split that fix a wrong one.
-    { path: '/cmdb', label: 'CMDB', page: CmdbRoute, icon: 'cmdb', section: 'Devices' },
+    { path: '/cmdb', label: 'CMDB', page: Cmdb, icon: 'cmdb', section: 'Devices' },
     // REQ: DSC-914 (T36.10c) — the locations and the device names each composes.
-    { path: '/locations', label: 'Locations', page: LocationsRoute, icon: 'map', section: 'Devices' },
+    { path: '/locations', label: 'Locations', page: Locations, icon: 'map', section: 'Devices' },
     { path: '/groups', label: 'Groups', page: Groups, icon: 'groups', section: 'Devices' },
     // REQ: API-016 (T23.8) — router integrations: the devices' names come from them.
     { path: '/routers', label: 'Routers', page: Routers, icon: 'router', section: 'Devices' },
@@ -105,6 +122,16 @@
       .map((w) => w[0]?.toUpperCase())
       .join(''),
   );
+  const companionTarget = $derived(parseCompanionShellHash(route.raw));
+  const enabledCompanions = $derived(companionsState.items.filter((c) => c.enabled !== false));
+  const activeCompanion = $derived(
+    companionTarget ? enabledCompanions.find((c) => c.id === companionTarget.id) ?? null : null,
+  );
+  const allSections = $derived(
+    enabledCompanions.some((c) => c.section === 'Companions')
+      ? [...sections, 'Companions']
+      : sections,
+  );
   const current = $derived(pages.find((p) => p.path === route.path) ?? pages[0]);
 
   let menuOpen = $state(false);
@@ -137,6 +164,9 @@
   });
   const nextTheme = $derived<Theme>(theme === 'auto' ? 'dark' : theme === 'dark' ? 'light' : 'auto');
 
+  // REQ: API-910 (ADR-1125 point 25a) — an OIDC return's outcome and code-wait handle leave the address
+  // before anything renders, whether or not a session is still open.
+  watchUpdateReturn();
   void refreshSession();
 
   // Each user has their own Simple/Advanced choice, and their own domain icon choice (OBS-039).
@@ -178,9 +208,15 @@
       // The Anomalies page says when someone acknowledged a finding.
       const changed = () => void loadBadges();
       window.addEventListener('wrendns:anomalies-changed', changed);
+      // REQ: API-906 (T31.22) — refresh companion menu entries when signed in or changed.
+      const stopComp = poll(refreshCompanions, 60_000);
+      const compChanged = () => void refreshCompanions();
+      window.addEventListener('wrendns:companions-changed', compChanged);
       return () => {
         stop();
+        stopComp();
         window.removeEventListener('wrendns:anomalies-changed', changed);
+        window.removeEventListener('wrendns:companions-changed', compChanged);
       };
     }
   });
@@ -220,6 +256,9 @@
   <!-- REQ: API-902 (T27.13) - a guarded window change's confirm step, opened on the new address: the
        single-use token in the fragment stands in for a session there. -->
   <GuardedConfirm />
+{:else if route.path.startsWith('/c-launch/')}
+  <!-- REQ: API-906 (T31.22, §7.14.11, P5) — new-tab companion launch confirmation; keeps nonce in memory across local login. -->
+  <CompanionLaunch />
 {:else if session.setupRequired}
   <Setup />
 {:else if !session.user}
@@ -234,15 +273,40 @@
     {/if}
     <nav class="side" aria-label="Main">
       <a class="brand" href="#/" onclick={closeMenu} aria-label="WrenDNS, home"><span class="full"><Logo /></span><span class="mini"><Logo variant="mark" /></span></a>
-      {#each sections as sec (sec)}
+      {#each allSections as sec (sec)}
         <div class="section">{sec}</div>
         {#each pages.filter((p) => p.section === sec) as p (p.path)}
-          <a class="nav" href={href(p.path)} aria-current={current.path === p.path ? 'page' : undefined} onclick={closeMenu}>
+          <a class="nav" href={href(p.path)} aria-current={!companionTarget && current.path === p.path ? 'page' : undefined} onclick={closeMenu}>
             <Icon name={p.icon} /> <span>{p.label}</span>
             {#if badges[p.path]}
               <b class="count" class:alert={p.path === '/lists'} title={p.path === '/lists' ? 'lists failing to download' : 'new anomalies in the last 24 hours (not acknowledged)'}>{badges[p.path]}</b>
             {/if}
           </a>
+        {/each}
+        {#each enabledCompanions.filter((c) => c.section === sec) as c (c.id)}
+          {@const cPages = c.pages.slice(0, 16)}
+          {@const navPath = companionsState.activeId === c.id ? companionsState.activePath : companionTarget?.id === c.id ? companionTarget.route.path : ''}
+          {@const activePageId = companionTarget?.id === c.id ? longestPrefixPage(cPages, navPath) : null}
+          {#each cPages as cp (cp.id)}
+            <a
+              class="nav"
+              href={companionShellHash(c.id, { path: cp.path, query: '', fragment: '' })}
+              aria-current={activePageId === cp.id ? 'page' : undefined}
+              data-testid={`nav-companion-${c.id}-${cp.id}`}
+              onclick={() => {
+                markCompanionMenuClick();
+                closeMenu();
+              }}
+            >
+              <Icon name={c.icon} />
+              <span>{cPages.length === 1 ? c.label : `${c.label} · ${cp.label}`}</span>
+              {#if c.open === 'home_only'}
+                <b class="count" title="Available at home">Home</b>
+              {:else if c.state !== 'available'}
+                <b class="count" class:alert={c.state === 'unavailable' || c.state === 'licence_ended'} title={`Companion state: ${c.state}`}>!</b>
+              {/if}
+            </a>
+          {/each}
         {/each}
       {/each}
       <!-- On phones the header has no room: the detail level lives in the menu. -->
@@ -341,9 +405,30 @@
           its alerts are paused. <a href="#/cluster">Cluster</a><HelpButton id="maintenance" />
         </div>
       {/if}
-      {#key current.path}
-        <current.page />
-      {/key}
+      {#if companionTarget}
+        {#if activeCompanion}
+          {#key activeCompanion.id}
+            <CompanionPane
+              companion={activeCompanion}
+              nodeName={info?.node ?? ''}
+              homeDomain={companionsState.homeDomain}
+              targetRoute={companionTarget.route}
+            />
+          {/key}
+        {:else if !companionsState.loaded}
+          <p class="empty">Loading companion…</p>
+        {:else}
+          <div class="card notice warn" data-testid="companion-not-found">
+            Companion <code>{companionTarget.id}</code> is not registered, is disabled, or requires a higher role.
+          </div>
+        {/if}
+      {:else}
+        {#key current.path}
+          <current.page />
+        {/key}
+      {/if}
+      <!-- REQ: API-910 (T43.7) — the update dialog and its views, a lazy chunk loaded at the first click. -->
+      <UpdateHost />
     </main>
   </div>
 {/if}

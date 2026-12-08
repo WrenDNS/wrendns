@@ -4,6 +4,7 @@
   // archive; the pseudonym map, if asked for, is a second, short-lived download.
   import { api, type S, type SupportManifest } from '../api';
   import ErrorNote from './ErrorNote.svelte';
+  import DhcpRestoreNote from './DhcpRestoreNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
   type Level = 'strict' | 'standard' | 'none';
@@ -113,6 +114,7 @@
     One file to attach to a bug report: build and platform facts, your settings (without secrets), cluster and health,
     upstreams, list names and counts, a metrics snapshot, and this node's recent log. Nothing is uploaded.
   </p>
+  <DhcpRestoreNote linkToDhcp testid="support-dhcp-restore-pointer" />
   <fieldset class="levels">
     <legend class="small">How much to hide</legend>
     {#each levels as l (l.id)}

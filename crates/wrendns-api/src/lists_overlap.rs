@@ -533,6 +533,7 @@ pub(crate) async fn prune(
             by: actor.name.clone(),
             simulate: None,
             role: Some(p.role),
+            role_name: Some(p.role_name.clone()),
             agent: None,
             origin: None,
             node_view: None,

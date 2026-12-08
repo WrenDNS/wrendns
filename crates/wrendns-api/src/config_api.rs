@@ -87,8 +87,10 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
     use axum::routing::put;
     Router::new()
         .route(
-            "/api/v1/clients/{name}",
-            put(put_client).delete(delete_client),
+            "/api/v1/clients/{id}",
+            axum::routing::get(get_client)
+                .put(put_client)
+                .delete(delete_client),
         )
         .route(
             "/api/v1/records/{name}",
@@ -166,6 +168,15 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             "/api/v1/dns-providers/{name}",
             put(put_dns_provider).delete(delete_dns_provider),
         )
+        // REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools and reservations (admin-only, shared; no agent).
+        .route(
+            "/api/v1/dhcp/pools/{name}",
+            put(put_dhcp_pool).delete(delete_dhcp_pool),
+        )
+        .route(
+            "/api/v1/dhcp/reservations/{mac}",
+            put(put_dhcp_reservation).delete(delete_dhcp_reservation),
+        )
         // REQ: API-016 (T23.10, ADR-967) — OIDC providers (admin-only, node-managed).
         .route(
             "/api/v1/oidc-providers/{id}",
@@ -242,6 +253,11 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
         .route(
             "/api/v1/cmdb-settings/default",
             put(put_cmdb_settings).delete(delete_cmdb_settings),
+        )
+        // REQ: DSC-918 (T31.9b, ADR-1118) — `[cmdb_feed]`: admin-only, no agent scope.
+        .route(
+            "/api/v1/cmdb-feed-settings/default",
+            put(put_cmdb_feed_settings).delete(delete_cmdb_feed_settings),
         )
         .with_state((backend, auth))
 }
@@ -729,6 +745,15 @@ pub(crate) async fn backup_download(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: CLD-901 (`spec/14` §12.2) — backups are refused through the cloud relay by default.
+    if crate::auth::is_relayed(&ext) {
+        return Problem::new(
+            Code::RemoteNotAllowed,
+            "backups can't be downloaded through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your local network.")
+        .into_response();
+    }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
     backup_response(backend, &auth, &actor, false, None).await
 }
@@ -801,6 +826,17 @@ pub(crate) async fn backup_create(
                 "agent tokens can't make backups, whatever their scopes",
             )
             .hint("A backup holds password hashes and, with a passphrase, every stored secret: it is for people.")
+            .into_response(),
+        );
+    }
+    // REQ: CLD-901 (`spec/14` §12.2) — backups are refused through the cloud relay by default.
+    if crate::auth::is_relayed(&ext) {
+        return no_store(
+            Problem::new(
+                Code::RemoteNotAllowed,
+                "backups can't be created through the remote connection",
+            )
+            .hint("Sign in to the node's own web UI on your local network.")
             .into_response(),
         );
     }
@@ -1250,6 +1286,168 @@ pub(crate) async fn delete_dns_provider(
     .await
 }
 
+/// Add or change a DHCP pool.
+///
+/// OPS-008, CLU-903 (T51.3, ADR-1132). The body has the fields of `[[dhcp.pool]]` (the name comes
+/// from the path): `network`, `range_start`, `range_end`, `router`, `dns`, `domain`, `search`, `ntp`,
+/// `lease_time_secs`, `t1_secs`, `t2_secs`, `mclt_secs`, `exclusions` and `listen_only_min_secs`. A
+/// lowered `lease_time_secs` or `mclt_secs` sets the matching `previous_...` value in the same change.
+/// Admins only: an operator or an agent is refused (403). A pool the config files define is read-only
+/// here (409 `set_by_file`). The first pool waits until every cluster member runs a build that knows
+/// `[dhcp]` (409 `members_too_old`). A pool that overlaps another pool's range is refused (422). This
+/// build stores and validates pools only: it serves no address. Audited as `dhcp.pool.create` or
+/// `dhcp.pool.update`.
+#[utoipa::path(put, path = "/api/v1/dhcp/pools/{name}", tag = "dhcp",
+    params(("name" = String, Path, description = "The pool's name."), DryRun),
+    request_body = crate::dhcp_config_api::DhcpPoolBody,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can change a DHCP pool."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define this pool; or `members_too_old`: a cluster member runs an older version."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong, or the configuration wouldn't be valid."),
+    ))]
+pub(crate) async fn put_dhcp_pool(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /dhcp/pools/{name} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::DhcpPool, Some(input)),
+    )
+    .await
+}
+
+/// Remove a DHCP pool that the API added.
+///
+/// OPS-008 (T51.3). A reservation left outside every remaining pool's network makes the change
+/// invalid (422): remove or move it first. A pool the config files define can't be removed here
+/// (409). Admins only. Audited as `dhcp.pool.delete`.
+#[utoipa::path(delete, path = "/api/v1/dhcp/pools/{name}", tag = "dhcp",
+    params(("name" = String, Path, description = "The pool's name."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove a DHCP pool."),
+        (status = 404, body = Problem, description = "No DHCP pool by that name."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A reservation would be left outside every pool."),
+    ))]
+pub(crate) async fn delete_dhcp_pool(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /dhcp/pools/{name}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::DhcpPool, None),
+    )
+    .await
+}
+
+/// Add or change a DHCP reservation.
+///
+/// OPS-008, DSC-919 (T51.3, ADR-1132). The path is the device's MAC (any case, colons or hyphens);
+/// the body has the other fields of `[[dhcp.reservation]]`: `ip`, `hostname`, `client` and `note`.
+/// `client` links the reservation to a `[[client]]` by its id; a link to an id that does not exist is a
+/// warning. A reservation never changes the client's group and never writes the CMDB. The address
+/// must be inside a pool's network and not used by another reservation. Admins only. Audited as
+/// `dhcp.reservation.create` or `dhcp.reservation.update`.
+#[utoipa::path(put, path = "/api/v1/dhcp/reservations/{mac}", tag = "dhcp",
+    params(("mac" = String, Path, description = "The MAC address."), DryRun),
+    request_body = crate::dhcp_config_api::DhcpReservationBody,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can change a DHCP reservation."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define this reservation; or `members_too_old`."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong, the address is in no pool, or the configuration wouldn't be valid."),
+    ))]
+pub(crate) async fn put_dhcp_reservation(
+    State((backend, auth)): State<Ctx>,
+    Path(mac): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /dhcp/reservations/{mac} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        mac,
+        Op::Managed(ManagedKind::DhcpReservation, Some(input)),
+    )
+    .await
+}
+
+/// Remove a DHCP reservation that the API added.
+///
+/// OPS-008, DSC-919 (T51.3). The device may get another address at its next lease. A reservation the
+/// config files define can't be removed here (409). Admins only. Audited as
+/// `dhcp.reservation.delete`.
+#[utoipa::path(delete, path = "/api/v1/dhcp/reservations/{mac}", tag = "dhcp",
+    params(("mac" = String, Path, description = "The MAC address."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove a DHCP reservation."),
+        (status = 404, body = Problem, description = "No DHCP reservation for that MAC."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+    ))]
+pub(crate) async fn delete_dhcp_reservation(
+    State((backend, auth)): State<Ctx>,
+    Path(mac): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /dhcp/reservations/{mac}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        mac,
+        Op::Managed(ManagedKind::DhcpReservation, None),
+    )
+    .await
+}
+
 /// Add or change an OIDC sign-in provider.
 ///
 /// API-016 (T23.10, ADR-903 §6, ADR-967). The body has the fields of `[[auth.oidc.provider]]`
@@ -1339,7 +1537,8 @@ pub(crate) async fn delete_oidc_provider(
 /// A webhook's token is a name, never a value: `token_ref` names a stored secret (422
 /// `secret_missing` when none has that name); `token_file`, `tls_ca` and a password in a URL are
 /// set in the configuration file, not through the API. Admins only: an operator or an agent is
-/// refused (403). A sink the config files define is read-only here (409 `set_by_file`). The sink
+/// refused (403). A sink the config files define is read-only here (409 `set_by_file`), a `PUT`
+/// always; a copy stored through the API under that name can be removed with a `DELETE`. The sink
 /// starts, changes or stops on every node within seconds, without a restart. Under a Git source
 /// the write is refused (409 `gitops_managed`).
 #[utoipa::path(put, path = "/api/v1/sinks/{name}", tag = "config",
@@ -1378,17 +1577,23 @@ pub(crate) async fn put_sink(
     .await
 }
 
-/// Remove an event sink that the API added.
+/// Remove an event sink that the API added, or the stored copy that a file's sink hides.
 ///
 /// API-016 (T23.11). The sink sends what it holds (one try, within 2 seconds) and stops on every
-/// node; the batches it kept on disk are deleted.
+/// node; the batches it kept on disk are deleted. When the node's configuration files define the
+/// name and a copy of it is stored through the API, only that copy is deleted: the file's sink
+/// stays and keeps running, and the batches it kept on disk stay (ADR-1129). A member whose files
+/// do not define the name runs the stored copy, and it stops there. The dry run says which case
+/// applies. Under a Git source the delete is refused (409
+/// `gitops_managed`) unless the node left this stored sink out at load (its URL holds a
+/// credential): the primary then deletes it (ADR-048, amended 2026-12-02).
 #[utoipa::path(delete, path = "/api/v1/sinks/{name}", tag = "config",
     params(("name" = String, Path, description = "The sink's name."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
         (status = 403, body = Problem, description = "Only an admin can remove an event sink."),
         (status = 404, body = Problem, description = "No sink by that name."),
-        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it and no copy is stored through the API; `gitops_managed`: the configuration comes from Git and the sink is not one this node left out at load."),
     ))]
 pub(crate) async fn delete_sink(
     State((backend, auth)): State<Ctx>,
@@ -1457,14 +1662,16 @@ pub(crate) async fn put_otlp(
 /// Turn off the OTLP export the API set.
 ///
 /// API-016 (T23.11). Metrics stop going out on every node (unless the configuration files set a
-/// destination).
+/// destination). Under a Git source the delete is refused (409 `gitops_managed`) unless the node
+/// left the stored export out at load (its `endpoint` holds a credential): the primary then
+/// deletes it (ADR-048, amended 2026-12-02).
 #[utoipa::path(delete, path = "/api/v1/otlp/default", tag = "config",
     params(DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
         (status = 403, body = Problem, description = "Only an admin can change the OTLP export."),
         (status = 404, body = Problem, description = "The API sets no OTLP export."),
-        (status = 409, body = Problem, description = "`set_by_file`: the config files set the OTLP destination."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files set the OTLP destination; `gitops_managed`: the configuration comes from Git and the export is not one this node left out at load."),
     ))]
 pub(crate) async fn delete_otlp(
     State((backend, auth)): State<Ctx>,
@@ -2585,6 +2792,71 @@ pub(crate) async fn delete_cmdb_settings(
     .await
 }
 
+/// Set the observation feed's settings (DSC-918, T31.9b, ADR-1118): whether the node produces
+/// observations for a paired CMDB companion, and the memory ring that holds them (1 to 16 MiB).
+///
+/// Admin only: an operator's change is 403, and no agent can change it. The feed runs on the node
+/// `[discovery]` designates, and `enabled` is refused at privacy level 2 and above. The first write
+/// is refused with 409 `members_too_old` while any member runs a version older than this one. The
+/// configuration files win field by field (`set_by_file`).
+#[utoipa::path(put, path = "/api/v1/cmdb-feed-settings/default", tag = "config",
+    params(DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin may change the observation feed's settings; agents never."),
+        (status = 409, body = Problem, description = "`set_by_file`, or `members_too_old`: a member runs an older version."),
+        (status = 422, body = Problem, description = "A field is unknown or out of range, or `enabled` at privacy level 2 or more."),
+    ))]
+pub(crate) async fn put_cmdb_feed_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    put_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        b,
+        ManagedKind::CmdbFeed,
+        "/cmdb-feed-settings/default",
+    )
+    .await
+}
+
+/// Go back to the config file's `[cmdb_feed]` section (DSC-918).
+///
+/// Removes what the API stored, so the file's settings (or the default: off) apply again. Admin
+/// only; no agent.
+#[utoipa::path(delete, path = "/api/v1/cmdb-feed-settings/default", tag = "config",
+    params(DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin may change the observation feed's settings; agents never."),
+        (status = 404, body = Problem, description = "Nothing was changed through the API: the file's settings are in effect already."),
+    ))]
+pub(crate) async fn delete_cmdb_feed_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    delete_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        ManagedKind::CmdbFeed,
+        "DELETE /cmdb-feed-settings/default",
+    )
+    .await
+}
+
 /// Set the objectives (`[slo]`): the availability and latency targets, the latency threshold and the window. Operators change them; the error budget and the burn-rate alerts follow on every node within a few seconds.
 ///
 /// REQ: OBS-016 (T27.5, ADR-1007). Admin only for the telemetry sections; operators for the rest. Agents never.
@@ -3252,7 +3524,7 @@ pub(crate) async fn delete_support_settings(
     request_body = Object,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
-        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`."),
         (status = 404, body = Problem, description = "No node of this cluster has that ID."),
         (status = 409, body = Problem, description = "`set_by_file`: the config files set this field."),
         (status = 422, body = Problem, description = "A field is wrong."),
@@ -3300,6 +3572,16 @@ async fn from_ui_on_needs_recent_sign_in(
     ext: &axum::http::Extensions,
     node: &str,
 ) -> Result<(), Problem> {
+    // REQ: API-910 (T43.6, ADR-1124 point 18, ADR-1125 points 19i and 23e), CLD-901 — never
+    // through the cloud's tunnel until the remote UI and its rule are recorded, whatever the value
+    // now.
+    if crate::auth::is_relayed(ext) {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            "updates from the web UI can't be turned on through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your network."));
+    }
     let p = principal(ext)?;
     if p.agent.is_some() {
         return Ok(());
@@ -3336,7 +3618,7 @@ async fn from_ui_on_needs_recent_sign_in(
     params(("node" = String, Path, description = "The node ID."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
-        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`."),
+        (status = 403, body = Problem, description = "Only an admin can change this; turning `from_ui` back on without a recent sign-in is `reauth_required`, and through the cloud's tunnel `remote_not_allowed`."),
         (status = 404, body = Problem, description = "The API sets nothing on that node."),
     ))]
 pub(crate) async fn delete_updates_settings(
@@ -3777,6 +4059,9 @@ impl Op {
             Self::Managed(ManagedKind::Zone, _) => "zone",
             Self::Managed(ManagedKind::Location, _) => "location",
             Self::Managed(ManagedKind::DnsProvider, _) => "dns_provider",
+            // REQ: OPS-008 (T51.3) - the action is `dhcp.pool.create`, `.update` or `.delete`.
+            Self::Managed(ManagedKind::DhcpPool, _) => "dhcp.pool",
+            Self::Managed(ManagedKind::DhcpReservation, _) => "dhcp.reservation",
             Self::Managed(ManagedKind::Rule, _) => "rule",
             Self::Managed(ManagedKind::Upstream, _) => "upstream",
             Self::Managed(ManagedKind::UpstreamGroup, _) => "upstream_group",
@@ -3803,6 +4088,7 @@ impl Op {
             Self::Managed(ManagedKind::Clients, _) => "clients_settings",
             Self::Managed(ManagedKind::Discovery, _) => "discovery",
             Self::Managed(ManagedKind::Cmdb, _) => "cmdb",
+            Self::Managed(ManagedKind::CmdbFeed, _) => "cmdb_feed",
             Self::Managed(ManagedKind::Cache, _) => "cache",
             Self::Managed(ManagedKind::Support, _) => "support",
             Self::Managed(ManagedKind::Updates, _) => "updates",
@@ -3818,6 +4104,21 @@ impl Op {
             Self::Managed(ManagedKind::TelemetryMetrics, _) => "metrics_settings",
             Self::Managed(ManagedKind::TelemetryDnstap, _) => "dnstap_settings",
         }
+    }
+    /// REQ: API-004, CLD-902 (T36.6 AC 10; ADR-1049, ADR-1063) — the synced configuration kind
+    /// key checked against `hosted_settings.sync_allowlist`.
+    fn sync_kind(&self) -> &'static str {
+        match self {
+            Self::Managed(ManagedKind::GroupSources, _) => "group",
+            other => other.audit_kind(),
+        }
+    }
+    /// REQ: OPS-008 (T51.3) - the DHCP kinds name what a write did: `create`, `update` or `delete`.
+    fn names_create_update(&self) -> bool {
+        matches!(
+            self,
+            Self::Managed(ManagedKind::DhcpPool | ManagedKind::DhcpReservation, _)
+        )
     }
     fn deleting(&self) -> bool {
         matches!(self, Self::Client(None) | Self::Managed(_, None))
@@ -3868,6 +4169,79 @@ fn json_of<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
+/// REQ: DSC-925 (T44.0; ADR-1126 point 7) - what kind of caller a write came from, kept with a
+/// device's name: an agent token (MCP `apply_plan` included), Basic credentials, a user's API
+/// token, an administrator's interactive session, or another interactive session (an operator).
+pub fn name_origin(p: &crate::auth::Principal) -> &'static str {
+    if p.agent.is_some() {
+        return "agent";
+    }
+    match p.via {
+        crate::auth::Via::Basic => "basic",
+        crate::auth::Via::Token { .. } => "api_token",
+        crate::auth::Via::Session { .. } if p.role == crate::auth::Role::Admin => "admin_session",
+        crate::auth::Via::Session { .. } => "operator",
+    }
+}
+
+/// One configured device, by its registry ID or its name (DSC-919, API-909).
+///
+/// The same device as in `GET /api/v1/clients`: its registry `id` (opaque, minted once by the
+/// node, kept through a rename, a MAC change and a group change), name, matchers, groups and
+/// where it is defined. `id` is the device's registry ID (`ci_…` or `dev_…` with 32 hexadecimal
+/// characters) or its configured name; an ID wins over a device named like one. A
+/// group-restricted agent gets 404 for a device outside its group. Needs `config:read` for an
+/// agent. The `ETag` is the configuration version the device was read at: send it back as
+/// `If-Match` with a write built from this read, and a change made meanwhile is a 412 instead of
+/// being undone.
+#[utoipa::path(get, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or its configured name.")),
+    responses(
+        (status = 200, body = crate::model::ClientInfo, description = "The device; `ETag` is the configuration version it was read at.",
+            headers(("ETag" = String, description = "The configuration version, quoted (`\"7\"`): send it as `If-Match`."))),
+        (status = 404, body = Problem, description = "No configured device has that ID or name."),
+    ))]
+pub(crate) async fn get_client(
+    State((backend, _)): State<Ctx>,
+    ext: axum::http::Extensions,
+    Path(id): Path<String>,
+) -> Result<Response, Problem> {
+    let b = crate::request_backend(&backend);
+    // REQ: DSC-919 (review of T31.10a) - the version is read before the device, so a change in
+    // between makes the version older than the read, never newer: a write sent with it is refused
+    // (412) rather than undoing that change.
+    let (version, items) = blocking(move || Ok((b.config_version(), b.clients()))).await?;
+    let by_id = wrendns_config::is_device_id(&id)
+        .then(|| {
+            items
+                .iter()
+                .position(|c| c.id.as_deref() == Some(id.as_str()))
+        })
+        .flatten();
+    let at = by_id.or_else(|| items.iter().position(|c| c.name == id));
+    let found = at.and_then(|i| items.into_iter().nth(i));
+    // REQ: AGT-004 - a group-restricted agent sees its group's devices only.
+    let group = ext
+        .get::<crate::auth::Principal>()
+        .and_then(|p| p.agent.as_ref())
+        .and_then(|a| a.group.clone());
+    match found {
+        Some(c)
+            if group.as_ref().is_none_or(|g| {
+                c.groups.iter().any(|x| x == g) || c.effective_groups.iter().any(|x| x == g)
+            }) =>
+        {
+            let mut r = Json(c).into_response();
+            if let Ok(v) = HeaderValue::from_str(&format!("\"{version}\"")) {
+                r.headers_mut().insert(axum::http::header::ETAG, v);
+            }
+            Ok(r)
+        }
+        _ => Err(Problem::not_found(format!("no configured device `{id}`"))
+            .hint("GET /api/v1/clients lists the configured devices with their IDs.")),
+    }
+}
+
 /// Create, rename, or change a device (API-010).
 ///
 /// Names devices across every view: the query log, live tail, charts, and history (names
@@ -3876,12 +4250,13 @@ fn json_of<T: serde::Serialize>(v: &T) -> String {
 /// the operator role (or a `write` token). An agent token also needs `config:write:locations`
 /// when the write would set, change or remove the device's location pin; this is a full
 /// replace, so leaving `location` out removes the pin.
-#[utoipa::path(put, path = "/api/v1/clients/{name}", tag = "config",
-    params(("name" = String, Path, description = "The device's current name (or the name for a new one)."), DryRun),
+#[utoipa::path(put, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or current name (or the name for a new one)."), DryRun),
     request_body = ClientInput,
     responses(
         (status = 200, body = ClientChange, description = "Applied (or, with dryRun, what would change)."),
         (status = 403, body = Problem, description = "An agent token without `config:write:locations` tried to set, change or remove the device's location pin."),
+        (status = 404, body = Problem, description = "Addressed by a registry ID no device holds (an ID is given by the node, never chosen by a caller)."),
         (status = 409, body = Problem, description = "Defined in the config files, or an Idempotency-Key reused for another request."),
         (status = 412, body = Problem, description = "If-Match: the config changed since that version."),
         (status = 422, body = Problem, description = "The resulting configuration is invalid (e.g. an unknown group)."),
@@ -3891,13 +4266,19 @@ pub(crate) async fn put_client(
     Path(name): Path<String>,
     Query(q): Query<DryRun>,
     headers: HeaderMap,
-    ext: axum::http::Extensions,
+    mut ext: axum::http::Extensions,
     b: Result<Json<ClientInput>, JsonRejection>,
 ) -> Response {
     let input = match body(b) {
         Ok(i) => i,
         Err(p) => return p.into_response(),
     };
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does; the node that
+    // applies the write finds it by the ID again.
+    let (name, id) = crate::device_key_of_write(backend.as_ref(), name);
+    if let Some(id) = id {
+        ext.insert(crate::PathDeviceId(id));
+    }
     let request = format!("PUT /clients/{name} {}", json_of(&input));
     write(
         backend,
@@ -3918,8 +4299,8 @@ pub(crate) async fn put_client(
 /// (the `default` group applies). Devices from the config files can't be deleted here (409).
 /// Needs the operator role (or a `write` token). An agent token also needs
 /// `config:write:locations` when the device has a location pin (deleting it removes the pin).
-#[utoipa::path(delete, path = "/api/v1/clients/{name}", tag = "config",
-    params(("name" = String, Path, description = "The device's name."), DryRun),
+#[utoipa::path(delete, path = "/api/v1/clients/{id}", tag = "config",
+    params(("id" = String, Path, description = "The device's registry ID or name."), DryRun),
     responses(
         (status = 200, body = ClientChange, description = "The result."),
         (status = 403, body = Problem, description = "An agent token without `config:write:locations` tried to delete a device that has a location pin."),
@@ -3932,8 +4313,14 @@ pub(crate) async fn delete_client(
     Path(name): Path<String>,
     Query(q): Query<DryRun>,
     headers: HeaderMap,
-    ext: axum::http::Extensions,
+    mut ext: axum::http::Extensions,
 ) -> Response {
+    // REQ: DSC-919 (T42.1) - a device's registry ID names it as its name does; the node that
+    // applies the write finds it by the ID again.
+    let (name, id) = crate::device_key_of_write(backend.as_ref(), name);
+    if let Some(id) = id {
+        ext.insert(crate::PathDeviceId(id));
+    }
     let request = format!("DELETE /clients/{name}");
     write(
         backend,
@@ -4412,6 +4799,24 @@ async fn write_inner(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: API-004, CLD-902 (T36.6 AC 10; ADR-1049, ADR-1063) — over a hosted name, direct writes
+    // from a relayed interactive session to synced configuration kinds are refused with a clear
+    // pointer to the signing page; the same request over a verified custom domain succeeds.
+    if crate::auth::is_relayed(&ext)
+        && matches!(p.via, crate::auth::Via::Session { .. })
+        && auth.effective_host_class(&p, &headers, &ext) == crate::auth::HostClass::Hosted
+        && auth.is_kind_in_sync_allowlist(op.sync_kind())
+    {
+        return Problem::new(
+            Code::SigningRequired,
+            format!(
+                "direct writes to synced configuration kind `{}` are refused over a hosted name",
+                op.sync_kind()
+            ),
+        )
+        .hint("Sign this change on the node's signing page (/#/sign), make it on your local network, or use a verified custom domain.")
+        .into_response();
+    }
     let dry_run = dry.dry_run;
     let simulate = match simulate_opts(&dry, backend.now_unix_seconds()) {
         Ok(s) => s,
@@ -4492,16 +4897,19 @@ async fn write_inner(
         }
     }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
-    let action = format!(
+    let mut action = format!(
         "{}.{}",
         op.audit_kind(),
         if op.deleting() { "delete" } else { "put" }
     );
+    let create_update = op.names_create_update();
     // REQ: DNS-014, API-901 (T27.14h) — the list also limits the web UI and the API (ADR-029): a list
     // that leaves out the address this request came from is refused, a dry run included.
     if let Op::Managed(ManagedKind::Access, body) = &op {
         let client = remote(&auth, &ext, &headers);
-        let peer = if ext.get::<crate::auth::routes::OnBehalfOf>().is_some() {
+        let peer = if ext.get::<crate::auth::routes::OnBehalfOf>().is_some()
+            || crate::auth::is_relayed(&ext)
+        {
             None
         } else {
             ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -4521,6 +4929,7 @@ async fn write_inner(
                 by: actor.name.clone(),
                 simulate: None,
                 role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,
@@ -4559,6 +4968,10 @@ async fn write_inner(
                 expect,
                 by: actor.name.clone(),
                 simulate: simulate.clone(),
+                origin: Some(name_origin(&p).to_owned()),
+                id: ext.get::<crate::PathDeviceId>().map(|d| d.0.clone()),
+                role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
             })
             .await
             .map(|c| serde_json::to_value(c).unwrap_or_default()),
@@ -4573,6 +4986,7 @@ async fn write_inner(
                 simulate,
                 // REQ: API-014 (T23.2) — the backend holds credential changes to the role.
                 role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,
@@ -4592,6 +5006,18 @@ async fn write_inner(
         // REQ: OBS-007, API-905 (T40.13) - a per-node change (the dnstap settings) names its node.
         if let Some(node) = c.get("node").filter(|n| !n.is_null()) {
             detail["node"] = node.clone();
+        }
+        // REQ: OPS-008 (T51.3) - a DHCP write is `create` when nothing was there before, else `update`.
+        if create_update && !action.ends_with(".delete") {
+            let kind = action.trim_end_matches(".put").to_owned();
+            action = format!(
+                "{kind}.{}",
+                if c["before"].is_null() {
+                    "create"
+                } else {
+                    "update"
+                }
+            );
         }
         auth.record(&actor, &action, &name, &detail);
     }

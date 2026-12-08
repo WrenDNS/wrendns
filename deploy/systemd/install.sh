@@ -85,7 +85,7 @@ fi
 # through `update-helper install-binary`, under the lock, as self-update does.
 JOB_OPEN_MSG="an update from the UI is in probation: run 'sudo wrendns update-helper status', then 'sudo wrendns self-update --close-probation' to keep it or '--rollback' to go back"
 HELPER_UNITS="wrendns-update.socket wrendns-update-job.socket wrendns-update-recover.timer"
-HELPER_FILES="wrendns-update.socket wrendns-update@.service wrendns-update-job.socket wrendns-update-job@.service wrendns-update-recover.service wrendns-update-recover.timer"
+HELPER_FILES="wrendns-update.socket wrendns-update@.service wrendns-update-job.socket wrendns-update-job@.service wrendns-update-recover.service wrendns-update-recover.timer wrendns-update-restart.service wrendns-update-restart.timer"
 INSTALLED="$PREFIX/bin/wrendns"
 HAS_HELPER=no
 if [ -z "$CONFIG_ONLY" ] && [ -x "$INSTALLED" ] \
@@ -117,8 +117,10 @@ stop_if_job_open() { # [lenient]
     told=yes
     sleep 5
   done
+  # REQ: OPS-903, OPS-904 (ADR-1125 point 30) — exit 6: a helper socket is stopped or failed and
+  # no job is open; the install goes on, and its `update-helper install` starts the sockets.
   case "$rc" in
-    0) ;;
+    0 | 6) ;;
     3) printf '%s\n' "$out" >&2; die "$JOB_OPEN_MSG" ;;
     5) printf '%s\n' "$out" >&2; die "$STALE_MSG" ;;
     *)
@@ -233,9 +235,12 @@ uninstall() {
   # helper instance still running stopped (`disable --now` on the sockets does not stop them),
   # its units go through the binary while it has the command (a job still open stops the
   # uninstall here: `busy`), then by name; then its user, its state, and the two kept binaries.
+  # REQ: OPS-903 (ADR-1125 point 30) — the restart timer (never enabled) is stopped first, so no
+  # socket that fails meanwhile is started again behind the uninstall.
+  systemctl stop wrendns-update-restart.timer >/dev/null 2>&1 || true
   # shellcheck disable=SC2086
   systemctl disable --now $HELPER_UNITS >/dev/null 2>&1 || true
-  systemctl stop 'wrendns-update@*.service' 'wrendns-update-job@*.service' wrendns-update-recover.service >/dev/null 2>&1 || true
+  systemctl stop 'wrendns-update@*.service' 'wrendns-update-job@*.service' wrendns-update-recover.service wrendns-update-restart.service >/dev/null 2>&1 || true
   if [ "$HAS_HELPER" = yes ]; then
     rc=0
     out="$("$INSTALLED" update-helper remove 2>&1)" || rc=$?
