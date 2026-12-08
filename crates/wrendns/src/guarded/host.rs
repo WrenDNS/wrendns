@@ -269,6 +269,37 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn dhcp_new_record(&self) -> BoxFuture<Result<(), Problem>> {
         Box::pin(std::future::ready(Ok(())))
     }
+    /// REQ: API-906, CLU-010 (T31.20) — checks whether every cluster member announces the
+    /// `companions` feature before introducing the first `[[companion]]` entry.
+    fn check_companions_gate(&self, _before: &Config, _after: &Config) -> Result<(), Problem> {
+        Ok(())
+    }
+    /// REQ: API-906, CLD-912 (T31.21, T36.18, §8.18) — verifies a licensed companion's live
+    /// platform entitlement before guarded registration/enable.
+    fn check_companion_entitlement(
+        &self,
+        companion_id: &str,
+        product: &str,
+    ) -> Result<(), Problem> {
+        Err(Problem::new(
+            wrendns_api::problem::Code::CompanionNeedsCloudLink,
+            format!(
+                "licensed companion `{companion_id}` (product `{product}`) requires this cluster to be linked to WrenDNS Cloud"
+            ),
+        )
+        .hint("Link this cluster to WrenDNS Cloud in Settings -> WrenDNS Cloud, or register the companion disabled."))
+    }
+    /// REQ: API-906, API-902 (T31.20; ADR-1121 point 3) — writes the cluster-wide `[[companion]]`
+    /// registry (via primary on a replica), atomically adopting any P3 ordinary records, and
+    /// reloads.
+    fn apply_companions(
+        &self,
+        _companions: Vec<wrendns_config::CompanionConfig>,
+        _adopt_records: Vec<String>,
+        _by: &str,
+    ) -> BoxFuture<Result<(), Problem>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 }
 
 /// What a test's node does on a reload, told the value of the entry now written.

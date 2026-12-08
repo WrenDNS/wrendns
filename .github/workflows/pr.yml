@@ -61,10 +61,10 @@ jobs:
           echo "Changed paths:"
           tr '\0' '\n' < "$RUNNER_TEMP/changed.z"
           python3 scripts/pr_changes.py < "$RUNNER_TEMP/changed.z" | tee -a "$GITHUB_OUTPUT"
-          # REQ: CLU-903, T51.1, T51.6 — the DHCP simulator's step in the test job runs for any change
-          # under the DHCP product rules, DHCP simulator, or cluster crates.
-          # grep -z reads the NUL-separated paths; the path prefixes are anchored at the start of a path.
-          if grep -zqE '^crates/(wrendns-dhcp|wrendns-dhcp-sim|wrendns-cluster)/' "$RUNNER_TEMP/changed.z"; then
+          # REQ: CLU-903, T51.1, T51.6, ADR-1134 — the DHCP simulator runs for changes to the DHCP
+          # crates or cluster failover/election/membership files (excluding unrelated feature-flag
+          # additions such as gate.rs). grep -z reads NUL-separated paths anchored at the start.
+          if grep -zqE '^crates/(wrendns-dhcp|wrendns-dhcp-sim)/|^crates/wrendns-cluster/src/(clock|election|failover|lib|net|node|removal|sync|wire)\.rs$|^crates/wrendns-cluster/(Cargo\.toml|tests/)' "$RUNNER_TEMP/changed.z"; then
             echo "dhcp=true" >> "$GITHUB_OUTPUT"
           else
             echo "dhcp=false" >> "$GITHUB_OUTPUT"
@@ -81,7 +81,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with: { toolchain: "1.99.0", components: rustfmt }
+        with: { components: rustfmt }
       - run: cargo fmt --all --check
 
   clippy:
@@ -97,7 +97,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with: { toolchain: "1.99.0", components: clippy }
+        with: { components: clippy }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -119,8 +119,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       - name: cargo test --workspace
@@ -138,15 +136,36 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release -p wrendns-cluster --test sim -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
-      # REQ: CLU-903, T51.1, T51.6 — the DHCP simulator's 10,000 random schedules, when the change is
-      # under crates/wrendns-dhcp/, crates/wrendns-dhcp-sim/, or crates/wrendns-cluster/.
-      - name: wrendns-dhcp-sim (10k schedules, release)
-        if: needs.changes.outputs.dhcp == 'true'
+      # Job logs need a token to read; annotations don't. Surface failing tests there.
+      - name: Annotate failing tests
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "panicked at|^test .* \.\.\. FAILED|^    [a-z0-9_]+(::[a-z0-9_]+)+$" "$RUNNER_TEMP/test.log" \
+            | head -20 | while IFS= read -r line; do echo "::error title=test failure::$line"; done
+
+  # REQ: CLU-903, T51.1, T51.6, ADR-1134 — parallel 2,000-schedule DHCP failover simulation on ARM64
+  # (~2-3 min). Full 10,000 schedules run on tagged releases (release.yml) and 20,000 nightly (nightly.yml).
+  dhcp-sim:
+    needs: changes
+    if: needs.changes.outputs.dhcp == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: wrendns-dhcp-sim (2k schedules, release)
+        env:
+          DHCP_SIM_SCHEDULES: "2000"
         shell: bash
         run: |
           set -o pipefail
-          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee -a "$RUNNER_TEMP/test.log"
-      # Job logs need a token to read; annotations don't. Surface failing tests there.
+          cargo test --release -p wrendns-dhcp-sim --test random -- --nocapture 2>&1 | tee "$RUNNER_TEMP/test.log"
       - name: Annotate failing tests
         if: failure()
         shell: bash
@@ -273,8 +292,6 @@ jobs:
       - name: Build (fails over the size budget)
         run: npm run build
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # REQ: API-902 (T27.13) - the e2e server has the guarded framework's test rows and restart hook
@@ -305,8 +322,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
-        with:
-          toolchain: "1.99.0"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
       # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
@@ -357,10 +372,10 @@ jobs:
   # scripts/pr_ok.py passes only when no needed job failed, was cancelled or has an unknown result.
   # A job skipped because its dependency failed is covered because that dependency is itself in
   # `needs`: if `changes` fails, fmt, clippy, test, deny, ui and native-lite are all skipped, and
-  # `changes` still fails pr-ok. Jobs covered: changes, fmt, clippy, test, deny, site, privacy, ui,
-  # native-lite and dependency-review. Add every new job to `needs`.
+  # `changes` still fails pr-ok. Jobs covered: changes, fmt, clippy, test, dhcp-sim, deny, site,
+  # privacy, ui, native-lite and dependency-review. Add every new job to `needs`.
   pr-ok:
-    needs: [changes, fmt, clippy, test, deny, site, privacy, ui, native-lite, dependency-review]
+    needs: [changes, fmt, clippy, test, dhcp-sim, deny, site, privacy, ui, native-lite, dependency-review]
     if: always()
     runs-on: ubuntu-latest
     permissions:

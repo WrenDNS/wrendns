@@ -5,10 +5,12 @@
 //! service): the common name is `<tenant hex>.<cluster hex>.<node hex>`.
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose,
+    BasicConstraints, CertificateParams, CertificateSigningRequestParams, DistinguishedName,
+    DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
 };
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{
+    CertificateDer, CertificateSigningRequestDer, PrivateKeyDer, PrivatePkcs8KeyDer,
+};
 use time::{Duration, OffsetDateTime};
 
 use crate::proto::CertIds;
@@ -140,6 +142,17 @@ impl TestCa {
         days: i64,
     ) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
         let now = OffsetDateTime::now_utc();
+        self.client_cert_valid(ids, (now - Duration::hours(1), now + Duration::days(days)))
+    }
+
+    /// A node's client certificate carrying `ids` with chosen validity dates (for expired-grace
+    /// renew-only tests, §4.1).
+    #[must_use]
+    pub fn client_cert_valid(
+        &self,
+        ids: &CertIds,
+        valid: (OffsetDateTime, OffsetDateTime),
+    ) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
         let mut p = CertificateParams::new(Vec::<String>::new()).expect("params");
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, cn_of(ids));
@@ -147,7 +160,33 @@ impl TestCa {
         p.is_ca = IsCa::ExplicitNoCa;
         p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        self.issue(p, (now - Duration::hours(1), now + Duration::days(days)))
+        self.issue(p, valid)
+    }
+
+    /// Signs a node's PKCS#10 DER CSR with `ids` and chosen validity dates, keeping the CSR's
+    /// public key (for `MemberCertRequest` and same-key `CloudCertRenew` tests, ADR-057, §4).
+    pub fn client_cert_for_csr(
+        &self,
+        ids: &CertIds,
+        csr_der: &[u8],
+        valid: (OffsetDateTime, OffsetDateTime),
+    ) -> Result<CertificateDer<'static>, String> {
+        let der = CertificateSigningRequestDer::from(csr_der.to_vec());
+        let mut csr =
+            CertificateSigningRequestParams::from_der(&der).map_err(|e| format!("bad CSR: {e}"))?;
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, cn_of(ids));
+        csr.params.distinguished_name = dn;
+        csr.params.is_ca = IsCa::ExplicitNoCa;
+        csr.params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        csr.params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        csr.params.not_before = valid.0;
+        csr.params.not_after = valid.1;
+        let issuer = Issuer::new(self.params.clone(), self.key());
+        let cert = csr
+            .signed_by(&issuer)
+            .map_err(|e| format!("failed to sign CSR: {e}"))?;
+        Ok(cert.der().clone())
     }
 }
 

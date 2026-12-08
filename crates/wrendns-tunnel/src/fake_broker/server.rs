@@ -71,6 +71,8 @@ pub struct BrokerOpts {
     /// Record every plaintext HTTP/2 byte of the connection in both directions (see
     /// [`BrokerConn::wire`]).
     pub capture: bool,
+    /// Accept client certificates expired by up to 180 days (for renew-only tests, §4.1).
+    pub accept_expired_grace: bool,
 }
 
 impl BrokerOpts {
@@ -87,6 +89,7 @@ impl BrokerOpts {
             send_ca: true,
             stream_window: 256 * 1024,
             capture: false,
+            accept_expired_grace: false,
         }
     }
 }
@@ -97,6 +100,7 @@ impl BrokerOpts {
 struct Denying {
     inner: Arc<dyn ClientCertVerifier>,
     denied: Arc<Mutex<Vec<[u8; 8]>>>,
+    accept_expired_grace: bool,
 }
 
 impl ClientCertVerifier for Denying {
@@ -109,9 +113,31 @@ impl ClientCertVerifier for Denying {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let ok = self
+        let ok = match self
             .inner
-            .verify_client_cert(end_entity, intermediates, now)?;
+            .verify_client_cert(end_entity, intermediates, now)
+        {
+            Ok(v) => v,
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::Expired | CertificateError::ExpiredContext { .. },
+            )) if self.accept_expired_grace => {
+                const GRACE_SECS: i64 = 180 * 86_400;
+                let Ok((_, cert)) = x509_parser::parse_x509_certificate(end_entity) else {
+                    return Err(rustls::Error::InvalidCertificate(CertificateError::Expired));
+                };
+                let not_after = cert.validity().not_after.timestamp();
+                let now_s = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
+                if now_s < not_after || now_s.saturating_sub(not_after) > GRACE_SECS {
+                    return Err(rustls::Error::InvalidCertificate(CertificateError::Expired));
+                }
+                let check_at = UnixTime::since_unix_epoch(Duration::from_secs(
+                    u64::try_from(not_after.saturating_sub(1)).unwrap_or(0),
+                ));
+                self.inner
+                    .verify_client_cert(end_entity, intermediates, check_at)?
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(ids) = ids_of(end_entity) {
             if self.denied.lock().is_ok_and(|d| d.contains(&ids.node_id)) {
                 return Err(rustls::Error::InvalidCertificate(CertificateError::Revoked));
@@ -158,7 +184,12 @@ pub struct FakeBroker {
 impl FakeBroker {
     /// Listens on a free local port.
     pub async fn start(opts: BrokerOpts) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        Self::start_on("127.0.0.1:0", opts).await
+    }
+
+    /// Listens on `bind` (for example `0.0.0.0:8445` inside the 3-node e2e compose harness).
+    pub async fn start_on(bind: &str, opts: BrokerOpts) -> Self {
+        let listener = TcpListener::bind(bind).await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let denied = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -293,7 +324,11 @@ async fn serve_tls(
     let mut cfg = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .ok()?
-        .with_client_cert_verifier(Arc::new(Denying { inner, denied }))
+        .with_client_cert_verifier(Arc::new(Denying {
+            inner,
+            denied,
+            accept_expired_grace: o.accept_expired_grace,
+        }))
         .with_single_cert(chain, key)
         .ok()?;
     if o.offer_alpn {
@@ -730,5 +765,51 @@ impl Relay {
                 _ => return self.reset,
             }
         }
+    }
+
+    /// Bridges this relayed stream into an in-memory [`tokio::io::DuplexStream`] so tests can run
+    /// real TLS / HTTPS / DoT / DoH clients over the fake broker's HTTP/2 relay.
+    #[must_use]
+    pub fn into_duplex(mut self) -> tokio::io::DuplexStream {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (client, bridge) = tokio::io::duplex(64 * 1024);
+        let (mut br_rd, mut br_wr) = tokio::io::split(bridge);
+        let mut tx = self.tx.take();
+        let mut body = self.body.take();
+        let prefix = std::mem::take(&mut self.buf);
+        tokio::spawn(async move {
+            let Some(tx) = tx.as_mut() else { return };
+            let mut buf = [0u8; 8192];
+            loop {
+                match br_rd.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx
+                            .send_data(Bytes::copy_from_slice(&buf[..n]))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        tokio::spawn(async move {
+            if !prefix.is_empty() && br_wr.write_all(&prefix).await.is_err() {
+                return;
+            }
+            if let Some(b) = body.as_mut() {
+                while let Some(Ok(frame)) = b.frame().await {
+                    if let Ok(data) = frame.into_data()
+                        && br_wr.write_all(&data).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+            let _ = br_wr.shutdown().await;
+        });
+        client
     }
 }

@@ -297,6 +297,7 @@ fn provider(id: &str, name: &str, issuer: &str, secret: Option<&str>) -> Provide
         ],
         default_role: None,
         require_verified_email: false,
+        hosted: None,
     }
 }
 

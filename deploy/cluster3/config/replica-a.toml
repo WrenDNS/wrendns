@@ -18,6 +18,12 @@ addr = "0.0.0.0:2153"
 [api]
 listen = "0.0.0.0:8053"
 allow_secrets_over_http = true
+# TEST ONLY: see primary.toml (trusted_proxies).
+trusted_proxies = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+[auth.oidc]
+# TEST ONLY: see primary.toml (allowed_admin_networks).
+allowed_admin_networks = ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
 
 [cluster]
 name = "cluster3"

@@ -465,6 +465,7 @@ match = ["10.0.9.9"]
             by: "tester".into(),
             simulate: None,
             role: None,
+            role_name: None,
             agent: None,
             origin: None,
             node_view: None,

@@ -342,6 +342,7 @@ pub(crate) fn actor(req: &Request, entry: &Entry) -> Actor {
         },
         remote: entry.forwarded.then(|| format!("node {}", entry.node)),
         reason: None,
+        relay: None,
     }
 }
 

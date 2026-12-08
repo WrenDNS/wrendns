@@ -120,6 +120,20 @@
     <h2>Recent plans</h2>
     {#each others as p (p.id)}{@render card(p)}{/each}
   {/if}
+
+  <!-- REQ: OPS-008, AGT-007, API-901 (T51.9) — DHCP MCP tools and scopes, noting guarded actions stay admin-only. -->
+  <section class="card small" data-testid="agent-dhcp-tools">
+    <h2>DHCPv4 MCP tools</h2>
+    <p class="muted">
+      DHCP scopes are opt-in (never in default scopes or <code>config:write:*</code>). Guarded and typed DHCP actions
+      (switch-on, Check now, lease release, end of Wl, removal statement, new record, store restored) and pool edits have no agent tool.
+    </p>
+    <dl>
+      <dt class="mono">list_dhcp_leases</dt><dd>Active DHCPv4 leases and pool counts (hashed at privacy level 1, counts only at level 2+). Scope: <code>dhcp:read</code>.</dd>
+      <dt class="mono">get_dhcp_status</dt><dd>Pool states, safety waits, passive observations (counts only at level 2+), and cluster serving record. Scope: <code>dhcp:read</code>.</dd>
+      <dt class="mono">plan_set_dhcp_reservation</dt><dd>Plan adding, updating, or removing a reservation keyed by MAC (admin-owned token). Scope: <code>config:write:dhcp</code>.</dd>
+    </dl>
+  </section>
 </div>
 
 <style>

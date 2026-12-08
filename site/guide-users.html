@@ -20,6 +20,7 @@
   <ul class="onpage">
     <li><a href="#first-admin">Create the first admin</a></li>
     <li><a href="#people">Add people and pick roles</a></li>
+    <li><a href="#custom-roles">Custom roles</a></li>
     <li><a href="#two-factor">Turn on two-factor sign-in</a></li>
     <li><a href="#sso">Single sign-on with OpenID Connect</a></li>
     <li><a href="#tokens">Tokens for scripts, tools, and agents</a></li>
@@ -93,7 +94,7 @@ WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH='$argon2id$v=19$...'   # from: echo 'a lon
       </ol>
     </div>
     <div class="panel" id="people-api"><h3>API / CLI</h3>
-      <p>Admins manage users at <code>/api/v1/users</code> (here with an <code>admin</code>-scope token). <code>role</code> is <code>viewer</code>, <code>operator</code>, or <code>admin</code>:</p>
+      <p>Admins manage users at <code>/api/v1/users</code> (here with an <code>admin</code>-scope token). <code>role</code> is <code>viewer</code>, <code>operator</code>, <code>admin</code>, or the slug of a custom role:</p>
 <pre><code>curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"username":"ana","password":"a long passphrase","role":"operator"}' \
   http://dns.example.com:8053/api/v1/users</code></pre>
@@ -102,6 +103,17 @@ WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH='$argon2id$v=19$...'   # from: echo 'a lon
   </div>
   <div class="callout"><p><b>The last admin can't be removed or demoted.</b> Keep at least two admins, or set up <a href="#sso">break-glass access</a>, so you can't lock yourself out.</p></div>
   <p class="muted">Each person changes their own password under <b>Settings → Account</b>. Changing it signs out their other sessions.</p>
+</section>
+
+<section id="custom-roles">
+  <h2>Custom roles</h2>
+  <p>When the three built-in presets are broader than you need, an admin can define up to 64 custom roles under <b>Settings → Users → Roles</b> (or <code>/api/v1/roles</code>) as sets of <code>&lt;kind&gt;:&lt;verb&gt;</code> permissions using <code>read</code>, <code>create</code>, <code>update</code>, and <code>remove</code>.</p>
+  <ul>
+    <li><b>Create vs. update:</b> a role with <code>records:update</code> and without <code>records:create</code> can edit an existing local DNS record (<code>200</code>) and gets <code>403</code> when creating a new one; the primary decides create vs. update under <code>If-Match</code>, including for writes forwarded from replicas.</li>
+    <li><b>Visible UI feedback:</b> for custom roles, controls that lack a write permission stay visible and disabled with the missing permission named, instead of disappearing silently.</li>
+    <li><b>Admin-only stays admin-only:</b> guarded settings, secrets writes, users, custom roles, and never-for-agents endpoints always require the built-in <code>admin</code> role, even if a custom role names their kind.</li>
+    <li><b>Live token and cluster safety:</b> API and agent tokens are intersected live with their owner's custom role on every request; custom roles replicate with users across the cluster and wait until every member announces the <code>custom_roles</code> feature before creation or assignment.</li>
+  </ul>
 </section>
 
 <section id="two-factor">
@@ -185,6 +197,9 @@ role = "viewer"</code></pre></li>
     <li><b>Sessions are local:</b> the provider is only contacted while signing in. If a provider can't be set up (for example, its secret file is missing), it's logged, the other providers keep working, and so does password sign-in. A provider that can't be read after a change keeps its previous settings, and its card says so.</li>
     <li><b>On Kubernetes,</b> mount the client secret with <code>secretMounts</code> (at <code>/etc/wrendns-secrets/&lt;name&gt;</code>) and point <code>client_secret_file</code> at it. Put <code>[auth.oidc]</code> under <code>config:</code> in the values (<code>public_url</code> is node-local: set it per release). Providers added in the UI need no values change, and a resolver pod skips them: it holds no stored secrets and serves no sign-in.</li>
   </ul>
+  <div class="callout">
+    <p><b>WrenDNS Cloud hosted sign-in.</b> Clusters linked to WrenDNS Cloud add a node-managed <code>wrendns-cloud</code> provider that ignores cloud group claims. First-time subjects wait under <b>Settings → WrenDNS Cloud</b> with their cloud email labelled <i>unverified, from the cloud</i> until a LAN administrator approves them and assigns a role (capped by <b>Maximum hosted role</b>, default <code>operator</code>). Remote sign-in over the cloud relay always requires a node-held TOTP code or WebAuthn passkey enrolled on the LAN, keeps admin routes off over hosted names by default, and pauses automatically if an unacknowledged Certificate Transparency alert is active.</p>
+  </div>
   <div class="callout">
     <p><b>Break-glass admin.</b> <code>disable_local_login = true</code> in <code>[auth.oidc]</code> turns off password sign-in and HTTP Basic, except for admins signing in from <code>allowed_admin_networks</code>. Keep a local admin account: it's your way in when the provider is down.</p>
     <p><b>If you leave the list out, break-glass is loopback only</b> (<code>127.0.0.1</code> and <code>::1</code>), so the sign-in form is hidden from the rest of your network and the server logs a warning at start-up while the list is unset. To use a password from other devices, set it to your LAN, for example <code>allowed_admin_networks = ["192.168.1.0/24"]</code>; an explicit list replaces the default. <code>[]</code> turns password sign-in off for everyone, and then nobody can sign in with a password while the provider is down. Behind a reverse proxy on the same host, list the proxy in <code>[api] trusted_proxies</code> so the real client address is checked, and behind a Docker port publish add the bridge gateway (often <code>172.17.0.1/32</code>) to the list. Two-factor sign-in for the break-glass admin (Settings, Account) is worth turning on.</p>

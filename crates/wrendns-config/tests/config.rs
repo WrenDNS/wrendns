@@ -3291,3 +3291,36 @@ fn dsc_919_unknown_client_link_is_a_warning_not_an_error() {
     );
     assert_eq!(l.config.client[0].groups.len(), 0);
 }
+
+#[test]
+fn dsc_001_t50_1_router_config_backup_validation() {
+    // UniFi router accepts config_backup = true; default is false and omitted from JSON.
+    let loaded = load_str(
+        "[[router]]\nname = \"udm\"\ntype = \"unifi\"\nurl = \"https://192.168.1.1\"\napi_key_ref = \"udm\"\nconfig_backup = true\n",
+    )
+    .unwrap();
+    assert!(loaded.config.router[0].config_backup);
+
+    let default_loaded = load_str(
+        "[[router]]\nname = \"udm\"\ntype = \"unifi\"\nurl = \"https://192.168.1.1\"\napi_key_ref = \"udm\"\n",
+    )
+    .unwrap();
+    assert!(!default_loaded.config.router[0].config_backup);
+    let json = serde_json::to_string(&default_loaded.config.router[0]).unwrap();
+    assert!(
+        !json.contains("config_backup"),
+        "unexpected default field: {json}"
+    );
+
+    // Non-UniFi routers refuse config_backup = true with exact path.
+    for kind in ["opnsense", "home_assistant"] {
+        let errs = load_str(&format!(
+            "[[router]]\nname = \"r\"\ntype = \"{kind}\"\nurl = \"https://192.168.1.2\"\napi_key_ref = \"r\"\nconfig_backup = true\n",
+        ))
+        .unwrap_err();
+        assert!(
+            paths(&errs).contains(&"router[0].config_backup"),
+            "kind={kind}: {errs:?}"
+        );
+    }
+}

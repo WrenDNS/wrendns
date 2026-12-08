@@ -82,6 +82,7 @@ impl Who {
                 kind,
                 remote: remote.clone(),
                 reason: reason.clone(),
+                relay: None,
             },
             Self::System { cause } => {
                 let mut a = Actor::system("dns-provider");

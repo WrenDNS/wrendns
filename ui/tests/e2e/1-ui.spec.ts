@@ -1912,7 +1912,7 @@ test('admins add users; viewers see less', async () => {
   await page.getByLabel('Username', { exact: true }).fill(VIEWER.user);
   await page.getByLabel('Password', { exact: true }).fill(VIEWER.pass);
   await page.getByRole('button', { name: 'Add', exact: true }).click();
-  await expect(page.locator('main table')).toContainText(VIEWER.user);
+  await expect(page.locator('main table').first()).toContainText(VIEWER.user);
   // REQ: API-006 — the change is in the audit log, and the chain verifies.
   await page.getByRole('tab', { name: 'Audit log' }).click();
   await expect(page.locator('table.audit tbody tr').first()).toContainText('user.create');

@@ -6,8 +6,8 @@
 //! is total (malformed input gives an [`Err`], never a panic), because a panic on port 67 ends the
 //! DNS process too (`panic = abort`). The module opens no socket and reads no clock.
 //!
-//! The relay path is parsed only: `giaddr` is read and the reply goes to it, but choosing a pool by
-//! `giaddr` is T51.8.
+//! Relayed requests (T51.8) carry a non-zero `giaddr`; pool selection matches `giaddr` against
+//! each relayed pool's `relay_agents`, and [`destination`] unicasts replies back to `(giaddr, 67)`.
 
 mod build;
 mod parse;

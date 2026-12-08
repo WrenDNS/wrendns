@@ -316,13 +316,21 @@ pub(crate) async fn put_cmdb_hint(
         Err(e) => return e.into_response(),
     };
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let effective_role = if p.is_custom_role
+        && p.permissions
+            .contains(crate::auth::ObjectKind::Clients, crate::auth::Verb::Update)
+    {
+        Role::Operator
+    } else {
+        p.role
+    };
     let w = CmdbHintWrite {
         id: id.clone(),
         uid: input.uid,
         name,
         class: input.class,
         by: actor.name.clone(),
-        role: Some(p.role),
+        role: Some(effective_role),
         agent: p.agent.as_ref().map(|a| CmdbHintAgent {
             scopes: a.scopes.clone(),
             group: a.group.clone(),

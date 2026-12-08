@@ -260,9 +260,15 @@ mod tests {
             user_id: 1,
             username: "alice".into(),
             role,
+            role_name: role.as_str().into(),
+            permissions: crate::auth::PermissionSet::preset(role),
+            is_custom_role: false,
             via,
             agent: None,
             display: None,
+            relay: None,
+            session: None,
+            companion: None,
         };
         assert!(admin_session(&p(Role::Admin, session())));
         assert!(!admin_session(&p(Role::Operator, session())));

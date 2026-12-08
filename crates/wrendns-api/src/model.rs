@@ -2464,6 +2464,10 @@ pub struct LocalName {
     pub records: Vec<RecordInput>,
     /// `file` (read-only here) or `api`.
     pub source: String,
+    /// REQ: API-906 (T31.20, ADR-1121 point 4) — when set, this local name is managed by the named
+    /// companion entry and cannot be edited or deleted through `/api/v1/records`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 /// The servers a domain is sent to (`PUT /api/v1/forwards/{domain}`).
@@ -3196,6 +3200,9 @@ pub struct NetworkDhcpPool {
     pub total: u32,
     /// True when the router also reports DHCP enabled on an overlapping range.
     pub router_dhcp_overlap: bool,
+    /// REQ: OPS-008 (T51.8) — relay agent IPv4 addresses or CIDRs; non-empty marks a relayed pool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_agents: Vec<String>,
 }
 
 /// REQ: API-013 (T22.2) — a network: a LAN or VLAN a router reported, or a client group's

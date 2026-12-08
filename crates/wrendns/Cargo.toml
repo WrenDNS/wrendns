@@ -27,8 +27,14 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 # REQ: API-003 (ADR-149) — the API listener over TLS (and a plain-HTTP redirect on the same
 # port) serves connections itself; hyper and hyper-util are already in the tree (axum,
 # wrendns-net, wrendns-cluster).
-hyper = { version = "1.11.1", default-features = false, features = ["server", "http1", "http2"] }
-hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service"] }
+hyper = { version = "1.11.1", default-features = false, features = ["server", "client", "http1", "http2"] }
+# REQ: CLD-901 (T36.6a; ADR-1117 p69) — `server-auto` enables HTTP/2 + HTTP/1.1 auto-serving on
+# the relayed UI/API/MCP acceptor without adding any external crate to Cargo.lock.
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service", "server-auto"] }
+# REQ: API-906 (T31.27, §8.6, §8.7) — Stage 2 pass-through streaming proxy and WHATWG Location
+# rewriting; both crates are already in Cargo.lock (hyper/axum/wrendns-filter), zero new packages.
+http-body-util = "0.1.5"
+url = "2.5.9"
 # REQ: API-003 (ADR-149) — the API's self-signed certificate; already in the tree
 # (wrendns-cluster's PKI).
 rcgen = "0.14.10"
@@ -41,7 +47,7 @@ minisign-verify = "0.3"
 rand = "0.10.3"
 # REQ: API-007 (T6.3) — Pi-hole keeps groups in SQLite (gravity.db) and Teleporter archives
 # are zip / tar.gz. Both crates are already in the tree (wrendns-store, wrendns-git).
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 miniz_oxide = "0.8"
 # REQ: API-007 (T6.7) — backups are zstd-compressed tar; zstd is already in the tree
 # (wrendns-store, wrendns-filter).
@@ -88,6 +94,9 @@ wrendns-dhcp = { version = "1.1.0", path = "../wrendns-dhcp" }
 # REQ: CLD-902 (T36.5) — the cloud identity reuses the tunnel crate's pin file and key parsing; a
 # workspace crate, not a new package.
 wrendns-tunnel = { version = "1.1.0", path = "../wrendns-tunnel" }
+# REQ: CLD-912, API-906 (T36.18, ADR-1062, ADR-1121 point 17) — verified platform channel and
+# licensed companion entitlement verifier; a workspace crate, not a new package.
+wrendns-platform = { version = "1.1.0", path = "../wrendns-platform" }
 wrendns-net = { version = "1.1.0", path = "../wrendns-net" }
 wrendns-policy = { version = "1.1.0", path = "../wrendns-policy" }
 wrendns-proto = { version = "1.1.0", path = "../wrendns-proto" }
@@ -139,3 +148,8 @@ time = "0.3.55"
 tokio = { version = "1.53.1", features = ["io-util", "test-util"] }
 # REQ: OPS-006 (T10.6) — health endpoint tests call the router directly.
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
+# REQ: CLD-901 (T36.6a) — HTTP/2 + HTTP/1.1 client handshakes for relayed UI acceptor tests.
+hyper = { version = "1.11.1", default-features = false, features = ["client", "http1", "http2"] }
+# REQ: CLD-901 — integration tests drive the real tunnel runtime against the in-process fake broker.
+# Never in `[dependencies]` or `[features]`; tested by `cld_901_fake_broker_never_in_runtime_deps`.
+wrendns-tunnel = { version = "1.1.0", path = "../wrendns-tunnel", features = ["fake-broker-dev"] }
