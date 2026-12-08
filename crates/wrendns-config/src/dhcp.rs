@@ -132,12 +132,33 @@ pub struct DhcpPoolConfig {
     /// The least time, in seconds, the node listens before the switch-on is offered: 600 to 86400.
     #[serde(default = "d_listen")]
     pub listen_only_min_secs: u32,
+    /// REQ: OPS-008 (T51.8; ADR-1132 point 4) — DHCP relay agents (`giaddr`) allowed to forward
+    /// requests into this pool: IPv4 addresses (`10.20.0.1`) or IPv4 CIDRs (`10.20.0.0/24`).
+    /// Empty: direct LAN pool only. Non-empty: relayed pool matched by `giaddr`, with replies
+    /// sent unicast to `giaddr:67` and local-interface checks skipped for this subnet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_agents: Vec<SafeString>,
 }
 
 impl DhcpPoolConfig {
     /// The pool's name (the entry's name in the API).
     pub fn name(&self) -> &str {
         self.name.as_str()
+    }
+
+    /// Whether this pool serves relayed requests (`giaddr`) rather than a direct local LAN.
+    #[must_use]
+    pub fn is_relayed(&self) -> bool {
+        !self.relay_agents.is_empty()
+    }
+
+    /// Parsed `(network_addr, prefix)` entries for [`Self::relay_agents`].
+    #[must_use]
+    pub fn parsed_relay_agents(&self) -> Vec<(Ipv4Addr, u8)> {
+        self.relay_agents
+            .iter()
+            .filter_map(|s| parse_relay_agent(s.as_str()).ok())
+            .collect()
     }
 
     /// The pool's network, when it parses as an IPv4 CIDR.
@@ -286,6 +307,40 @@ pub fn parse_exclusion(s: &str) -> Result<(Ipv4Addr, Ipv4Addr), String> {
     Ok((a, b))
 }
 
+/// REQ: OPS-008 (T51.8) — parses one `relay_agents` entry: an IPv4 address (`10.20.0.1`) or an
+/// IPv4 CIDR (`10.20.0.0/24`, prefix 1..=32), rejecting unspecified, broadcast, and multicast.
+pub fn parse_relay_agent(s: &str) -> Result<(Ipv4Addr, u8), String> {
+    let t = s.trim();
+    let bad = || {
+        format!("`{s}`: write an IPv4 address (`10.20.0.1`) or CIDR (`10.20.0.0/24`, /1 to /32)")
+    };
+    let (ip, prefix) = if let Some((a, p)) = t.split_once('/') {
+        let ip: Ipv4Addr = a.trim().parse().map_err(|_| bad())?;
+        let prefix: u8 = p.trim().parse().map_err(|_| bad())?;
+        if !(1..=32).contains(&prefix) {
+            return Err(bad());
+        }
+        (ip, prefix)
+    } else {
+        let ip: Ipv4Addr = t.parse().map_err(|_| bad())?;
+        (ip, 32)
+    };
+    if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() {
+        return Err(format!(
+            "`{s}`: relay agent cannot be unspecified, broadcast, or multicast"
+        ));
+    }
+    let mask = u32::MAX << (32 - u32::from(prefix));
+    let net = Ipv4Addr::from(u32::from(ip) & mask);
+    Ok((net, prefix))
+}
+
+fn relay_cidrs_overlap(a: (Ipv4Addr, u8), b: (Ipv4Addr, u8)) -> bool {
+    let min_p = a.1.min(b.1);
+    let mask = u32::MAX << (32 - u32::from(min_p));
+    (u32::from(a.0) & mask) == (u32::from(b.0) & mask)
+}
+
 /// Policy for a config-file `[node] dhcp_serve = true` (owner Q2 of the T51.3 plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileServeFlagPolicy {
@@ -362,6 +417,8 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
     // (pool index, first, last) of every pool whose range parsed.
     let mut ranges: Vec<(usize, u32, u32)> = Vec::new();
     let mut nets: Vec<(Ipv4Addr, u8)> = Vec::new();
+    // (pool index, relay entry index, normalized (net, prefix)) for cross-pool overlap check.
+    let mut relays: Vec<(usize, usize, (Ipv4Addr, u8))> = Vec::new();
     for (i, p) in dhcp.pool.iter().enumerate() {
         let at = format!("dhcp.pool[{i}]");
         let name = p.name.as_str();
@@ -510,6 +567,43 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
                     }
                 }
                 Err(m) => err(format!("{at}.exclusions[{j}]"), m),
+            }
+        }
+        if p.relay_agents.len() > 16 {
+            err(
+                format!("{at}.relay_agents"),
+                "at most 16 relay agents per pool".into(),
+            );
+        }
+        let mut seen_relays: Vec<(Ipv4Addr, u8)> = Vec::new();
+        for (j, ra) in p.relay_agents.iter().enumerate() {
+            match parse_relay_agent(ra.as_str()) {
+                Ok(parsed) => {
+                    if seen_relays.contains(&parsed) {
+                        err(
+                            format!("{at}.relay_agents[{j}]"),
+                            format!("`{ra}` is listed twice in relay_agents"),
+                        );
+                    } else {
+                        seen_relays.push(parsed);
+                        relays.push((i, j, parsed));
+                    }
+                }
+                Err(m) => err(format!("{at}.relay_agents[{j}]"), m),
+            }
+        }
+    }
+    // No two pools share or overlap relay_agents (giaddr must identify a single pool).
+    for (idx, (i, _, a)) in relays.iter().enumerate() {
+        for (j, rj, b) in &relays[idx + 1..] {
+            if i != j && relay_cidrs_overlap(*a, *b) {
+                err(
+                    format!("dhcp.pool[{j}].relay_agents[{rj}]"),
+                    format!(
+                        "overlaps relay agent of pool `{}`: each giaddr must match at most one pool",
+                        dhcp.pool[*i].name
+                    ),
+                );
             }
         }
     }
@@ -665,5 +759,95 @@ router = "192.0.2.1"
         );
         assert!(normalize_mac("aa:bb:cc:dd:ee").is_none());
         assert!(normalize_mac("aa:bb:cc:dd:ee:gg").is_none());
+    }
+
+    #[test]
+    fn ops_008_t51_8_relay_agents_validation() {
+        let valid = r#"
+[dhcp]
+enabled = true
+[[dhcp.pool]]
+name = "lan"
+network = "192.0.2.0/24"
+range_start = "192.0.2.100"
+range_end = "192.0.2.199"
+[[dhcp.pool]]
+name = "vlan20"
+network = "10.20.0.0/24"
+range_start = "10.20.0.100"
+range_end = "10.20.0.199"
+relay_agents = ["10.20.0.1", "10.20.1.0/24"]
+"#;
+        let cfg = load(valid).unwrap();
+        assert!(!cfg.dhcp.pool[0].is_relayed());
+        assert!(cfg.dhcp.pool[1].is_relayed());
+        assert_eq!(
+            cfg.dhcp.pool[1].parsed_relay_agents(),
+            vec![
+                (Ipv4Addr::new(10, 20, 0, 1), 32),
+                (Ipv4Addr::new(10, 20, 1, 0), 24),
+            ]
+        );
+
+        // Unspecified / broadcast / multicast / prefix 0 rejected.
+        for bad in [
+            "0.0.0.0",
+            "255.255.255.255",
+            "224.0.0.1",
+            "10.20.0.0/0",
+            "not-an-ip",
+        ] {
+            let toml = format!(
+                r#"
+[dhcp]
+enabled = true
+[[dhcp.pool]]
+name = "vlan20"
+network = "10.20.0.0/24"
+range_start = "10.20.0.100"
+range_end = "10.20.0.199"
+relay_agents = ["{bad}"]
+"#
+            );
+            let errs = load(&toml).unwrap_err();
+            assert!(
+                errs.iter().any(|e| e.path.contains("relay_agents")),
+                "expected relay_agents error for {bad}, got {errs:?}"
+            );
+        }
+
+        // Duplicate within the same pool rejected.
+        let dup = r#"
+[dhcp]
+enabled = true
+[[dhcp.pool]]
+name = "vlan20"
+network = "10.20.0.0/24"
+range_start = "10.20.0.100"
+range_end = "10.20.0.199"
+relay_agents = ["10.20.0.1", "10.20.0.1/32"]
+"#;
+        let errs = load(dup).unwrap_err();
+        assert!(errs.iter().any(|e| e.path.contains("relay_agents")));
+
+        // Cross-pool overlap rejected.
+        let overlap = r#"
+[dhcp]
+enabled = true
+[[dhcp.pool]]
+name = "vlan20"
+network = "10.20.0.0/24"
+range_start = "10.20.0.100"
+range_end = "10.20.0.199"
+relay_agents = ["10.20.0.0/24"]
+[[dhcp.pool]]
+name = "vlan30"
+network = "10.30.0.0/24"
+range_start = "10.30.0.100"
+range_end = "10.30.0.199"
+relay_agents = ["10.20.0.1"]
+"#;
+        let errs = load(overlap).unwrap_err();
+        assert!(errs.iter().any(|e| e.path.contains("relay_agents")));
     }
 }

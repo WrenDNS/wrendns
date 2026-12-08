@@ -1,0 +1,64 @@
+# REQ: CLD-901, CLD-902 (T36.5 Step B8; AC 7) — compose overlay adding the local fake WrenDNS Cloud
+# portal + broker (`e2e_fake_cloud`) to the 3-node cluster3 topology (`deploy/cluster3/cloud_e2e.sh`).
+# Used only by `deploy/cluster3/cloud_e2e.sh` with `-f compose.yaml -f compose-cloud.yaml`.
+
+x-cloud-env: &cloud-env
+  WRENDNS_LOG: "info,wrendns_cluster::net=debug,wrendns::federated=debug,wrendns::cloud=debug"
+  WRENDNS_E2E_CATALOG_BASE: "http://fake-source:8080/"
+  WRENDNS_E2E_CLOUD_PORTAL_CA_PEM: "/run/cloud-e2e/portal-ca.pem"
+  WRENDNS_E2E_CLOUD_BROKER_ADDR: "fake-cloud:8445"
+
+services:
+  fake-cloud:
+    image: wrendns:cluster3-fake-cloud
+    pull_policy: never
+    restart: "no"
+    build:
+      context: ../..
+      dockerfile: deploy/cluster3/Dockerfile.fake-cloud
+      args:
+        WRENDNS_HUB: ${WRENDNS_HUB:-docker.io}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    environment:
+      E2E_CA_OUT: "/shared/portal-ca.pem"
+    volumes:
+      - cloud-shared:/shared
+    ports:
+      - "127.0.0.1:8446:8446"
+    networks:
+      default:
+        aliases:
+          - fake-cloud.cluster3.test
+          - tunnel.wrendns.test
+
+  primary:
+    environment:
+      <<: *cloud-env
+    volumes:
+      - cloud-shared:/run/cloud-e2e:ro
+    depends_on:
+      fake-cloud:
+        condition: service_started
+
+  replica-a:
+    environment:
+      <<: *cloud-env
+    volumes:
+      - cloud-shared:/run/cloud-e2e:ro
+    depends_on:
+      fake-cloud:
+        condition: service_started
+
+  replica-b:
+    environment:
+      <<: *cloud-env
+    volumes:
+      - cloud-shared:/run/cloud-e2e:ro
+    depends_on:
+      fake-cloud:
+        condition: service_started
+
+volumes:
+  cloud-shared:

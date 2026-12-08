@@ -168,7 +168,7 @@ async function call<T>(
     const p = (json ?? {}) as Partial<Problem>;
     const wait = Number(res.headers.get('retry-after'));
     const err = new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText), retryAfter: wait > 0 ? wait : undefined });
-    if (res.status === 401 && err.code === 'unauthorized' && !path.startsWith('/auth/')) onSignedOut?.();
+    if (res.status === 401 && err.code === 'unauthorized' && !path.startsWith('/auth/') && !/\/(totp\/enable|passkeys\/finish)$/.test(path)) onSignedOut?.();
     throw err;
   }
   return json as T;
@@ -250,6 +250,7 @@ async function callFile(method: string, path: string, body: unknown): Promise<Re
 }
 
 const enc = encodeURIComponent;
+const hs = (s: string, p = '') => `/cloud/hosted/subjects/${enc(s)}${p}`;
 const get = <T>(path: string, query?: Query) => call<T>('GET', path, { query });
 const post = <T>(path: string, body?: unknown) => call<T>('POST', path, { body: body ?? {} });
 const del = <T>(path: string, query?: Query) => call<T>('DELETE', path, { query });
@@ -348,6 +349,14 @@ export const api = {
   deleteRouter: (name: string) => del<unknown>(`/routers/${enc(name)}`),
   checkRouter: (b: Record<string, unknown>) => post<S['RouterCheck']>('/checks/router', b),
   routerCertificate: (url: string) => post<S['RouterCertificate']>('/checks/router-certificate', { url }),
+  // REQ: DSC-001, API-901 (T50.1, T50.2; ADR-1135) — admin-only encrypted UniFi config backups.
+  routerConfigBackups: (name: string) => get<S['DeviceBackupListResponse']>(`/routers/${enc(name)}/config-backups`),
+  routerConfigBackupDiff: (name: string, device: string, from: number, to: number) =>
+    get<S['DeviceBackupDiffResponse']>(`/routers/${enc(name)}/config-backups/diff?device=${enc(device)}&from=${from}&to=${to}`),
+  snapshotRouterConfigBackup: (name: string) =>
+    post<S['DeviceBackupSnapshotResponse']>(`/routers/${enc(name)}/config-backups/snapshot`, {}),
+  deleteRouterConfigBackups: (name: string) =>
+    del<S['DeviceBackupDeleteResponse']>(`/routers/${enc(name)}/config-backups`),
   // REQ: API-016 (T23.10) — OIDC sign-in providers (admins): the list with each one's status on this
   // node, and the writes (the client secret is a stored name, never a value).
   oidcProviders: () => get<S['OidcProviderList']>('/oidc-providers'),
@@ -374,6 +383,12 @@ export const api = {
   createUser: (b: S['CreateUser']) => post<S['UserInfo']>('/users', b),
   updateUser: (id: number, b: S['UpdateUser']) => call<S['UserInfo']>('PATCH', `/users/${id}`, { body: b }),
   deleteUser: (id: number) => del<void>(`/users/${id}`),
+  // REQ: API-004 (T36.3) — built-in and custom RBAC roles.
+  roles: () => get<S['RoleList']>('/roles'),
+  role: (name: string) => get<S['RoleInfo']>(`/roles/${enc(name)}`),
+  createRole: (b: S['CreateRoleRequest']) => post<S['RoleInfo']>('/roles', b),
+  updateRole: (name: string, b: S['UpdateRoleRequest']) => call<S['RoleInfo']>('PATCH', `/roles/${enc(name)}`, { body: b }),
+  deleteRole: (name: string) => del<void>(`/roles/${enc(name)}`),
   userTokens: (id: number) => get<S['Listed_TokenInfo']>(`/users/${id}/tokens`),
   revokeUserToken: (id: number, token: string) => del<void>(`/users/${id}/tokens/${enc(token)}`),
   audit: (q: { action?: string; cursor?: string; limit?: number }) => get<S['AuditPage']>('/audit', q),
@@ -709,6 +724,47 @@ export const api = {
   // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
   dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
   dhcpReleaseLease: (mac: string) => post<S['DhcpReleaseResponse']>(`/dhcp/leases/${enc(mac)}/release`),
+  // REQ: CLD-901, CLD-902 (T36.5; spec/14 §4.4, §4.5, §9, §12.2, §13) — WrenDNS Cloud status and guarded LAN-only admin actions.
+  cloudStatus: () => get<S['CloudStatus']>('/cloud/status'),
+  cloudLinkStart: (b: S['CloudLinkStartRequest'] = {}) => post<S['CloudLinkStartResponse']>('/cloud/link/start', b),
+  cloudLinkPoll: (attemptId: string) => get<S['CloudLinkPollResponse']>(`/cloud/link/poll/${enc(attemptId)}`),
+  cloudUnlink: (b: S['CloudActionRequest'] = {}) => post<S['CloudUnlinkResponse']>('/cloud/unlink', b),
+  cloudNewKey: (b: S['CloudActionRequest'] = {}) => post<S['CloudNewKeyResponse']>('/cloud/key/new', b),
+  cloudMoveSlug: (b: S['CloudMoveSlugRequestBody']) => post<S['CloudMoveSlugResponse']>('/cloud/move-slug', b),
+  cloudRetry: (b: S['CloudActionRequest'] = {}) => post<S['CloudRetryResponse']>('/cloud/retry', b),
+  cloudUpdateSettings: (b: S['CloudSettingsRequest']) => call<S['CloudSettingsResponse']>('PUT', '/cloud/settings', { body: b }),
+  // REQ: API-004, API-016, CLD-902 (T36.6) — hosted sign-in approvals, node factors, settings, and relayed verification.
+  hostedVerify: (b: S['HostedVerifyRequest']) => post<S['HostedVerifyResponse']>('/auth/hosted/verify', b),
+  hostedTotpSetup: (sub?: string) => post<S['TotpSetup']>(sub ? hs(sub, '/totp/setup') : '/auth/hosted/totp/setup'),
+  hostedTotpEnable: (code: string, sub?: string) => post<void>(sub ? hs(sub, '/totp/enable') : '/auth/hosted/totp/enable', { code }),
+  hostedTotpDisable: (sub: string) => del<void>(hs(sub, '/totp')),
+  hostedPasskeyBegin: (sub?: string) => post<S['PasskeyRegisterBeginResponse']>(sub ? hs(sub, '/passkeys/begin') : '/auth/hosted/passkeys/begin'),
+  hostedPasskeyFinish: (b: S['PasskeyRegisterFinishRequest'], sub?: string) =>
+    post<S['HostedPasskeyInfo']>(sub ? hs(sub, '/passkeys/finish') : '/auth/hosted/passkeys/finish', b),
+  hostedPasskeyDelete: (sub: string, id: string) => del<void>(hs(sub, `/passkeys/${enc(id)}`)),
+  hostedAuth: () => get<S['HostedAuthState']>('/cloud/hosted'),
+  hostedApprovePending: (sub: string, role: string) => post<S['HostedSubjectInfo']>(`/cloud/hosted/pending/${enc(sub)}/approve`, { role }),
+  hostedRejectPending: (sub: string) => del<void>(`/cloud/hosted/pending/${enc(sub)}`),
+  hostedUpsertSubject: (sub: string, b: S['UpsertHostedSubjectRequest']) => call<S['HostedSubjectInfo']>('PUT', hs(sub), { body: b }),
+  hostedDeleteSubject: (sub: string) => del<void>(hs(sub)),
+  hostedUpdateSettings: (b: S['HostedSettingsUpdateRequest']) => call<S['HostedAuthState']>('PUT', '/cloud/hosted/settings', { body: b }),
+  hostedAckCtAlert: (note?: string) => post<S['HostedAuthState']>('/cloud/hosted/ct-alert/ack', note ? { note } : {}),
+  // REQ: API-906 (T31.20, T31.21, ADR-1121) — companion pages registry, pairing bundles, key rotation, and tickets.
+  companions: () => get<S['CompanionsList']>('/companions'),
+  discoverCompanion: (body: S['CompanionDiscoverRequest']) => post<S['CompanionDiscovery']>('/companions/discover', body),
+  patchCompanion: (id: string, body: S['CompanionPatch']) => call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body }),
+  deleteCompanion: (id: string, keepRecord = false) =>
+    call<void>('DELETE', `/companions/${enc(id)}`, { query: keepRecord ? { keepRecord: true } : undefined }),
+  issueCompanionToken: (id: string) => post<S['CompanionPairingBundle']>(`/companions/${enc(id)}/token`),
+  rotateCompanionKeys: () => post<S['CompanionKeys']>('/companions/keys/rotate'),
+  issueCompanionTicket: (id: string, body: S['CompanionTicketRequest']) =>
+    post<S['CompanionTicketAnswer']>(`/companions/${enc(id)}/ticket`, body),
+  issueCompanionPass: (id: string, theme: 'light' | 'dark') =>
+    post<S['CompanionPassAnswer']>(`/companions/${enc(id)}/pass`, { theme }),
+  deleteCompanionPass: (id: string) =>
+    fetch(`/api/v1/companions/${enc(id)}/pass`, { method: 'DELETE', credentials: 'same-origin', keepalive: true, headers: csrf ? { 'X-CSRF-Token': csrf } : {} }).catch(() => {}),
+  stepUpCompanionPass: (id: string, body: S['CompanionPassStepUpRequest']) =>
+    post<S['CompanionPassStepUpAnswer']>(`/companions/${enc(id)}/pass/step-up`, body),
   putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
     putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate),
   deleteEntry: (path: EntryPath, name: string, dryRun = false) => delCfg(`/${path}/${enc(name)}`, dryRun),

@@ -20,7 +20,7 @@ blake3 = "1.8.7"
 # Substring search over dictionaries; bloom keys (both already in the tree via regex/filter).
 memchr = "2.8.3"
 regex-automata = "0.4.18"
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 # REQ: CLU-003 (T9.1) — the replicated identity document (already in the tree).
 serde = { version = "1.0.229", features = ["derive"] }
 # REQ: DSC-906 (T31.2) - the rows replicated to a standby travel as JSON (already in the tree).

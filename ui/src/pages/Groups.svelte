@@ -16,6 +16,8 @@
   import ProfileEditor from '../lib/components/ProfileEditor.svelte';
   import { can } from '../lib/session.svelte';
   import { ENGINES } from '../lib/categories';
+  import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
+  $effect(() => { ensureUiData(); });
 
   // undefined: closed; null: a new profile; a name: that profile.
   let editing = $state<string | null | undefined>(undefined);
@@ -66,17 +68,13 @@
     if (!out.length) throw new Error('Add at least one window, like "weekdays 21:00-07:00".');
     return out;
   }
-  const scheduleFields = $derived<Field[]>([
-    { key: 'action', label: 'During the windows', type: 'select', options: ['block_all', 'enable_lists', 'block_services'], initial: 'block_all',
-      help: 'block_all: a bedtime (everything blocked except quick allow rules and local names). enable_lists: extra lists apply. block_services: extra services are blocked.' },
-    { key: 'window', label: 'Windows (one per line)', type: 'lines', placeholder: 'weekdays 21:00-07:00\nsat,sun 23:00-08:00',
-      help: 'Days: mon … sun, weekdays, weekends, daily. An end before the start runs past midnight.',
-      toText: windowText, fromText: windowsFrom },
-    { key: 'lists', label: 'Lists (enable_lists)', type: 'multi', options: listNames },
-    { key: 'services', label: 'Services (block_services)', type: 'multi', options: services.map((s) => s.id) },
-    { key: 'tz', label: 'Time zone', type: 'text', placeholder: 'America/New_York', advanced: true,
-      help: 'IANA time zone. Default: the node\u2019s.' },
-  ]);
+  const scheduleFields = $derived<Field[]>(
+    patchFields(uiData.pageFields.schedule, {
+      window: { toText: windowText, fromText: windowsFrom },
+      lists: { options: listNames },
+      services: { options: services.map((s) => s.id) },
+    }),
+  );
   const serviceName = (id: string) => services.find((s) => s.id === id)?.name ?? id;
 
   // REQ: FLT-014 (T27.4) — the same rules the server checks (validate.rs `rewrites`, the block and
@@ -138,70 +136,20 @@
     return out;
   }
 
-  // REQ: API-002 (T7.5) — add and change groups here.
-  const groupFields = $derived<Field[]>([
-    { key: 'networks', label: 'Networks', type: 'lines', placeholder: '10.20.2.0/24',
-      help: 'One per line. Every device on these networks belongs to the group.' },
-    // REQ: API-010 (T24.9, ADR-973) — the names a router gave devices.
-    { key: 'router_names', label: 'Router names', type: 'lines', placeholder: 'kitchen-tablet',
-      help: 'One per line, in the label form (Kitchen Tablet is kitchen-tablet): a device the router named this, and that no device entry names, belongs to the group, whatever its address.' },
-    { key: 'lists', label: 'Lists', type: 'multi', options: listNames,
-      help: 'Leave all unticked on a new group to use every enabled list.' },
-    // REQ: UPS-007 (T9.25)
-    { key: 'upstreams', label: 'Upstream servers', type: 'select', options: upstreamGroupNames,
-      help: 'The upstream group this group’s questions go to. (default) uses the default group; routes for a domain still win.' },
-    // REQ: FLT-011 (T7.11)
-    { key: 'safe_search', label: 'Safe search', type: 'bool',
-      help: 'Google, Bing, DuckDuckGo, Yandex, and Pixabay show only safe results; YouTube uses Restricted Mode.' },
-    // REQ: FLT-902 (T24.29) - which engines (the profile editor sets this too).
-    { key: 'safe_search_engines', label: 'Safe search engines', type: 'multi', options: ENGINES.map((e) => e.id), advanced: true,
-      help: 'Only these engines are restricted (and safe search is on). Empty with Safe search on means every engine.' },
-    { key: 'youtube_restrict', label: 'YouTube restriction', type: 'select', options: ['strict', 'moderate', 'off'], advanced: true },
-    // REQ: FLT-012 (T7.9)
-    { key: 'blocked_services', label: 'Blocked services', type: 'multi', options: services.map((s) => s.id),
-      help: 'Block a whole service (all its domains) for this group, on top of its lists.' },
-    // REQ: FLT-014 (T7.20), DNS-016 (T7.21) — answer filtering and DNS64 (T8.6).
-    { key: 'rebinding_protection', label: 'Rebinding protection', type: 'bool', advanced: true, helpTopic: 'rebinding',
-      help: 'Block answers from the internet that point at private addresses (DNS rebinding).' },
-    // REQ: FLT-014, FLT-015 (T27.4) — the exceptions to rebinding protection, one domain per line.
-    { key: 'rebinding_allow', label: 'Rebinding exceptions', type: 'lines', placeholder: 'plex.direct', helpTopic: 'rebinding',
-      toText: linesOf, fromText: namesFrom,
-      help: 'Domains allowed to answer with private addresses, one per line (your own domain, plex.direct).' },
-    { key: 'block_answer_ips', label: 'Block answers in', type: 'lines', placeholder: '203.0.113.0/24', advanced: true,
-      help: 'Answers with an address in these networks are blocked, whatever the name.' },
-    // REQ: FLT-014 (T27.4) — rewrites: the name answered with an address, or a name (a CNAME).
-    { key: 'rewrite', label: 'Rewrites', type: 'lines', placeholder: 'nas.example.com 192.168.1.10', helpTopic: 'rewrites',
-      toText: rewriteText, fromText: rewritesFrom,
-      help: 'One per line: a name, then its answer. *.example.com covers every name under it. Blocks still win.' },
-    { key: 'dns64', label: 'DNS64', type: 'bool', advanced: true,
-      help: 'Make IPv6 addresses for IPv4-only names, for IPv6-only networks with NAT64.' },
-    { key: 'dns64_prefix', label: 'DNS64 prefix', type: 'text', placeholder: '64:ff9b::/96', advanced: true },
-    // REQ: DNS-016 (T9.10)
-    { key: 'dns64_exclude', label: 'DNS64 exclusions', type: 'lines', placeholder: '2001:db8:bad::/48', advanced: true,
-      help: 'IPv6 addresses here count as missing (the name gets made-up ones); IPv4 addresses here are never made into IPv6.' },
-    // REQ: FLT-016 (T12.5)
-    { key: 'filter_aaaa', label: 'No IPv6 addresses', type: 'bool', advanced: true,
-      help: 'Answer IPv6 (AAAA) questions with nothing, so these devices use IPv4: for a network whose IPv6 is broken. Your own names still answer. Not with DNS64.' },
-    // REQ: FLT-010 (T9.7)
-    { key: 'schedules', label: 'Schedules', type: 'multi', options: scheduleNames,
-      help: 'Schedules this group follows (make them under Schedules, below).' },
-    { key: 'block_mode', label: 'Blocked answer', type: 'select', options: ['null_ip', 'nxdomain', 'nodata', 'refused', 'custom_ip'], helpTopic: 'block-response' },
-    // REQ: FLT-008 (T27.4) — the addresses for custom_ip (required there, the server checks), the block TTL
-    // (0 to 86400 s), the Extended DNS Error code and whether it names the list.
-    { key: 'block_ips', label: 'Block addresses (custom_ip)', type: 'lines', placeholder: '192.168.1.2', helpTopic: 'block-response',
-      toText: linesOf, fromText: addressesFrom,
-      enabledWhen: (v) => v.block_mode === 'custom_ip',
-      help: 'Used only with Blocked answer = custom_ip: an IPv4 address answers A, an IPv6 address answers AAAA.' },
-    { key: 'block_ttl', label: 'Block TTL (seconds)', type: 'number', placeholder: '60', min: 0, max: 86400, helpTopic: 'block-response',
-      help: 'How long clients may keep a block: 0 to 86400 seconds.' },
-    { key: 'ede', label: 'Extended DNS Error', type: 'select', options: ['blocked', 'filtered'], helpTopic: 'block-response',
-      help: 'blocked (15) for ads and trackers; filtered (17) for parental controls, where the client asked for it.' },
-    { key: 'ede_text', label: 'Name the list in the error', type: 'bool', initial: true, helpTopic: 'block-response',
-      help: 'Off hides the name of the list that blocked the name from the error text.' },
-    { key: 'priority', label: 'Priority', type: 'number', placeholder: '0', advanced: true,
-      help: 'When a device matches several groups, the highest priority wins.' },
-    { key: 'color', label: 'Color', type: 'text', placeholder: 'the brand colour for its place', advanced: true },
-  ]);
+  // REQ: API-002 (T7.5), FLT-010, FLT-011, FLT-012, FLT-014, FLT-015, FLT-016, FLT-902, DNS-016, UPS-007, API-010 —
+  // static field metadata served from `/data/ui-data.json` (ADR-1020 amendment); dynamic options and validators attached here.
+  const groupFields = $derived<Field[]>(
+    patchFields(uiData.pageFields.group, {
+      lists: { options: listNames },
+      upstreams: { options: upstreamGroupNames },
+      safe_search_engines: { options: ENGINES.map((e) => e.id) },
+      blocked_services: { options: services.map((s) => s.id) },
+      rebinding_allow: { toText: linesOf, fromText: namesFrom },
+      rewrite: { toText: rewriteText, fromText: rewritesFrom },
+      schedules: { options: scheduleNames },
+      block_ips: { toText: linesOf, fromText: addressesFrom, enabledWhen: (v) => v.block_mode === 'custom_ip' },
+    }),
+  );
 
   function load() {
     api.lists().then((l) => (listNames = l.items.map((x) => x.name))).catch(() => {});

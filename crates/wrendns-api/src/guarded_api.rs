@@ -81,7 +81,7 @@ pub(crate) fn require_admin_session(p: &Principal) -> Result<(), Problem> {
         )
         .hint("Guarded settings (listeners, the API address, TLS, proxies, secret keys, cluster, restart) are for people: an admin changes them in the web UI, or in the configuration file."));
     }
-    if p.role != Role::Admin {
+    if p.is_custom_role || p.role != Role::Admin {
         return Err(Problem::new(
             Code::Forbidden,
             "only an admin can change guarded settings",
@@ -103,6 +103,18 @@ pub(crate) fn require_admin_session(p: &Principal) -> Result<(), Problem> {
     Ok(())
 }
 
+/// REQ: CLD-901 (`spec/14` §12.2) — guarded settings are refused through the cloud relay.
+fn refuse_relayed_guarded(ext: &axum::http::Extensions) -> Result<(), Problem> {
+    if crate::auth::is_relayed(ext) {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            "guarded settings can't be changed through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your local network."));
+    }
+    Ok(())
+}
+
 /// The caller the node needs to know, after [`require_admin_session`].
 async fn caller(
     backend: &Arc<dyn Backend>,
@@ -112,6 +124,7 @@ async fn caller(
     headers: &HeaderMap,
 ) -> Result<GuardedCaller, Problem> {
     require_admin_session(p)?;
+    refuse_relayed_guarded(ext)?;
     let ip = remote(auth, ext, headers);
     let (a2, p2) = (Arc::clone(auth), p.clone());
     let signed_in_at = blocking(move || Ok(a2.sign_in_time(&p2))).await?;
@@ -361,6 +374,7 @@ async fn confirm_caller(
         let p = p.clone();
         return caller(backend, auth, &p, ext, headers).await;
     }
+    refuse_relayed_guarded(ext)?;
     if !has_token {
         return Err(Problem::new(
             Code::Unauthorized,
@@ -374,6 +388,7 @@ async fn confirm_caller(
             kind: "token",
             remote: Some(ip.to_string()),
             reason: reason(headers),
+            relay: ext.get::<crate::auth::RelayContext>().copied(),
         },
         username: String::new(),
         session: None,

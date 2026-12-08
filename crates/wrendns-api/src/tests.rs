@@ -7,10 +7,17 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod api_004_custom_roles;
+mod api_906_companions;
 mod api_910_updates;
+mod cld_901_relay;
+mod cld_902_cloud_api;
+mod dsc_001_device_backups;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
+mod ops_008_dhcp_mcp;
+mod t36_6_hosted_auth;
 
 /// Records what it was asked for; returns fixed data.
 #[derive(Default)]
@@ -49,6 +56,22 @@ struct Fake {
     oidc_returns: Mutex<Vec<crate::updates_api::UpdateOidcCallback>>,
     oidc_answer: Mutex<Option<Result<crate::updates_api::UpdateOidcReturn, Problem>>>,
     code_calls: Mutex<Vec<crate::updates_api::UpdateCodeCall>>,
+    /// REQ: OPS-008, AGT-007 (T51.9) — controllable DHCP state and privacy level for MCP tests.
+    dhcp_privacy: std::sync::atomic::AtomicU8,
+    dhcp_leases_override: Mutex<Option<Vec<DhcpLease>>>,
+    dhcp_status_override: Mutex<Option<crate::dhcp_api::DhcpStatusResponse>>,
+    dhcp_obs_override: Mutex<Option<crate::dhcp_api::DhcpObservationsResponse>>,
+    /// REQ: DSC-001 (T50.1, T50.2) — mock UniFi config backups in tests.
+    device_backup_list: Mutex<Option<crate::device_backups_api::DeviceBackupListResponse>>,
+    device_backup_diff: Mutex<Option<crate::device_backups_api::DeviceBackupDiffResponse>>,
+    /// REQ: CLD-901, CLD-902 (T36.5) — controllable WrenDNS Cloud state for API/MCP tests.
+    cloud_state: Mutex<Option<crate::cloud_api::CloudStatus>>,
+    cloud_calls: Mutex<Vec<String>>,
+    /// REQ: API-004, CLD-902 (T36.6 AC 10) — accept `ManagedKind::Rule` writes when set.
+    rules_ok: std::sync::atomic::AtomicBool,
+    /// REQ: API-906 (T31.20) — companion entries and enabled origins served by the fake backend.
+    companions: Mutex<Vec<crate::companions_api::CompanionEntry>>,
+    companion_origins: Mutex<Vec<String>>,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -89,6 +112,87 @@ const NOW: u64 = 1_791_072_000;
 impl Backend for Fake {
     fn now_unix_seconds(&self) -> u64 {
         NOW
+    }
+    fn privacy_level(&self) -> u8 {
+        self.dhcp_privacy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn dhcp_leases(&self) -> Vec<DhcpLease> {
+        self.dhcp_leases_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+    fn dhcp_status(&self) -> crate::dhcp_api::DhcpStatusResponse {
+        self.dhcp_status_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+    fn dhcp_observations(&self) -> crate::dhcp_api::DhcpObservationsResponse {
+        self.dhcp_obs_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default()
+    }
+    fn list_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupListResponse, Problem>> {
+        let resp = self
+            .device_backup_list
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| crate::device_backups_api::DeviceBackupListResponse {
+                router: router.to_owned(),
+                max_versions: 50,
+                ..Default::default()
+            });
+        Box::pin(std::future::ready(Ok(resp)))
+    }
+    fn diff_device_backups(
+        &self,
+        router: &str,
+        device_key: &str,
+        from: u64,
+        to: u64,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupDiffResponse, Problem>> {
+        let resp = self
+            .device_backup_diff
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| crate::device_backups_api::DeviceBackupDiffResponse {
+                router: router.to_owned(),
+                device_key: device_key.to_owned(),
+                from_version: from,
+                to_version: to,
+                ..Default::default()
+            });
+        Box::pin(std::future::ready(Ok(resp)))
+    }
+    fn snapshot_device_backups(
+        &self,
+        router: &str,
+    ) -> BoxFuture<Result<crate::device_backups_api::DeviceBackupSnapshotResponse, Problem>> {
+        let r = router.to_owned();
+        Box::pin(std::future::ready(Ok(
+            crate::device_backups_api::DeviceBackupSnapshotResponse {
+                router: r,
+                stored_count: 1,
+                unchanged_count: 0,
+                controller_version: Some(1),
+            },
+        )))
+    }
+    fn delete_device_backups(&self, _router: &str) -> BoxFuture<Result<u64, Problem>> {
+        Box::pin(std::future::ready(Ok(2)))
+    }
+    fn cloud_backend(&self) -> Option<&dyn crate::cloud_api::CloudBackend> {
+        Some(self)
     }
     // REQ: API-910 (T43.6) - the update routes: the call is recorded and answered as performed.
     fn update_operate(
@@ -337,6 +441,7 @@ impl Backend for Fake {
         })
     }
     // REQ: FLT-017 — the map rule writes reach the backend as managed writes.
+    #[allow(clippy::too_many_lines)]
     fn write_managed(
         &self,
         w: crate::ManagedWrite,
@@ -345,7 +450,7 @@ impl Backend for Fake {
             "managed {:?} {} {}{}",
             w.kind,
             w.name,
-            w.body.map(|b| b.to_string()).unwrap_or_default(),
+            w.body.as_ref().map(ToString::to_string).unwrap_or_default(),
             w.expect
                 .map_or_else(String::new, |v| format!(" expect={v}"))
         ));
@@ -390,6 +495,25 @@ impl Backend for Fake {
                 })
             });
         }
+        // REQ: OPS-008, AGT-007 (T51.9) — DHCP reservation plan/apply test support.
+        if w.kind == crate::ManagedKind::DhcpReservation {
+            let applied = !w.dry_run;
+            let after = w.body.clone();
+            return Box::pin(async move {
+                Ok(crate::model::ConfigChange {
+                    applied,
+                    config_version: 7,
+                    before: None,
+                    after,
+                    recent_queries: 0,
+                    impact: "Stored and shared by the cluster with no restart.".into(),
+                    warnings: Vec::new(),
+                    keep_in_git: None,
+                    simulation: None,
+                    node: None,
+                })
+            });
+        }
         // REQ: OBS-007, API-905 - the dnstap settings: the plan is at version 7, nothing widens.
         if w.kind == crate::ManagedKind::TelemetryDnstap {
             let applied = !w.dry_run;
@@ -399,6 +523,25 @@ impl Backend for Fake {
                     config_version: 7,
                     before: Some(serde_json::json!({})),
                     after: Some(serde_json::json!({})),
+                    recent_queries: 0,
+                    impact: String::new(),
+                    warnings: Vec::new(),
+                    keep_in_git: None,
+                    simulation: None,
+                    node: None,
+                })
+            });
+        }
+        if w.kind == crate::ManagedKind::Rule
+            && self.rules_ok.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            let applied = !w.dry_run;
+            return Box::pin(async move {
+                Ok(crate::model::ConfigChange {
+                    applied,
+                    config_version: 8,
+                    before: None,
+                    after: Some(serde_json::json!({"ok": true})),
                     recent_queries: 0,
                     impact: String::new(),
                     warnings: Vec::new(),
@@ -1225,6 +1368,135 @@ impl Backend for Fake {
             })
         })
     }
+    fn companions(&self, _admin: bool) -> crate::companions_api::CompanionsList {
+        crate::companions_api::CompanionsList {
+            companions: self.companions.lock().unwrap().clone(),
+            home_domain: Some("home.example.net".into()),
+        }
+    }
+    fn companion_origins(&self) -> Vec<String> {
+        self.companion_origins.lock().unwrap().clone()
+    }
+    fn companion_ticket_precheck(&self, id: &str, role: auth::Role) -> Result<(), Problem> {
+        let list = self.companions.lock().unwrap();
+        let Some(c) = list
+            .iter()
+            .find(|c| c.id == id && c.enabled.unwrap_or(true))
+        else {
+            return Err(Problem::new(
+                problem::Code::CompanionNotFound,
+                format!("no enabled companion `{id}`"),
+            ));
+        };
+        if c.product.is_some() {
+            return Err(Problem::new(
+                problem::Code::CompanionNeedsCloudLink,
+                format!("companion `{id}` requires a WrenDNS Cloud link"),
+            ));
+        }
+        let min = match c.min_role.as_deref().unwrap_or("viewer") {
+            "admin" => auth::Role::Admin,
+            "operator" => auth::Role::Operator,
+            _ => auth::Role::Viewer,
+        };
+        if role < min {
+            return Err(Problem::new(
+                problem::Code::BelowMinRole,
+                "role below companion minimum",
+            ));
+        }
+        Ok(())
+    }
+    fn companion_sign_ticket(
+        &self,
+        req: companions_api::CompanionTicketSignInput,
+    ) -> BoxFuture<Result<companions_api::CompanionTicketAnswer, Problem>> {
+        let sid = auth::companion_sid(
+            "test-registry-00000001",
+            &req.companion_id,
+            &req.session_id_hash,
+        );
+        let payload = serde_json::json!({
+            "purpose": req.purpose,
+            "nonce": req.nonce,
+            "step_up_at": req.step_up_at,
+            "step_up_amr": req.step_up_amr,
+            "step_up_action": req.step_up_action,
+            "role": req.role.as_str(),
+        });
+        Box::pin(std::future::ready(Ok(
+            companions_api::CompanionTicketAnswer {
+                ticket: format!("fake.jws.{payload}"),
+                sid,
+                expires_at: req.now.saturating_add(60),
+                session_exp: req.session_exp,
+            },
+        )))
+    }
+    fn companion_self(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<companions_api::CompanionSelf, Problem>> {
+        let found = self
+            .companions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c.id == id)
+            .cloned();
+        Box::pin(std::future::ready(match found {
+            Some(c) => Ok(companions_api::CompanionSelf {
+                schema: "wrendns.companion.self/1".into(),
+                contract: 1,
+                companion_id: c.id,
+                label: c.label,
+                issuer: "wrendns:reg:test-registry-00000001".into(),
+                node: "pi-01".into(),
+                enabled: c.enabled.unwrap_or(true),
+                upstream: c.upstream.unwrap_or(c.origin),
+                record: c.record.unwrap_or_else(|| "managed".into()),
+                min_role: c.min_role.unwrap_or_else(|| "viewer".into()),
+                claims: c.claims.unwrap_or_else(|| vec!["name".into()]),
+                scopes: c.scopes.unwrap_or_else(|| vec!["companion:self".into()]),
+                product: c.product,
+                linked: false,
+                frame_origins: vec!["https://pi-01.home.example.net".into()],
+                launch_origins: vec![
+                    "https://pi-01.home.example.net".into(),
+                    "https://192.0.2.11:8053".into(),
+                ],
+                shells: vec![companions_api::CompanionShellOrigins {
+                    node: "pi-01".into(),
+                    frame: vec!["https://pi-01.home.example.net".into()],
+                    launch: vec![
+                        "https://pi-01.home.example.net".into(),
+                        "https://192.0.2.11:8053".into(),
+                    ],
+                }],
+                time: "2026-12-05T00:00:00Z".into(),
+            }),
+            None => Err(Problem::new(
+                problem::Code::CompanionRemoved,
+                "companion removed",
+            )),
+        }))
+    }
+    fn companion_keys(&self) -> BoxFuture<Result<companions_api::CompanionKeys, Problem>> {
+        Box::pin(std::future::ready(Ok(companions_api::CompanionKeys {
+            schema: "wrendns.companion.keys/1".into(),
+            node: "pi-01".into(),
+            keys: Vec::new(),
+            members: vec![companions_api::CompanionMemberInfo {
+                node: "pi-01".into(),
+                api: vec!["https://pi-01.home.example.net:8443".into()],
+                tls_pins: vec!["webpki".into()],
+            }],
+            time: "2026-12-05T00:00:00Z".into(),
+        })))
+    }
+    fn companion_registry_id(&self) -> Option<(String, String)> {
+        Some(("pi-01".into(), "test-registry-00000001".into()))
+    }
 }
 
 /// A router plus an admin token for authenticated requests, and the admin's signed-in
@@ -1251,6 +1523,101 @@ impl TestApp {
     fn signed_in(&self, method: &str, uri: &str, body: serde_json::Value) -> Request<Body> {
         with_session(&self.cookie, &self.csrf, method, uri, body)
     }
+
+    /// REQ: API-004, CLD-902 (T36.6) — creates a verified relayed hosted OIDC session (with a
+    /// node-held TOTP factor enrolled and `max_role` raised to `role`) for testing route-level
+    /// relay guards after AC 6 refuses LAN-made sessions over the relay.
+    fn relayed_hosted_session(&self, role: auth::Role) -> (String, String) {
+        let now = auth_now();
+        let issuer = "https://issuer.wrendns.test";
+        let sub = format!("relayed-{}", role.as_str());
+        if self.auth.oidc().is_none() {
+            let fetch: auth::oidc::Fetch =
+                Arc::new(|_| Box::pin(async { Err("no network in test".to_owned()) }));
+            self.auth.set_oidc(auth::oidc::Oidc::new(
+                auth::oidc::OidcSettings {
+                    public_url: String::new(),
+                    providers: vec![auth::oidc::ProviderSettings {
+                        id: auth::HOSTED_PROVIDER_ID.to_owned(),
+                        name: auth::hosted::HOSTED_PROVIDER_NAME.to_owned(),
+                        issuer: issuer.to_owned(),
+                        client_id: "wrendns-node-test".to_owned(),
+                        client_secret: None,
+                        scopes: vec!["openid".into(), "email".into()],
+                        username_claim: "email".into(),
+                        groups_claim: String::new(),
+                        roles: Vec::new(),
+                        default_role: None,
+                        require_verified_email: false,
+                        hosted: Some(auth::HostedProviderConfig {
+                            tenant_id: "101112131415161718191a1b1c1d1e1f".to_owned(),
+                            slug: "home".to_owned(),
+                            suffix: "wrendns.cloud".to_owned(),
+                            node_name: Some("pi1".to_owned()),
+                            scheme: "https".to_owned(),
+                        }),
+                    }],
+                    mcp: None,
+                },
+                fetch,
+            ));
+        }
+        let hs = self
+            .auth
+            .state()
+            .upsert_hosted_subject(
+                &sub,
+                issuer,
+                role.as_str(),
+                Some("op@example.test"),
+                false,
+                "root",
+                now,
+            )
+            .unwrap();
+        self.auth
+            .state()
+            .set_hosted_totp(&sub, Some(&[7u8; 20]), true, now)
+            .unwrap();
+        if role == auth::Role::Admin {
+            self.auth
+                .state()
+                .update_hosted_settings(Some("admin"), None, None)
+                .unwrap();
+        }
+        let user = self
+            .auth
+            .ensure_hosted_user(&hs, role.as_str(), now)
+            .unwrap();
+        let sess = self
+            .auth
+            .start_session_with_meta(
+                &user,
+                "198.51.100.42".parse().unwrap(),
+                now,
+                wrendns_store::state::SessionMeta {
+                    origin: auth::SessionOrigin::Relayed.as_str(),
+                    auth_kind: auth::SessionAuthKind::HostedOidc.as_str(),
+                    host_class: auth::HostClass::Hosted.as_str(),
+                    node_factor_verified: true,
+                    made_on_lan: false,
+                    hosted_subject: Some(&sub),
+                },
+            )
+            .unwrap();
+        self.auth
+            .state()
+            .set_session_provider(
+                &auth::crypto::secret_hash(&sess.cookie),
+                auth::HOSTED_PROVIDER_ID,
+                issuer,
+            )
+            .unwrap();
+        (
+            format!("{}={}", auth::routes::HOST_COOKIE, sess.cookie),
+            sess.csrf,
+        )
+    }
 }
 
 #[allow(clippy::needless_pass_by_value)] // called with `json!(..)` like the other helpers
@@ -1261,14 +1628,18 @@ fn with_session(
     uri: &str,
     body: serde_json::Value,
 ) -> Request<Body> {
-    Request::builder()
+    let mut req = Request::builder()
         .method(method)
         .uri(uri)
         .header("cookie", cookie)
         .header("x-csrf-token", csrf)
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
-        .unwrap()
+        .unwrap();
+    if cookie.starts_with(auth::routes::HOST_COOKIE) {
+        req.extensions_mut().insert(auth::routes::TlsConnection);
+    }
+    req
 }
 
 /// Sessions are checked against the real clock, not [`NOW`].
@@ -2549,7 +2920,18 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 231 with OPS-008/OPS-905's /dhcp/status and /dhcp/observations (T51.3 stage 2).
     // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
     // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
-    assert_eq!(paths.len(), 234);
+    // 236 with CLU-903's POST /dhcp/record/new and /dhcp/members/{name}/retire (T51.7).
+    // 239 with API-906's /companions, /companions/discover and /companions/{id} (T31.20).
+    // 248 with API-906's /companions/{id}/token, /companions/keys/rotate, /companions/{id}/ticket,
+    // /companions/self, /self/keys, /self/ended-sessions, /self/introspect, /self/token/rotated,
+    // and /self/entitlement (T31.21) plus Stage 2 /pass and /pass/step-up routes.
+    // 256 with CLD-901/CLD-902's /cloud/status, /cloud/link/start, /cloud/link/poll/{attempt_id},
+    // /cloud/unlink, /cloud/key/new, /cloud/move-slug, /cloud/retry, and /cloud/settings (T36.5 B5).
+    // 273 with API-004/API-016/CLD-902's 17 hosted sign-in, self-service node-factor, subject
+    // approval, hosted settings, and CT-alert routes (T36.6).
+    // 276 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
+    // 278 with API-004's /roles and /roles/{name} (T36.3).
+    assert_eq!(paths.len(), 278);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -6014,9 +6396,15 @@ async fn api_902_api_block_is_for_admins_only() {
             user_id: 1,
             username: "root".into(),
             role: auth::Role::Admin,
+            role_name: auth::Role::Admin.as_str().into(),
+            permissions: auth::PermissionSet::preset(auth::Role::Admin),
+            is_custom_role: false,
             via: auth::Via::Token { id: "t".into() },
             agent,
             display: display.map(str::to_owned),
+            relay: None,
+            session: None,
+            companion: None,
         });
         e
     };

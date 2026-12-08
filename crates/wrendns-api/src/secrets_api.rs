@@ -350,6 +350,20 @@ fn no_store(mut r: Response, etag: Option<&str>) -> Response {
 
 /// Operators, and agents (the middleware checked their `config:read`).
 fn may_read(p: &Principal) -> Result<(), Problem> {
+    if p.is_custom_role {
+        if p.permissions
+            .contains(crate::auth::ObjectKind::Secrets, crate::auth::Verb::Read)
+        {
+            return Ok(());
+        }
+        return Err(Problem::new(
+            Code::Forbidden,
+            format!(
+                "custom role `{}` lacks permission `secrets:read`",
+                p.role_name
+            ),
+        ));
+    }
     if p.role >= Role::Operator || p.agent.is_some() {
         return Ok(());
     }
@@ -448,6 +462,11 @@ pub(crate) fn transport_ok(
     if ext.get::<TlsConnection>().is_some() || backend.secrets_over_http_allowed() {
         return Ok(());
     }
+    // REQ: CLD-901 (`spec/14` §12.2) — a relayed request is never loopback and never trusts
+    // X-Forwarded-Proto.
+    if crate::auth::is_relayed(ext) {
+        return Err(insecure());
+    }
     // In-process MCP calls: their outer request decided (`is_https`); they have no peer.
     if ext.get::<OnBehalfOf>().is_some() {
         return if is_https(auth, ext, headers) {
@@ -492,6 +511,18 @@ fn insecure() -> Problem {
     .hint("Use HTTPS: turn on [api] tls = { self_signed = true } (or your own certificate), or put a TLS proxy in front and list it in [api] trusted_proxies (a proxy on the same host too: 127.0.0.1/32). On the node itself, http://127.0.0.1 works. [api] allow_secrets_over_http = true lifts this check (not recommended).")
 }
 
+/// REQ: CLD-901 (`spec/14` §12.2) — secret writes are refused over the cloud relay by default.
+fn refuse_relayed_secret(ext: &axum::http::Extensions) -> Result<(), Problem> {
+    if crate::auth::is_relayed(ext) {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            "stored secrets can't be written or deleted through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your local network."));
+    }
+    Ok(())
+}
+
 /// Who may write: admins, never agent tokens.
 fn may_write(p: &Principal) -> Result<(), Problem> {
     if let Some(a) = &p.agent {
@@ -504,12 +535,12 @@ fn may_write(p: &Principal) -> Result<(), Problem> {
         )
         .hint("A value would sit in the agent's plan, its approval and its transcript. A person sets it in Settings → Integrations & secrets, or with `wrendns ctl secrets set`."));
     }
-    if p.role < Role::Admin {
+    if p.is_custom_role || p.role < Role::Admin {
         return Err(Problem::new(
             Code::Forbidden,
             format!(
                 "setting or clearing a stored secret needs the admin role; you have {}",
-                p.role.as_str()
+                p.role_name
             ),
         ));
     }
@@ -582,7 +613,10 @@ pub(crate) async fn put_secret(
         Ok(p) => p,
         Err(e) => return no_store(e.into_response(), None),
     };
-    if let Err(e) = may_write(&p).and_then(|()| transport_ok(&auth, &backend, &ext, &headers)) {
+    if let Err(e) = may_write(&p)
+        .and_then(|()| refuse_relayed_secret(&ext))
+        .and_then(|()| transport_ok(&auth, &backend, &ext, &headers))
+    {
         return no_store(e.into_response(), None);
     }
     let body: SecretPut = match serde_json::from_slice(&raw) {
@@ -656,7 +690,10 @@ pub(crate) async fn delete_secret(
         Ok(p) => p,
         Err(e) => return no_store(e.into_response(), None),
     };
-    if let Err(e) = may_write(&p).and_then(|()| transport_ok(&auth, &backend, &ext, &headers)) {
+    if let Err(e) = may_write(&p)
+        .and_then(|()| refuse_relayed_secret(&ext))
+        .and_then(|()| transport_ok(&auth, &backend, &ext, &headers))
+    {
         return no_store(e.into_response(), None);
     }
     let op = SecretOp::Delete {

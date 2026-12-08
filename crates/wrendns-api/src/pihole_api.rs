@@ -751,6 +751,7 @@ fn audit_denied(auth: &Arc<Auth>, ip: IpAddr, path: &str, why: &str, now: u64) {
                     kind: "token",
                     remote: Some(ip.to_string()),
                     reason: None,
+                    relay: None,
                 },
                 "pihole_api.denied",
                 &path,
@@ -1270,6 +1271,7 @@ async fn switch_blocking(
         kind: "token",
         remote: Some(ip.to_string()),
         reason: Some(format!("Pi-hole compatible API ({dialect})")),
+        relay: None,
     };
     let a2 = Arc::clone(auth);
     let ready = tokio::task::spawn_blocking(move || a2.audit_ready())

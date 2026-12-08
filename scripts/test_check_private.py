@@ -241,6 +241,44 @@ class History(unittest.TestCase):
         code, out, _ = run(["--root", str(self.root)], {cp.ENV_TEXT: DENYLIST})
         self.assertEqual(code, 0)
 
+    def known_file(self, *lines: str) -> str:
+        path = Path(self.tmp.name, "known.txt")
+        path.write_text("# accepted\n\n" + "".join(f"{line}\n" for line in lines), encoding="utf-8")
+        return str(path)
+
+    def test_doc_006_history_known_hit_is_accepted(self):
+        old = self.commit({"notes.txt": "host zebra-wombat here\n"})
+        self.commit({"notes.txt": "fine\n"})
+        code, out, err = self.history(DENYLIST, "--known", self.known_file(f"commit {old} notes.txt: pattern #1"))
+        self.assertEqual(code, 0)
+        self.assertIn("1 known history hit(s) accepted", out)
+        self.assertIn("clean", out)
+        self.assertEqual(err, "")
+        self.assert_safe(out, err)
+
+    def test_doc_006_history_new_hit_still_fails_beside_a_known_one(self):
+        old = self.commit({"notes.txt": "host zebra-wombat here\n"})
+        new = self.commit({"other.txt": "host zebra-wombat again\n"})
+        code, out, err = self.history(DENYLIST, "--known", self.known_file(f"commit {old} notes.txt: pattern #1"))
+        self.assertEqual(code, 1)
+        self.assertIn(f"commit {new} other.txt: pattern #1", out.splitlines())
+        self.assertNotIn(f"commit {old} notes.txt: pattern #1", out.splitlines())
+        self.assertIn("1 history hit(s)", err)
+
+    def test_doc_006_history_known_line_no_longer_found_is_counted(self):
+        self.commit({"a.txt": "one\n"})
+        code, out, _ = self.history(DENYLIST, "--known", self.known_file("commit 000000000000 gone.txt: pattern #1"))
+        self.assertEqual(code, 0)
+        self.assertIn("1 known line(s) no longer found", out)
+
+    def test_doc_006_known_needs_history_and_a_readable_file(self):
+        self.commit({"a.txt": "one\n"})
+        with self.assertRaises(SystemExit):
+            run(["--root", str(self.root), "--known", "x"], {cp.ENV_TEXT: DENYLIST})
+        code, _, err = self.history(DENYLIST, "--known", str(Path(self.tmp.name, "missing.txt")))
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read the --known file", err)
+
     def test_doc_006_history_clean_exits_zero(self):
         self.commit({"a.txt": "one\n"}, "first")
         self.commit({"a.txt": "two\n"}, "second")

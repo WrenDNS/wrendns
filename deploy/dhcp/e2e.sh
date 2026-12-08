@@ -137,6 +137,19 @@ domain = "lan.test"
 lease_time_secs = 120
 mclt_secs = 300
 listen_only_min_secs = 600
+
+[[dhcp.pool]]
+name = "vlan20"
+network = "10.20.0.0/24"
+range_start = "10.20.0.100"
+range_end = "10.20.0.199"
+router = "10.20.0.1"
+dns = ["192.0.2.10"]
+domain = "vlan20.test"
+lease_time_secs = 120
+mclt_secs = 300
+listen_only_min_secs = 600
+relay_agents = ["192.0.2.251"]
 EOF
 }
 
@@ -422,6 +435,90 @@ docker exec wrendns-dhcp-dhcpcd dhcpcd -k eth0 || true
 sleep 1
 docker rm -f wrendns-dhcp-dhcpcd >/dev/null 2>&1 || true
 pass "dhcpcd bound distinct address $dhcpcd_ip (seen in API with source=dhcp), renewed, and released"
+
+step "T51.8 AC1 & AC2: relayed pool (10.20.0.0/24 via giaddr=192.0.2.251) DORA over real UDP to giaddr:67"
+relay_out=$(docker run -i --rm --network "$NET" --ip 192.0.2.251 \
+  --cap-drop ALL --cap-add NET_BIND_SERVICE \
+  -e NODE_IP="$NODE_IP" --entrypoint python3 "$CLIENTS_IMG" - 2>&1 <<'PY' || true
+import os, socket, struct
+
+node_ip = os.environ["NODE_IP"]
+giaddr = "192.0.2.251"
+mac = bytes([0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x20])
+magic = bytes([99, 130, 83, 99])
+
+def build_req(xid, msg_type, req_ip=None, sid=None):
+    b = bytearray(240)
+    b[0] = 1  # BOOTREQUEST
+    b[1] = 1  # Ethernet
+    b[2] = 6  # hlen
+    b[3] = 1  # hops (relayed)
+    b[4:8] = struct.pack("!I", xid)
+    b[24:28] = socket.inet_aton(giaddr)
+    b[28:34] = mac
+    b[236:240] = magic
+    opts = bytearray([53, 1, msg_type])
+    if req_ip:
+        opts.extend([50, 4] + list(socket.inet_aton(req_ip)))
+    if sid:
+        opts.extend([54, 4] + list(socket.inet_aton(sid)))
+    opts.extend([12, 9] + list(b"relayed20"))
+    opts.append(255)
+    b.extend(opts)
+    if len(b) < 300:
+        b.extend(b"\x00" * (300 - len(b)))
+    return bytes(b)
+
+def parse_reply(data, xid):
+    assert len(data) >= 240 and data[0] == 2, f"not BOOTREPLY len={len(data)}"
+    assert struct.unpack("!I", data[4:8])[0] == xid, "xid mismatch"
+    yiaddr = socket.inet_ntoa(data[16:20])
+    echo_gi = socket.inet_ntoa(data[24:28])
+    assert data[236:240] == magic, "missing cookie"
+    i, mtype, sid = 240, None, None
+    while i < len(data):
+        c = data[i]; i += 1
+        if c == 255: break
+        if c == 0: continue
+        n = data[i]; i += 1
+        val = data[i:i+n]; i += n
+        if c == 53 and n == 1: mtype = val[0]
+        elif c == 54 and n == 4: sid = socket.inet_ntoa(val)
+    return mtype, yiaddr, echo_gi, sid
+
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(5.0)
+s.bind((giaddr, 67))
+xid = 0x51801234
+s.sendto(build_req(xid, 1), (node_ip, 67))
+data, src = s.recvfrom(2048)
+mtype, yiaddr, echo_gi, sid = parse_reply(data, xid)
+assert src == (node_ip, 67), f"OFFER src {src} != ({node_ip}, 67)"
+assert mtype == 2, f"expected OFFER (2), got {mtype}"
+assert echo_gi == giaddr, f"echoed giaddr {echo_gi} != {giaddr}"
+assert sid == node_ip, f"option 54 {sid} != {node_ip}"
+assert yiaddr.startswith("10.20.0."), f"yiaddr {yiaddr} not in 10.20.0.0/24"
+
+s.sendto(build_req(xid, 3, req_ip=yiaddr, sid=sid), (node_ip, 67))
+data, src = s.recvfrom(2048)
+mtype, ack_ip, echo_gi, sid = parse_reply(data, xid)
+assert src == (node_ip, 67), f"ACK src {src} != ({node_ip}, 67)"
+assert mtype == 5, f"expected ACK (5), got {mtype}"
+assert ack_ip == yiaddr and echo_gi == giaddr and sid == node_ip
+print(f"RELAYED_OK ip={ack_ip} giaddr={echo_gi} sid={sid}")
+PY
+)
+echo "$relay_out"
+grep -qF "RELAYED_OK ip=10.20.0." <<<"$relay_out" || bad "T51.8 relayed DORA failed: $relay_out"
+relayed_ip=$(sed -n 's/.*RELAYED_OK ip=\([0-9.]*\).*/\1/p' <<<"$relay_out" | head -n 1)
+leases_resp=$(admin_api GET /api/v1/dhcp/leases)
+leases_body=$(head -n -1 <<<"$leases_resp")
+grep -qF "\"ip\":\"$relayed_ip\"" <<<"$leases_body" || bad "relayed lease $relayed_ip missing from API: $leases_body"
+nets_resp=$(admin_api GET /api/v1/networks)
+nets_body=$(head -n -1 <<<"$nets_resp")
+grep -qF '"subnet":"10.20.0.0/24"' <<<"$nets_body" || bad "relayed pool missing from /api/v1/networks: $nets_body"
+grep -qF '"relayAgents":["192.0.2.251"]' <<<"$nets_body" || bad "relayAgents missing from /api/v1/networks: $nets_body"
+pass "relayed client bound $relayed_ip via giaddr=192.0.2.251:67 (option 54 == $NODE_IP, visible in leases & networks API)"
 
 step "Verify DNS still up (CLU-004)"
 docker run --rm --network "$NET" --entrypoint curl "$CLIENTS_IMG" \

@@ -78,6 +78,7 @@ fn product_pool(lease_ms: i64, mclt_ms: i64) -> PoolDef {
         t2_ms: Some((lease_ms * 7) / 8),
         exclusions: Vec::new(),
         reservations: BTreeMap::new(),
+        relay_agents: Vec::new(),
     }
 }
 

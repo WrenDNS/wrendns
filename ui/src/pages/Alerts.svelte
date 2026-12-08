@@ -9,6 +9,8 @@
   import ConfigEditor, { type Field } from '../lib/components/ConfigEditor.svelte';
   import { secretNameFor } from '../lib/components/SecretField.svelte';
   import { alertConditions } from '../lib/alert-conditions';
+  import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
+  $effect(() => { ensureUiData(); });
 
   let status = $state<S['AlertsStatus'] | null>(null);
   let destinations = $state<string[]>([]);
@@ -26,62 +28,39 @@
   }
   $effect(() => poll(load, 15_000));
 
-  const kinds = ['email', 'ntfy', 'gotify', 'pushover', 'slack', 'webhook'];
   const pushover = (v: Record<string, unknown>) => v.type === 'pushover';
+  const pushoverKeys = new Set(['user_key_ref', 'device', 'priority_firing', 'priority_resolved', 'sound']);
   // REQ: API-014 (T23.2) — a destination holds a credential when a file gives it one or its
   // address carries a password: then only an admin changes where it goes.
   const holdsCredential = (d: Record<string, unknown>) =>
     Boolean(d.token_file || d.password_file || d.user_key_file || d.token_ref || d.password_ref || d.user_key_ref || /:\/\/[^/?#]*:[^/?#@]*@/.test(String(d.url ?? '')));
-  const destinationFields: Field[] = [
-    // REQ: API-014 (T24.16) — a destination that holds a credential keeps its kind (where it sends it) for an admin.
-    { key: 'type', label: 'Type', type: 'select', options: kinds, initial: 'email', admin: (d, r) => holdsCredential(d) || r.length > 0,
-      help: 'email (any provider’s SMTP), ntfy, Gotify or Pushover (phone push), slack (Slack, Mattermost, Discord), or a JSON webhook. A destination with a stored or file credential is changed by an admin.' },
-    { key: 'url', label: 'Address', type: 'text', placeholder: 'smtp://smtp.gmail.com:587 or https://ntfy.sh/my-topic',
-      help: 'Email: smtp://host:587 (STARTTLS) or smtps://host:465. Pushover: leave empty for pushover.net, or a proxy’s https:// URL. Others: the https:// URL.', admin: holdsCredential },
-    { key: 'from', label: 'From (email)', type: 'text', placeholder: 'you@gmail.com' },
-    { key: 'to', label: 'To (email, one per line)', type: 'lines', placeholder: 'you@gmail.com' },
-    { key: 'username', label: 'Account (email)', type: 'text', placeholder: 'you@gmail.com' },
-    // REQ: API-015 (T23.6, ADR-903 §9) — the password and token are stored secrets (or a file the
-    // configuration sets, shown read-only); only an admin sets or clears them.
-    { key: 'password_ref', label: 'Password (email)', type: 'secret', fileKey: 'password_file', admin: true,
-      secretName: (e) => secretNameFor('alert', e, 'password'),
-      help: 'The password (a Gmail app password, for example), kept encrypted on this node and never shown again. A password_file in the configuration wins over it.' },
-    { key: 'token_ref', label: 'Token (ntfy, Gotify, Pushover app)', type: 'secret', fileKey: 'token_file', admin: true,
-      visibleWhen: (v) => ['ntfy', 'gotify', 'pushover'].includes(String(v.type)) || !!(v.token_ref || v.token_file),
-      secretName: (e) => secretNameFor('alert', e, 'token'),
-      help: 'The access token of your ntfy or Gotify server, or the API token of your Pushover application, kept encrypted on this node and never shown again. A token_file in the configuration wins over it.' },
-    // REQ: OBS-010 (T24.43) — Pushover: the user or group key is a second stored secret.
-    { key: 'user_key_ref', label: 'User or group key (Pushover)', type: 'secret', fileKey: 'user_key_file', admin: true,
-      visibleWhen: pushover, helpTopic: 'pushover', secretName: (e) => secretNameFor('alert', e, 'user_key'),
-      help: 'Your Pushover user key (or a delivery group’s key), kept encrypted on this node and never shown again. A user_key_file in the configuration wins over it.' },
-    { key: 'device', label: 'Device (Pushover)', type: 'text', placeholder: 'all devices', visibleWhen: pushover,
-      help: 'One of your Pushover devices by name; empty sends to all of them.' },
-    { key: 'priority_firing', label: 'Priority when firing (Pushover)', type: 'number', min: -2, max: 1, placeholder: '0', visibleWhen: pushover,
-      help: 'From -2 (no notification) to 1 (bypasses quiet hours). Default 0.' },
-    { key: 'priority_resolved', label: 'Priority when resolved (Pushover)', type: 'number', min: -2, max: 1, placeholder: '-1', visibleWhen: pushover,
-      help: 'The same range. Default -1: a message without a sound.' },
-    { key: 'sound', label: 'Sound (Pushover)', type: 'text', placeholder: 'siren', visibleWhen: pushover,
-      help: 'The name of a Pushover sound; empty uses your account default.' },
-    { key: 'tls_ca', label: 'Private CA (email)', type: 'text', placeholder: '/etc/wrendns/mail-ca.pem', advanced: true, admin: holdsCredential },
-  ];
+  // Static field metadata served from `/data/ui-data.json` (ADR-1020 amendment).
+  const destinationFields = $derived<Field[]>(
+    patchFields(
+      uiData.pageFields.alertDestination,
+      {
+        type: { admin: (d, r) => holdsCredential(d) || r.length > 0 },
+        url: { admin: holdsCredential },
+        password_ref: { secretName: (e) => secretNameFor('alert', e, 'password') },
+        token_ref: {
+          visibleWhen: (v) => ['ntfy', 'gotify', 'pushover'].includes(String(v.type)) || !!(v.token_ref || v.token_file),
+          secretName: (e) => secretNameFor('alert', e, 'token'),
+        },
+        user_key_ref: { secretName: (e) => secretNameFor('alert', e, 'user_key') },
+        tls_ca: { admin: holdsCredential },
+      },
+      (f) => (pushoverKeys.has(f.key) ? { visibleWhen: pushover } : undefined),
+    ),
+  );
   // REQ: OBS-010 (T27.1) — every condition the server accepts; the list is checked against the enum.
-  const conditions = alertConditions;
-  // The conditions that read the threshold; the field is shown for these only.
   const thresholdConditions = ['servfail_rate', 'disk_full', 'cert_expiring', 'primary_unreachable'];
-  const ruleFields = $derived<Field[]>([
-    { key: 'when', label: 'When', type: 'select', options: conditions, initial: 'upstream_down',
-      help: 'What the rule watches. The ? above the Rules list explains each condition.' },
-    { key: 'to', label: 'Send to', type: 'multi', options: destinations },
-    { key: 'for_secs', label: 'For at least (seconds)', type: 'number', placeholder: '60',
-      help: 'How long the condition must hold before the alert goes out, so short blips stay quiet.' },
-    // REQ: OBS-010 (T24.5, fork #2) — the unit depends on the condition: a percentage, days, or seconds.
-    // The server accepts 0 to 100 for any condition, days 1 to 365 for cert_expiring, and seconds 15 to 86400
-    // for primary_unreachable; the other conditions ignore it.
-    { key: 'threshold', label: 'Threshold', type: 'number', placeholder: '5 (servfail_rate), 90 (disk_full), 14 days (cert_expiring), 60 s (primary_unreachable)', advanced: true,
-      visibleWhen: (v) => thresholdConditions.includes(String(v.when)),
-      help: 'The unit depends on the condition: a percentage for servfail_rate (default 5, from 0 to 100) and disk_full (default 90), days for cert_expiring (default 14, from 1 to 365), and seconds for primary_unreachable (default 60, from 15 to 86400): how long a replica may go without reaching its primary before the alert. Other conditions ignore it.' },
-    { key: 'enabled', label: 'On', type: 'bool', initial: true },
-  ]);
+  const ruleFields = $derived<Field[]>(
+    patchFields(uiData.pageFields.alertRule, {
+      when: { options: alertConditions },
+      to: { options: destinations },
+      threshold: { visibleWhen: (v) => thresholdConditions.includes(String(v.when)) },
+    }),
+  );
   const test = {
     label: 'Send test',
     run: async (name: string) => {

@@ -340,7 +340,7 @@ allow-transfer { key ${f.key_name.trim() || '<key name>'}; };`;
   }
 </script>
 
-<section class="card" data-testid="dnsproviders-tab">
+<section class="card dns-prov" data-testid="dnsproviders-tab">
   <h2>DNS providers<HelpButton id="dns-providers" /></h2>
   <p class="muted">
     The accounts at a DNS host (Azure DNS, Cloudflare, Route 53) or a self-run server (RFC 2136) where WrenDNS may write a few record sets,
@@ -671,65 +671,3 @@ allow-transfer { key ${f.key_name.trim() || '<key name>'}; };`;
     </div>
   {/each}
 </section>
-
-<style>
-  .row-actions {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin: 0.5rem 0;
-  }
-  .grid {
-    display: grid;
-    gap: 0.75rem;
-    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  }
-  label {
-    display: grid;
-    gap: 0.25rem;
-  }
-  label.check {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  pre {
-    overflow-x: auto;
-    padding: 0.5rem;
-    white-space: pre-wrap;
-    word-break: break-all;
-  }
-  .inner {
-    margin-top: 0.75rem;
-  }
-  .provider .card-head {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-  }
-  .facts {
-    list-style: none;
-    padding: 0;
-    margin: 0.25rem 0;
-    display: grid;
-    gap: 0.25rem;
-  }
-  .bad-text {
-    color: var(--bad);
-  }
-  .test-result,
-  table {
-    margin: 0.5rem 0;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-  }
-  th,
-  td {
-    text-align: left;
-    padding: 0.25rem 0.5rem;
-    border-bottom: 1px solid var(--border);
-  }
-</style>

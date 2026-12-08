@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://www.wrendns.com/schemas/companions/v1/endpoints.schema.json",
+  "title": "WrenDNS Companion Contract v1 Endpoint Payloads",
+  "description": "Request and response payload schemas for the companion and node HTTP endpoints in Contract v1 §7.14.2 and §7.14.3 (API-906, ADR-1121).",
+  "$defs": {
+    "origin": {
+      "type": "string",
+      "pattern": "^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*|\\[[0-9a-f:]+\\])(?::(?!443$)[1-9][0-9]{0,4})?$"
+    },
+    "id22": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22}$"
+    },
+    "rfc3339": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?(?:Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "Error": {
+      "type": "object",
+      "required": ["error", "code"],
+      "properties": {
+        "error": { "type": "string", "minLength": 1 },
+        "code": { "type": "string", "pattern": "^[a-z0-9_]{1,64}$" },
+        "route": { "type": ["string", "null"] },
+        "return": { "oneOf": [{ "$ref": "#/$defs/origin" }, { "type": "null" }] }
+      },
+      "additionalProperties": true
+    },
+    "FrameOrigins": {
+      "type": "object",
+      "required": ["frame_origins"],
+      "properties": {
+        "frame_origins": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/$defs/origin" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "Session": {
+      "type": "object",
+      "required": ["companion_id", "label", "source"],
+      "properties": {
+        "companion_id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
+        "label": { "type": "string", "pattern": "^[A-Za-z0-9 _.&()-]{1,32}$" },
+        "source": { "type": "string", "enum": ["none", "local", "wrendns"] },
+        "name": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 },
+        "sid": { "oneOf": [{ "$ref": "#/$defs/id22" }, { "type": "null" }] },
+        "role": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 }
+      },
+      "additionalProperties": true
+    },
+    "PreSessionRequest": {
+      "type": "object",
+      "required": ["purpose", "mode"],
+      "properties": {
+        "purpose": { "type": "string", "enum": ["signin", "step_up"] },
+        "mode": { "type": "string", "enum": ["frame", "tab"] },
+        "return": { "$ref": "#/$defs/origin" },
+        "route": { "type": "string", "minLength": 1, "maxLength": 3330, "pattern": "^/" },
+        "action": { "type": ["string", "null"], "pattern": "^[\\x20-\\x7e]{1,64}$" },
+        "reason": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+        "require_second_factor": { "type": ["boolean", "null"] }
+      },
+      "if": {
+        "properties": { "mode": { "const": "tab" } },
+        "required": ["mode"]
+      },
+      "then": {
+        "required": ["return", "route"]
+      },
+      "else": {
+        "not": { "anyOf": [{ "required": ["return"] }, { "required": ["route"] }] }
+      },
+      "additionalProperties": true
+    },
+    "PreSessionAnswer": {
+      "type": "object",
+      "required": ["nonce", "expires_in", "companion_id", "label", "session"],
+      "properties": {
+        "nonce": { "$ref": "#/$defs/id22" },
+        "expires_in": { "type": "integer", "enum": [120, 600] },
+        "companion_id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
+        "label": { "type": "string", "pattern": "^[A-Za-z0-9 _.&()-]{1,32}$" },
+        "session": {
+          "type": "object",
+          "required": ["source"],
+          "properties": {
+            "source": { "type": "string", "enum": ["none", "local", "wrendns"] },
+            "name": { "type": ["string", "null"], "minLength": 1, "maxLength": 128 }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "HandoffRequest": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["ticket"],
+          "properties": {
+            "ticket": { "type": "string", "minLength": 1, "maxLength": 4096 }
+          },
+          "not": { "anyOf": [{ "required": ["confirm"] }, { "required": ["pending"] }] },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["confirm", "pending"],
+          "properties": {
+            "confirm": { "type": "string", "enum": ["replace_local", "keep_local"] },
+            "pending": { "$ref": "#/$defs/id22" }
+          },
+          "not": { "required": ["ticket"] },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "HandoffAnswer": {
+      "type": "object",
+      "required": ["source", "name", "sid", "role", "expires_at"],
+      "properties": {
+        "source": { "const": "wrendns" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sid": { "$ref": "#/$defs/id22" },
+        "role": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "expires_at": { "$ref": "#/$defs/rfc3339" },
+        "route": { "type": ["string", "null"] },
+        "return": { "oneOf": [{ "$ref": "#/$defs/origin" }, { "type": "null" }] }
+      },
+      "additionalProperties": true
+    },
+    "LocalChoice": {
+      "type": "object",
+      "required": ["error", "code", "pending", "label", "local_name", "wrendns_name", "expires_in"],
+      "properties": {
+        "error": { "type": "string", "minLength": 1 },
+        "code": { "const": "local_session" },
+        "pending": { "$ref": "#/$defs/id22" },
+        "label": { "type": "string", "pattern": "^[A-Za-z0-9 _.&()-]{1,32}$" },
+        "local_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "wrendns_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expires_in": { "type": "integer", "minimum": 1, "maximum": 300 }
+      },
+      "additionalProperties": true
+    },
+    "EndRequest": {
+      "type": "object",
+      "required": ["sid"],
+      "properties": {
+        "sid": { "$ref": "#/$defs/id22" }
+      },
+      "additionalProperties": true
+    },
+    "TicketRequest": {
+      "type": "object",
+      "required": ["nonce", "purpose"],
+      "properties": {
+        "nonce": { "$ref": "#/$defs/id22" },
+        "purpose": { "type": "string", "enum": ["signin", "step_up"] },
+        "reason": { "type": ["string", "null"], "minLength": 1, "maxLength": 64 },
+        "action": { "type": ["string", "null"], "pattern": "^[\\x20-\\x7e]{1,64}$" },
+        "require_second_factor": { "type": ["boolean", "null"] },
+        "reauth": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["password"],
+              "properties": {
+                "password": { "type": "string", "minLength": 1 },
+                "otp": { "type": ["string", "null"] }
+              },
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "required": ["oidc_proof"],
+              "properties": {
+                "oidc_proof": { "type": "string", "minLength": 1 }
+              },
+              "additionalProperties": true
+            },
+            { "type": "null" }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "TicketAnswer": {
+      "type": "object",
+      "required": ["ticket", "sid", "expires_at", "session_exp"],
+      "properties": {
+        "ticket": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+        },
+        "sid": { "$ref": "#/$defs/id22" },
+        "expires_at": { "type": "integer", "minimum": 0 },
+        "session_exp": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "Entry": {
+      "type": "object",
+      "required": ["id", "label", "icon", "section", "pages", "origin", "open", "state"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,31}$" },
+        "label": { "type": "string", "pattern": "^[A-Za-z0-9 _.&()-]{1,32}$" },
+        "icon": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "section": { "type": "string", "enum": ["Monitor", "Devices", "Filtering & DNS", "System", "Companions"] },
+        "pages": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "path"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+              "label": { "type": "string", "pattern": "^[A-Za-z0-9 _.&()-]{1,32}$" },
+              "path": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^/" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "origin": { "$ref": "#/$defs/origin" },
+        "open": { "type": "string", "enum": ["frame", "tab_signin", "tab", "home_only"] },
+        "state": { "type": "string", "enum": ["available", "degraded", "unavailable", "licence_ended"] },
+        "reason": { "type": ["string", "null"], "pattern": "^[a-z0-9_]{1,64}$" },
+        "checkedAt": { "oneOf": [{ "$ref": "#/$defs/rfc3339" }, { "type": "null" }] }
+      },
+      "additionalProperties": true
+    },
+    "IntrospectRequest": {
+      "type": "object",
+      "required": ["token"],
+      "properties": {
+        "token": { "type": "string", "minLength": 1, "maxLength": 512 }
+      },
+      "additionalProperties": true
+    },
+    "IntrospectAnswer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["active"],
+          "properties": { "active": { "const": false } },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": ["active", "sub", "owner", "name", "role"],
+          "properties": {
+            "active": { "const": true },
+            "sub": { "type": "string", "pattern": "^token:[A-Za-z0-9._-]+$" },
+            "owner": { "type": "string", "pattern": "^user:[A-Za-z0-9._-]+$" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "role": { "type": "string", "enum": ["viewer", "operator", "admin"] },
+            "exp": { "type": ["integer", "null"], "minimum": 0 }
+          },
+          "additionalProperties": true
+        }
+      ]
+    }
+  }
+}

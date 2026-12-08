@@ -91,11 +91,17 @@ non-printable characters are written as backslash escapes (the tree scan's `path
 report line can begin with `::` (which GitHub Actions reads as a workflow command), and output that the
 console's code page cannot encode is written with backslash escapes instead of raising.
 
+`--known FILE` names report lines already found, reviewed and accepted (a commit that cannot be
+rewritten, such as one only a pull request ref still holds). Each is one report line exactly as
+printed; `#` comments and blank lines are skipped. A known line does not fail the run, and the
+count of those accepted is printed; a known line that is no longer found is counted too, so the
+file can be trimmed. Any other hit still fails. The file holds only what the report prints.
+
 One line is printed per distinct (commit, path, pattern) (per ref and per tag object for those two), and the run ends with a count. A shallow
 clone cannot prove a clean history, so `--history` fails on one (exit 2), as it does when git itself
 fails (git's own messages are not passed on: they can quote a path or a ref).
 
-Usage: python3 scripts/check-private.py [--root DIR] [--extra DIR ...] [--require] [--history]
+Usage: python3 scripts/check-private.py [--root DIR] [--extra DIR ...] [--require] [--history [--known FILE]]
 (exit 1 on any hit, 2 on a missing or unusable list when required, a git failure, a shallow clone
 in --history mode, or a bad argument)
 """
@@ -657,6 +663,12 @@ def scan_paths(
         raise GitError("unexpected end of log output")
 
 
+def load_known(path: Path) -> set[str]:
+    """The report lines in a --known file; `#` comments and blank lines are skipped."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return {line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")}
+
+
 def scan_history(root: Path, patterns: list[re.Pattern[str]]) -> tuple[HistoryReport, int]:
     """Runs the four history scans; returns the report and the commit count, or raises GitError."""
     check_not_shallow(root)
@@ -685,10 +697,24 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         action="store_true",
         help="scan the git history (added lines, messages, ref names, paths) instead of the tree",
     )
+    parser.add_argument(
+        "--known",
+        default=None,
+        help="with --history: a file of report lines already known and accepted; they do not fail",
+    )
     args = parser.parse_args(argv)
     make_output_safe()
     if args.history and args.extra:
         parser.error("--extra does not apply to --history")
+    if args.known and not args.history:
+        parser.error("--known applies only to --history")
+    known: set[str] = set()
+    if args.known:
+        try:
+            known = load_known(Path(args.known))
+        except (OSError, UnicodeDecodeError):
+            print("check-private: cannot read the --known file", file=sys.stderr)
+            return 2
     env = dict(os.environ) if env is None else env
 
     try:
@@ -721,10 +747,19 @@ def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> in
         except GitError as err:
             print(f"check-private: {err}", file=sys.stderr)
             return 2
-        if history.lines:
-            print("\n".join(safe_line(line) for line in history.lines))
+        found = [safe_line(line) for line in history.lines]
+        new = [line for line in found if line not in known]
+        accepted = len(found) - len(new)
+        gone = len(known - set(found))
+        if accepted or gone:
             print(
-                f"check-private: {len(history.lines)} history hit(s) in {commits} commit(s)"
+                f"check-private: {accepted} known history hit(s) accepted"
+                + (f", {gone} known line(s) no longer found (remove them)" if gone else "")
+            )
+        if new:
+            print("\n".join(new))
+            print(
+                f"check-private: {len(new)} history hit(s) in {commits} commit(s)"
                 f" against {len(patterns)} pattern(s); the numbers are the denylist's",
                 file=sys.stderr,
             )

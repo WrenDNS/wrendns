@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Companion Contract v1 — WrenDNS</title>
+<meta name="description" content="Public Companion Contract v1 for building applications that embed in the WrenDNS shell: HTTPS framing, Ed25519 handoff tickets, one-session rules, theme tokens, browser floor, and the conformance stub.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body data-page="companions">
+<!-- @header -->
+<main id="main">
+<div class="wrap">
+
+<section>
+  <p class="eyebrow">Developers</p>
+  <h1>Companion Contract v1</h1>
+  <p class="lede">Companions run as separate HTTPS services and show their pages inside the WrenDNS shell without shipping companion code in the WrenDNS binary or UI bundle. WrenDNS vets and lists nothing: any companion implementing Contract v1 can be registered by an administrator.</p>
+  <ul class="onpage">
+    <li><a href="#how">How v1 works</a></li>
+    <li><a href="#endpoints">Endpoints</a></li>
+    <li><a href="#handoff">Tickets &amp; sessions</a></li>
+    <li><a href="#messages">Messages &amp; theme</a></li>
+    <li><a href="#browsers">Browser floor &amp; Safari</a></li>
+    <li><a href="#licences">Free &amp; licensed companions</a></li>
+    <li><a href="#artifacts">Schemas, helper &amp; conformance</a></li>
+  </ul>
+</section>
+
+<section id="how">
+  <h2>How version 1 works</h2>
+  <p>In Contract v1, each companion has its own browser-trusted HTTPS name under the cluster's home domain (for example, <code>https://xdr.home.example.net</code> beside nodes <code>https://pi-01.home.example.net</code> and <code>https://pi-02.home.example.net</code>). No companion page traffic crosses the WrenDNS node, so DNS latency and node memory never depend on companions.</p>
+  <div class="table-wrap"><table class="std wrap">
+    <thead><tr><th>How WrenDNS is opened</th><th>Mode</th><th>How sign-in works</th></tr></thead>
+    <tbody>
+      <tr><td>HTTPS, same-site with the companion (<code>https://pi-01.home.example.net</code>)</td><td><code>frame</code></td><td>Embedded sandboxed <code>&lt;iframe&gt;</code>; one-time Ed25519 ticket delivered via <code>postMessage</code> to the companion's exact origin.</td></tr>
+      <tr><td>HTTPS, cross-site (IP such as <code>https://192.0.2.11:8053</code> or <code>.local</code>)</td><td><code>tab_signin</code></td><td>New tab; single-use ticket delivered in a form <code>POST</code> body to <code>callback</code>, never in a URL.</td></tr>
+      <tr><td>Plain HTTP shell or untrusted companion certificate</td><td><code>tab</code></td><td>New tab to the companion's own address and sign-in; no ticket is issued.</td></tr>
+      <tr><td>WrenDNS Cloud relay (away from home)</td><td><code>home_only</code></td><td>Menu shows "Available at home". Remote pass-through (Stage 2, Option B4) is not in version 1.</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout"><p><b>Same-site protections on the node.</b> Enabling a same-site companion enforces mandatory node-side controls: <code>__Host-wrendns_session</code> on HTTPS, duplicate-cookie refusal and clearing, a Fetch Metadata and <code>Origin</code> gate on <code>/api/v1</code> and <code>/mcp</code>, <code>Cross-Origin-Resource-Policy: same-origin</code>, and <code>Cross-Origin-Opener-Policy: same-origin</code> on UI documents.</p></div>
+</section>
+
+<section id="endpoints">
+  <h2>The endpoints</h2>
+  <p>Companion endpoints live under the fixed literal prefix <code>/.well-known/wrendns-companion/v1/</code>, served before any single-page fallback and without redirects. Non-literal percent-encoded paths (such as <code>%2E</code> or <code>%2F</code>) return <code>404</code>, and plain HTTP answers <code>404</code> on all auth endpoints.</p>
+  <div class="table-wrap"><table class="std wrap">
+    <thead><tr><th>Side</th><th>Path</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td>Companion</td><td><code>GET manifest</code>, <code>GET health</code>, <code>POST revoke</code></td><td>Discovery (up to 16 menu pages, optional <code>product</code>), 30 s health probe (HTTP 200 JSON only), empty revocation refresh hint (204).</td></tr>
+      <tr><td>Companion</td><td><code>GET embed</code>, <code>GET launch</code>, <code>POST callback</code></td><td>Static frame entry and new-tab launcher (refuses <code>step_up=1</code>), plus generated HTML callback for cross-site form POSTs.</td></tr>
+      <tr><td>Companion</td><td><code>GET frame-origins</code>, <code>GET session</code>, <code>POST pre-session</code>, <code>POST handoff</code>, <code>POST end</code></td><td>Same-origin session bootstrap, 30-minute <code>__Host-wrendns_companion_pre</code> binding cookie, 11-step ticket verification, and sign-out.</td></tr>
+      <tr><td>Node</td><td><code>GET /api/v1/companions/self</code>, <code>/self/keys</code>, <code>/self/ended-sessions</code>, <code>/self/introspect</code>, <code>POST /self/token/rotated</code></td><td>Authenticated with the companion token (refused everywhere else with <code>403 companion_token_refused</code>); drives <code>frame-ancestors</code>, per-node Ed25519 JWKS, ended-session polling, and single-scope token introspection.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section id="handoff">
+  <h2>Tickets, keys, and one-session rules</h2>
+  <ul>
+    <li><b>Exact 11-step ticket verification.</b> Every ticket is a compact Ed25519 JWS (<code>typ: "wrendns-companion-ticket+jwt"</code>, max 4 KiB, 60 s lifetime, &plusmn;10 s skew leeway) bound to a fresh server-issued nonce and single-use <code>jti</code>. Verifiers check envelope, key lookup, key-to-node membership, signature, claims, clock skew, expiry, replay (<code>jti</code> before <code>nonce</code>), pre-session binding, tenant, step-up subject/action, and revocation/poll reach in strict order.</li>
+    <li><b>Per-member key authority and strict majorities.</b> Each node signs with its own Ed25519 key. A companion accepts keys for member <code>N</code> only from <code>N</code>'s own <code>/self/keys</code> answer and updates its member list or <code>Self</code> fields (including <code>frame-ancestors</code>) only when a strict majority of current members agree.</li>
+    <li><b>One session per browser (P1).</b> On HTTPS, companions read only their <code>__Host-</code> session cookie and ignore unprefixed cookies. A verified ticket replaces a <code>wrendns</code> session immediately (updating in place when user and <code>sid</code> match), but never silently replaces a <code>local</code> session: it returns <code>409 local_session</code> with a 5-minute single-use <code>pending</code> id and swaps sessions only after an explicit click in the companion's own document.</li>
+    <li><b>Step-up re-authentication (P2).</b> Destructive actions create a 600 s pending step-up record via <code>POST pre-session</code>, trigger WrenDNS's own re-authentication dialog outside the frame, and verify <code>step_up_at</code>, <code>step_up_amr</code>, and the pending record's <code>action</code>.</li>
+    <li><b>Ended-sessions polling and user keys (P4).</b> While holding any ticket-made session or pending record, companions poll <code>ended-sessions</code> every 1–5 minutes, remember ended <code>sid</code>s for 15 minutes, and drop sessions from any member unreachable for 15 minutes (<code>503 poll_failing</code>). Users are keyed by <code>(iss, sub)</code> with <code>tenant</code> checked so linking to WrenDNS Cloud never splits accounts.</li>
+  </ul>
+</section>
+
+<section id="messages">
+  <h2>Messages and frozen theme tokens</h2>
+  <p>Documents inside the frame identify themselves by a random 22-character <code>doc_id</code> and speak <code>wrendns.companion/1</code> (15 typed JSON messages up to 8 KiB) over <code>postMessage</code>, always targeting exact origins from <code>frame-origins</code> and never <code>"*"</code>.</p>
+  <ul>
+    <li><b>Embed mode per document.</b> Detect embedding solely via <code>window.parent !== window</code>, never a URL parameter. Hide top-level brand/account chrome and route <code>401</code> responses to single-flight <code>reauth</code>.</li>
+    <li><b>38 frozen CSS tokens.</b> <code>init</code> and <code>theme</code> messages deliver resolved values for the 38 frozen <code>--brand-*</code>, <code>--type-*</code>, <code>--space-*</code>, and <code>--radius-*</code> properties from <code>brand.css</code>; apply them as custom properties on <code>document.documentElement</code>.</li>
+    <li><b>New tabs without sandbox inheritance.</b> The shell iframe omits <code>allow-popups-to-escape-sandbox</code> and <code>allow-modals</code>. Use <code>open_tab</code> to open companion pages in an unsandboxed tab and <code>&lt;dialog&gt;</code> instead of <code>alert</code>/<code>confirm</code>.</li>
+  </ul>
+</section>
+
+<section id="browsers">
+  <h2>Browser floor and measured Safari rules</h2>
+  <p>Companion embedding requires <b>Chromium 83+</b>, <b>Firefox 90+</b>, or <b>Safari 16.4+</b> (the first versions with both COOP and Fetch Metadata). Real-browser tests on Chromium 159, Firefox 159, Playwright WebKit 27.2, macOS 27.2.1 Safari 27.2, and iOS 27.2 Simulator established two mandatory companion rules:</p>
+  <div class="callout warn"><p><b>Mandatory Safari rules.</b> (1) Safari partitions same-site iframe <code>localStorage</code> from a direct visit while still sharing the companion's <code>__Host-</code> session cookie — persist user state and preferences server-side behind the session cookie rather than expecting shared <code>localStorage</code>. (2) In Safari, a real user click on <code>target="_top"</code> inside the frame navigates the WrenDNS shell tab away and COOP blocks navigating back in that tab — never render <code>target="_top"</code> links or forms when embedded; use <code>open_node</code>, <code>open_tab</code>, or <code>target="_blank"</code>.</p></div>
+</section>
+
+<section id="licences">
+  <h2>Free and licensed companions</h2>
+  <p>Free companions (such as WrenCMDB and third-party tools) omit <code>product</code> and run on unlinked clusters. Licensed companions (such as WrenHub or commercial extensions) declare a <code>product</code> ID and require a cluster linked to WrenDNS Cloud with a cloud-signed per-tenant entitlement (fetched daily over the tunnel, capped at 7 days billing grace and 30 days offline grace). Because WrenDNS itself is AGPL, enforcement lives in the licensed companion, which verifies the signed entitlement statement and ADR-1062 key manifest against offline root keys and checks that every ticket's <code>tenant</code> matches.</p>
+</section>
+
+<section id="artifacts">
+  <h2>Schemas, reference helper, and conformance stub</h2>
+  <div class="table-wrap"><table class="std wrap">
+    <thead><tr><th>Artifact</th><th>Path in repository</th></tr></thead>
+    <tbody>
+      <tr><td>Normative Contract v1 specification</td><td><a href="https://github.com/nbacheller/wrendns/blob/main/docs/companions/contract-v1.md"><code>docs/companions/contract-v1.md</code></a></td></tr>
+      <tr><td>JSON Schemas (Draft 2020-12, 11 files)</td><td><a href="https://github.com/nbacheller/wrendns/tree/main/docs/companions/schemas"><code>docs/companions/schemas/</code></a></td></tr>
+      <tr><td>Deterministic Ed25519 test vectors (45 ticket + 8 Stage 2 assertion)</td><td><a href="https://github.com/nbacheller/wrendns/tree/main/docs/companions/vectors"><code>docs/companions/vectors/</code></a></td></tr>
+      <tr><td>Framework-neutral browser helper (ES module)</td><td><a href="https://github.com/nbacheller/wrendns/tree/main/docs/companions"><code>docs/companions/wrendns-companion.js</code></a></td></tr>
+      <tr><td>Reusable HTTPS conformance stub &amp; test runner</td><td><a href="https://github.com/nbacheller/wrendns/tree/main/tools/companion-conformance"><code>tools/companion-conformance/</code></a></td></tr>
+    </tbody>
+  </table></div>
+  <pre><code>node tools/companion-conformance/test.mjs</code></pre>
+  <div class="guide-nav">
+    <a class="btn" href="developers.html">&larr; Working on WrenDNS</a>
+    <a class="btn primary" href="dev-api.html">Add an API parameter &rarr;</a>
+  </div>
+</section>
+
+</div>
+</main>
+<!-- @footer -->
+</body>
+</html>

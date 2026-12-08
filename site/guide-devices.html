@@ -166,7 +166,7 @@ match = ["10.0.5.0/24"]       # no groups: its network's group, else "default"</
 
 <section id="router">
   <h2>Names from your router and mDNS</h2>
-  <p>Your router's DHCP hands out addresses; WrenDNS can read its client list, so devices show up by name without any typing.</p>
+  <p>When your router's DHCP hands out addresses (WrenDNS's own <a href="guide-dhcp.html">DHCPv4 server</a> is opt-in and off by default), WrenDNS can read its client list, so devices show up by name without any typing.</p>
   <p>An admin sets a router up on the <b>Routers</b> page (Devices → Routers): choose the kind, enter the address, store the credential (it's never shown again), then fetch the console's certificate and trust it. Check it reads the router once and saves nothing. Each router's card shows its last read and where each credential comes from. Changes there take effect with no restart.</p>
   <p>Or in the configuration file:</p>
 <pre><code>[[router]]
@@ -187,6 +187,7 @@ api_secret_file = "/etc/wrendns/opn-secret"</code></pre>
     <li><b>UniFi</b> gives the connected clients and the offline ones it saw in the last 30 days (<code>offline_days</code>; 0 for connected ones only), at their last address, named by their UniFi alias, else their host name. <b>OPNsense</b> gives its DHCP leases (Dnsmasq, Kea, or ISC).</li>
     <li><b>A self-signed UniFi console:</b> save its certificate as <code>tls_ca</code> (<code>openssl s_client -connect 192.168.1.1:443 &lt;/dev/null | openssl x509 &gt; udm.pem</code>). It names <code>unifi.local</code>, not the address you reach it at, so set <code>tls_server_name</code> to that name. The console is then verified, and only that certificate is trusted.</li>
     <li>Credentials can stay in files, or be stored on the node (<code>api_key_ref</code>). Routers are read every <code>interval_secs</code> (300). A change on the Routers page takes effect at the next read; a change to the file needs a reload or a restart.</li>
+    <li><b>UniFi configuration backups</b> (opt-in, off by default): enable <code>config_backup = true</code> on a UniFi router (or turn on <b>Configuration backups</b> on its <b>Routers</b> card) to save encrypted snapshots of its settings, networks, WLANs, firewall rules, and routes in <code>state.db</code> whenever they change (up to 50 versions). Admins can compare any two versions as a redacted diff with secret fields stripped; backups are read-only, never restored, refused to agent tokens, and left out of config backups and support packages.</li>
   </ul>
   <p><b>mDNS:</b> phones, speakers, printers, and NAS boxes announce names like <code>Kitchen-HomePod.local</code>. To use them for devices you haven't named:</p>
 <pre><code>[clients]
@@ -263,7 +264,7 @@ value = "10.10.0.5"</code></pre>
   </div>
   <p class="muted">Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#local-records">Local records</a> and <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#local-zones">Local zones</a>.</p>
   <h3>Device names in DNS</h3>
-  <p>WrenDNS can answer for your devices' names too, without running DHCP. Devices you named, and devices your router or Home Assistant knows by name, answer under your home domain, so <code>ping kitchen-tablet.home.arpa</code> works and a reverse lookup of the address names the device. Turn it on with <b>Local DNS → Device names in DNS</b>, or <code>[local] device_domain = "home.arpa"</code>.</p>
+  <p>WrenDNS answers for your devices' names whether your router serves DHCP or you enable WrenDNS's opt-in <a href="guide-dhcp.html">DHCPv4 server</a> (where a new lease answers A and PTR within a second). Devices you named, devices with own DHCP leases, and devices your router or Home Assistant knows by name answer under your home domain, so <code>ping kitchen-tablet.home.arpa</code> works and a reverse lookup of the address names the device. Turn it on with <b>Local DNS → Device names in DNS</b>, or <code>[local] device_domain = "home.arpa"</code>.</p>
   <ul>
     <li>A name becomes one label: <code>Kitchen Tablet</code> is <code>kitchen-tablet.home.arpa</code>. If two devices end up with the same label, the one you named keeps it, then a router's name, then an mDNS name, then the lower address.</li>
     <li>Your own records win over a device name. Names follow the router's lists and appear within about 10 seconds of a read.</li>

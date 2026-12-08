@@ -144,6 +144,9 @@ pub struct Snapshot {
     pub clock_offset_s: Option<i64>,
     pub lease_status: String,
     pub renew_only: bool,
+    pub disconnect_pending: bool,
+    pub identity_queue_len: usize,
+    pub frames_ignored: u64,
     pub reasons: Vec<&'static str>,
     pub attempts: u32,
     pub reconnects: u64,
@@ -164,6 +167,8 @@ struct Inner {
     offset_s: Option<i64>,
     lease_status: String,
     renew_only: bool,
+    disconnect_pending: bool,
+    identity_queue_len: usize,
     reasons: Vec<&'static str>,
     attempts: u32,
 }
@@ -200,6 +205,8 @@ impl Status {
                 offset_s: None,
                 lease_status: String::new(),
                 renew_only: false,
+                disconnect_pending: false,
+                identity_queue_len: 0,
                 reasons: vec![],
                 attempts: 0,
             }),
@@ -261,6 +268,14 @@ impl Status {
         self.with(|i| i.renew_only = v);
     }
 
+    pub fn set_disconnect_pending(&self, v: bool) {
+        self.with(|i| i.disconnect_pending = v);
+    }
+
+    pub fn set_identity_queue_len(&self, n: usize) {
+        self.with(|i| i.identity_queue_len = n);
+    }
+
     /// Raises a health reason.
     pub fn raise(&self, reason: &'static str) {
         self.with(|i| {
@@ -305,6 +320,8 @@ impl Status {
                 i.offset_s,
                 i.lease_status.clone(),
                 i.renew_only,
+                i.disconnect_pending,
+                i.identity_queue_len,
                 i.reasons.clone(),
                 i.attempts,
             )
@@ -317,6 +334,8 @@ impl Status {
             clock_offset_s,
             lease_status,
             renew_only,
+            disconnect_pending,
+            identity_queue_len,
             reasons,
             attempts,
         ) = i.unwrap_or((
@@ -327,6 +346,8 @@ impl Status {
             None,
             String::new(),
             false,
+            false,
+            0,
             vec![],
             0,
         ));
@@ -338,6 +359,9 @@ impl Status {
             clock_offset_s,
             lease_status,
             renew_only,
+            disconnect_pending,
+            identity_queue_len,
+            frames_ignored: Metrics::get(&m.frames_ignored),
             reasons,
             attempts,
             reconnects: Metrics::get(&m.reconnects),

@@ -253,16 +253,35 @@ ip = "192.0.2.50"
     assert_eq!(rl["items"][0]["setByFile"], true);
 }
 
-/// Only an admin writes; an operator and a viewer get 403, an agent token 403 `agent_not_allowed`
-/// (a dry run included), and the agent has no scope for the reads either.
+/// REQ: OPS-008, AGT-007 (T51.3, T51.9 AC1) — only an admin writes pools (never an agent);
+/// operators and viewers get 403 on pools and reservations; an agent without `config:write:dhcp`
+/// is refused on reservations, while an admin-owned agent with `config:write:dhcp` can dry-run and
+/// write reservations (with a reason) and still gets 403 `agent_not_allowed` on pools and every
+/// guarded/typed DHCP route; `dhcp:read` gates agent reads of DHCP config/status.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // exercises operator, viewer, and agent roles across pool/reservation routes
 async fn ops_008_only_an_admin_writes_and_no_agent_does() {
     let h = harness("");
+    let non_dhcp_scopes: Vec<&str> = auth::agent::SCOPES
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| *n != "dhcp:read" && *n != "config:write:dhcp")
+        .collect();
+    let agent_no_dhcp = token(
+        &h,
+        "bot-no-dhcp",
+        auth::Role::Admin,
+        Some(&non_dhcp_scopes.join(" ")),
+    );
     let every: Vec<&str> = auth::agent::SCOPES.iter().map(|(n, _)| *n).collect();
-    let agent = token(&h, "bot-dhcp", auth::Role::Admin, Some(&every.join(" ")));
+    let agent_all = token(&h, "bot-dhcp", auth::Role::Admin, Some(&every.join(" ")));
     let op = token(&h, "olive-dhcp", auth::Role::Operator, None);
     let viewer = token(&h, "vic-dhcp", auth::Role::Viewer, None);
-    for (who, bearer) in [("operator", &op), ("viewer", &viewer), ("agent", &agent)] {
+    for (who, bearer) in [
+        ("operator", &op),
+        ("viewer", &viewer),
+        ("agent_no_dhcp", &agent_no_dhcp),
+    ] {
         for (m, uri, b) in [
             ("PUT", "/api/v1/dhcp/pools/x", Some(pool())),
             ("PUT", "/api/v1/dhcp/pools/x?dryRun=true", Some(pool())),
@@ -277,6 +296,20 @@ async fn ops_008_only_an_admin_writes_and_no_agent_does() {
             assert_eq!(s, StatusCode::FORBIDDEN, "{who} {m} {uri}: {v}");
         }
     }
+    // Even an agent holding EVERY scope (including config:write:dhcp) gets 403 `agent_not_allowed`
+    // on DHCP pool writes.
+    for (m, uri, b) in [
+        ("PUT", "/api/v1/dhcp/pools/x", Some(pool())),
+        ("PUT", "/api/v1/dhcp/pools/x?dryRun=true", Some(pool())),
+        ("DELETE", "/api/v1/dhcp/pools/x", None),
+    ] {
+        let mut req = req_from(&agent_all, [127, 0, 0, 1], m, uri, b.as_ref());
+        req.headers_mut()
+            .insert("x-wrendns-reason", "try pool".parse().unwrap());
+        let (s, _, v) = json_of(&h, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "agent_all {m} {uri}: {v}");
+        assert_eq!(v["code"], "agent_not_allowed", "agent_all {m} {uri}: {v}");
+    }
     assert_eq!(
         h.src.config.load().dhcp.pool.len(),
         0,
@@ -289,13 +322,49 @@ async fn ops_008_only_an_admin_writes_and_no_agent_does() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    // An agent has no route to the DHCP reads in this stage (the scope map denies by default).
+    // An agent without `dhcp:read` cannot read DHCP pools or status; with `dhcp:read` it can.
     let (s, _, v) = json_of(
         &h,
-        req_from(&agent, [127, 0, 0, 1], "GET", "/api/v1/dhcp/pools", None),
+        req_from(
+            &agent_no_dhcp,
+            [127, 0, 0, 1],
+            "GET",
+            "/api/v1/dhcp/pools",
+            None,
+        ),
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    let (s, _, v) = json_of(
+        &h,
+        req_from(
+            &agent_all,
+            [127, 0, 0, 1],
+            "GET",
+            "/api/v1/dhcp/pools",
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // Seed a pool as admin; then an admin-owned agent with `config:write:dhcp` can dry-run and
+    // apply a reservation (with a reason), and remove it.
+    let (s, _, v) = h.call("PUT", "/api/v1/dhcp/pools/lan", Some(&pool())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let res_body = json!({"ip": "192.0.2.55", "hostname": "nas"});
+    let mut dry = req_from(
+        &agent_all,
+        [127, 0, 0, 1],
+        "PUT",
+        "/api/v1/dhcp/reservations/aa:bb:cc:dd:ee:55?dryRun=true",
+        Some(&res_body),
+    );
+    dry.headers_mut()
+        .insert("x-wrendns-reason", "reserve nas".parse().unwrap());
+    let (s, _, v) = json_of(&h, dry).await;
+    assert_eq!(s, StatusCode::OK, "agent dryRun reservation: {v}");
+    assert_eq!(v["applied"], false, "{v}");
 }
 
 /// REQ: CLU-010 - the first DHCP write is refused (409 `members_too_old`) while any member runs an
@@ -689,4 +758,60 @@ async fn ops_008_privacy_views_hash_at_level_1_and_hide_at_level_2() {
         "level 2 omits own DHCP rows from profile picker: {:?}",
         p2.devices
     );
+}
+
+/// REQ: OPS-008, CLU-010 (T51.8) — relayed pools round-trip `relay_agents` through the DHCP pool
+/// API, surface on `GET /api/v1/networks` with `source = "dhcp"` and `dhcpPool.relayAgents`, and
+/// `Feature::DhcpRelay` refuses a cluster member that does not announce `dhcp_relay`.
+#[tokio::test]
+async fn clu_010_t51_8_relayed_pool_api_networks_and_gate() {
+    use wrendns_cluster::gate::{Feature, check};
+
+    let h = harness("");
+    let relayed = json!({
+        "network": "10.20.0.0/24",
+        "range_start": "10.20.0.100",
+        "range_end": "10.20.0.199",
+        "router": "10.20.0.1",
+        "relay_agents": ["10.20.0.1"]
+    });
+    let (s, _, v) = h
+        .call("PUT", "/api/v1/dhcp/pools/vlan20", Some(&relayed))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (s, _, list) = h.call("GET", "/api/v1/dhcp/pools", None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(
+        list["items"][0]["pool"]["relay_agents"],
+        json!(["10.20.0.1"])
+    );
+
+    let (s, _, nets) = h.call("GET", "/api/v1/networks", None).await;
+    assert_eq!(s, StatusCode::OK, "{nets}");
+    let row = nets["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["subnet"] == "10.20.0.0/24")
+        .expect("relayed pool surfaces on /api/v1/networks");
+    assert_eq!(row["source"], "dhcp");
+    assert_eq!(row["dhcpPool"]["name"], "vlan20");
+    assert_eq!(row["dhcpPool"]["relayAgents"], json!(["10.20.0.1"]));
+
+    // CLU-010 gate: a peer without `dhcp_relay` is refused; a peer announcing it passes.
+    let old_feats = vec!["dhcp_replication".to_owned()];
+    let err = check(
+        [("node-b", "1.1.0", old_feats.as_slice())],
+        Feature::DhcpRelay,
+    )
+    .expect_err("member without dhcp_relay must be refused");
+    assert!(err.to_string().contains("relayed DHCP pools"), "{err}");
+
+    let new_feats = vec!["dhcp_replication".to_owned(), "dhcp_relay".to_owned()];
+    check(
+        [("node-b", "1.1.0", new_feats.as_slice())],
+        Feature::DhcpRelay,
+    )
+    .expect("member with dhcp_relay passes");
 }

@@ -164,6 +164,15 @@
       "reqs": ["CLD-901"],
       "code": "crates/wrendns-tunnel/src"
     },
+    "wrendns-platform": {
+      "layer": "control",
+      "summary": "Pure verifier for the ADR-1062 platform channel (key manifests, timestamps, content envelopes) and licensed companion entitlements.",
+      "detail": "Verifies offline-root-signed yearly key manifests (Ed25519), hourly freshness timestamps with an authenticated clock floor, scoped content envelopes (ECDSA P-256 and Ed25519 over strict RFC 8785 JCS) with compromised_after revocation rollback and freeze-on-expiry rules, and per-tenant companion entitlements with capped billing and offline graces. Completely pure with no I/O, locks, or unsafe code, and never on the DNS query path.",
+      "types": ["ManifestStore", "TimestampStore", "ContentStore", "EntitlementStore", "KeyManifest", "SignedEnvelope", "EntitlementStatus"],
+      "adrs": ["ADR-1062", "ADR-1121"],
+      "reqs": ["API-906", "CLU-004"],
+      "code": "crates/wrendns-platform/src"
+    },
     "wrendns-config": {
       "layer": "control",
       "summary": "The TOML schema, validation, defaults, and shared vs node-local sections.",

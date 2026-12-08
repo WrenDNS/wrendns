@@ -7,7 +7,7 @@
   import { api, type GeoipEdition as EditionId, type S } from '../api';
   import ErrorNote from './ErrorNote.svelte';
   import AllowOwnFetch from './AllowOwnFetch.svelte';
-  import { STATE_WORDS, ERROR_WORDS, when, size, percent, EDITIONS } from '../geoip';
+  import { STATE_WORDS, errorWord, when, size, percent, EDITIONS } from '../geoip';
 
   let {
     edition,
@@ -102,7 +102,7 @@
         <dd class="warn-text" data-testid={`geoip-${id}-error`}><code>{entry.lastError}</code>: <AllowOwnFetch host={entry.blockedHost} list={entry.blockedList} testid={`geoip-${id}-own-block`} /> The previous database, if there is one, is kept.</dd>
       {:else if entry.lastError}
         <dt>Last error</dt>
-        <dd class="warn-text" data-testid={`geoip-${id}-error`}><code>{entry.lastError}</code>: {ERROR_WORDS[entry.lastError] ?? 'not accepted'}.{#if entry.lastErrorDetail} <span data-testid={`geoip-${id}-error-detail`}>{entry.lastErrorDetail}.</span>{/if} The previous database, if there is one, is kept.</dd>
+        <dd class="warn-text" data-testid={`geoip-${id}-error`}><code>{entry.lastError}</code>: {errorWord(entry.lastError) ?? 'not accepted'}.{#if entry.lastErrorDetail} <span data-testid={`geoip-${id}-error-detail`}>{entry.lastErrorDetail}.</span>{/if} The previous database, if there is one, is kept.</dd>
       {/if}
     </dl>
     {#if checked}
@@ -119,7 +119,7 @@
         {#if checked.ok}
           <dd data-testid={`geoip-${id}-check-verdict`}>The install can go ahead: press Download.</dd>
         {:else}
-          <dd class="warn-text" data-testid={`geoip-${id}-check-verdict`}><code>{checked.code ?? 'failed'}</code>: {ERROR_WORDS[checked.code ?? ''] ?? 'the install would not be accepted'}.{#if checked.detail} {checked.detail}.{/if}</dd>
+          <dd class="warn-text" data-testid={`geoip-${id}-check-verdict`}><code>{checked.code ?? 'failed'}</code>: {errorWord(checked.code) ?? 'the install would not be accepted'}.{#if checked.detail} {checked.detail}.{/if}</dd>
         {/if}
       </dl>
     {/if}

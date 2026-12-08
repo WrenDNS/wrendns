@@ -745,6 +745,15 @@ pub(crate) async fn backup_download(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: CLD-901 (`spec/14` §12.2) — backups are refused through the cloud relay by default.
+    if crate::auth::is_relayed(&ext) {
+        return Problem::new(
+            Code::RemoteNotAllowed,
+            "backups can't be downloaded through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your local network.")
+        .into_response();
+    }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
     backup_response(backend, &auth, &actor, false, None).await
 }
@@ -817,6 +826,17 @@ pub(crate) async fn backup_create(
                 "agent tokens can't make backups, whatever their scopes",
             )
             .hint("A backup holds password hashes and, with a passphrase, every stored secret: it is for people.")
+            .into_response(),
+        );
+    }
+    // REQ: CLD-901 (`spec/14` §12.2) — backups are refused through the cloud relay by default.
+    if crate::auth::is_relayed(&ext) {
+        return no_store(
+            Problem::new(
+                Code::RemoteNotAllowed,
+                "backups can't be created through the remote connection",
+            )
+            .hint("Sign in to the node's own web UI on your local network.")
             .into_response(),
         );
     }
@@ -3552,9 +3572,10 @@ async fn from_ui_on_needs_recent_sign_in(
     ext: &axum::http::Extensions,
     node: &str,
 ) -> Result<(), Problem> {
-    // REQ: API-910 (T43.6, ADR-1124 point 18, ADR-1125 points 19i and 23e) — never through the
-    // cloud's tunnel until the remote UI and its rule are recorded, whatever the value now.
-    if ext.get::<crate::auth::ThroughTunnel>().is_some() {
+    // REQ: API-910 (T43.6, ADR-1124 point 18, ADR-1125 points 19i and 23e), CLD-901 — never
+    // through the cloud's tunnel until the remote UI and its rule are recorded, whatever the value
+    // now.
+    if crate::auth::is_relayed(ext) {
         return Err(Problem::new(
             Code::RemoteNotAllowed,
             "updates from the web UI can't be turned on through the remote connection",
@@ -4082,6 +4103,14 @@ impl Op {
             Self::Managed(ManagedKind::TelemetryQlog, _) => "qlog_settings",
             Self::Managed(ManagedKind::TelemetryMetrics, _) => "metrics_settings",
             Self::Managed(ManagedKind::TelemetryDnstap, _) => "dnstap_settings",
+        }
+    }
+    /// REQ: API-004, CLD-902 (T36.6 AC 10; ADR-1049, ADR-1063) — the synced configuration kind
+    /// key checked against `hosted_settings.sync_allowlist`.
+    fn sync_kind(&self) -> &'static str {
+        match self {
+            Self::Managed(ManagedKind::GroupSources, _) => "group",
+            other => other.audit_kind(),
         }
     }
     /// REQ: OPS-008 (T51.3) - the DHCP kinds name what a write did: `create`, `update` or `delete`.
@@ -4770,6 +4799,24 @@ async fn write_inner(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: API-004, CLD-902 (T36.6 AC 10; ADR-1049, ADR-1063) — over a hosted name, direct writes
+    // from a relayed interactive session to synced configuration kinds are refused with a clear
+    // pointer to the signing page; the same request over a verified custom domain succeeds.
+    if crate::auth::is_relayed(&ext)
+        && matches!(p.via, crate::auth::Via::Session { .. })
+        && auth.effective_host_class(&p, &headers, &ext) == crate::auth::HostClass::Hosted
+        && auth.is_kind_in_sync_allowlist(op.sync_kind())
+    {
+        return Problem::new(
+            Code::SigningRequired,
+            format!(
+                "direct writes to synced configuration kind `{}` are refused over a hosted name",
+                op.sync_kind()
+            ),
+        )
+        .hint("Sign this change on the node's signing page (/#/sign), make it on your local network, or use a verified custom domain.")
+        .into_response();
+    }
     let dry_run = dry.dry_run;
     let simulate = match simulate_opts(&dry, backend.now_unix_seconds()) {
         Ok(s) => s,
@@ -4860,7 +4907,9 @@ async fn write_inner(
     // that leaves out the address this request came from is refused, a dry run included.
     if let Op::Managed(ManagedKind::Access, body) = &op {
         let client = remote(&auth, &ext, &headers);
-        let peer = if ext.get::<crate::auth::routes::OnBehalfOf>().is_some() {
+        let peer = if ext.get::<crate::auth::routes::OnBehalfOf>().is_some()
+            || crate::auth::is_relayed(&ext)
+        {
             None
         } else {
             ext.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -4880,6 +4929,7 @@ async fn write_inner(
                 by: actor.name.clone(),
                 simulate: None,
                 role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,
@@ -4920,6 +4970,8 @@ async fn write_inner(
                 simulate: simulate.clone(),
                 origin: Some(name_origin(&p).to_owned()),
                 id: ext.get::<crate::PathDeviceId>().map(|d| d.0.clone()),
+                role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
             })
             .await
             .map(|c| serde_json::to_value(c).unwrap_or_default()),
@@ -4934,6 +4986,7 @@ async fn write_inner(
                 simulate,
                 // REQ: API-014 (T23.2) — the backend holds credential changes to the role.
                 role: Some(p.role),
+                role_name: Some(p.role_name.clone()),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,

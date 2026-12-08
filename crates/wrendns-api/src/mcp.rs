@@ -308,6 +308,32 @@ pub fn tools() -> Vec<Tool> {
                 Ok(vec![("devices".into(), "/api/v1/clients".into())])
             },
         },
+        // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — DHCPv4 read tools (`dhcp:read`, non-default).
+        // Privacy level 0 shows clear names, level 1 hashes host names with the cluster privacy
+        // key, and level 2+ returns counts only (`rowsHidden: true`, no per-lease rows).
+        Tool {
+            name: "list_dhcp_leases",
+            description: "Read-only. Active DHCPv4 leases served by WrenDNS and per-pool lease counts (`active`, `total`, `state`, `rangeStart`, `rangeEnd`). At privacy level 0 returns clear host names; at privacy level 1 host names are hashed with the cluster privacy key (MACs and IPs stay clear); at privacy level 2 and above returns pool counts only (`rowsHidden: true`, no per-lease rows or host names). Needs the dhcp:read scope (never in default scopes).",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| {
+                Ok(vec![
+                    ("status".into(), "/api/v1/dhcp/status".into()),
+                    ("leases".into(), "/api/v1/dhcp/leases".into()),
+                ])
+            },
+        },
+        Tool {
+            name: "get_dhcp_status",
+            description: "Read-only. DHCPv4 runtime status: whether DHCP is enabled, bind errors, serving refusal reason, section 1.1 service-impact summary, per-pool state (`off`, `listen_only`, `serving`), active/total lease counts, running safety waits (`W`/`Wl`), unanswered and renewed-in-wait counts, passive observations (foreign DHCP servers, router overlaps, and aggregate conflict/claim counts; per-device rows are hidden at privacy level 2 and above), and cluster DHCP serving record and replication state. There are no tools for guarded or typed DHCP actions (switch-on, Check now, lease release, end of Wl, removal statement, new record, store restored): an admin performs those in the web UI. Needs the dhcp:read scope (never in default scopes).",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| {
+                Ok(vec![
+                    ("status".into(), "/api/v1/dhcp/status".into()),
+                    ("observations".into(), "/api/v1/dhcp/observations".into()),
+                    ("cluster".into(), "/api/v1/dhcp/cluster".into()),
+                ])
+            },
+        },
         // REQ: API-013 (T22.2)
         Tool {
             name: "list_networks",
@@ -362,6 +388,14 @@ pub fn tools() -> Vec<Tool> {
                     "/api/v1/dns-providers".into(),
                 )])
             },
+        },
+        // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (read-only, no tokens; no
+        // tool adds, edits, discovers or removes a companion).
+        Tool {
+            name: "list_companions",
+            description: "Read-only. The registered companion pages visible to this caller: each companion's id, label, section, pages, origin, health state, and open mode (never any companion token). There is no tool to discover, register, edit, or remove a companion: an administrator does that in Settings, Companions. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("companions".into(), "/api/v1/companions".into())]),
         },
         // REQ: API-016 (T23.11, ADR-984) - event sinks and the OTLP export, tokens by name only; no
         // tool sets one (admin-only, no agent scope).
@@ -1024,6 +1058,36 @@ pub fn tools() -> Vec<Tool> {
             description: "Read-only. Updates from the web UI: every cluster member's version, install type (native, container, helm), release channel and update helper (absent, present, unreachable, off with what turns it off, units_outdated), its last update job, the newest verified release, and the current or last update rollout with each node's step. Starting, retrying, continuing or cancelling an update is an admin's click in the web UI, never an agent's. Needs config:read.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("updates".into(), "/api/v1/updates".into())]),
+        },
+        // REQ: CLD-901, CLD-902, CLD-912, API-906 (T36.4, T36.5, T36.18; `spec/13` §3.1, §3.2; `spec/14` §13)
+        Tool {
+            name: "cloud_status",
+            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("cloud".into(), "/api/v1/cloud/status".into())]),
+        },
+        // REQ: API-004 (T36.3; ADR-1049 points 5, 8)
+        Tool {
+            name: "list_roles",
+            description: "Read-only. Lists the built-in RBAC presets (viewer, operator, admin), every custom role stored on this node (with its permissions and assignee counts), and the catalog of object kinds and verbs. Pass `name` to read one role in detail. Creating, updating, and deleting custom roles are admin-only and have no MCP tool. Needs config:read.",
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "Optional role name (built-in preset or custom slug) to fetch one role."
+                        }
+                    },
+                    "additionalProperties": false
+                })
+            },
+            calls: |a| {
+                Ok(match s(a, "name") {
+                    Some(name) => vec![("role".into(), format!("/api/v1/roles/{}", enc(&name)))],
+                    None => vec![("roles".into(), "/api/v1/roles".into())],
+                })
+            },
         },
         Tool {
             name: "plan_update_cluster",
@@ -2115,6 +2179,59 @@ pub fn write_tools() -> Vec<WriteTool> {
                 })
             },
         },
+        // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — plan-only DHCPv4 reservation write (add,
+        // update, or remove). Admin-owned token with `config:write:dhcp` only; never touches pools
+        // or guarded/typed DHCP actions.
+        WriteTool {
+            name: "plan_set_dhcp_reservation",
+            description: "Plans a change (nothing changes until apply_plan). Adds, updates, or removes a DHCPv4 reservation keyed by MAC address (`[[dhcp.reservation]]`). Give `mac` and `ip` (inside a configured pool) to add or update a reservation, with optional `hostname`, `client` (existing `[[client]]` id — never changes the client's group or writes the CMDB), and `note`; or set `remove: true` to plan removing the reservation for `mac`. File-defined reservations are read-only. Never changes DHCP pools, serving state, or guarded/typed DHCP actions. Needs the config:write:dhcp scope (admin-owned agent token only; never in default scopes or config:write:*).",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "mac": {"type": "string", "description": "Client MAC address (e.g. aa:bb:cc:dd:ee:ff)."},
+                "ip": {"type": "string", "description": "Reserved IPv4 address inside a configured pool (required unless remove is true)."},
+                "hostname": {"type": "string", "description": "Optional host name sent in DHCP option 12 (one DNS label)."},
+                "client": {"type": "string", "description": "Optional [[client]] registry id to link this reservation to; never changes the client's group."},
+                "note": {"type": "string", "description": "Optional operator note (at most 128 characters)."},
+                "remove": {"type": "boolean", "description": "Set true to plan removing the reservation for `mac` instead of setting it."},
+                "reason": reason_schema()
+            }, "required": ["mac", "reason"], "additionalProperties": false})
+            },
+            effect: Effect::Plan,
+            destructive: false,
+            write: |a| {
+                let mac = need(a, "mac")?;
+                let remove = a.get("remove").and_then(Value::as_bool).unwrap_or(false);
+                if remove {
+                    if a.get("ip").is_some_and(|v| !v.is_null()) {
+                        return Err("give either `ip` or `remove: true`, not both".into());
+                    }
+                    return Ok(Write {
+                        method: "DELETE",
+                        path: format!("/api/v1/dhcp/reservations/{}", enc(&mac)),
+                        summary: format!("Remove the DHCP reservation for {mac}"),
+                        body: None,
+                        merge: None,
+                    });
+                }
+                let ip = need(a, "ip")?;
+                let body = pick(
+                    a,
+                    &[
+                        ("ip", "ip"),
+                        ("hostname", "hostname"),
+                        ("client", "client"),
+                        ("note", "note"),
+                    ],
+                );
+                Ok(Write {
+                    method: "PUT",
+                    path: format!("/api/v1/dhcp/reservations/{}", enc(&mac)),
+                    summary: format!("Reserve {ip} for {mac}"),
+                    body: Some(Value::Object(body)),
+                    merge: None,
+                })
+            },
+        },
         WriteTool {
             name: "flush_cache",
             description: "Changes at once (audited, no plan). Removes cached answers: one name (optionally everything under it), one query type (`type`, for a name or for every name), one kind (`kind`: negative = NXDOMAIN and no-data answers, bogus = failed lookups, SERVFAIL), or the whole cache; or, with `recursor` (cuts, rtts, or all), empties what the built-in recursive resolver remembers instead (zone cuts and server addresses, so the next lookup starts from the root; server round-trip times), which can't be combined with name, type or kind. On every node unless `node` names one. The next query is asked upstream again. Blocked answers are never cached. Flushing everything or a recursor's cuts costs a burst of upstream queries. Needs the ops:cache scope.",
@@ -2775,6 +2892,8 @@ pub struct Mcp {
     /// cloud's tunnel ([`crate::auth::ThroughTunnel`]); its in-process REST calls carry the same
     /// marker, so a refusal for the tunnel holds for a tool too.
     pub through_tunnel: bool,
+    /// REQ: CLD-901 (`spec/14` §12.2) — when present, carried onto in-process REST calls.
+    pub relay_context: Option<crate::auth::RelayContext>,
 }
 
 /// Who called: their plans key and how the audit log names them.
@@ -2962,6 +3081,9 @@ impl Mcp {
         }
         if self.through_tunnel {
             req = req.extension(crate::auth::ThroughTunnel);
+        }
+        if let Some(relay) = self.relay_context {
+            req = req.extension(relay);
         }
         let req = match body {
             Some(b) => req
@@ -3531,6 +3653,93 @@ impl Mcp {
                 );
             }
         }
+        // REQ: OPS-008, AGT-009, ADR-102 (T51.9 AC2) — DHCP MCP read tools enforce section 9.1
+        // privacy shaping uniformly: `list_dhcp_leases` returns only own DHCP leases plus per-pool
+        // counts (hashed names at level 1, counts only with no per-lease rows at level 2+), and
+        // `get_dhcp_status` withholds per-device observation rows at level 2+ (counts only).
+        if name == "list_dhcp_leases" {
+            let status_v = out.remove("status");
+            let leases_v = out.remove("leases");
+            if let Some(st) = status_v {
+                if st.get("error").is_some() {
+                    out.insert("status".into(), st);
+                } else {
+                    let level = st.get("privacyLevel").and_then(Value::as_u64).unwrap_or(0);
+                    let enabled = st.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                    let counts: Vec<Value> = st
+                        .get("pools")
+                        .and_then(Value::as_array)
+                        .map(|pools| {
+                            pools
+                                .iter()
+                                .map(|p| {
+                                    json!({
+                                        "pool": p.get("pool").cloned().unwrap_or(Value::Null),
+                                        "state": p.get("state").cloned().unwrap_or(Value::Null),
+                                        "active": p.get("active").cloned().unwrap_or(json!(0)),
+                                        "total": p.get("total").cloned().unwrap_or(json!(0)),
+                                        "rangeStart": p.get("rangeStart").cloned().unwrap_or(Value::Null),
+                                        "rangeEnd": p.get("rangeEnd").cloned().unwrap_or(Value::Null),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let total_active: u64 = counts
+                        .iter()
+                        .filter_map(|c| c.get("active").and_then(Value::as_u64))
+                        .sum();
+                    out.insert("enabled".into(), json!(enabled));
+                    out.insert("privacyLevel".into(), json!(level));
+                    out.insert("totalActive".into(), json!(total_active));
+                    out.insert("counts".into(), json!(counts));
+                    if level >= 2 {
+                        out.insert("rowsHidden".into(), json!(true));
+                    } else if let Some(lv) = leases_v {
+                        if lv.get("error").is_some() {
+                            out.insert("leases".into(), lv);
+                        } else {
+                            let own: Vec<Value> = lv
+                                .get("items")
+                                .and_then(Value::as_array)
+                                .map(|items| {
+                                    items
+                                        .iter()
+                                        .filter(|r| {
+                                            r.get("source").and_then(Value::as_str) == Some("dhcp")
+                                        })
+                                        .cloned()
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            out.insert("rowsHidden".into(), json!(false));
+                            out.insert("leases".into(), json!(own));
+                            if let Some(m) = lv.get("missingNodes").cloned() {
+                                out.insert("leasesMeta".into(), json!({"missingNodes": m}));
+                            }
+                        }
+                    }
+                }
+            } else if let Some(lv) = leases_v {
+                out.insert("leases".into(), lv);
+            }
+        }
+        if name == "get_dhcp_status" {
+            let level = out
+                .get("status")
+                .and_then(|s| s.get("privacyLevel"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if level >= 2
+                && let Some(obs) = out.get_mut("observations").and_then(Value::as_object_mut)
+                && !obs.contains_key("error")
+            {
+                obs.insert("rowsHidden".into(), json!(true));
+                obs.insert("conflicts".into(), json!([]));
+                obs.insert("claims".into(), json!([]));
+                obs.insert("wouldHaveDone".into(), json!([]));
+            }
+        }
         // REQ: OBS-033 — the overview's changes: how many, and the latest three.
         if name == "get_overview"
             && let Some(page) = out.get("changes").cloned()
@@ -3676,12 +3885,22 @@ pub async fn post(
     ext: axum::http::Extensions,
     body: axum::body::Bytes,
 ) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.6a AC 4) — remote MCP is off by default.
+    if crate::auth::is_relayed(&ext) {
+        return crate::problem::Problem::new(
+            crate::problem::Code::RemoteNotAllowed,
+            "remote MCP is off by default",
+        )
+        .hint("Use MCP on your local network.")
+        .into_response();
+    }
     // REQ: AGT-005 — every REST call made for this request carries its client address.
     let ip = crate::auth::routes::remote(&mcp.auth, &ext, &headers);
     let mcp = Mcp {
         on_behalf_of: Some(ip),
         forwarded_https: crate::auth::routes::is_https(&mcp.auth, &ext, &headers),
-        through_tunnel: ext.get::<crate::auth::ThroughTunnel>().is_some(),
+        through_tunnel: crate::auth::is_relayed(&ext),
+        relay_context: ext.get::<crate::auth::RelayContext>().copied(),
         ..mcp
     };
     // The caller, for plans (AGT-007): the session or token, and its audit name.
@@ -3759,7 +3978,16 @@ fn fill_from_device(body: &mut serde_json::Map<String, Value>, d: &Value) {
     }
 }
 
-pub async fn get() -> Response {
+pub async fn get(ext: axum::http::Extensions) -> Response {
+    // REQ: CLD-901 (`spec/14` §12.2; T36.6a AC 4) — remote MCP is off by default.
+    if crate::auth::is_relayed(&ext) {
+        return crate::problem::Problem::new(
+            crate::problem::Code::RemoteNotAllowed,
+            "remote MCP is off by default",
+        )
+        .hint("Use MCP on your local network.")
+        .into_response();
+    }
     (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST")]).into_response()
 }
 
@@ -4114,6 +4342,7 @@ mod api_910_tunnel_tests {
                 on_behalf_of: None,
                 forwarded_https: false,
                 through_tunnel: tunnel,
+                relay_context: None,
             };
             let (status, _) = m.get_status("/probe").await;
             assert_eq!(status, want, "through the tunnel: {tunnel}");

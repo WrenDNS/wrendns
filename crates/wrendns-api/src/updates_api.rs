@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::auth::routes::{principal, reason, remote};
-use crate::auth::{Auth, Principal, Role, ThroughTunnel, Via};
+use crate::auth::{Auth, Principal, Role, Via};
 use crate::problem::{Code, Problem};
 use crate::{Backend, Shared};
 
@@ -503,7 +503,7 @@ pub fn require_update_session(p: &Principal, ext: &axum::http::Extensions) -> Re
         )
         .hint("An agent may read the status (`update_status`) and make the plan (`plan_update_cluster`); an admin starts the update from the web UI."));
     }
-    if ext.get::<ThroughTunnel>().is_some() {
+    if crate::auth::is_relayed(ext) {
         return Err(Problem::new(
             Code::RemoteNotAllowed,
             "updates can't be started, retried, continued or cancelled through the remote connection",
@@ -1269,9 +1269,10 @@ pub(crate) async fn oidc_return(
     let binding = crate::auth::routes::cookie(headers, UPDATE_BIND_COOKIE)
         .unwrap_or_default()
         .to_owned();
-    // REQ: API-910 (ADR-1124 point 18, ADR-1125 point 28g) — the return makes the primary perform
-    // the operation, so a request through the cloud's tunnel sends nothing, as the begin is refused.
-    let tunnel = ext.get::<ThroughTunnel>().is_some();
+    // REQ: API-910 (ADR-1124 point 18, ADR-1125 point 28g), CLD-901 — the return makes the primary
+    // perform the operation, so a request through the cloud's tunnel sends nothing, as the begin is
+    // refused.
+    let tunnel = crate::auth::is_relayed(ext);
     // REQ: API-910 (ADR-1125 points 28f and 29a) — the callback needs no sign-in: only a state of
     // the exact shape the primary makes (`upd_` and 32 lowercase hexadecimal digits), a code within
     // 4 KiB and a binding cookie this node's own begin issued (used once) go to the primary;
@@ -1305,6 +1306,7 @@ pub(crate) async fn oidc_return(
                         kind: "oidc",
                         remote: Some(remote(auth, ext, headers).to_string()),
                         reason: None,
+                        relay: ext.get::<crate::auth::RelayContext>().copied(),
                     };
                     audit_at_entry(auth, actor, op_action(&d.op), op_detail(&d), &d.done).await;
                     let node = d.node.clone().unwrap_or_default();
