@@ -359,7 +359,7 @@ fn api_906_device_domain_origin_uses_the_name_not_the_cluster_node_id() {
         &["*.example.com", "nas.example.com", "192.0.2.10"],
         true,
         |c| {
-            named(c, "pi-1");
+            named(c, "node-a");
             c.api.public_url = Some(SafeString::new("https://dns.example.com").unwrap());
             c.local.device_domain = Some(SafeString::new("home.arpa").unwrap());
         },
@@ -369,8 +369,8 @@ fn api_906_device_domain_origin_uses_the_name_not_the_cluster_node_id() {
         snap.api,
         strs(&[
             "https://dns.example.com",
-            "https://pi-1.example.com",
-            "https://pi-1.home.arpa",
+            "https://node-a.example.com",
+            "https://node-a.home.arpa",
             "https://nas.example.com",
         ])
     );
