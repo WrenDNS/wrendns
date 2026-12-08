@@ -30,7 +30,7 @@
 | Ops | `/backup`, `/restore`, `/import/pihole`, `/import/technitium`, `/audit`, `/system/info`, `/system/health` (healthy, degraded, or severe, and why; OBS-015), `/healthz`, `/readyz`, `/livez`, `/metrics` |
 
 ## 3. UI scope (API-005)
-Tech: Svelte 5 + Vite + TypeScript, uPlot for charts (fast, tiny), no CSS framework (design tokens + CSS variables), embedded in the binary. Budget: ≤ 512 KiB gzipped total (ADR-1020; 400 KiB before) and first paint < 1 s on a Pi-served LAN. Responsive down to 360 px (phone use is common for "pause blocking").
+Tech: Svelte 5 + Vite + TypeScript, uPlot for charts (fast, tiny), no CSS framework (design tokens + CSS variables), embedded in the binary. Budget: ≤ 520 KiB gzipped total (ADR-1137; 512 KiB before, ADR-1020; 400 KiB before that) and first paint < 1 s on a Pi-served LAN. Responsive down to 360 px (phone use is common for "pause blocking").
 
 | Page | Must show |
 |---|---|
