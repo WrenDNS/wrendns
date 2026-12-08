@@ -70,10 +70,14 @@ for (const id of providers) {
     // Keycloak asks "Do you want to log out?" (no id_token_hint is sent; ADR-034).
     const confirm = page.getByRole('button', { name: /^(Logout|Log out)$/i });
     // Keycloak returns to WrenDNS; Authentik's default flow shows its own "logged out of
-    // WrenDNS" page instead. Either way the WrenDNS session is over.
-    const ended = page
-      .getByRole('heading', { name: 'Sign in' })
-      .or(page.getByRole('heading', { name: /logged out of WrenDNS/ }));
+    // WrenDNS" page instead. Each provider's own end page is waited for: WrenDNS draws its
+    // "Sign in" heading for a moment before it sends the browser to Authentik, and a check that
+    // took either heading could pass on that moment, so the `goto` below then raced Authentik's
+    // redirect and ended on Authentik's page (CI 2026-12-08).
+    const ended =
+      id === 'keycloak'
+        ? page.getByRole('heading', { name: 'Sign in' })
+        : page.getByRole('heading', { name: /logged out of WrenDNS/ });
     // Keycloak always asks, so its question is waited for and clicked (not asked for once with a
     // short limit: on a busy machine its page can take longer to draw, and the end check would
     // then run against the question page). Authentik does not ask.
