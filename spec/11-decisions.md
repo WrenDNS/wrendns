@@ -7632,3 +7632,13 @@ What the simulator found and what it shows (exactly, from `FINDINGS.md`, "State 
 5. **N-1 cluster security gate `Feature::CustomRoles` (`custom_roles`).** Creating a custom role (`POST /api/v1/roles`) or assigning a custom role to a user (`POST`/`PATCH /api/v1/users`) or hosted subject (`POST /api/v1/cloud/hosted/pending/{subject}/approve`, `PUT /api/v1/cloud/hosted/subjects/{subject}`) requires every cluster member to announce `custom_roles`, returning `409 upgrade_required` in mixed-version clusters so an older replica can never misinterpret a custom role name.
 
 **Consequences.** Zero risk of privilege escalation into guarded/admin surfaces or misparsed roles on un-upgraded replicas; existing built-in `viewer`, `operator`, and `admin` presets and `[auth.oidc]` TOML configs remain 100% backward-compatible. Supporting custom role names in TOML OIDC group rules later remains an additive, non-breaking extension if ever needed.
+
+## ADR-1137 — The web UI's size budget is 520 KiB gzipped (Accepted 2026-12-08; API-005; amends ADR-1020)
+
+**Context.** ADR-1020 set the budget at 512 KiB gzipped and said the next step near the limit was to move the help glossary to the API and split the brand icons, not another raise without an ADR. Both steps are done (`docs/design/ui-bundle-audit.md`, T35.8). On 2026-12-08 `main` built at 510.8 KiB. Dependabot PR #295 (svelte 5.59.2, vite 8.4.0, `@sveltejs/vite-plugin-svelte` 7.3.2, svelte-check 4.7.9) builds at 515.3 KiB: the 4.5 KiB come from the toolchain update, not from new UI code.
+
+**Decision (owner, 2026-12-08).** The budget is **520 KiB gzipped** in total, counted as before over every file in `ui/dist` by `ui/scripts/postbuild.mjs`. The per-chunk caps are unchanged (the map and world chunks at most 30 KiB each), the main bundle still carries no page-only code, and every task still records its size delta.
+
+**Alternatives rejected.** Holding the toolchain update (security and bug fixes would wait on UI trimming); trimming about 4 KiB of UI code first (the owner chose the raise; a lazy split alone saves nothing, because the gate counts every file in `ui/dist`).
+
+**Consequences.** `postbuild.mjs` and the Playwright checks `obs_901`, `obs_902` and `api_910` check 520 KiB; `spec/02` and `spec/07` say so. The image gate (25 MiB per architecture, ADR-916) is unaffected: 8 KiB is under 0.04 % of it. The rule of ADR-1020 stands: a further raise needs its own ADR.

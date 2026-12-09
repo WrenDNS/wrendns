@@ -822,7 +822,7 @@ test('api_910 the update dialog is a lazy chunk and passes the WCAG checks', asy
   await page.context().close();
 });
 
-test('api_910 the main bundle and dist stay under 512 KiB gzipped, the update chunk apart', () => {
+test('api_910 the main bundle and dist stay under 520 KiB gzipped, the update chunk apart', () => {
   const dist = resolve(process.cwd(), 'dist');
   const files: { rel: string; size: number }[] = [];
   const walk = (d: string) => {
@@ -838,6 +838,6 @@ test('api_910 the main bundle and dist stay under 512 KiB gzipped, the update ch
   const total = files.reduce((s, f) => s + f.size, 0);
   console.log(`main ${(main / 1024).toFixed(1)} KiB, update chunk ${(chunk / 1024).toFixed(1)} KiB, dist ${(total / 1024).toFixed(1)} KiB gzipped`);
   expect(chunk, 'the update views are their own chunk').toBeGreaterThan(0);
-  expect(main).toBeLessThanOrEqual(512 * 1024);
-  expect(total).toBeLessThanOrEqual(512 * 1024); // ADR-1020
+  expect(main).toBeLessThanOrEqual(520 * 1024);
+  expect(total).toBeLessThanOrEqual(520 * 1024); // ADR-1137
 });
