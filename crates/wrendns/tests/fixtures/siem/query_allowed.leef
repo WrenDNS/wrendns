@@ -1,0 +1,1 @@
+LEEF:2.0|WrenDNS|WrenDNS|VERSION|dns.query|^|devTime=2026-12-09T10:00:00.123Z^devTimeFormat=yyyy-MM-dd'T'HH:mm:ss.SSSX^src=192.0.2.10^identHostName=node-a^cat=dns^sev=1^proto=udp^request=example.com^clientName=laptop^group=family^qtype=A^outcome=success^act=allowed^answers=1^responseBytes=64

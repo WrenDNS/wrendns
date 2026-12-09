@@ -1,0 +1,1 @@
+LEEF:2.0|WrenDNS|WrenDNS|VERSION|user.create|^|devTime=2026-12-09T10:00:00.000Z^devTimeFormat=yyyy-MM-dd'T'HH:mm:ss.SSSX^src=198.51.100.7^identHostName=node-a^usrName=admin^cat=audit^sev=5^act=user.create^outcome=success^target=alice^actorKind=user^seq=42

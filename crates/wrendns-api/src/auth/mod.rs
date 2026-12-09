@@ -29,13 +29,94 @@ pub use roles::{
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use wrendns_store::state::{NewAudit, State, StateError, User};
+use wrendns_store::state::{AuditEntry, NewAudit, State, StateError, User};
 
 use crate::problem::{Code, Problem};
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — one audit entry as the event sinks take it. The
+/// entry's `detail` is left out on purpose: it can hold a value that must not leave the node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEvent {
+    pub seq: u64,
+    pub ts: u64,
+    pub actor: String,
+    pub actor_kind: String,
+    pub remote: Option<String>,
+    pub action: String,
+    pub target: String,
+    pub reason: Option<String>,
+}
+
+impl From<&AuditEntry> for AuditEvent {
+    fn from(e: &AuditEntry) -> Self {
+        Self {
+            seq: e.seq,
+            ts: e.ts,
+            actor: e.actor.clone(),
+            actor_kind: e.actor_kind.clone(),
+            remote: e.remote.clone(),
+            action: e.action.clone(),
+            target: e.target.clone(),
+            reason: e.reason.clone(),
+        }
+    }
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — the bounded feed from the audit append to the event
+/// sinks. Off until a sink names `audit`; a full feed drops the entry and counts it, and never
+/// blocks or fails the audit write.
+#[derive(Debug)]
+pub struct AuditFeed {
+    tx: SyncSender<AuditEvent>,
+    enabled: AtomicBool,
+    dropped: AtomicU64,
+}
+
+impl AuditFeed {
+    /// A feed holding up to `capacity` entries, and the receiving end the sinks read.
+    pub fn new(capacity: usize) -> (Arc<Self>, Receiver<AuditEvent>) {
+        let (tx, rx) = sync_channel(capacity.max(1));
+        (
+            Arc::new(Self {
+                tx,
+                enabled: AtomicBool::new(false),
+                dropped: AtomicU64::new(0),
+            }),
+            rx,
+        )
+    }
+
+    /// Turns the feed on (a sink names `audit`) or off.
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Release);
+    }
+
+    /// Whether any sink wants audit entries.
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    /// Entries that were not taken because the feed was full (or gone) since start.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Offers one entry without waiting.
+    pub fn offer(&self, e: AuditEvent) {
+        if !self.enabled() {
+            return;
+        }
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send(e) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
 
 /// What a user may do (`spec/08` §6).
 #[derive(
@@ -573,6 +654,9 @@ pub struct Auth {
     /// REQ: CLU-003 (T9.1, ADR-045) — set on a replica: users and tokens come from this
     /// primary (its UI address), so changing them here is refused.
     identity_primary: Mutex<Option<String>>,
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — where audit entries go for the event sinks, set
+    /// once at start; the feed does nothing until a sink names `audit`.
+    audit_feed: OnceLock<Arc<AuditFeed>>,
     /// REQ: API-006 (review 06 q2) — audit writes that failed since the last good one: how
     /// many, and the latest error ([`Auth::audit_ready`]).
     audit_gap: Mutex<Option<(u64, String)>>,
@@ -681,6 +765,7 @@ impl Auth {
             agents: agent::Policy::default(),
             plans: crate::plans::Plans::default(),
             identity_primary: Mutex::new(None),
+            audit_feed: OnceLock::new(),
             password_checks: std::sync::atomic::AtomicU32::new(0),
             audit_gap: Mutex::new(None),
             update_plans: crate::updates_api::PlanCallers::default(),
@@ -2904,15 +2989,29 @@ impl Auth {
             detail: &detail,
             reason: who.reason.as_deref(),
         };
-        if let Err(e) = self.state.audit_append(&entry) {
-            tracing::error!(action, target, "audit log write failed: {e}");
-            let mut gap = self
-                .audit_gap
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let missed = gap.as_ref().map_or(0, |(n, _)| *n) + 1;
-            *gap = Some((missed, e.to_string()));
+        match self.state.audit_append(&entry) {
+            Ok(written) => {
+                // REQ: OBS-906 (T55.1) — after the write, never before or instead of it.
+                if let Some(feed) = self.audit_feed.get().filter(|f| f.enabled()) {
+                    feed.offer(AuditEvent::from(&written));
+                }
+            }
+            Err(e) => {
+                tracing::error!(action, target, "audit log write failed: {e}");
+                let mut gap = self
+                    .audit_gap
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let missed = gap.as_ref().map_or(0, |(n, _)| *n) + 1;
+                *gap = Some((missed, e.to_string()));
+            }
         }
+    }
+
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — connects the audit append to the event sinks'
+    /// feed (once, at start). Without it, nothing is offered.
+    pub fn set_audit_feed(&self, feed: Arc<AuditFeed>) {
+        let _ = self.audit_feed.set(feed);
     }
 
     /// Drops cached Basic results for a user (password, role, or status changed).

@@ -149,6 +149,9 @@ mod settings_kinds;
 mod settings_kinds_tests;
 mod shadow;
 mod ship;
+mod siem;
+#[cfg(test)]
+mod siem_tests;
 mod simulate;
 mod sink_settings;
 #[cfg(test)]

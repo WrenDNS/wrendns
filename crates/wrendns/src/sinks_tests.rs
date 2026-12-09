@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
+use wrendns_api::auth::{Actor, Auth, Settings};
+use wrendns_config::default_sink_events;
 
 /// One request a fake collector took.
 #[derive(Debug, Clone)]
@@ -610,4 +612,237 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
     );
     let (events, _) = spill.take(100);
     assert_eq!(events, vec!["{\"mine\":1}".to_owned()]);
+}
+
+// REQ: OBS-906 (T55.1, ADR-1139 point 10) — the audit feed and the sinks' events.
+
+/// A sink for the fan-out tests: its kinds, its format, and a buffer of `cap` lines.
+fn test_out(
+    name: &str,
+    syslog: bool,
+    format: SinkFormat,
+    events: &[SinkEvent],
+    cap: usize,
+) -> (Out, Receiver<String>) {
+    let (tx, rx) = sync_channel(cap);
+    let out = Out {
+        name: name.to_owned(),
+        statuses: Vec::new(),
+        syslog,
+        format,
+        query: events.contains(&SinkEvent::Query),
+        block: events.contains(&SinkEvent::Block),
+        audit: events.contains(&SinkEvent::Audit),
+        tx,
+        dropped: Arc::new(AtomicU64::new(0)),
+        reported: 0,
+    };
+    (out, rx)
+}
+
+/// A query row for the fan-out tests (the status is set by the caller).
+fn row_with(status: &str) -> QueryRow {
+    QueryRow {
+        time: "2026-12-09T10:00:00.000Z".to_owned(),
+        ts_unix_micros: 1_796_810_400_000_000,
+        client: "192.0.2.10".to_owned(),
+        client_name: None,
+        group: None,
+        name: "example.com".to_owned(),
+        qtype: "A".to_owned(),
+        status: status.to_owned(),
+        rcode: None,
+        proto: "udp".to_owned(),
+        list: None,
+        rule: None,
+        total_ms: 0.5,
+        upstream_ms: 0.0,
+        response_bytes: 40,
+        answers: 1,
+        answer: None,
+        location: None,
+        location_unavailable: None,
+        node: Some("node-a".to_owned()),
+    }
+}
+
+fn audit_event(action: &str) -> AuditEvent {
+    AuditEvent {
+        seq: 7,
+        ts: 1_796_810_400,
+        actor: "admin".to_owned(),
+        actor_kind: "user".to_owned(),
+        remote: None,
+        action: action.to_owned(),
+        target: "alice".to_owned(),
+        reason: None,
+    }
+}
+
+/// REQ: OBS-906 — a block goes to the sinks that take blocks, an answer to those that take
+/// queries; a sink that takes neither gets nothing.
+#[test]
+fn obs_906_events_choose_the_sinks() {
+    let (q, q_rx) = test_out("q", false, SinkFormat::JsonLines, &[SinkEvent::Query], 8);
+    let (b, b_rx) = test_out("b", false, SinkFormat::JsonLines, &[SinkEvent::Block], 8);
+    let (both, both_rx) = test_out(
+        "both",
+        false,
+        SinkFormat::JsonLines,
+        &default_sink_events(),
+        8,
+    );
+    let outs = vec![q, b, both];
+    fan_query(&outs, Status::Blocked, &row_with("blocked"));
+    assert!(q_rx.try_recv().is_err());
+    assert!(b_rx.try_recv().is_ok());
+    assert!(both_rx.try_recv().is_ok());
+    fan_query(&outs, Status::Forwarded, &row_with("forwarded"));
+    assert!(q_rx.try_recv().is_ok());
+    assert!(b_rx.try_recv().is_err());
+    assert!(both_rx.try_recv().is_ok());
+}
+
+/// REQ: OBS-906 — the statuses list still filters the query events of a sink.
+#[test]
+fn obs_906_statuses_still_filter_queries() {
+    let (mut only_cached, rx) =
+        test_out("c", false, SinkFormat::JsonLines, &default_sink_events(), 8);
+    only_cached.statuses = vec![Status::Cached];
+    fan_query(
+        std::slice::from_ref(&only_cached),
+        Status::Forwarded,
+        &row_with("forwarded"),
+    );
+    assert!(rx.try_recv().is_err());
+    fan_query(
+        std::slice::from_ref(&only_cached),
+        Status::Cached,
+        &row_with("cached"),
+    );
+    assert!(rx.try_recv().is_ok());
+}
+
+/// REQ: OBS-905 (T55.1) — each sink gets the text of its own format, and a syslog line carries
+/// the RFC 5424 severity and the MSGID in front of it.
+#[test]
+fn obs_905_each_sink_gets_its_format() {
+    let (syslog, s_rx) = test_out("s", true, SinkFormat::Cef, &default_sink_events(), 8);
+    let (file, f_rx) = test_out("f", false, SinkFormat::Leef, &default_sink_events(), 8);
+    let (json, j_rx) = test_out("j", false, SinkFormat::JsonLines, &default_sink_events(), 8);
+    let outs = vec![syslog, file, json];
+    fan_query(&outs, Status::Blocked, &row_with("blocked"));
+    let s = s_rx.try_recv().unwrap_or_default();
+    assert!(
+        s.starts_with("2026-12-09T10:00:00.000Z\t5\tquery\tCEF:0|WrenDNS|WrenDNS|"),
+        "{s}"
+    );
+    let f = f_rx.try_recv().unwrap_or_default();
+    assert!(f.starts_with("LEEF:2.0|WrenDNS|WrenDNS|"), "{f}");
+    let j = j_rx.try_recv().unwrap_or_default();
+    assert!(
+        j.starts_with('{') && j.contains("\"status\":\"blocked\""),
+        "{j}"
+    );
+}
+
+/// REQ: OBS-906 (T55.1) — an audit entry goes to the sinks that name `audit` only, in each one's
+/// format; a security change is notice (5) on syslog, a routine sign-in informational (6).
+#[test]
+fn obs_906_audit_goes_to_audit_sinks_in_their_format() {
+    let (q, q_rx) = test_out("q", true, SinkFormat::JsonLines, &default_sink_events(), 8);
+    let (a, a_rx) = test_out("a", true, SinkFormat::Ecs, &[SinkEvent::Audit], 8);
+    let outs = vec![q, a];
+    fan_audit(&outs, "node-a", &audit_event("user.create"));
+    assert!(q_rx.try_recv().is_err());
+    let line = a_rx.try_recv().unwrap_or_default();
+    assert!(
+        line.starts_with("2026-12-09T10:00:00.000Z\t5\taudit\t{\"@timestamp\""),
+        "{line}"
+    );
+    fan_audit(&outs, "node-a", &audit_event("auth.login"));
+    let line = a_rx.try_recv().unwrap_or_default();
+    assert!(line.contains("\t6\taudit\t"), "{line}");
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — a full sink buffer drops the audit entry and counts
+/// it, and never waits.
+#[test]
+fn obs_906_full_sink_drops_and_counts_audit() {
+    let (a, rx) = test_out("a", false, SinkFormat::JsonLines, &[SinkEvent::Audit], 1);
+    let dropped = Arc::clone(&a.dropped);
+    let outs = vec![a];
+    for _ in 0..3 {
+        fan_audit(&outs, "node-a", &audit_event("token.create"));
+    }
+    assert!(rx.try_recv().is_ok());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(dropped.load(Ordering::Relaxed), 2);
+}
+
+/// REQ: OBS-906 (T55.1) — the feed is off until enabled, and a full feed drops and counts, never
+/// blocking the caller.
+#[test]
+fn obs_906_feed_is_off_until_enabled_and_counts_when_full() {
+    let (feed, rx) = AuditFeed::new(1);
+    feed.offer(audit_event("user.create"));
+    assert!(rx.try_recv().is_err(), "off by default");
+    assert_eq!(feed.dropped(), 0);
+    feed.set_enabled(true);
+    let e = audit_event("user.create");
+    feed.offer(e.clone());
+    feed.offer(e.clone());
+    assert!(rx.try_recv().is_ok());
+    assert_eq!(feed.dropped(), 1);
+    feed.set_enabled(false);
+    feed.offer(e.clone());
+    assert_eq!(feed.dropped(), 1, "off again: nothing counted");
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — the audit append is never delayed or failed by a
+/// full feed: every entry is written, the feed takes what fits and counts the rest.
+#[test]
+fn obs_906_full_feed_never_fails_the_audit_write() {
+    let state = Arc::new(wrendns_store::state::State::in_memory().unwrap());
+    let auth = Auth::new(Arc::clone(&state), Settings::default());
+    let (feed, rx) = AuditFeed::new(2);
+    feed.set_enabled(true);
+    auth.set_audit_feed(Arc::clone(&feed));
+    let who = Actor::system("test");
+    for i in 0..5 {
+        auth.record(
+            &who,
+            "token.create",
+            &format!("t{i}"),
+            &serde_json::json!({}),
+        );
+    }
+    let written = state.audit_page(None, 100, None, None).unwrap_or_default();
+    assert_eq!(written.len(), 5);
+    let mut got = 0;
+    while rx.try_recv().is_ok() {
+        got += 1;
+    }
+    assert_eq!(got, 2);
+    assert_eq!(feed.dropped(), 3);
+}
+
+/// REQ: OBS-905 (T55.1) — a webhook batch of SIEM lines is newline-delimited (NDJSON for ECS,
+/// plain text for CEF and LEEF), and each format has its content type.
+#[test]
+fn obs_905_webhook_batches_siem_lines_with_their_content_type() {
+    let lines = ["one".to_owned(), "two".to_owned()];
+    let url = "https://logs.example.net/ingest";
+    for (fmt, ct) in [
+        ("cef", "text/plain"),
+        ("leef", "text/plain"),
+        ("ecs", "application/x-ndjson"),
+    ] {
+        let c = webhook("w", url, &format!("format = \"{fmt}\"\n"));
+        assert_eq!(webhook_body(&c, &lines, "h"), "one\ntwo\n", "{fmt}");
+        assert_eq!(content_type(c.format), ct, "{fmt}");
+    }
+    let c = webhook("w", url, "format = \"json_array\"\n");
+    assert_eq!(webhook_body(&c, &lines, "h"), "[one,two]");
+    assert_eq!(content_type(c.format), "application/json");
 }

@@ -670,6 +670,17 @@ fn token_view(src: &Sources, s: &SinkConfig) -> (&'static str, Option<String>, O
     }
 }
 
+/// REQ: OBS-906 (T55.1) — the events in effect are always in the definition, the default included
+/// (the configuration omits them when they are the default), so the editor's checkboxes show them.
+fn with_events(definition: &mut serde_json::Value, s: &SinkConfig) {
+    if let Some(o) = definition.as_object_mut() {
+        o.insert(
+            "events".to_owned(),
+            serde_json::to_value(&s.events).unwrap_or_default(),
+        );
+    }
+}
+
 /// `GET /api/v1/config/entries?kind=sink`: one sink as the generic entry editor reads it (the
 /// files' are read-only there; a UI sink's file name is its `path`).
 pub(crate) fn config_entry(
@@ -681,6 +692,7 @@ pub(crate) fn config_entry(
         serde_json::to_value(s).unwrap_or_default(),
         &["url", "address"],
     );
+    with_events(&mut definition, s);
     if !from_file && s.kind == SinkKind::File {
         let dir = std::path::Path::new(cfg.node.data_dir.as_str()).join("sinks");
         if let Some(n) = s
@@ -722,6 +734,7 @@ pub(crate) fn list(src: &Sources) -> SinkList {
     let drops = src.sinks.drops();
     let entry = |s: &SinkConfig, from_file: bool| -> SinkEntry {
         let mut definition = serde_json::to_value(s).unwrap_or_default();
+        with_events(&mut definition, s);
         let mut location = match s.kind {
             SinkKind::File => s.path.as_ref().map(ToString::to_string).unwrap_or_default(),
             SinkKind::Syslog => s

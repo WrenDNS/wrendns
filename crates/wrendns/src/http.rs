@@ -1239,6 +1239,17 @@ fn render_process(w: &mut PromWriter, src: &Sources) {
             f.sample("wrendns_sink_dropped_total", &[("sink", name.as_str())], *n);
         }
     }
+    // REQ: OBS-906 (T55.1) — audit entries the feed could not take (it was full), since start.
+    w.family(
+        "wrendns_sink_audit_dropped_total",
+        "counter",
+        "Audit entries not offered to the event sinks because their feed was full; the audit write itself is not affected.",
+    )
+    .sample(
+        "wrendns_sink_audit_dropped_total",
+        &[],
+        src.sinks.audit_feed().dropped(),
+    );
     // REQ: OPS-014 (ADR-903 §3) — stored secrets by how they stand on this node.
     let st = src.secrets.status();
     if st.state != crate::secrets::store::StoreState::Ephemeral {

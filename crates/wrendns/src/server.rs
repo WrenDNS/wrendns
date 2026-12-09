@@ -1279,6 +1279,9 @@ async fn start_http(
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
         let _ = sources.auth.set(Arc::clone(&auth));
+        // REQ: OBS-906 (T55.1, ADR-1139 point 10) — audit entries reach the event sinks that name
+        // them, through the feed the sinks' manager owns (off until a sink names `audit`).
+        auth.set_audit_feed(sources.sinks.audit_feed());
         // REQ: DSC-919 (second review of T42.1) - the devices' registry IDs were given before this
         // (`with_ids_at_start`, once the server held the data directory, a first start's
         // `state.db` made for them): the configuration served here already has them.

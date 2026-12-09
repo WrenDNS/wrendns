@@ -84,13 +84,23 @@
   }
 
   const type = (v: Record<string, unknown>) => v.type as string | undefined;
-  const WEBHOOK_KEYS = new Set(['url', 'format', 'token_ref', 'token_scheme', 'batch', 'flush_secs', 'spill_max_bytes']);
+  const WEBHOOK_KEYS = new Set(['url', 'token_ref', 'token_scheme', 'batch', 'flush_secs', 'spill_max_bytes']);
   const SYSLOG_KEYS = new Set(['address', 'facility']);
   const FILE_KEYS = new Set(['path', 'max_bytes', 'keep']);
+  // REQ: OBS-905 (T55.1, ADR-1139 point 7) — a SIEM format (cef, leef, ecs) goes on syslog, file and
+  // webhook sinks; the webhook also takes the batch formats. The format list follows the kind.
+  const SIEM_FORMATS = ['json_lines', 'cef', 'leef', 'ecs'];
+  const ALL_FORMATS = ['json_lines', 'json_array', 'otlp_logs', 'cef', 'leef', 'ecs'];
   const sinkFields = $derived<Field[]>(
     patchFields(
       uiData.pageFields.sink,
-      { token_ref: { secretName: (n) => secretNameFor('sink', n, 'token') } },
+      {
+        token_ref: { secretName: (n) => secretNameFor('sink', n, 'token') },
+        format: {
+          showIf: (v) => ['webhook', 'syslog', 'file'].includes(String(type(v))),
+          optionsWhen: (v) => (type(v) === 'webhook' ? ALL_FORMATS : SIEM_FORMATS),
+        },
+      },
       (f) =>
         WEBHOOK_KEYS.has(f.key)
           ? { showIf: (v) => type(v) === 'webhook' }

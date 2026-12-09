@@ -256,7 +256,7 @@
     "sink": [
       { "key": "type", "label": "Type", "type": "select", "options": ["webhook", "syslog", "file"], "initial": "webhook", "help": "webhook: batched HTTP POSTs (Loki, Vector, Splunk, a SIEM). syslog: RFC 5424 over UDP, TCP or TLS (TCP and TLS keep events in the buffer and retry while the collector is down; drops are counted). file: JSON lines, rotated, on this node." },
       { "key": "url", "label": "URL", "type": "text", "placeholder": "https://logs.example.net/ingest", "help": "Where batches are posted. A password in the address is set in the configuration file, not here: store a token below instead." },
-      { "key": "format", "label": "Format", "type": "select", "options": ["json_lines", "json_array", "otlp_logs"], "help": "json_lines suits Loki, Vector and Fluent Bit; otlp_logs sends OpenTelemetry logs to <collector>/v1/logs." },
+      { "key": "format", "label": "Format", "type": "select", "options": ["json_lines", "json_array", "otlp_logs", "cef", "leef", "ecs"], "helpTopic": "sink-formats", "help": "json_lines suits Loki, Vector and Fluent Bit; otlp_logs sends OpenTelemetry logs to <collector>/v1/logs. cef, leef and ecs are SIEM formats (ArcSight, QRadar, Elastic) for syslog, file and webhook sinks." },
       { "key": "token_ref", "label": "Token", "type": "secret", "fileKey": "token_file", "help": "Sent as Authorization: <scheme> <token>. Stored encrypted and read for every batch, so a rotated token is used from the next one." },
       { "key": "token_scheme", "label": "Token scheme", "type": "text", "placeholder": "Bearer", "advanced": true, "help": "Bearer by default; Splunk HEC uses Splunk." },
       { "key": "batch", "label": "Events per batch", "type": "number", "placeholder": "500" },
@@ -268,6 +268,7 @@
       { "key": "max_bytes", "label": "Rotate at (size)", "type": "text", "placeholder": "100MiB", "advanced": true },
       { "key": "keep", "label": "Rotated files kept", "type": "number", "placeholder": "3", "advanced": true },
       { "key": "statuses", "label": "Only these answers", "type": "multi", "options": ["cached", "forwarded", "stale", "refreshed", "local", "special", "blocked", "refused", "rate_limited", "malformed", "servfail", "dropped"], "help": "None chosen means every event. Names and clients follow the query log's privacy level." },
+      { "key": "events", "label": "Events", "type": "checks", "options": ["query", "block", "audit"], "optionLabels": { "query": "Queries answered", "block": "Queries blocked", "audit": "Audit entries (changes and sign-ins on this node)" }, "initial": ["query", "block"], "helpTopic": "sink-events", "help": "Queries answered and blocked are sent by default. Audit entries are off until you tick them. A full buffer drops and counts them; the change itself is never held up." },
       { "key": "max_buffer", "label": "Events held while it is slow", "type": "number", "placeholder": "10000", "advanced": true, "help": "Past this, new events are dropped and counted: a slow collector never slows DNS." }
     ]
   }

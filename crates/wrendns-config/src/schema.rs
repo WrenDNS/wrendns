@@ -3352,6 +3352,35 @@ pub struct SinkConfig {
     /// Only these statuses (`blocked`, `cached`, ...); empty means all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statuses: Vec<SafeString>,
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — which events go to the sink: `query` (answered
+    /// queries), `block` (blocked queries) and `audit` (the node's audit entries, off unless
+    /// named). Default: `query` and `block`, which is every query event.
+    #[serde(
+        default = "default_sink_events",
+        skip_serializing_if = "is_default_sink_events"
+    )]
+    pub events: Vec<SinkEvent>,
+}
+
+/// REQ: OBS-906 (T55.1) — one kind of event a sink can take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SinkEvent {
+    /// A query answered (any status but blocked).
+    Query,
+    /// A query blocked by a list, a rule or a companion.
+    Block,
+    /// An audit entry of this node (a change, a sign-in, a refusal).
+    Audit,
+}
+
+/// The events a sink takes when it names none.
+pub fn default_sink_events() -> Vec<SinkEvent> {
+    vec![SinkEvent::Query, SinkEvent::Block]
+}
+
+fn is_default_sink_events(v: &[SinkEvent]) -> bool {
+    v == default_sink_events().as_slice()
 }
 
 /// An event sink's kind.
@@ -3373,6 +3402,12 @@ pub enum SinkFormat {
     /// REQ: OBS-006 (T7.17) — OpenTelemetry logs (OTLP/HTTP JSON): point `url` at
     /// `<collector>/v1/logs`.
     OtlpLogs,
+    /// REQ: OBS-905 (T55.1, ADR-1139 point 8) — `ArcSight` Common Event Format, version 0.
+    Cef,
+    /// REQ: OBS-905 (T55.1, ADR-1139 point 8) — IBM `QRadar` Log Event Extended Format, 2.0 only.
+    Leef,
+    /// REQ: OBS-905 (T55.1, ADR-1139 point 7) — Elastic Common Schema 8.x, one JSON object per line.
+    Ecs,
 }
 
 const fn default_sink_max_bytes() -> ByteSize {

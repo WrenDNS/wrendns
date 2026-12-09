@@ -5198,6 +5198,13 @@
           "default": 500,
           "minimum": 0
         },
+        "events": {
+          "description": "REQ: OBS-906 (T55.1, ADR-1139 point 10) — which events go to the sink: `query` (answered\nqueries), `block` (blocked queries) and `audit` (the node's audit entries, off unless\nnamed). Default: `query` and `block`, which is every query event.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SinkEvent"
+          }
+        },
         "facility": {
           "description": "`syslog`: the facility number (16 = local0).",
           "type": "integer",
@@ -5336,6 +5343,26 @@
         "type"
       ]
     },
+    "SinkEvent": {
+      "description": "REQ: OBS-906 (T55.1) — one kind of event a sink can take.",
+      "oneOf": [
+        {
+          "description": "A query answered (any status but blocked).",
+          "type": "string",
+          "const": "query"
+        },
+        {
+          "description": "A query blocked by a list, a rule or a companion.",
+          "type": "string",
+          "const": "block"
+        },
+        {
+          "description": "An audit entry of this node (a change, a sign-in, a refusal).",
+          "type": "string",
+          "const": "audit"
+        }
+      ]
+    },
     "SinkFormat": {
       "description": "A webhook sink's body format.",
       "oneOf": [
@@ -5350,6 +5377,21 @@
           "description": "REQ: OBS-006 (T7.17) — OpenTelemetry logs (OTLP/HTTP JSON): point `url` at\n`<collector>/v1/logs`.",
           "type": "string",
           "const": "otlp_logs"
+        },
+        {
+          "description": "REQ: OBS-905 (T55.1, ADR-1139 point 8) — `ArcSight` Common Event Format, version 0.",
+          "type": "string",
+          "const": "cef"
+        },
+        {
+          "description": "REQ: OBS-905 (T55.1, ADR-1139 point 8) — IBM `QRadar` Log Event Extended Format, 2.0 only.",
+          "type": "string",
+          "const": "leef"
+        },
+        {
+          "description": "REQ: OBS-905 (T55.1, ADR-1139 point 7) — Elastic Common Schema 8.x, one JSON object per line.",
+          "type": "string",
+          "const": "ecs"
         }
       ]
     },

@@ -2303,6 +2303,26 @@
       "docs": "event-sinks"
     },
     {
+      "id": "sink-formats",
+      "title": "The format of a sink's lines",
+      "term": "SIEM format",
+      "summary": "JSON lines is the default. CEF (ArcSight and most SIEMs), LEEF 2.0 (IBM QRadar) and ECS (Elastic Common Schema 8.11, one JSON object per line) write each event as a line your SIEM reads with its own parser. They work on syslog, file and webhook sinks.",
+      "when": "Your SIEM has a parser for one of these formats, or you feed Elastic and want its field names.",
+      "example": "A syslog sink to udp://192.168.1.20:514 with format cef: each query arrives as CEF:0|WrenDNS|WrenDNS|...|dns.query|...|1|...",
+      "caution": "Every value is escaped for its format and capped at 1,024 bytes, so one event is always one line. Names and clients follow the query log's privacy level. OTLP logs are a webhook format only.",
+      "docs": "event-sinks"
+    },
+    {
+      "id": "sink-events",
+      "title": "Which events a sink sends",
+      "term": "Event kinds",
+      "summary": "A sink sends queries answered and queries blocked by default. Tick audit entries to send this node's audit trail as well: changes to users, tokens, roles, companions and secrets, and sign-ins and refusals.",
+      "when": "You want a SIEM to see who changed what on the node, or only the blocks.",
+      "example": "A webhook sink with events Queries blocked and Audit entries: the SIEM gets every block and every change, and no answered query.",
+      "caution": "Audit entries are off until a sink names them. Each node sends its own. Audit entries never carry their detail text, and a full buffer drops and counts them without holding up the change.",
+      "docs": "event-sinks"
+    },
+    {
       "id": "otlp",
       "title": "Push metrics to an OpenTelemetry collector",
       "term": "OTLP export",

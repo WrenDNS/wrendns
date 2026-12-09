@@ -72,6 +72,52 @@ test.describe('api_016 telemetry in the UI', () => {
     }
   });
 
+  // REQ: OBS-905, OBS-906 (T55.1, ADR-1139 points 7 to 10) — a SIEM format and the audit events are
+  // chosen in the sink editor: a syslog sink offers the SIEM formats but not the batch formats, the
+  // events are checkboxes (queries answered and blocked on by default, audit entries off), and what is
+  // saved is what the node reports. Nothing listens at the address used.
+  test('obs_905 a sink takes a SIEM format and audit events from the UI', async ({ browser }) => {
+    const page = await signIn(browser, ADMIN);
+    try {
+      await page.getByRole('button', { name: 'Add sink' }).click();
+      await page.getByRole('textbox', { name: 'Name', exact: true }).fill('e2e-siem');
+      await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('syslog');
+      await page.getByRole('textbox', { name: 'Address', exact: true }).fill('udp://127.0.0.1:9');
+      // The format offers the SIEM formats on syslog; the batch formats are for webhooks.
+      const format = page.getByRole('combobox', { name: 'Format', exact: true });
+      const offered = await format.locator('option').allTextContents();
+      expect(offered).toEqual(['(default)', 'json_lines', 'cef', 'leef', 'ecs']);
+      await format.selectOption('cef');
+      // The events: queries answered and blocked are ticked by default; audit entries are not.
+      const events = page.getByTestId('checks-events');
+      await expect(events.getByRole('checkbox', { name: /Queries answered/ })).toBeChecked();
+      await expect(events.getByRole('checkbox', { name: /Queries blocked/ })).toBeChecked();
+      await expect(events.getByRole('checkbox', { name: /Audit entries/ })).not.toBeChecked();
+      await events.getByRole('checkbox', { name: /Audit entries/ }).check();
+      await page.getByRole('button', { name: 'Check', exact: true }).click();
+      await page.getByRole('button', { name: 'Apply', exact: true }).click();
+      const row = page.getByTestId('entry-row').filter({ hasText: 'e2e-siem' });
+      await expect(row).toBeVisible({ timeout: 10_000 });
+      await expect(row).toContainText('syslog: udp://127.0.0.1:9');
+      // The node reports what was saved: the format and the events, the default ones included.
+      await expect
+        .poll(
+          async () => {
+            const items = (await (await page.request.get('/api/v1/config/entries?kind=sink')).json()).items as { name: string; definition: { format?: string; events?: string[] } }[];
+            const d = items.find((s) => s.name === 'e2e-siem')?.definition;
+            return d ? { format: d.format, events: [...(d.events ?? [])].sort() } : null;
+          },
+          { timeout: 10_000 },
+        )
+        .toEqual({ format: 'cef', events: ['audit', 'block', 'query'] });
+      // Remove it again.
+      await row.getByRole('button', { name: 'Remove' }).click();
+      await expect(page.getByTestId('entry-row').filter({ hasText: 'e2e-siem' })).toHaveCount(0, { timeout: 10_000 });
+    } finally {
+      await page.close();
+    }
+  });
+
   test('api_016 a sink set by file is read-only', async ({ browser }) => {
     const page = await signIn(browser, ADMIN);
     try {

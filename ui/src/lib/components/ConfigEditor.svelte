@@ -5,8 +5,11 @@
   export type Field = {
     key: string;
     label: string;
-    type: 'text' | 'number' | 'select' | 'multi' | 'lines' | 'bool' | 'secret';
+    type: 'text' | 'number' | 'select' | 'multi' | 'checks' | 'lines' | 'bool' | 'secret';
     options?: string[];
+    /** REQ: OBS-905 (T55.1) — the options that apply to this entry's values, when they differ by
+     *  kind (a sink's format: the webhook has more than a syslog or file sink). */
+    optionsWhen?: (values: Record<string, unknown>) => string[];
     /** REQ: API-011 (T27.4) — a help topic beside the field (its `?`). */
     helpTopic?: string;
     /** REQ: API-901 (T27.4) — bounds of a `number` field (the server's limits, checked by the form). */
@@ -300,7 +303,7 @@
     for (const f of fields) if (f.showIf && !f.showIf(editing!.values)) delete v[f.key];
     for (const f of fields) {
       const x = v[f.key];
-      if (x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && f.type !== 'multi')) delete v[f.key];
+      if (x === '' || x === null || x === undefined || (Array.isArray(x) && x.length === 0 && f.type !== 'multi' && f.type !== 'checks')) delete v[f.key];
     }
     for (const f of fields) if (f.enabledWhen && !f.enabledWhen(v)) delete v[f.key];
     // REQ: OBS-903 — dotted fields go back into their object, which is rebuilt from them alone.
@@ -531,13 +534,34 @@
                 maxChips={4}
               />
             </div>
+          {:else if f.type === 'checks'}
+            <!-- REQ: OBS-906 (T55.1, ADR-1139 point 10) — one checkbox per choice; the list is saved as
+                 the ones ticked, and a list with none ticked is refused by the server. -->
+            <fieldset class="checks" data-testid={`checks-${f.key}`}>
+              <legend>{f.label}{#if f.helpTopic}<HelpButton id={f.helpTopic} />{/if}</legend>
+              {#each f.options ?? [] as o (o)}
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    value={o}
+                    checked={((editing.values[f.key] as string[] | undefined) ?? []).includes(o)}
+                    disabled={locked(f)}
+                    onchange={(e) => {
+                      const cur = ((editing!.values[f.key] as string[] | undefined) ?? []).filter((x) => x !== o);
+                      editing!.values[f.key] = (e.currentTarget as HTMLInputElement).checked ? [...cur, o] : cur;
+                    }}
+                  />
+                  {f.optionLabels?.[o] ?? o}
+                </label>
+              {/each}
+            </fieldset>
           {:else}
           <label data-setting={`${kind}.${f.key}`}>
             {f.label}
             {#if f.type === 'select'}
               <select bind:value={editing.values[f.key]} aria-label={f.label} disabled={locked(f)}>
                 <option value={undefined}>(default)</option>
-                {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
+                {#each (f.optionsWhen ? f.optionsWhen(editing.values) : f.options) ?? [] as o (o)}<option value={o}>{o}</option>{/each}
               </select>
             {:else if f.type === 'lines' && f.fromText}
               <textarea

@@ -1,0 +1,1 @@
+CEF:0|WrenDNS|WrenDNS|VERSION|user.create|user.create|5|rt=1796810400000 suser=admin act=user.create outcome=success src=198.51.100.7 cs1=alice cs1Label=target cs2=user cs2Label=actorKind dvchost=node-a cn1=42 cn1Label=auditSeq

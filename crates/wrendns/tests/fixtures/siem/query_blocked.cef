@@ -1,0 +1,1 @@
+CEF:0|WrenDNS|WrenDNS|VERSION|dns.block|dns.block|3|rt=1796810401500 src=192.0.2.11 request=tracker.example.net cs1=ads cs1Label=list cs2=domain cs2Label=rule cs3=family cs3Label=group cs4=AAAA cs4Label=qtype proto=tcp outcome=success act=blocked dvchost=node-a cn1=0 cn1Label=answers cn2=0 cn2Label=responseBytes

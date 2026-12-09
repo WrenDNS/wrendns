@@ -1,0 +1,1 @@
+CEF:0|WrenDNS|WrenDNS|VERSION|dns.query|dns.query|1|rt=1796810400123 src=192.0.2.10 shost=laptop request=example.com cs3=family cs3Label=group cs4=A cs4Label=qtype proto=udp outcome=success act=allowed dvchost=node-a cn1=1 cn1Label=answers cn2=64 cn2Label=responseBytes

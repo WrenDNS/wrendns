@@ -1,7 +1,8 @@
 //! OPS-005 acceptance tests: unknown keys error with path; env overrides apply.
 
 use wrendns_config::{
-    AlertWhen, ByteSize, Config, ConfigError, Loader, Role, Strategy, TelemetryMode,
+    AlertWhen, ByteSize, Config, ConfigError, Loader, Role, SinkEvent, SinkFormat, Strategy,
+    TelemetryMode,
 };
 
 const EXAMPLE: &str = include_str!("../../../docs/examples/wrendns.toml");
@@ -3323,4 +3324,59 @@ fn dsc_001_t50_1_router_config_backup_validation() {
             "kind={kind}: {errs:?}"
         );
     }
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — a sink takes query and block events by default;
+/// audit entries only when it names them, and the default is left out of the serialised sink.
+#[test]
+fn obs_906_sink_events_default_and_audit_when_named() {
+    let l = load_str("[[telemetry.sink]]\nname = \"a\"\ntype = \"file\"\npath = \"a.jsonl\"\n")
+        .unwrap();
+    let sink = &l.config.telemetry.sink[0];
+    assert_eq!(sink.events, wrendns_config::default_sink_events());
+    let v = serde_json::to_value(sink).unwrap();
+    assert!(v.get("events").is_none(), "{v}");
+
+    let l = load_str(
+        "[[telemetry.sink]]\nname = \"a\"\ntype = \"file\"\npath = \"a.jsonl\"\nevents = [\"audit\"]\n",
+    )
+    .unwrap();
+    assert_eq!(l.config.telemetry.sink[0].events, vec![SinkEvent::Audit]);
+}
+
+/// REQ: OBS-905, OBS-906 (T55.1) — the SIEM formats are accepted on syslog, file and webhook sinks;
+/// a sink with no event kind is refused, and audit entries can't go in an OTLP body.
+#[test]
+fn obs_905_siem_formats_load_and_events_are_checked() {
+    let bodies = [
+        "type = \"file\"\npath = \"a.jsonl\"\n",
+        "type = \"syslog\"\naddress = \"udp://192.0.2.1:514\"\n",
+        "type = \"webhook\"\nurl = \"https://logs.example.net/ingest\"\n",
+    ];
+    for body in bodies {
+        for fmt in ["cef", "leef", "ecs"] {
+            let toml = format!("[[telemetry.sink]]\nname = \"a\"\n{body}format = \"{fmt}\"\n");
+            let l = load_str(&toml).unwrap_or_else(|e| panic!("{fmt}: {e:?}"));
+            assert!(matches!(
+                l.config.telemetry.sink[0].format,
+                SinkFormat::Cef | SinkFormat::Leef | SinkFormat::Ecs
+            ));
+        }
+    }
+    let errs = load_str(
+        "[[telemetry.sink]]\nname = \"a\"\ntype = \"file\"\npath = \"a.jsonl\"\nevents = []\n",
+    )
+    .unwrap_err();
+    assert!(
+        paths(&errs).contains(&"telemetry.sink[0].events"),
+        "{errs:?}"
+    );
+    let errs = load_str(
+        "[[telemetry.sink]]\nname = \"a\"\ntype = \"webhook\"\nurl = \"https://logs.example.net/ingest\"\nformat = \"otlp_logs\"\nevents = [\"audit\"]\n",
+    )
+    .unwrap_err();
+    assert!(
+        paths(&errs).contains(&"telemetry.sink[0].events"),
+        "{errs:?}"
+    );
 }

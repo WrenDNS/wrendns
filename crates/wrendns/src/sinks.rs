@@ -1,5 +1,7 @@
 //! Event sinks (REQ: OBS-010, `spec/06` §5; T7.13): every query event, as the same JSON
-//! object the API's query log returns, copied to a JSON-lines file (rotated), syslog
+//! object the API's query log returns (or, with OBS-905, as a CEF, LEEF or ECS line from
+//! [`crate::siem`]; with OBS-906 a sink can also take the node's audit entries), copied to a
+//! JSON-lines file (rotated), syslog
 //! (RFC 5424 over UDP, or TCP or (T9.11) TLS with octet counting), or a batched HTTP
 //! webhook, which (T9.11) can keep refused batches on disk until the collector is back.
 //!
@@ -19,13 +21,21 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use tracing::{info, warn};
+use wrendns_api::auth::{AuditEvent, AuditFeed};
 use wrendns_api::model::QueryRow;
-use wrendns_config::{Config, SinkConfig, SinkFormat, SinkKind};
+use wrendns_config::{Config, SinkConfig, SinkEvent, SinkFormat, SinkKind};
 use wrendns_telemetry::Status;
 use wrendns_telemetry::event::{QueryEvent, Record};
 use wrendns_telemetry::ring::Sink;
 
 use crate::pipeline::Pipeline;
+use crate::siem;
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — the most audit entries the aggregator takes from the
+/// feed per tick (a tick is short; the rest wait for the next one, or are dropped by the feed).
+const AUDIT_PER_TICK: usize = 512;
+/// REQ: OBS-906 (T55.1) — the feed's capacity: entries waiting for the aggregator.
+const AUDIT_FEED_CAPACITY: usize = 4096;
 
 /// How long a removed or changed sink gets to send what it holds before it is left to finish
 /// on its own (REQ: API-016, T23.11).
@@ -33,11 +43,20 @@ const RETIRE_WAIT: Duration = Duration::from_secs(2);
 
 /// One sink as the aggregator sees it.
 #[derive(Clone)]
+// REQ: OBS-906 (T55.1) — one flag per kind of event a sink takes (query, block, audit); a set of
+// three independent switches reads best as flags.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Out {
     name: String,
     /// Statuses it wants (empty = all).
     statuses: Vec<Status>,
     syslog: bool,
+    /// REQ: OBS-905 (T55.1) — the body format: the JSON shape, or a SIEM format.
+    format: SinkFormat,
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — which events it takes.
+    query: bool,
+    block: bool,
+    audit: bool,
     tx: SyncSender<String>,
     dropped: Arc<AtomicU64>,
     reported: u64,
@@ -49,6 +68,8 @@ pub(crate) struct EventSinks {
     /// REQ: API-016 (T23.11, ADR-984) — the manager's new list of sinks, taken (`try_recv`, no
     /// lock, no wait) once per batch.
     updates: Receiver<Vec<Out>>,
+    /// REQ: OBS-906 (T55.1) — audit entries from the feed, taken in `tick`.
+    audit_rx: Receiver<AuditEvent>,
     pipeline: Arc<Pipeline>,
     node: String,
     privacy: u8,
@@ -56,6 +77,28 @@ pub(crate) struct EventSinks {
     lists: Vec<String>,
     snapshot: usize,
     last_report: Instant,
+}
+
+/// REQ: OBS-905 (T55.1) — the text a sink's line is built from, one slot per kind, so each
+/// format is built at most once per event however many sinks take it.
+#[derive(Clone, Copy)]
+enum Text {
+    Json = 0,
+    Cef = 1,
+    Leef = 2,
+    Ecs = 3,
+}
+
+impl Text {
+    const COUNT: usize = 4;
+    fn of(f: SinkFormat) -> Self {
+        match f {
+            SinkFormat::Cef => Self::Cef,
+            SinkFormat::Leef => Self::Leef,
+            SinkFormat::Ecs => Self::Ecs,
+            SinkFormat::JsonLines | SinkFormat::JsonArray | SinkFormat::OtlpLogs => Self::Json,
+        }
+    }
 }
 
 /// What a sink's thread is told: stop (after sending what it holds), and whether its kept
@@ -137,6 +180,11 @@ pub(crate) struct Manager {
     to_aggregator: Sender<Vec<Out>>,
     drops: ArcSwap<Vec<(String, Arc<AtomicU64>)>>,
     states: ArcSwap<Vec<SinkState>>,
+    /// REQ: OBS-906 (T55.1) — the feed the audit append offers to; on only while a sink names
+    /// `audit`. Set on `Auth` once it exists (`Auth::set_audit_feed`).
+    audit: Arc<AuditFeed>,
+    /// The receiving end of the feed, until the aggregator takes it (once, at start).
+    audit_rx: Mutex<Option<Receiver<AuditEvent>>>,
 }
 
 /// The manager `/metrics` reads (set once at start; tests make their own).
@@ -203,18 +251,35 @@ fn prepare(c: &SinkConfig) -> Result<Ready, String> {
 }
 
 impl Manager {
-    /// A manager and the receiving end the aggregator's [`EventSinks`] reads.
+    /// A manager and the receiving end the aggregator's [`EventSinks`] reads for sink lists. The
+    /// receiving end for audit entries is taken once with [`Self::take_audit_rx`].
     pub(crate) fn new() -> (Arc<Self>, Receiver<Vec<Out>>) {
         let (tx, rx) = channel();
+        let (audit, audit_rx) = AuditFeed::new(AUDIT_FEED_CAPACITY);
         (
             Arc::new(Self {
                 inner: Mutex::new(Inner::default()),
                 to_aggregator: tx,
                 drops: ArcSwap::from_pointee(Vec::new()),
                 states: ArcSwap::from_pointee(Vec::new()),
+                audit,
+                audit_rx: Mutex::new(Some(audit_rx)),
             }),
             rx,
         )
+    }
+
+    /// REQ: OBS-906 (T55.1) — the receiving end of the audit feed, for the aggregator (once).
+    pub(crate) fn take_audit_rx(&self) -> Option<Receiver<AuditEvent>> {
+        self.audit_rx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    /// REQ: OBS-906 (T55.1) — the audit feed, for `Auth::set_audit_feed` (once, at start).
+    pub(crate) fn audit_feed(&self) -> Arc<AuditFeed> {
+        Arc::clone(&self.audit)
     }
 
     /// Events each running sink dropped, by name.
@@ -309,6 +374,14 @@ impl Manager {
                 .unwrap_or(usize::MAX)
         });
         inner.running = kept;
+        // REQ: OBS-906 (T55.1, ADR-1139 point 10) — audit entries are offered only while a
+        // running sink names them.
+        self.audit.set_enabled(
+            inner
+                .running
+                .iter()
+                .any(|r| r.cfg.events.contains(&SinkEvent::Audit)),
+        );
         self.drops.store(Arc::new(
             inner
                 .running
@@ -469,6 +542,10 @@ fn start_one(
                 })
                 .collect(),
             syslog: s.kind == SinkKind::Syslog,
+            format: s.format,
+            query: s.events.contains(&SinkEvent::Query),
+            block: s.events.contains(&SinkEvent::Block),
+            audit: s.events.contains(&SinkEvent::Audit),
             tx,
             dropped: Arc::clone(dropped),
             reported: 0,
@@ -490,9 +567,13 @@ pub(crate) fn start(
     let (manager, updates) = Manager::new();
     manager.apply(cfg, rt, store);
     let _ = CURRENT.set(Arc::clone(&manager));
+    // `Manager::new` always makes the receiver; the fallback only avoids a panic path, and a
+    // feed with no reader just counts what it can't hold.
+    let audit_rx = manager.take_audit_rx().unwrap_or_else(|| channel().1);
     let mut sinks = EventSinks {
         outs: Vec::new(),
         updates,
+        audit_rx,
         pipeline: Arc::clone(pipeline),
         node: crate::http::node_name(cfg),
         privacy: cfg.telemetry.qlog.privacy_level,
@@ -599,45 +680,127 @@ impl EventSinks {
     }
 }
 
+impl EventSinks {
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — takes the audit entries the feed holds, at most
+    /// [`AUDIT_PER_TICK`] a tick, and offers each to the sinks that name `audit`. Off the DNS
+    /// path: this runs on the aggregator's tick.
+    fn drain_audit(&mut self) {
+        for _ in 0..AUDIT_PER_TICK {
+            let Ok(a) = self.audit_rx.try_recv() else {
+                break;
+            };
+            fan_audit(&self.outs, &self.node, &a);
+        }
+    }
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — whether a sink takes a query with this status: a
+/// block by `block`, any other answer by `query`; its statuses list filters both.
+fn takes_query(o: &Out, status: Status) -> bool {
+    (if status == Status::Blocked {
+        o.block
+    } else {
+        o.query
+    }) && (o.statuses.is_empty() || o.statuses.contains(&status))
+}
+
+/// REQ: OBS-905 (T55.1) — offers one query row to every sink that takes it. Each format is built
+/// once for the event and shared by the sinks that use it.
+fn fan_query(outs: &[Out], status: Status, row: &QueryRow) {
+    let blocked = status == Status::Blocked;
+    let mut texts: [Option<String>; Text::COUNT] = Default::default();
+    for o in outs.iter().filter(|o| takes_query(o, status)) {
+        let slot = &mut texts[Text::of(o.format) as usize];
+        if slot.is_none() {
+            *slot = query_text(Text::of(o.format), row);
+        }
+        let Some(text) = slot.clone() else { continue };
+        let line = if o.syslog {
+            // The syslog writer needs the time, the severity (notice for a block) and the MSGID.
+            format!(
+                "{}\t{}\tquery\t{text}",
+                row.time,
+                if blocked { 5 } else { 6 }
+            )
+        } else {
+            text
+        };
+        offer(o, line);
+    }
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — offers one audit entry to every sink that names
+/// `audit`, each format built once. A full sink drops it (counted); nothing waits.
+fn fan_audit(outs: &[Out], node: &str, a: &AuditEvent) {
+    let mut texts: [Option<String>; Text::COUNT] = Default::default();
+    for o in outs.iter().filter(|o| o.audit) {
+        let slot = &mut texts[Text::of(o.format) as usize];
+        if slot.is_none() {
+            *slot = Some(audit_text(Text::of(o.format), a, node));
+        }
+        let Some(text) = slot.clone() else { continue };
+        let line = if o.syslog {
+            // Notice for a security change or a refusal, informational for the rest.
+            let time = wrendns_api::time::format_us(a.ts.saturating_mul(1_000_000));
+            let sev = if siem::audit_severity(&a.action) >= 5 {
+                5
+            } else {
+                6
+            };
+            format!("{time}\t{sev}\taudit\t{text}")
+        } else {
+            text
+        };
+        offer(o, line);
+    }
+}
+
+/// REQ: OBS-905 (T55.1) — a query row as a sink's line: the JSON row, or the SIEM text.
+fn query_text(t: Text, row: &QueryRow) -> Option<String> {
+    match t {
+        Text::Json => serde_json::to_string(row).ok(),
+        Text::Cef => Some(siem::query_cef(row)),
+        Text::Leef => Some(siem::query_leef(row)),
+        Text::Ecs => Some(siem::query_ecs(row)),
+    }
+}
+
+/// REQ: OBS-906 (T55.1) — an audit entry as a sink's line.
+fn audit_text(t: Text, a: &AuditEvent, node: &str) -> String {
+    match t {
+        Text::Json => siem::audit_json(a, node),
+        Text::Cef => siem::audit_cef(a, node),
+        Text::Leef => siem::audit_leef(a, node),
+        Text::Ecs => siem::audit_ecs(a, node),
+    }
+}
+
+/// Offers a line to a sink without waiting: a full buffer (or a stopped sink) drops it, counted.
+fn offer(o: &Out, line: String) {
+    match o.tx.try_send(line) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
+            o.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Sink for EventSinks {
     fn record(&mut self, r: &Record) {
         let Record::Query(e, name, _) = r else { return };
-        let wanted = |o: &Out| o.statuses.is_empty() || o.statuses.contains(&e.status);
-        if !self.outs.iter().any(wanted) {
+        if !self.outs.iter().any(|o| takes_query(o, e.status)) {
             return;
         }
         if e.rule.is_some() {
             self.refresh_lists();
         }
         let row = self.row(e, name.as_wire());
-        let Ok(json) = serde_json::to_string(&row) else {
-            return;
-        };
-        for o in &self.outs {
-            if !wanted(o) {
-                continue;
-            }
-            let line = if o.syslog {
-                // The syslog writer needs the time and severity; it gets them in front.
-                format!(
-                    "{}\t{}\t{json}",
-                    row.time,
-                    u8::from(e.status == Status::Blocked)
-                )
-            } else {
-                json.clone()
-            };
-            match o.tx.try_send(line) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                    o.dropped.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }
+        fan_query(&self.outs, e.status, &row);
     }
 
     fn tick(&mut self, now: Instant) {
         self.take_update();
+        self.drain_audit();
         if now.duration_since(self.last_report) >= Duration::from_secs(60) {
             self.last_report = now;
             for o in &mut self.outs {
@@ -754,16 +917,18 @@ fn rotate(path: &std::path::Path, keep: u32) {
     let _ = std::fs::rename(path, numbered(1));
 }
 
-/// One RFC 5424 message: `<PRI>1 TIME HOST wrendns - query - JSON`.
-pub(crate) fn syslog_message(
+/// REQ: OBS-010, OBS-905, OBS-906 (T55.1) — one RFC 5424 message, `<PRI>1 TIME HOST wrendns -
+/// MSGID - BODY`, with the given severity (0 to 7; notice 5 for a block, informational 6 for the
+/// rest), the MSGID (`query` or `audit`), and the body as given (JSON, CEF, LEEF or ECS text).
+pub(crate) fn syslog_frame(
     facility: u8,
-    blocked: bool,
+    severity: u8,
     time: &str,
     host: &str,
-    json: &str,
+    msgid: &str,
+    body: &str,
 ) -> String {
-    // Severity: notice (5) for blocks, informational (6) for the rest.
-    let pri = u16::from(facility) * 8 + if blocked { 5 } else { 6 };
+    let pri = u16::from(facility) * 8 + u16::from(severity.min(7));
     let host: String = host
         .chars()
         .filter(char::is_ascii_graphic)
@@ -774,7 +939,7 @@ pub(crate) fn syslog_message(
     } else {
         host
     };
-    format!("<{pri}>1 {time} {host} wrendns - query - {json}")
+    format!("<{pri}>1 {time} {host} wrendns - {msgid} - {body}")
 }
 
 /// REQ: OBS-010 (T9.11) — the TLS client for a `tls://` syslog collector: the public roots
@@ -856,12 +1021,15 @@ fn syslog_writer(
             Next::Idle => continue,
             Next::End => break,
         };
-        let mut parts = line.splitn(3, '\t');
-        let (Some(time), Some(blocked), Some(json)) = (parts.next(), parts.next(), parts.next())
+        // The line: time, RFC 5424 severity, MSGID (`query` or `audit`), then the body.
+        let mut parts = line.splitn(4, '\t');
+        let (Some(time), Some(sev), Some(msgid), Some(body)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             continue;
         };
-        let msg = syslog_message(c.facility, blocked == "1", time, host, json);
+        let severity = sev.parse::<u8>().unwrap_or(6);
+        let msg = syslog_frame(c.facility, severity, time, host, msgid, body);
         if udp {
             if sock.is_none() {
                 sock = UdpSocket::bind(if target.starts_with('[') {
@@ -1080,10 +1248,22 @@ fn deliver(
     }
 }
 
+/// The `Content-Type` of a webhook batch: NDJSON for JSON lines and ECS, plain text for CEF and
+/// LEEF (one record per line, REQ: OBS-905, T55.1), JSON for a JSON array and OTLP logs.
+pub(crate) fn content_type(f: SinkFormat) -> &'static str {
+    match f {
+        SinkFormat::JsonLines | SinkFormat::Ecs => "application/x-ndjson",
+        SinkFormat::Cef | SinkFormat::Leef => "text/plain",
+        SinkFormat::JsonArray | SinkFormat::OtlpLogs => "application/json",
+    }
+}
+
 /// A webhook request body for `events`.
 pub(crate) fn webhook_body(c: &SinkConfig, events: &[String], host: &str) -> String {
     match c.format {
-        SinkFormat::JsonLines => {
+        // REQ: OBS-905 (T55.1) — CEF, LEEF and ECS lines are one line each, so they batch the
+        // same way as JSON lines (newline-delimited).
+        SinkFormat::JsonLines | SinkFormat::Cef | SinkFormat::Leef | SinkFormat::Ecs => {
             let mut s = events.join("\n");
             s.push('\n');
             s
@@ -1260,12 +1440,8 @@ pub(crate) async fn post(
     store: Option<&crate::secrets::SecretStore>,
 ) -> Result<(), String> {
     let url = c.url.as_ref().map_or("", |u| u.as_str());
-    let ct = match c.format {
-        SinkFormat::JsonLines => "application/x-ndjson",
-        SinkFormat::JsonArray | SinkFormat::OtlpLogs => "application/json",
-    };
     let mut req = http::Request::post(url)
-        .header("content-type", ct)
+        .header("content-type", content_type(c.format))
         .header("user-agent", "WrenDNS");
     // REQ: OPS-014 (ADR-903 §2) — the token from its file or the store, read per batch.
     if let Some(t) = crate::secrets::Credential::of(c.token_file.as_ref(), c.token_ref.as_ref())
@@ -1302,13 +1478,33 @@ mod tests {
     /// app name, the event as the message.
     #[test]
     fn obs_010_syslog_message() {
-        let m = syslog_message(16, true, "2026-10-06T10:00:00.000Z", "pi dns", "{\"a\":1}");
+        let m = syslog_frame(
+            16,
+            5,
+            "2026-10-06T10:00:00.000Z",
+            "pi dns",
+            "query",
+            "{\"a\":1}",
+        );
         assert_eq!(
             m,
             "<133>1 2026-10-06T10:00:00.000Z pidns wrendns - query - {\"a\":1}"
         );
-        let m = syslog_message(1, false, "t", "", "{}");
-        assert!(m.starts_with("<14>1 t - wrendns"), "{m}");
+        let m = syslog_frame(1, 6, "t", "", "audit", "{}");
+        assert!(m.starts_with("<14>1 t - wrendns - audit - "), "{m}");
+        // REQ: OBS-905 (T55.1) — the body is written as given: a SIEM line keeps its own `|`s.
+        let m = syslog_frame(
+            16,
+            6,
+            "t",
+            "h",
+            "query",
+            "CEF:0|WrenDNS|WrenDNS|x|dns.query|dns.query|1|rt=1",
+        );
+        assert!(
+            m.ends_with("- query - CEF:0|WrenDNS|WrenDNS|x|dns.query|dns.query|1|rt=1"),
+            "{m}"
+        );
     }
 
     /// REQ: OBS-010 — file rotation keeps `keep` files and drops the oldest.
@@ -1397,7 +1593,7 @@ max_buffer = 10
         let dropped = Arc::new(AtomicU64::new(0));
         let (c2, ctl2, d2) = (c.clone(), Arc::clone(&ctl), Arc::clone(&dropped));
         let th = std::thread::spawn(move || syslog_writer(&c2, &rx, "h", None, &ctl2, &d2));
-        tx.send("2026-10-06T10:00:00.000Z	0	{\"a\":1}".to_owned())
+        tx.send("2026-10-06T10:00:00.000Z	6	query	{\"a\":1}".to_owned())
             .unwrap();
         std::thread::sleep(Duration::from_millis(700));
         let l = std::net::TcpListener::bind(addr).unwrap();
@@ -1442,8 +1638,8 @@ max_buffer = 10
         let dropped = Arc::new(AtomicU64::new(0));
         let (c2, ctl2, d2) = (c.clone(), Arc::clone(&ctl), Arc::clone(&dropped));
         let th = std::thread::spawn(move || syslog_writer(&c2, &rx, "h", None, &ctl2, &d2));
-        tx.send("t	0	{}".to_owned()).unwrap();
-        tx.send("t	0	{}".to_owned()).unwrap();
+        tx.send("t	6	query	{}".to_owned()).unwrap();
+        tx.send("t	6	query	{}".to_owned()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         ctl.stop_now();
         th.join().unwrap();
@@ -1470,7 +1666,7 @@ max_buffer = 10000
         let ctl = Arc::new(Control::default());
         let dropped = Arc::new(AtomicU64::new(0));
         for _ in 0..10_000 {
-            tx.send("t	0	{}".to_owned()).unwrap();
+            tx.send("t	6	query	{}".to_owned()).unwrap();
         }
         let (c2, ctl2, d2) = (c.clone(), Arc::clone(&ctl), Arc::clone(&dropped));
         let th = std::thread::spawn(move || syslog_writer(&c2, &rx, "h", None, &ctl2, &d2));

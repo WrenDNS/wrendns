@@ -1035,6 +1035,20 @@ fn sink_one(s: &crate::SinkConfig, p: &str, r: &mut Report<'_>) {
     if s.format == crate::SinkFormat::OtlpLogs && s.kind != SinkKind::Webhook {
         r.err(format!("{p}.format"), "otlp_logs is for webhook sinks");
     }
+    // REQ: OBS-906 (T55.1) — a sink takes at least one kind of event; audit entries are not
+    // OTLP log records, so an OTLP body can't carry them.
+    if s.events.is_empty() {
+        r.err(
+            format!("{p}.events"),
+            "name at least one of query, block, audit",
+        );
+    }
+    if s.format == crate::SinkFormat::OtlpLogs && s.events.contains(&crate::SinkEvent::Audit) {
+        r.err(
+            format!("{p}.events"),
+            "audit entries can't go in an otlp_logs body: use a SIEM or JSON format",
+        );
+    }
     if s.max_buffer < 100 {
         r.err(format!("{p}.max_buffer"), "at least 100");
     }
