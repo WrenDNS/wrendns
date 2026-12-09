@@ -708,6 +708,34 @@ Two tasks from the design session of 2026-10-18, built in order T15.1 → T15.2 
   - *Done 2026-11-24 (all criteria):* `crates/wrendns-upstream/src/http1.rs` (strict response reader), `doh.rs` (ALPN choice, HTTP/1.1 pool), `upstream.rs`, `router.rs` (`doh_h2_only`); no new dependency. Tests `ups_001_http1_parser_reads_both_body_forms`, `ups_001_http1_parser_refuses_bad_input`, and in `tests/doh_http11.rs`: `ups_001_doh_http11_only_server_resolves_and_reuses_the_connection`, `ups_001_doh_http11_when_the_server_selects_no_protocol`, `ups_001_doh_http11_chunked_bodies_and_get`, `ups_001_doh_http11_bad_responses_are_refused`, `ups_001_doh_http11_connection_close_and_dropped_keepalive`, `ups_008_doh_http11_connections_are_bounded_by_pool_size`, `ups_001_doh_without_a_shared_protocol_fails_cleanly`, `ups_001_doh_http11_verifies_certificates_and_pins`; fuzz target `http1_response` (in the nightly matrix, compiled here but not run: it needs nightly). No setting, route or tool is new (`http_version` keeps its values), so no UI control; the schema description, `docs/running.md` and the site guide say HTTP/1.1.
   - *Verified 2026-11-24:* `cargo test -p wrendns-upstream --test presets_online -- --ignored`: 84 endpoints checked, 0 failed, including `https://doh.cleanbrowsing.org/doh/{family,adult,security}-filter/`.
 
+## M55 — Security integrations: SIEM formats and the block hook for WrenXDR (owner decision 2026-12-09; GitHub issue 319; ADR-1138 points 3 and 6)
+
+The node gives SIEMs their own formats and lets WrenXDR send back what it finds. The detection itself (tunnelling, exfiltration, generated domains) is built in WrenXDR's repository, not here (ADR-1138 point 3). Every task reports its image delta against ADR-916 and its memory delta against ADR-1031, and ships its UI control, help topic and Playwright test.
+
+- [ ] **T55.1 CEF, LEEF and Elastic ECS formats on the export sinks.** *(new requirement IDs set by this task; ADR-1138 point 6)* A format choice on the syslog and webhook sinks for query, block and audit events. *AC:* each format is checked against a fixture of its published field list; the size delta is reported. Depends on: nothing.
+- [ ] **T55.2 The list-action hook for companions.** *(new requirement IDs set by this task; API-906, ADR-1121; ADR-1138 point 3)* A companion with the right scope adds and removes block entries in a list of its own, each with a reason and an expiry, shown in Explain and the audit log. *AC:* an entry from a fixture companion blocks within one reload; an expired entry stops blocking; a companion cannot touch another list. Depends on: nothing.
+
+## M54 — The WrenDNS Automation kit: Terraform and Ansible (owner decision 2026-12-09; GitHub issue 318; ADR-1138 point 4)
+
+A Terraform provider and an Ansible collection for the node's settings, built on the REST API and the JSON configuration schema. They live in their own repository and change nothing in the node.
+
+- [ ] **T54.1 Design.** *(ADR-1138 point 4)* The repository, the resources (records, lists, groups, clients, DHCP pools, guarded settings as plan-only), how guarded changes are shown, and the release channel. Decides the tasks after it.
+- [ ] **T54.2 onwards.** Defined by T54.1.
+
+## M53 — WrenBridge: cloud and hybrid DNS sync (owner decision 2026-12-09; GitHub issue 317; ADR-1138 point 4)
+
+A companion that reads, and later syncs, cloud DNS zones: read-only Azure private DNS first, then Route 53 and Google Cloud DNS, Microsoft DNS later. It reuses the shipped DNS-provider engine (CLD-904) and is the first candidate for the companion plugin model.
+
+- [ ] **T53.1 Design.** *(ADR-1138 point 4; API-906, ADR-1121)* The companion's contract, credentials, the read-only Azure private DNS reader, the sync direction per provider, conflicts, and how synced zones are served (conditional forwarding or, after M34, secondary zones). Decides the tasks after it.
+- [ ] **T53.2 onwards.** Defined by T53.1.
+
+## M52 — DHCP: PXE and vendor options, then DHCPv6 (owner decision 2026-12-09; GitHub issue 316; ADR-1138 point 5)
+
+Ends ADR-1132's deferral for these items. PXE and vendor options first (a typed, admin-only option list, as `docs/design/dhcp.md` section 12 suggests), then DHCPv6. The failover rules of M51 apply unchanged; a change to them runs the simulator. Every task reports its image delta against ADR-916 and its memory delta against ADR-1031, and ships its UI control, help topic and Playwright test.
+
+- [ ] **T52.1 Design.** *(OPS-008; ADR-1132, ADR-1138 point 5)* PXE boot options, vendor and client-class options, then DHCPv6 (stateful and stateless, prefix delegation or not, router advertisements left to the router). Decides the tasks after it.
+- [ ] **T52.2 onwards.** Defined by T52.1.
+
 ## M51 — DHCPv4 for the LAN, with failover (owner decisions 2026-12-02 and 2026-12-03; GitHub issue 156; ADR-1132)
 
 **The milestone starts now (owner decision 2026-12-03, ADR-1132 point 19):** the product work begins with T51.3, one wave alongside other work, and the failover stages stay behind the simulator. The owner decided to build DHCPv4 for the LAN (ADR-1132 points 1 to 18). Opt-in and off by default: with DHCP off the thread does not start. Design: `docs/design/dhcp.md` (revision 7; its section 12 is the order below, section 4.5 the rules, section 11 the tests, section 10 the UI); the simulator `crates/wrendns-dhcp-sim` and its record `FINDINGS.md`. Requirements: OPS-008 (restored), CLU-903, OPS-905, with CLU-004, CLU-005, CLU-010, DNS-023, DSC-918, API-901. The standing rule at the top of this file applies to every task: each setting, route and tool ships its UI control, help topic and Playwright test in the same task. Every task reports its image delta against ADR-916 (25 MiB per architecture) and its memory delta against ADR-1031 (idle 32 MiB, loaded 128 MiB), and no gate is relaxed by a task (an owner decision). A change of a failover rule (section 4.5) runs the simulator (at least 20,000 schedules, no duplicate outside the listed exceptions, each mutation failing) and adds an entry to the note's revision history (ADR-1132 point 18). Decided 2026-12-03 (ADR-1132 point 19): the redundant "windows in the record" defence is kept, as defence in depth; it is not required by the simulator's result. A UniFi network's DHCP range that overlaps a pool refuses the switch-on (T51.3). Later, each its own decision (section 12 items 6 and 9, section 4.6): a standby that answers renewals, own shares, an admin mark-down, freeing on acknowledgement, a clean hand-over, host interfaces per VLAN, PXE and vendor options (a typed admin-only list), DHCPv6, a Pi-hole lease import once its file proves readable.
@@ -1232,6 +1260,8 @@ A hosted service run by MySummitKeep, LLC through which a tenant reaches their o
 - [ ] **T36.27 Entra gallery and Okta Integration Network listings (owner steps; after general availability).** *(ADR-1070 point 4; after T36.21 to T36.25)* Publisher verification completed; the Entra gallery submission (OIDC SSO and SCIM provisioning, the validation run ID attached, documentation and contacts); the OIN submission with its SCIM tests. **Ships with:** the public setup guides on the project site.
   - *AC:* (1) WrenDNS Cloud is found in both catalogs and its SSO and provisioning set up from there end to end with a test tenant.
 
+**Two more lists (owner decision 2026-12-09, ADR-1138 point 7):** the curated lists add a DoH-provider list and a newly-registered-domain list.
+
 **Curated category lists (owner decisions 2026-11-24; ADR-1087, Proposed; `docs/design/curated-category-lists.md`).** WrenDNS assembles per-category lists from permissive sources only and keeps GPL and CC BY-SA sources as separate attributed files; sources waiting on a named question (CERT Polska's custom terms, the HaGeZi and AdGuard compilations' upstreams, UT1's licence page, StevenBlack's extension upstreams and others) are held; the delivery model (hosted only, or also downloadable) is decided after the legal review in T36.28. **Every task below is after the public 1.0 release.** Reserved requirement IDs: FLT-905 (the node's side) and CLD-918 (the service's side); their rows are added to `spec/01` when T36.29 starts.
 
 - [ ] **T36.28 Legal review and maintainer letters (owner steps; after the public 1.0).** *(ADR-1087 points 2 and 12; ADR-1033; before T36.29)* A lawyer answers the design's section 7.3, questions 1 to 15, in writing (question 15 is the hosted compile of copyleft catalog lists that `hosted.md` and ADR-1064 point 4 already plan). The owner sends the letters of section 6.6 (HaGeZi, AdGuard, EasyList, UT1, Bon-Appetit, AssoEchap, CERT Polska, Scam Blocklist) and records each answer with its date. The owner then chooses the delivery model and answers the design's owner questions in section 11.2 (1 to 16 and 19), including the proposal of ADR-1087 point 13 (open question 2); ADR-1087 is amended with the choices and moves to Accepted or is withdrawn, and the amendment of `hosted.md` and ADR-1064 that open question 19 needs is made then.
@@ -1265,6 +1295,8 @@ The map, its node panels and the device panels print the API's raw shape (reason
 ## M34 — Public authoritative DNS, like BIND (owner request 2026-11-19) [fork #30]
 
 Serve the owner's own domains to the internet: primary and secondary zones, transfers with TSIG, NOTIFY, DNSSEC signing, dynamic updates, rate limiting, views, catalog zones, and a cluster in which every member serves. This reverses `spec/00` §3's non-goal ("use a real authoritative server for public zones"), so the first task records that in an ADR. **The rule that does not bend:** a public authoritative listener never recurses, caches, filters or logs the public internet by default; a node refuses to start if a public-facing listener would also recurse. Full scope and the owner decisions are in fork #30; they are asked together at the start, with "accept all recommendations".
+
+**Go, behind a feature gate (owner decision 2026-12-09, ADR-1138 point 1):** M34 is built in the node behind a feature gate, so the default image and memory stay inside their gates. T34.1 is next. After the secondary role exists, the node also subscribes to third-party RPZ feeds by zone transfer, extending T40.9 (ADR-1138 point 7).
 
 - [ ] **T34.1 Design.** *(new DNS-9xx requirements; ADR reversing the spec/00 §3 non-goal)* The authoritative engine kept off the resolver hot path (its own listeners, a compiled zone index swapped atomically), zone sources (files, API/UI), transfers (AXFR/IXFR, TSIG, NOTIFY, secondaries, hidden primary), DNSSEC signing and key rollover, RFC 2136 updates, RRL and abuse limits, views, catalog zones, cluster replication of zones and keys, BIND `named.conf` import, observability, API/MCP, the performance gate (against NSD/Knot/BIND) and the test plan. Then refine T34.2 onwards into numbered steps with acceptance criteria.
 - [ ] **T34.2 onwards.** Defined by T34.1.
@@ -1324,6 +1356,8 @@ A WrenDNS that devices use when they're away from home, hosted on a free or near
   - **Live check:** real devices on the cloud instance, only with the owner's go-ahead.
 
 ## M31 — CMDB: configuration items from many sources (owner request 2026-11-18) [fork #21]
+
+**IPAM (owner decision 2026-12-09, ADR-1138 point 2):** IPAM lives in the CMDB companion, not in the node: subnet and usage views (T25.15) and next free address first, extensible attributes and an allocation workflow later.
 
 One configuration item (CI) per real thing on the network, built from every source that reports on it: UniFi, Home Assistant, SNMP, imported scans, Pi-hole imports, DHCP leases, query attribution and Kubernetes. Each source's record is kept and linked to its CI, the owner declares the definitive source per attribute, and changes go through a MACD lifecycle (move, add, change, delete). It builds on M25's inventory (T25.1, keyed by MAC, ADR-910) and keeps M25's rules: read-only towards devices, off the DNS path, bounded storage, privacy levels respected, one management plane in a cluster. The standing rule applies: every setting and action ships with a UI control, a help topic and a Playwright test.
 
