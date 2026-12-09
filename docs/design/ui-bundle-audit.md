@@ -1,6 +1,6 @@
 # UI bundle audit (T35.8)
 
-The web UI has a budget of 512 KiB gzipped, counted over every file in `ui/dist` (ADR-1020, API-005; `ui/scripts/postbuild.mjs`). This page is the measured composition of the build on 2026-11-25 (main at the merge of `feat/public-listener-not-open-resolver`, after the first trim of 14 KiB), what could be saved, and what each idea would really do to the gate. Tasks: spec/10 T35.8.
+The web UI has a budget of 520 KiB gzipped (512 KiB until ADR-1137, 2026-12-08), counted over every file in `ui/dist` (ADR-1020, API-005; `ui/scripts/postbuild.mjs`). This page is the measured composition of the build on 2026-11-25 (main at the merge of `feat/public-listener-not-open-resolver`, after the first trim of 14 KiB), what could be saved, and what each idea would really do to the gate. Tasks: spec/10 T35.8.
 
 ## How it was measured
 

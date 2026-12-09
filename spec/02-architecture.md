@@ -35,7 +35,7 @@ wrendns run --role=controller   # control plane only (API, UI, compiler, analyti
 | `wrendns-config` | Config schema (serde), validation, env overrides, GitOps mode, migrations | |
 | `wrendns-observation` | The observation record `wrendns.observation/1` and its normalisers (serials, MACs, FQDN, status, strings), `SafeString` and the DSC-015 cleaning; shared by the node and the CMDB companion (DSC-918, ADR-1118) | `forbid(unsafe)`; off the hot path. Depends on no part of the DNS path or the node's runtime; `wrendns-config` re-exports `SafeString` from it (T31.9a). |
 | `wrendns` (bin) | CLI, role wiring, signal handling, `ctl` subcommands | |
-| `ui/` | SPA (Svelte 5 + Vite + uPlot); built output embedded with `rust-embed` | Target ≤ 512 KiB gzipped (ADR-1020). |
+| `ui/` | SPA (Svelte 5 + Vite + uPlot); built output embedded with `rust-embed` | Target ≤ 520 KiB gzipped (ADR-1020, ADR-1137). |
 
 ## 3. Threading and I/O model
 - **Runtime:** tokio multi-thread runtime for control, upstream, TLS, and HTTP work. The UDP fast path runs on **N dedicated worker threads** (N = available cores, configurable). Each worker owns its own SO_REUSEPORT UDP socket per listen address and loops `recvmmsg → process batch → sendmmsg`. That gives no cross-thread contention for the common case.
