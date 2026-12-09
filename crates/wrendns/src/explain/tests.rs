@@ -405,6 +405,53 @@ groups = ["kids"]
     );
 }
 
+/// REQ: API-912 (T55.2; ADR-1139) - a companion's block entry is a quick rule: Explain names the
+/// companion, its reason and when the entry ends, the pipeline blocks the name and its
+/// subdomains for everyone, and a lapsed entry decides nothing.
+#[test]
+fn api_912_explain_names_the_companion_its_reason_and_the_expiry() {
+    let soon = crate::pipeline::unix_now() + 3600;
+    let at = |s: u64| wrendns_api::time::format_us(s * 1_000_000);
+    let (p, sources) = setup_with(&format!(
+        r#"
+[[rule]]
+id = "c-xdr-det_1"
+action = "block"
+domain = "c2.example.org"
+note = "beacon seen in a detection"
+created_by = "companion:xdr"
+expires = "{}"
+
+[[rule]]
+id = "c-xdr-old"
+action = "block"
+domain = "old.example.org"
+note = "stale"
+created_by = "companion:xdr"
+expires = "{}"
+"#,
+        at(soon),
+        at(soon - 7200)
+    ));
+    let e = ask(&p, &sources, "www.c2.example.org", "10.0.0.9");
+    assert_eq!(e.outcome, Outcome::Blocked, "{}", e.summary);
+    assert!(
+        e.summary
+            .contains("from companion xdr: beacon seen in a detection, ends in 60 min"),
+        "{}",
+        e.summary
+    );
+    assert!(
+        served(&p, "c2.example.org", "10.0.0.5").is_some(),
+        "the pipeline blocks it too"
+    );
+    // The lapsed entry stops blocking at once, before any sweep removes it.
+    assert_eq!(
+        ask(&p, &sources, "old.example.org", "10.0.0.9").outcome,
+        Outcome::Resolved
+    );
+}
+
 /// REQ: FLT-010, FLT-013 — a block-everything schedule that's on shows up in the
 /// explanation, as the pipeline applies it.
 #[test]

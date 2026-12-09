@@ -2031,6 +2031,25 @@ async fn apply_local_write(
         entries.companions.iter().map(|(k, _)| k.clone()).collect();
     entries.companions = api_companions.clone();
 
+    // REQ: API-912 (T55.2, ADR-1139) - removing a companion removes its block entries, in the same
+    // change: nothing it wrote outlives it.
+    let mut blocks_removed: Vec<wrendns_config::RuleConfig> = Vec::new();
+    for id in previous_ids
+        .iter()
+        .filter(|id| !api_companions.iter().any(|(k, _)| k == *id))
+    {
+        let me = wrendns_api::companion_blocks_api::created_by(id);
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut entries.rules)
+            .into_iter()
+            .partition(|r| {
+                r.created_by.as_deref() == Some(me.as_str())
+                    && wrendns_config::companion::split_block_rule_id(r.id.as_str())
+                        .is_some_and(|(owner, _)| owner == id)
+            });
+        entries.rules = kept;
+        blocks_removed.extend(gone);
+    }
+
     let merged = crate::managed::merge_on(&file_cfg, &file_cfg, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
 
@@ -2069,6 +2088,7 @@ async fn apply_local_write(
     let state_write = Arc::clone(&state);
     let by_write = by.clone();
     let del_write = to_delete_companions.clone();
+    let blocks_write = blocks_removed.clone();
     let put_write = api_companions.clone();
     tokio::task::spawn_blocking(move || -> Result<(), Problem> {
         for rec_name in &records_to_delete {
@@ -2090,6 +2110,9 @@ async fn apply_local_write(
         }
         for id in &del_write {
             let _ = state_write.delete_managed(crate::managed::COMPANION, id, None);
+        }
+        for r in &blocks_write {
+            let _ = state_write.delete_managed(crate::managed::RULE, r.id.as_str(), None);
         }
         for (id, comp) in &put_write {
             let json = serde_json::to_string(comp).map_err(|e| Problem::internal(e.to_string()))?;
@@ -2119,6 +2142,24 @@ async fn apply_local_write(
     if let Some(auth) = src.auth.get() {
         for id in &to_delete_companions {
             let _ = auth.tombstone_companion_token(id, now);
+        }
+        // REQ: API-912 (T55.2) - one audit entry per block entry that went with its companion.
+        for r in &blocks_removed {
+            let id = r.id.as_str();
+            let (companion, entry) =
+                wrendns_config::companion::split_block_rule_id(id).unwrap_or(("", ""));
+            auth.record(
+                &wrendns_api::auth::Actor::system(&by),
+                wrendns_api::companion_blocks_api::ACTION_REMOVE,
+                id,
+                &serde_json::json!({
+                    "companion": companion,
+                    "entry": entry,
+                    "domain": r.domain.as_str(),
+                    "reason": r.note.as_ref().map(wrendns_config::SafeString::as_str),
+                    "removedWithCompanion": true,
+                }),
+            );
         }
         for (id, comp) in &api_companions {
             let scopes: Vec<String> = comp.scopes.iter().map(|s| s.as_str().to_owned()).collect();

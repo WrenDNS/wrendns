@@ -123,7 +123,65 @@ const RESERVED_PAGE_LABELS: &[&str] = &[
 pub const ALLOWED_CLAIMS: &[&str] = &["name", "email", "address"];
 
 /// Scopes any companion entry may hold (ADR-1121 point 2, §8.2).
-const GENERAL_SCOPES: &[&str] = &["companion:self", "dns:queries:read"];
+///
+/// REQ: API-912 (T55.2, ADR-1139 point 5) - `block:write` lets a companion add, list and remove
+/// block entries of its own. Any companion can be granted it, in the guarded registration like
+/// every scope; it is in no default or wildcard grant.
+const GENERAL_SCOPES: &[&str] = &["companion:self", "dns:queries:read", BLOCK_WRITE_SCOPE];
+
+/// REQ: API-912 (T55.2, ADR-1139 point 5) - the scope that lets a companion write its own block
+/// entries (quick rules with a `c-<companion>-<entry>` ID).
+pub const BLOCK_WRITE_SCOPE: &str = "block:write";
+
+/// REQ: API-912 (T55.2, ADR-1139 point 4) - the ID prefix of every companion block entry.
+pub const BLOCK_RULE_PREFIX: &str = "c-";
+
+/// REQ: API-912 (T55.2) - most characters of an entry name a companion chooses.
+pub const BLOCK_ENTRY_MAX: usize = 64;
+
+/// REQ: API-912 (T55.2) - whether `s` is an entry name a companion may choose: 1 to
+/// [`BLOCK_ENTRY_MAX`] characters of `[a-z0-9_.]`, starting with a letter or digit. It has no `-`,
+/// so a rule ID `c-<companion>-<entry>` splits at its last `-` into exactly one companion and one
+/// entry (a companion ID may itself hold `-`).
+#[must_use]
+pub fn valid_block_entry(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=BLOCK_ENTRY_MAX).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'.')
+}
+
+/// REQ: API-912 (T55.2) - the quick-rule ID of companion `companion`'s entry `entry`.
+#[must_use]
+pub fn block_rule_id(companion: &str, entry: &str) -> String {
+    format!("{BLOCK_RULE_PREFIX}{companion}-{entry}")
+}
+
+/// REQ: API-912 (T55.2) - the prefix of every rule ID companion `companion` owns.
+#[must_use]
+pub fn block_rule_prefix(companion: &str) -> String {
+    format!("{BLOCK_RULE_PREFIX}{companion}-")
+}
+
+/// REQ: API-912 (T55.2) - splits a companion rule ID into `(companion, entry)`, or `None` when it
+/// is not one (no prefix, an invalid companion ID or entry).
+#[must_use]
+pub fn split_block_rule_id(id: &str) -> Option<(&str, &str)> {
+    let rest = id.strip_prefix(BLOCK_RULE_PREFIX)?;
+    let (companion, entry) = rest.rsplit_once('-')?;
+    (valid_companion_id(companion) && valid_block_entry(entry)).then_some((companion, entry))
+}
+
+/// REQ: API-912 (T55.2) - true for any ID in the companion block namespace (the `c-` prefix),
+/// whether or not it parses: the routes for administrator rules refuse all of them for anyone but
+/// an administrator.
+#[must_use]
+pub fn is_block_rule_namespace(id: &str) -> bool {
+    id.len() >= BLOCK_RULE_PREFIX.len()
+        && id.as_bytes()[..BLOCK_RULE_PREFIX.len()]
+            .eq_ignore_ascii_case(BLOCK_RULE_PREFIX.as_bytes())
+}
 
 /// Additional scopes reserved strictly for `id == "cmdb"` (ADR-1121 point 2 & 2026-11-30 note).
 const CMDB_SCOPES: &[&str] = &[
@@ -1034,6 +1092,55 @@ mod tests {
         );
     }
 
+    // REQ: API-912 (T55.2, ADR-1139 point 5) - `block:write` is a scope any companion may be
+    // granted (not only the CMDB one), it is in no default grant, and granting it is a weakening
+    // that needs the guarded registration.
+    #[test]
+    fn api_912_block_write_is_grantable_to_any_companion_and_never_by_default() {
+        assert!(
+            !default_scopes()
+                .iter()
+                .any(|s| s.as_str() == BLOCK_WRITE_SCOPE)
+        );
+        let mut cfg = Config::default();
+        let mut c = sample("xdr", "xdr.home.example.net");
+        c.scopes.push(SafeString::new(BLOCK_WRITE_SCOPE).unwrap());
+        cfg.companion.push(c.clone());
+        assert_eq!(problems(&cfg), Vec::<(String, String)>::new());
+        let before = json!([sample("xdr", "xdr.home.example.net")]);
+        assert!(companion_widened(&before, &json!([c])));
+    }
+
+    // REQ: API-912 (T55.2) - an entry name and a companion's rule ID: one companion, one entry,
+    // whatever `-` the companion's ID holds.
+    #[test]
+    fn api_912_block_rule_ids() {
+        for ok in ["a", "det_1", "x.y", "0abc", &"a".repeat(64)] {
+            assert!(valid_block_entry(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "-a",
+            "a-b",
+            "A",
+            "a b",
+            "a/b",
+            "_a",
+            ".a",
+            &"a".repeat(65),
+        ] {
+            assert!(!valid_block_entry(bad), "{bad}");
+        }
+        let id = block_rule_id("xdr-b", "e1");
+        assert_eq!(id, "c-xdr-b-e1");
+        assert_eq!(split_block_rule_id(&id), Some(("xdr-b", "e1")));
+        assert_eq!(split_block_rule_id("c-xdr-b"), Some(("xdr", "b")));
+        assert_eq!(split_block_rule_id("office"), None);
+        assert_eq!(split_block_rule_id("c-X-e1"), None);
+        assert_eq!(split_block_rule_id("c-xdr-"), None);
+        assert!(is_block_rule_namespace("c-anything") && is_block_rule_namespace("C-x"));
+        assert!(!is_block_rule_namespace("cc-x") && !is_block_rule_namespace("c"));
+    }
     #[test]
     fn api_906_companion_widened_table() {
         let base = sample("xdr", "xdr.home.example.net");

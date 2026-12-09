@@ -503,7 +503,15 @@ fn quick_decision(
         return None;
     }
     let r = policy.quick.rules().get(m.rule as usize)?;
-    let mut desc = r.note.as_deref().unwrap_or(&r.domain).to_owned();
+    // REQ: API-912 (T55.2, ADR-1139) - a companion's block entry names the companion and its
+    // reason (the expiry follows below, as for any quick rule that ends).
+    let mut desc = match wrendns_config::companion::split_block_rule_id(&r.id) {
+        Some((companion, _)) if !r.allow => format!(
+            "from companion {companion}: {}",
+            r.note.as_deref().unwrap_or(&r.domain)
+        ),
+        _ => r.note.as_deref().unwrap_or(&r.domain).to_owned(),
+    };
     if !r.targets.is_empty() {
         let _ = write!(desc, ", for {}", r.targets.join(", "));
     }

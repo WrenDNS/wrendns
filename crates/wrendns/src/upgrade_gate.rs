@@ -246,6 +246,18 @@ pub(crate) fn enforce_companions(
     before: &wrendns_config::Config,
     after: &wrendns_config::Config,
 ) -> Result<(), String> {
+    // REQ: API-912 (T55.2) - the first companion granted `block:write` waits for every member: an
+    // older one refuses the unknown scope in the shared configuration.
+    let blocks = |c: &wrendns_config::Config| {
+        c.companion.iter().any(|k| {
+            k.scopes
+                .iter()
+                .any(|s| s.as_str() == wrendns_config::companion::BLOCK_WRITE_SCOPE)
+        })
+    };
+    if blocks(after) && !blocks(before) {
+        enforce(cluster, Feature::CompanionBlocks)?;
+    }
     if !uses_companions(after) || uses_companions(before) {
         return Ok(());
     }

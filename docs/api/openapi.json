@@ -7270,6 +7270,192 @@
         }
       }
     },
+    "/api/v1/companions/self/blocks": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "List this companion's block entries.",
+        "description": "The entries the calling companion wrote and that still apply. Needs a companion token with\nthe `block:write` scope.",
+        "operationId": "self_list",
+        "responses": {
+          "200": {
+            "description": "The entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlocks"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a companion token, or it lacks `block:write`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/blocks/{entry}": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Add or replace one block entry.",
+        "description": "Blocks `domain` and its subdomains for everyone (or the named groups or devices) at once, for\n`expires_in` seconds (default 24 hours, 1 minute to 30 days), with a required reason. Block\nonly: there is no way to allow. The entry name is yours; it is one to 64 characters of\n`a-z`, `0-9`, `_` and `.` (no `-`). Replaces your entry of the same name. At most 500 entries\nper companion and 60 writes a minute. Refused: the node's own and the cluster's names, the\nroot, public suffixes and single-label names. Needs a companion token with the `block:write`\nscope. Audited as `companion.block.add`.",
+        "operationId": "self_put",
+        "parameters": [
+          {
+            "name": "entry",
+            "in": "path",
+            "description": "The entry's name: 1 to 64 characters of a-z, 0-9, `_` and `.`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionBlockInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored; every node applies it with the next configuration version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlockChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A bad entry name, reason, lifetime or target list.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a companion token, or it lacks `block:write`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "500 entries held, the rule table is full, the entry name belongs to another rule, or this node is a read-only replica.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A domain a companion may not block.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 block writes in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Remove one of this companion's block entries.",
+        "description": "Needs a companion token with the `block:write` scope; another companion's entry, an\nadministrator's rule or an unknown name is 404. Audited as `companion.block.remove`.",
+        "operationId": "self_delete",
+        "parameters": [
+          {
+            "name": "entry",
+            "in": "path",
+            "description": "The entry's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlockChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a companion token, or it lacks `block:write`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This companion has no such entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 60 block writes in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/companions/self/ended-sessions": {
       "get": {
         "tags": [
@@ -7626,6 +7812,152 @@
           },
           "409": {
             "description": "Weakening change must go through /api/v1/guarded/companions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/blocks": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "List a companion's block entries (administrator).",
+        "description": "The entries a companion wrote that still apply, with their reasons and expiry. Needs an\nadministrator session.",
+        "operationId": "admin_list",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlocks"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An administrator session is needed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Remove all of a companion's block entries (administrator).",
+        "description": "One change: every entry the companion holds goes with the next configuration version.\nAudited as one `companion.block.remove` per entry with the administrator as the actor.",
+        "operationId": "admin_delete_all",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed (0 when it had none).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlocksRemoved"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An administrator session is needed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/blocks/{entry}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Remove one of a companion's block entries (administrator).",
+        "description": "Audited as `companion.block.remove` with the administrator as the actor.",
+        "operationId": "admin_delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entry",
+            "in": "path",
+            "description": "The entry's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlockChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An administrator session is needed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such entry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27608,6 +27940,9 @@
           "no_second_factor",
           "step_up_too_soon",
           "companion_token_refused",
+          "block_domain_refused",
+          "block_limit_reached",
+          "block_entry_taken",
           "token_invalid",
           "token_rotated",
           "companion_removed",
@@ -27626,6 +27961,198 @@
           "companion_timeout",
           "companion_busy"
         ]
+      },
+      "CompanionBlock": {
+        "type": "object",
+        "description": "One block entry of a companion, as the API shows it.",
+        "required": [
+          "entry",
+          "companion",
+          "domain",
+          "reason",
+          "groups",
+          "devices"
+        ],
+        "properties": {
+          "companion": {
+            "type": "string",
+            "description": "The companion that made it.",
+            "example": "xdr"
+          },
+          "created": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was first written (RFC 3339)."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices it applies to."
+          },
+          "domain": {
+            "type": "string",
+            "description": "The blocked domain (its subdomains too)."
+          },
+          "entry": {
+            "type": "string",
+            "description": "The entry's name (the last path segment of its route).",
+            "example": "det_4411"
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it lapses (RFC 3339)."
+          },
+          "expires_in": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds until it lapses (0 once it has, before the sweeper removes it).",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups it applies to (empty with `devices`: everyone)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "The reason it was written with."
+          }
+        }
+      },
+      "CompanionBlockChange": {
+        "type": "object",
+        "description": "What a write of one entry did.",
+        "required": [
+          "config_version",
+          "replaced",
+          "block"
+        ],
+        "properties": {
+          "block": {
+            "$ref": "#/components/schemas/CompanionBlock",
+            "description": "The entry now."
+          },
+          "config_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The configuration version after the write.",
+            "minimum": 0
+          },
+          "replaced": {
+            "type": "boolean",
+            "description": "True when the write replaced an entry of the same name."
+          }
+        }
+      },
+      "CompanionBlockInput": {
+        "type": "object",
+        "description": "The body of `PUT /api/v1/companions/self/blocks/{entry}`.",
+        "required": [
+          "domain",
+          "reason"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices (names, addresses or networks) the entry applies to. Not together with `groups`."
+          },
+          "domain": {
+            "type": "string",
+            "description": "One domain; the entry covers it and its subdomains, as a quick rule does. No wildcard,\nno address. The node refuses its own names and the cluster's, the root, public suffixes\nand single-label names.",
+            "example": "tracker.example.net"
+          },
+          "expires_in": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds until the entry lapses: 60 to 2,592,000 (30 days); default 86,400 (24 hours).",
+            "example": 86400,
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groups the entry applies to. With neither groups nor devices it applies to everyone."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why (1 to 200 characters); shown with every decision the entry makes and in the audit.",
+            "example": "command-and-control host seen in a detection"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CompanionBlocks": {
+        "type": "object",
+        "description": "A companion's block entries.",
+        "required": [
+          "companion",
+          "items",
+          "limit"
+        ],
+        "properties": {
+          "companion": {
+            "type": "string",
+            "description": "The companion whose entries these are."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionBlock"
+            },
+            "description": "The entries that still apply, by name."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "The most entries a companion may hold.",
+            "minimum": 0
+          }
+        }
+      },
+      "CompanionBlocksRemoved": {
+        "type": "object",
+        "description": "What an administrator's removal of all of a companion's entries did.",
+        "required": [
+          "companion",
+          "removed",
+          "config_version"
+        ],
+        "properties": {
+          "companion": {
+            "type": "string",
+            "description": "The companion."
+          },
+          "config_version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The configuration version after the removal.",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "integer",
+            "description": "How many entries were removed.",
+            "minimum": 0
+          }
+        }
       },
       "CompanionCertInfo": {
         "type": "object",

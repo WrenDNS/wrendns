@@ -21,6 +21,7 @@ pub mod cloud_api;
 pub mod cluster_nodes_api;
 pub mod cmdb_api;
 pub mod cmdb_hint_api;
+pub mod companion_blocks_api;
 pub mod companions_api;
 pub mod compare;
 pub mod config_api;
@@ -1393,6 +1394,19 @@ pub trait Backend: Send + Sync + 'static {
     fn secrets_over_http_allowed(&self) -> bool {
         false
     }
+    /// REQ: API-912, CLU-010 (T55.2) - a companion's block write waits until every member's build
+    /// knows the rule gate (an older primary would store a forwarded write unchecked). The default
+    /// (no cluster to wait for) passes.
+    fn check_companion_blocks_gate(&self) -> Result<(), Problem> {
+        Ok(())
+    }
+    /// REQ: API-912 (T55.2, ADR-1139 point 5) - the names a companion's block entry must not cover:
+    /// this node's own and its cluster members' names, and the names the node answers or is reached
+    /// by (lowercase, no final dot). A block on one of them, or on a domain above one, is refused.
+    /// The default (a backend with no names to protect) is empty.
+    fn companion_block_protected_names(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// REQ: API-906 (T31.20, ADR-1121) — registered companion pages and their latest health state
     /// (tokens are never returned).
     fn companions(&self, admin: bool) -> companions_api::CompanionsList {
@@ -2262,6 +2276,13 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 cmdb_hint_api::routes(Arc::clone(&backend), Arc::clone(&auth))
                     .route_layer(from_fn(auth::routes::require_operator)),
             )
+            // REQ: API-912 (T55.2, ADR-1139) - a companion's own block entries: the layer is the
+            // companion principal's role (operator); the handler needs a companion token with the
+            // `block:write` scope, and `companion_allows` has refused every other companion route.
+            .merge(
+                companion_blocks_api::self_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
             // REQ: DSC-903 (T31.2) — link, unlink, merge and split: operators (no agent scope, T31.5).
             .merge(
                 cmdb_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
@@ -2499,6 +2520,15 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
             // REQ: API-015 (ADR-903 §4) — stored secrets: operators read metadata, admins set and
             // clear values (never agents); each route checks its own role.
             .merge(secrets_api::routes(Arc::clone(&backend), Arc::clone(&auth)))
+            // REQ: API-912 (T55.2, ADR-1139) - an administrator lists a companion's block entries and
+            // removes one or all of them (admin sessions only, never agent tokens).
+            .merge(
+                companion_blocks_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
             // REQ: API-906 (T31.20, ADR-1121) — companion discovery, non-weakening edits, and
             // removal (admin sessions only, never agent tokens).
             .merge(
@@ -2595,6 +2625,8 @@ async fn fallback(
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
         auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         cmdb_hint_api::put_cmdb_hint,
+        companion_blocks_api::self_list, companion_blocks_api::self_put, companion_blocks_api::self_delete,
+        companion_blocks_api::admin_list, companion_blocks_api::admin_delete, companion_blocks_api::admin_delete_all,
         local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
@@ -2645,6 +2677,9 @@ async fn fallback(
         auth::hosted::UpsertHostedSubjectRequest, auth::hosted::HostedSettingsUpdateRequest,
         auth::hosted::CtAlertAckRequest,
         companions_api::CompanionPageInfo, companions_api::CompanionCertInfo,
+        companion_blocks_api::CompanionBlockInput, companion_blocks_api::CompanionBlock,
+        companion_blocks_api::CompanionBlocks, companion_blocks_api::CompanionBlockChange,
+        companion_blocks_api::CompanionBlocksRemoved,
         companions_api::CompanionNodeHealth, companions_api::CompanionEntry,
         companions_api::CompanionsList, companions_api::CompanionDiscoverRequest,
         companions_api::CompanionDiscoverTls, companions_api::CompanionNameHolder,

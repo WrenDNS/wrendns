@@ -4333,6 +4333,13 @@ impl Backend for Federated {
     fn check_custom_roles_gate(&self) -> Result<(), Problem> {
         self.local.check_custom_roles_gate()
     }
+    // REQ: API-912, CLU-010 (T55.2) - the gate and the protected names are this node's reads.
+    fn check_companion_blocks_gate(&self) -> Result<(), Problem> {
+        self.local.check_companion_blocks_gate()
+    }
+    fn companion_block_protected_names(&self) -> Vec<String> {
+        self.local.companion_block_protected_names()
+    }
     // REQ: DSC-001, OPS-014, API-901 (T50.1, T50.2; ADR-1135) — UniFi device configuration
     // backups are stored node-locally under this node's `secrets.key` (`state.db`).
     fn list_device_backups(

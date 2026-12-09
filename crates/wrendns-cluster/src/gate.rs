@@ -106,11 +106,16 @@ pub enum Feature {
     /// member would drop custom roles and fall back on unknown role names, so creating or
     /// assigning a custom role waits until every member announces this.
     CustomRoles,
+    /// REQ: API-912, CLU-010 (T55.2; ADR-1139 point 4) — a companion's block entries: the rule
+    /// gate (ID space, expiry, caps, protected names) on the node that stores a quick rule, and
+    /// the `block:write` companion scope. A primary that does not announce it would store a
+    /// forwarded companion write unchecked, so the write waits until every member does.
+    CompanionBlocks,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 24] = [
+    pub const ALL: [Feature; 25] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -135,6 +140,7 @@ impl Feature {
         Self::Cloud,
         Self::Companions,
         Self::CustomRoles,
+        Self::CompanionBlocks,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -164,6 +170,7 @@ impl Feature {
             Self::Cloud => "cloud",
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
+            Self::CompanionBlocks => "companion_blocks",
         }
     }
 
@@ -196,6 +203,7 @@ impl Feature {
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
             Self::CustomRoles => "custom roles",
+            Self::CompanionBlocks => "blocks from a companion",
         }
     }
 }
@@ -210,7 +218,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 24] = [
+const ANNOUNCED: [Feature; 25] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -235,6 +243,7 @@ const ANNOUNCED: [Feature; 24] = [
     Feature::Cloud,
     Feature::Companions,
     Feature::CustomRoles,
+    Feature::CompanionBlocks,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -385,7 +394,8 @@ mod tests {
                 "dhcp_relay".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
-                "custom_roles".to_owned()
+                "custom_roles".to_owned(),
+                "companion_blocks".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

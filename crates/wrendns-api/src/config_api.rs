@@ -16,8 +16,8 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 use wrendns_store::state::Replay;
 
-use crate::auth::Auth;
 use crate::auth::routes::{body, principal, reason, remote};
+use crate::auth::{Auth, Principal, Role};
 use crate::blocking;
 use crate::model::{ClientChange, ClientInput, ConfigChange, ForwardInput, RecordsInput};
 use crate::problem::{Code, Problem};
@@ -4642,6 +4642,25 @@ pub(crate) async fn delete_forward(
     .await
 }
 
+/// REQ: API-912 (T55.2, ADR-1139 point 4) - rule IDs that start with `c-` are the companions'
+/// block entries (`c-<companion>-<entry>`): only an administrator's own session or token may write
+/// or remove one through these routes, and no companion, agent, operator or custom role may. A
+/// companion writes its entries on `/api/v1/companions/self/blocks`, which the node judges again
+/// where the rule is stored.
+fn refuse_companion_rule_id(p: &Principal, id: &str) -> Result<(), Problem> {
+    if !wrendns_config::companion::is_block_rule_namespace(id) {
+        return Ok(());
+    }
+    if p.role == Role::Admin && !p.is_custom_role && p.agent.is_none() && p.companion.is_none() {
+        return Ok(());
+    }
+    Err(Problem::new(
+        Code::Forbidden,
+        format!("rule IDs starting with `c-` (`{id}`) belong to companions' block entries"),
+    )
+    .hint("Only an administrator changes those here; use another ID for your own rule."))
+}
+
 /// Create or replace a quick rule (T6.12, ADR-067).
 ///
 /// Allows or blocks `domain` and its subdomains for `devices`, `groups`, or everyone (neither
@@ -4671,6 +4690,9 @@ pub(crate) async fn put_rule(
         Ok(i) => i,
         Err(p) => return p.into_response(),
     };
+    if let Err(e) = principal(&ext).and_then(|p| refuse_companion_rule_id(&p, &id)) {
+        return e.into_response();
+    }
     let request = format!("PUT /rules/{id} {}", json_of(&input));
     let v = serde_json::to_value(&input).unwrap_or_default();
     write(
@@ -4705,6 +4727,9 @@ pub(crate) async fn delete_rule(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    if let Err(e) = principal(&ext).and_then(|p| refuse_companion_rule_id(&p, &id)) {
+        return e.into_response();
+    }
     let request = format!("DELETE /rules/{id}");
     write(
         backend,

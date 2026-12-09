@@ -285,6 +285,16 @@ pub enum Code {
     /// REQ: API-906 (T31.21, §7.14.2, §8.12) — a companion token attempted a route outside its
     /// `self` endpoints and granted scopes.
     CompanionTokenRefused,
+    /// REQ: API-912 (T55.2, ADR-1139 point 5) — a companion's block entry names a domain the node
+    /// refuses to block: its own or a cluster member's name, the root, a public suffix, or a name
+    /// that is not a domain.
+    BlockDomainRefused,
+    /// REQ: API-912 (T55.2, ADR-1139 point 2) — the companion already holds 500 block entries, or
+    /// the configuration holds the most quick rules it may.
+    BlockLimitReached,
+    /// REQ: API-912 (T55.2, ADR-1139 point 4) — the entry's rule ID is held by a rule another
+    /// writer made, so this companion cannot take it over.
+    BlockEntryTaken,
     /// REQ: API-906 (T31.21, §7.14.5) — the presented companion token is unknown or was rotated by
     /// an administrator.
     TokenInvalid,
@@ -455,6 +465,9 @@ impl Code {
             Self::NoSecondFactor => "https://wrendns.com/problems/no_second_factor",
             Self::StepUpTooSoon => "https://wrendns.com/problems/step_up_too_soon",
             Self::CompanionTokenRefused => "https://wrendns.com/problems/companion_token_refused",
+            Self::BlockDomainRefused => "https://wrendns.com/problems/block_domain_refused",
+            Self::BlockLimitReached => "https://wrendns.com/problems/block_limit_reached",
+            Self::BlockEntryTaken => "https://wrendns.com/problems/block_entry_taken",
             Self::TokenInvalid => "https://wrendns.com/problems/token_invalid",
             Self::TokenRotated => "https://wrendns.com/problems/token_rotated",
             Self::CompanionRemoved => "https://wrendns.com/problems/companion_removed",
@@ -585,6 +598,9 @@ impl Code {
             Self::StepUpFailed => "Step-up verification failed",
             Self::StepUpTooSoon => "Step-up requested too soon",
             Self::CompanionTokenRefused => "Companion token refused on this route",
+            Self::BlockDomainRefused => "This domain cannot be blocked by a companion",
+            Self::BlockLimitReached => "Block entry limit reached",
+            Self::BlockEntryTaken => "Block entry ID is held by another writer",
             Self::TokenInvalid => "Companion token is invalid",
             Self::TokenRotated => "Companion token was rotated",
             Self::CompanionRemoved => "Companion was removed",
@@ -705,6 +721,8 @@ impl Code {
             | Self::ManagedByCompanion
             | Self::WeakeningNeedsGuarded
             | Self::NameTaken
+            | Self::BlockLimitReached
+            | Self::BlockEntryTaken
             | Self::TokenAlreadyPulled
             | Self::SecretInUse => StatusCode::CONFLICT,
             Self::NotPrimary | Self::MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,
@@ -726,6 +744,7 @@ impl Code {
             | Self::PathNotAllowed
             | Self::BudgetRefused
             | Self::AddressRefused
+            | Self::BlockDomainRefused
             | Self::BadManifest
             | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,

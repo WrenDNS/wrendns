@@ -5591,6 +5591,18 @@ impl Backend for ApiBackend {
         })
     }
 
+    // REQ: API-912, CLU-010 (T55.2) - a companion's block write waits for every member's build.
+    fn check_companion_blocks_gate(&self) -> Result<(), Problem> {
+        crate::upgrade_gate::enforce(
+            self.src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::CompanionBlocks,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then retry. DNS is unaffected.")
+        })
+    }
+
     // REQ: OPS-004 (ADR-046) — "Check now" in Settings.
     fn check_updates(
         &self,
@@ -5974,6 +5986,11 @@ impl Backend for ApiBackend {
             return Box::pin(async move { Err(p) });
         }
         self.do_write_managed(w)
+    }
+
+    // REQ: API-912 (T55.2, ADR-1139 point 5) - the names a companion's block may not cover.
+    fn companion_block_protected_names(&self) -> Vec<String> {
+        crate::companion_blocks::protected_names(&self.src)
     }
 
     // REQ: API-007 (T24.18, ADR-940) — importing a Pi-hole export. Admins only: the API refuses
@@ -6895,39 +6912,54 @@ pub(crate) fn spawn_rule_sweep(
             if src.cluster.as_ref().is_some_and(|c| !c.is_primary()) {
                 continue;
             }
-            let expired = backend
-                .rules()
-                .into_iter()
-                .filter(|r| r.source == "api" && r.expires_in_seconds == Some(0));
-            for r in expired {
-                let w = ManagedWrite {
-                    kind: ManagedKind::Rule,
-                    name: r.id.clone(),
-                    body: None,
-                    dry_run: false,
-                    expect: None,
-                    by: "rule expiry".into(),
-                    simulate: None,
-                    // The node itself: a quick rule holds no credential.
-                    role: Some(wrendns_api::auth::Role::Admin),
-                    role_name: None,
-                    agent: None,
-                    origin: None,
-                    node_view: None,
-                };
-                match backend.write_managed(w).await {
-                    Ok(c) if c.applied => auth.record(
+            sweep_rules_once(&backend, &auth).await;
+        }
+    });
+}
+
+/// REQ: FLT-005, API-912 (T55.2) - one pass of the quick-rule expiry sweep: each lapsed rule made
+/// through the API is deleted and audited (`rule.expire`; `companion.block.expire` with the
+/// companion as the actor and its reason for a companion's entry).
+pub(crate) async fn sweep_rules_once(backend: &ApiBackend, auth: &wrendns_api::auth::Auth) {
+    let expired = backend
+        .rules()
+        .into_iter()
+        .filter(|r| r.source == "api" && r.expires_in_seconds == Some(0));
+    for r in expired {
+        let w = ManagedWrite {
+            kind: ManagedKind::Rule,
+            name: r.id.clone(),
+            body: None,
+            dry_run: false,
+            expect: None,
+            by: "rule expiry".into(),
+            simulate: None,
+            // The node itself: a quick rule holds no credential.
+            role: Some(wrendns_api::auth::Role::Admin),
+            role_name: None,
+            agent: None,
+            origin: None,
+            node_view: None,
+        };
+        match backend.write_managed(w).await {
+            // REQ: API-912 (T55.2) - a lapsed companion entry is audited as the companion's.
+            Ok(c) if c.applied => {
+                let before = c.before.clone().unwrap_or_default();
+                if !crate::companion_blocks::audit_expiry(auth, &r, &before, c.config_version) {
+                    auth.record(
                         &wrendns_api::auth::Actor::system("rule expiry"),
                         "rule.expire",
                         &r.id,
                         &serde_json::json!({ "before": c.before, "configVersion": c.config_version }),
-                    ),
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(rule = %r.id, "an expired quick rule wasn't removed: {}", e.detail),
+                    );
                 }
             }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(rule = %r.id, "an expired quick rule wasn't removed: {}", e.detail);
+            }
         }
-    });
+    }
 }
 
 /// REQ: FLT-005 (T6.12, ADR-067) — a rule body as stored: validated shape, the expiry as an
@@ -7004,7 +7036,17 @@ fn rule_of(
             .transpose()?,
         created_by: match before.and_then(|b| b.created_by.clone()) {
             Some(kept) => Some(kept),
-            None => Some(safe("createdBy", by)?),
+            // REQ: API-912 (T55.2) - a companion's entry names the companion, not the node a
+            // forwarded write passed through (`companion:<id> via <node>`).
+            None => Some(safe(
+                "createdBy",
+                wrendns_api::companion_blocks_api::companion_of_writer(by)
+                    .map_or_else(
+                        || by.to_owned(),
+                        wrendns_api::companion_blocks_api::created_by,
+                    )
+                    .as_str(),
+            )?),
         },
         created: match before.and_then(|b| b.created.clone()) {
             Some(kept) => Some(kept),
@@ -7725,6 +7767,18 @@ fn plan_managed(
             )
             .hint("Edit or remove this companion in Settings → Companions."));
         }
+    }
+    // REQ: API-912 (T55.2, ADR-1139 points 2 to 5) - a rule ID in the companions' space, and any
+    // write by a companion: judged here, on the node that stores the rule, under the write lock.
+    if w.kind == ManagedKind::Rule
+        && (wrendns_config::companion::is_block_rule_namespace(&name)
+            || wrendns_api::companion_blocks_api::companion_of_writer(&w.by).is_some())
+    {
+        let mut entries = crate::managed::entries(state);
+        if name.ends_with('*') {
+            return crate::companion_blocks::plan_remove_all(src, w, &name, &file, &mut entries);
+        }
+        crate::companion_blocks::gate(src, w, &name, &file, &entries)?;
     }
     let in_files = match w.kind {
         ManagedKind::Record => file

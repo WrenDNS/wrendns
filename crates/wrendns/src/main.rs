@@ -30,6 +30,9 @@ mod cmdb;
 #[cfg(test)]
 mod cmdb_credential_tests;
 mod cmdb_hint;
+mod companion_blocks;
+#[cfg(test)]
+mod companion_blocks_tests;
 mod companion_keys;
 #[cfg(test)]
 mod companion_origins_tests;

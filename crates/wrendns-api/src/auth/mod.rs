@@ -1800,6 +1800,11 @@ impl Auth {
             .check_ticket_rate(session_key, companion_id, now)
     }
 
+    /// REQ: API-912 (T55.2, ADR-1139 point 5) — per-companion 60/min block write rate limit.
+    pub fn check_companion_block_rate(&self, companion_id: &str, now: u64) -> Result<(), Problem> {
+        self.companions.check_block_rate(companion_id, now)
+    }
+
     /// REQ: API-906 (T31.27, §8.3) — per-(session, companion) 10/min pass rate limit.
     pub fn check_companion_pass_rate(
         &self,

@@ -2786,6 +2786,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions/self/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List this companion's block entries.
+         * @description The entries the calling companion wrote and that still apply. Needs a companion token with
+         *     the `block:write` scope.
+         */
+        get: operations["self_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/self/blocks/{entry}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or replace one block entry.
+         * @description Blocks `domain` and its subdomains for everyone (or the named groups or devices) at once, for
+         *     `expires_in` seconds (default 24 hours, 1 minute to 30 days), with a required reason. Block
+         *     only: there is no way to allow. The entry name is yours; it is one to 64 characters of
+         *     `a-z`, `0-9`, `_` and `.` (no `-`). Replaces your entry of the same name. At most 500 entries
+         *     per companion and 60 writes a minute. Refused: the node's own and the cluster's names, the
+         *     root, public suffixes and single-label names. Needs a companion token with the `block:write`
+         *     scope. Audited as `companion.block.add`.
+         */
+        put: operations["self_put"];
+        post?: never;
+        /**
+         * Remove one of this companion's block entries.
+         * @description Needs a companion token with the `block:write` scope; another companion's entry, an
+         *     administrator's rule or an unknown name is 404. Audited as `companion.block.remove`.
+         */
+        delete: operations["self_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/companions/self/ended-sessions": {
         parameters: {
             query?: never;
@@ -2929,6 +2981,52 @@ export interface paths {
          *     `weakening_needs_guarded` and must go through `/api/v1/guarded/companions`.
          */
         patch: operations["patch_companion"];
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List a companion's block entries (administrator).
+         * @description The entries a companion wrote that still apply, with their reasons and expiry. Needs an
+         *     administrator session.
+         */
+        get: operations["admin_list"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove all of a companion's block entries (administrator).
+         * @description One change: every entry the companion holds goes with the next configuration version.
+         *     Audited as one `companion.block.remove` per entry with the administrator as the actor.
+         */
+        delete: operations["admin_delete_all"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/companions/{id}/blocks/{entry}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove one of a companion's block entries (administrator).
+         * @description Audited as `companion.block.remove` with the administrator as the actor.
+         */
+        delete: operations["admin_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/companions/{id}/pass": {
@@ -9623,7 +9721,95 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "block_domain_refused" | "block_limit_reached" | "block_entry_taken" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy";
+        /** @description One block entry of a companion, as the API shows it. */
+        CompanionBlock: {
+            /**
+             * @description The companion that made it.
+             * @example xdr
+             */
+            companion: string;
+            /** @description When it was first written (RFC 3339). */
+            created?: string | null;
+            /** @description Devices it applies to. */
+            devices: string[];
+            /** @description The blocked domain (its subdomains too). */
+            domain: string;
+            /**
+             * @description The entry's name (the last path segment of its route).
+             * @example det_4411
+             */
+            entry: string;
+            /** @description When it lapses (RFC 3339). */
+            expires?: string | null;
+            /**
+             * Format: int64
+             * @description Seconds until it lapses (0 once it has, before the sweeper removes it).
+             */
+            expires_in?: number | null;
+            /** @description Groups it applies to (empty with `devices`: everyone). */
+            groups: string[];
+            /** @description The reason it was written with. */
+            reason: string;
+        };
+        /** @description What a write of one entry did. */
+        CompanionBlockChange: {
+            /** @description The entry now. */
+            block: components["schemas"]["CompanionBlock"];
+            /**
+             * Format: int64
+             * @description The configuration version after the write.
+             */
+            config_version: number;
+            /** @description True when the write replaced an entry of the same name. */
+            replaced: boolean;
+        };
+        /** @description The body of `PUT /api/v1/companions/self/blocks/{entry}`. */
+        CompanionBlockInput: {
+            /** @description Devices (names, addresses or networks) the entry applies to. Not together with `groups`. */
+            devices?: string[];
+            /**
+             * @description One domain; the entry covers it and its subdomains, as a quick rule does. No wildcard,
+             *     no address. The node refuses its own names and the cluster's, the root, public suffixes
+             *     and single-label names.
+             * @example tracker.example.net
+             */
+            domain: string;
+            /**
+             * Format: int64
+             * @description Seconds until the entry lapses: 60 to 2,592,000 (30 days); default 86,400 (24 hours).
+             * @example 86400
+             */
+            expires_in?: number | null;
+            /** @description Groups the entry applies to. With neither groups nor devices it applies to everyone. */
+            groups?: string[];
+            /**
+             * @description Why (1 to 200 characters); shown with every decision the entry makes and in the audit.
+             * @example command-and-control host seen in a detection
+             */
+            reason: string;
+        };
+        /** @description A companion's block entries. */
+        CompanionBlocks: {
+            /** @description The companion whose entries these are. */
+            companion: string;
+            /** @description The entries that still apply, by name. */
+            items: components["schemas"]["CompanionBlock"][];
+            /** @description The most entries a companion may hold. */
+            limit: number;
+        };
+        /** @description What an administrator's removal of all of a companion's entries did. */
+        CompanionBlocksRemoved: {
+            /** @description The companion. */
+            companion: string;
+            /**
+             * Format: int64
+             * @description The configuration version after the removal.
+             */
+            config_version: number;
+            /** @description How many entries were removed. */
+            removed: number;
+        };
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -24134,6 +24320,157 @@ export interface operations {
             };
         };
     };
+    self_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionBlocks"];
+                };
+            };
+            /** @description Not a companion token, or it lacks `block:write`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The entry's name: 1 to 64 characters of a-z, 0-9, `_` and `.`. */
+                entry: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionBlockInput"];
+            };
+        };
+        responses: {
+            /** @description Stored; every node applies it with the next configuration version. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionBlockChange"];
+                };
+            };
+            /** @description A bad entry name, reason, lifetime or target list. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a companion token, or it lacks `block:write`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description 500 entries held, the rule table is full, the entry name belongs to another rule, or this node is a read-only replica. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A domain a companion may not block. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 60 block writes in a minute. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    self_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The entry's name. */
+                entry: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionBlockChange"];
+                };
+            };
+            /** @description Not a companion token, or it lacks `block:write`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This companion has no such entry. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 60 block writes in a minute. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     companion_self_ended_sessions: {
         parameters: {
             query?: {
@@ -24430,6 +24767,113 @@ export interface operations {
             };
             /** @description Weakening change must go through /api/v1/guarded/companions. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionBlocks"];
+                };
+            };
+            /** @description An administrator session is needed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_delete_all: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed (0 when it had none). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionBlocksRemoved"];
+                };
+            };
+            /** @description An administrator session is needed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    admin_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Companion identifier. */
+                id: string;
+                /** @description The entry's name. */
+                entry: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionBlockChange"];
+                };
+            };
+            /** @description An administrator session is needed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such entry. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
