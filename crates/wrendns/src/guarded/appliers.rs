@@ -40,6 +40,7 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
         guarded::LISTEN => Some(Arc::new(super::listen::Listen)),
         guarded::DNSTAP => Some(Arc::new(super::dnstap::Dnstap)),
         guarded::API_PUBLIC_URL => Some(Arc::new(ApiPublicUrl)),
+        guarded::API_COMPANION_ORIGINS => Some(Arc::new(ApiCompanionOrigins)),
         guarded::TRUSTED_PROXIES => Some(Arc::new(super::trusted_proxies::TrustedProxies)),
         guarded::DHCP_SERVE => Some(Arc::new(super::dhcp::DhcpServe::default())),
         guarded::DHCP_STORE_RESTORED => Some(Arc::new(super::dhcp::DhcpStoreRestored)),
@@ -207,6 +208,83 @@ impl Applier for ApiPublicUrl {
     fn overlay(&self, cfg: &mut Config, value: &Value) {
         if let Ok(u) = Self::url(value) {
             cfg.api.public_url = u.and_then(|s| wrendns_config::SafeString::new(s).ok());
+        }
+    }
+}
+
+/// REQ: API-906, API-902 (issue 310) - `api-companion-origins`: `{origins}`, the `https` origins a
+/// paired companion calls this node's API at, listed first in the pairing bundle's `members[].api`;
+/// an empty or null list is none (the node derives its own). `immediate`: nothing listens on them.
+/// The same check as the file's (`check_companion_origins`): one to four `https` origins, no path,
+/// user name or query, none twice once normalised.
+pub(crate) struct ApiCompanionOrigins;
+
+impl ApiCompanionOrigins {
+    /// The origins in a value, in their normal form.
+    fn origins(v: &Value) -> Result<Vec<String>, Problem> {
+        let bad = |why: String| Problem::new(Code::InvalidConfig, format!("`origins`: {why}"));
+        let Value::Object(map) = v else {
+            return Err(bad(
+                "the value must be an object with an `origins` list".to_owned()
+            ));
+        };
+        if let Some(k) = map.keys().find(|k| k.as_str() != "origins") {
+            return Err(bad(format!("unknown field `{k}`")));
+        }
+        let list = match map.get("origins") {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(a)) => a,
+            Some(_) => return Err(bad("must be a list of origins".to_owned())),
+        };
+        let mut raw: Vec<&str> = Vec::with_capacity(list.len());
+        for e in list {
+            let Value::String(s) = e else {
+                return Err(bad("every entry must be text".to_owned()));
+            };
+            raw.push(s.trim());
+        }
+        wrendns_config::check_companion_origins(raw.iter().copied()).map_err(bad)?;
+        raw.iter()
+            .map(|s| wrendns_config::normalize_companion_origin(s).map_err(bad))
+            .collect()
+    }
+}
+
+impl Applier for ApiCompanionOrigins {
+    fn current(&self, cfg: &Config) -> Value {
+        serde_json::json!({"origins": cfg.api.companion_origins.iter().map(|o| wrendns_config::normalize_companion_origin(o.as_str()).unwrap_or_else(|_| o.as_str().to_owned())).collect::<Vec<_>>()})
+    }
+    fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
+        let list = Self::origins(cx.value)?;
+        if list.is_empty() {
+            return Ok(Checked {
+                effect: format!(
+                    "Takes {}'s companion API origins away: its pairing bundle entry lists the origins it derives from its own settings again.",
+                    cx.node
+                ),
+                ..Checked::default()
+            });
+        }
+        let warnings = vec![
+            "Nothing checks that these origins reach the node. A paired companion calls them first, in this order, and sends its bearer token there: use only names and addresses you control. Every origin must reach this node's API certificate key."
+                .to_owned(),
+        ];
+        Ok(Checked {
+            effect: format!(
+                "Lists {} first among {}'s API origins in the companion pairing bundle. They are API-call origins only: the web UI, its frame rules and the confirm link do not use them.",
+                list.join(", "),
+                cx.node
+            ),
+            warnings,
+            ..Checked::default()
+        })
+    }
+    fn overlay(&self, cfg: &mut Config, value: &Value) {
+        if let Ok(list) = Self::origins(value) {
+            cfg.api.companion_origins = list
+                .into_iter()
+                .filter_map(|s| wrendns_config::SafeString::new(s).ok())
+                .collect();
         }
     }
 }

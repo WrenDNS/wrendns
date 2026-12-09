@@ -59,7 +59,7 @@ async function members(page: Page, seen: Seen, opts: { relay: boolean; announces
     const me = real.nodes[0];
     // The e2e node's file sets `[[listen]]`, which locks its row; the member's own file does not.
     const settings = me.settings
-      .filter((s: { id: string }) => !(opts.noPublicRow && s.id === 'api-public-url'))
+      .filter((s: { id: string }) => !(opts.noPublicRow && (s.id === 'api-public-url' || s.id === 'api-companion-origins')))
       .map((s: { id: string }) => (s.id === 'listen' ? { ...s, setByFile: false } : s));
     const other = { ...me, node: 'pi-b', apiUrl: opts.announces === false ? undefined : B_URL, confirmRelay: opts.relay, settings, pending: null, pendingRestart: [], restarting: false, outcomes: [] };
     await route.fulfill({ json: { nodes: [me, other] } });
@@ -252,6 +252,11 @@ test.describe('api_902 confirm through the primary', () => {
       await expect(box.getByTestId('api-public-url-unknown')).toContainText('does not know the public address');
       await expect(box.getByTestId('api-public-url-input')).toBeDisabled();
       await expect(box.getByTestId('guarded-start-api-public-url')).toBeDisabled();
+      // The companion origins row is left alone the same way: no form, and the change button stays off.
+      const origins = page.getByTestId('api-companion-origins');
+      await expect(origins.getByTestId('api-companion-origins-unknown')).toContainText('does not know the companion origins');
+      await expect(origins.getByTestId('api-companion-origins-input')).toHaveCount(0);
+      await expect(origins.getByTestId('guarded-start-api-companion-origins')).toBeDisabled();
     } finally {
       await page.close();
     }
@@ -306,6 +311,75 @@ test.describe('api_902 public web UI address', () => {
       await expect(box.getByTestId('api-public-url-announced')).toContainText('announces no address');
       const audit = JSON.stringify(await (await page.request.get('/api/v1/audit?action=settings.guarded&limit=20')).json());
       expect(audit).toContain('api-public-url');
+    } finally {
+      await page.close();
+    }
+  });
+});
+
+test.describe('api_906 companion API origins', () => {
+  test('api_906 companion origins are checked, set in order and cleared for the node', async ({ browser }) => {
+    test.setTimeout(180_000);
+    const page = await signedIn(browser, FIFTH);
+    try {
+      const box = page.getByTestId('api-companion-origins');
+      await expect(box).toBeVisible({ timeout: 30_000 });
+      await expect(box.getByTestId('api-companion-origins-row')).toHaveCount(0);
+      // A wrong origin is caught here, before the server sees it; the help opens from the section.
+      for (const bad of ['dns.example.com', 'http://192.0.2.11', 'https://dns.example.com/ui', 'https://192.0.2.11:0']) {
+        await box.getByTestId('api-companion-origins-input').fill(bad);
+        await expect(box.getByTestId('api-companion-origins-bad')).toBeVisible();
+        await expect(box.getByTestId('api-companion-origins-add')).toBeDisabled();
+      }
+      await box.getByRole('button', { name: /^Help: .*companion API origins/i }).click();
+      await expect(page.getByTestId('help-panel')).toContainText('API calls only');
+      await page.keyboard.press('Escape');
+      // An address and a name, in this order; a repeat (another spelling of the same origin) is refused here.
+      for (const ok of ['https://192.0.2.11', 'HTTPS://Dns.Example.com:8443']) {
+        await box.getByTestId('api-companion-origins-input').fill(ok);
+        await expect(box.getByTestId('api-companion-origins-bad')).toHaveCount(0);
+        await box.getByTestId('api-companion-origins-add').click();
+      }
+      await box.getByTestId('api-companion-origins-input').fill('https://192.0.2.11:443/');
+      await expect(box.getByTestId('api-companion-origins-dup')).toBeVisible();
+      await expect(box.getByTestId('api-companion-origins-add')).toBeDisabled();
+      await box.getByTestId('api-companion-origins-input').fill('');
+      await expect(box.getByTestId('api-companion-origins-row')).toHaveText([/^https:\/\/192\.0\.2\.11/, /^https:\/\/dns\.example\.com:8443/]);
+      // The review: weakening (a companion calls these first), the phrase, nothing applied yet.
+      await box.getByTestId('guarded-start-api-companion-origins').click();
+      await expect(box.getByTestId('guarded-preview')).toBeVisible();
+      await expect(box.getByTestId('guarded-weakens')).toBeVisible();
+      await expect(box.getByTestId('guarded-effect')).toContainText('https://192.0.2.11, https://dns.example.com:8443');
+      await expect(box.getByTestId('guarded-warning').first()).toContainText('use only names and addresses you control');
+      await expect(box.getByTestId('guarded-phrase')).toHaveText(`${NODE} api-companion-origins`);
+      await box.getByTestId('guarded-phrase-input').fill(`${NODE} api-companion-origins`);
+      await box.getByTestId('guarded-apply').click();
+      await expect(box.getByTestId('guarded-result')).toBeVisible({ timeout: 30_000 });
+      // Applied at once: the node's own information reports the list, in the order written.
+      const info = () => page.evaluate(async () => ((await (await fetch('/api/v1/system/info')).json()) as { api?: { companionOrigins?: string[] } }).api?.companionOrigins ?? []);
+      await expect.poll(info).toEqual(['https://192.0.2.11', 'https://dns.example.com:8443']);
+      await box.getByTestId('guarded-again').click();
+      // Removing one is an ordinary change (not weakening).
+      await box.getByTestId('api-companion-origins-remove').first().click();
+      await box.getByTestId('guarded-start-api-companion-origins').click();
+      await expect(box.getByTestId('guarded-preview')).toBeVisible();
+      await expect(box.getByTestId('guarded-weakens')).toHaveCount(0);
+      await box.getByTestId('guarded-phrase-input').fill(`${NODE} api-companion-origins`);
+      await box.getByTestId('guarded-apply').click();
+      await expect(box.getByTestId('guarded-result')).toBeVisible({ timeout: 30_000 });
+      await expect.poll(info).toEqual(['https://dns.example.com:8443']);
+      await box.getByTestId('guarded-again').click();
+      // Clearing the list goes back to the origins the node works out.
+      await box.getByTestId('api-companion-origins-remove').first().click();
+      await box.getByTestId('guarded-start-api-companion-origins').click();
+      await expect(box.getByTestId('guarded-preview')).toBeVisible();
+      await expect(box.getByTestId('guarded-weakens')).toHaveCount(0);
+      await box.getByTestId('guarded-phrase-input').fill(`${NODE} api-companion-origins`);
+      await box.getByTestId('guarded-apply').click();
+      await expect(box.getByTestId('guarded-result')).toBeVisible({ timeout: 30_000 });
+      await expect.poll(info).toEqual([]);
+      const audit = JSON.stringify(await (await page.request.get('/api/v1/audit?action=settings.guarded&limit=20')).json());
+      expect(audit).toContain('api-companion-origins');
     } finally {
       await page.close();
     }

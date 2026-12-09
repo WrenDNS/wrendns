@@ -7445,6 +7445,11 @@ export interface components {
         ApiInfo: {
             /** @description With HTTPS: `self-signed`, or the certificate file's name (never its path). */
             certificate?: string | null;
+            /**
+             * @description REQ: API-906, API-902 (issue 310) - `[api] companion_origins` as in force now: the `https`
+             *     origins listed first for this node in the companion pairing bundle, in their normal form.
+             */
+            companionOrigins?: string[];
             /** @description The plain-HTTP redirect listener's address (`[api] http_redirect`), when one is set. */
             httpRedirect?: string | null;
             /** @description The address the API listens on (`[api] listen`). */

@@ -3540,6 +3540,18 @@ pub struct ApiConfig {
     /// `tls` and the cluster's `advertise` address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_url: Option<SafeString>,
+    /// REQ: API-906, API-902 (owner decision 2026-12-08, issue 310) - the `https` origins a paired
+    /// companion should call this node's API at, for a node whose derived names do not resolve from
+    /// the companion's network (a wildcard certificate, a companion in a container, another
+    /// resolver): a name or an address (an IPv6 address in brackets) and an optional port, for
+    /// example `["https://192.0.2.11", "https://node-a.example.com:8443"]`. One to four entries,
+    /// no path, user name, password or query, none twice once written in the normal form (lower
+    /// case, port 443 left out). They come first in the pairing bundle's `members[].api`, in this
+    /// order. They are API-call origins only: never the web UI's launch or shell origins, the
+    /// `frame-ancestors` list or the confirm link. Every origin must reach this node's API
+    /// certificate key (`tls_pins`). Node-local. Default: empty (the node derives its origins).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub companion_origins: Vec<SafeString>,
 }
 
 /// REQ: API-902 — `[api] confirm_window_secs` when not set (ADR-956 §3).
@@ -3556,6 +3568,7 @@ impl Default for ApiConfig {
             allow_secrets_over_http: false,
             confirm_window_secs: DEFAULT_CONFIRM_WINDOW_SECS,
             public_url: None,
+            companion_origins: Vec::new(),
         }
     }
 }

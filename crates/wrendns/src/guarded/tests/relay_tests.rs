@@ -786,3 +786,133 @@ async fn api_902_public_url_set_by_file_is_locked() {
     .unwrap_err();
     assert_eq!(e.code, Code::SetByFile);
 }
+
+// ---- the companion API origins (`api-companion-origins`; issue 310) -----------------------------
+
+fn origins_value(o: &[&str]) -> Value {
+    json!({ "origins": o })
+}
+
+// Set from the primary for another node: weakening, a stale sign-in refused, stored for that node
+// and overlaid into its configuration in the normal form.
+#[tokio::test(start_paused = true)]
+async fn api_906_companion_origins_are_set_for_another_node_and_overlaid() {
+    let (a, b, _c) = cluster();
+    let alice = admin("alice", 5);
+    let v = origins_value(&[
+        "HTTPS://Pi-B.Example.com:443/",
+        "https://[2001:db8:0::7]:8443",
+    ]);
+    let p = preview_for(
+        &a.engine,
+        &alice,
+        "pi-b",
+        "api-companion-origins",
+        v.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(p.mode, "immediate");
+    assert!(p.weakening, "an added origin weakens");
+    let stale = admin("alice", 700);
+    let e = apply_for(
+        &a.engine,
+        &stale,
+        "pi-b",
+        "api-companion-origins",
+        &p,
+        v.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, Code::ReauthRequired);
+    let r = apply_for(&a.engine, &alice, "pi-b", "api-companion-origins", &p, v)
+        .await
+        .unwrap();
+    assert_eq!(r.status, "applied");
+    assert_eq!(b.audits("settings.guarded").len(), 1);
+    let entries = store::for_node(&a.engine.state, "pi-b");
+    assert!(entries.iter().any(|e| e.id == "api-companion-origins"));
+    assert!(store::for_node(&a.engine.state, "pi-a").is_empty());
+    let mut cfg = Config::default();
+    super::super::appliers::overlay_with(
+        &mut cfg,
+        &Config::default(),
+        &entries,
+        None,
+        &defs(true),
+        "pi-b",
+        false,
+    );
+    let got: Vec<&str> = cfg
+        .api
+        .companion_origins
+        .iter()
+        .map(wrendns_config::SafeString::as_str)
+        .collect();
+    assert_eq!(
+        got,
+        ["https://pi-b.example.com", "https://[2001:db8::7]:8443"]
+    );
+}
+
+// A list that is not valid is refused at the preview, with the rule named, and nothing is stored;
+// clearing is not weakening.
+#[tokio::test(start_paused = true)]
+async fn api_906_companion_origins_are_checked() {
+    let n = solo();
+    let alice = admin("alice", 5);
+    let five = [
+        "https://a.example",
+        "https://b.example",
+        "https://c.example",
+        "https://d.example",
+        "https://e.example",
+    ];
+    let bad: Vec<Value> = vec![
+        origins_value(&five),
+        origins_value(&["https://a.example", "HTTPS://A.EXAMPLE:443"]),
+        origins_value(&["http://a.example"]),
+        origins_value(&["https://a.example/ui"]),
+        origins_value(&["https://user@a.example"]),
+        json!({ "origins": ["https://a.example", 7] }),
+        json!({ "origins": "https://a.example" }),
+        json!(["https://a.example"]),
+        json!({ "origin": ["https://a.example"] }),
+    ];
+    for v in bad {
+        let e = preview(&n.engine, &alice, "api-companion-origins", v.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, Code::InvalidConfig, "{v}");
+        assert!(e.detail.starts_with("`origins`: "), "{}", e.detail);
+    }
+    assert!(store::for_node(&n.engine.state, "pi-a").is_empty());
+    let p = preview(
+        &n.engine,
+        &alice,
+        "api-companion-origins",
+        origins_value(&[]),
+    )
+    .await
+    .unwrap();
+    assert!(!p.weakening);
+}
+
+// A file that sets `[api] companion_origins` locks the control.
+#[tokio::test(start_paused = true)]
+async fn api_906_companion_origins_set_by_file_are_locked() {
+    let n = solo();
+    let mut file = Config::default();
+    file.file_set.push("api.companion_origins".to_owned());
+    *n.host.file_cfg.lock().unwrap() = Arc::new(file);
+    let e = preview(
+        &n.engine,
+        &admin("alice", 5),
+        "api-companion-origins",
+        origins_value(&["https://a.example"]),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, Code::SetByFile);
+}

@@ -2684,6 +2684,16 @@
       "docs": "behind-a-reverse-proxy-or-ingress"
     },
     {
+      "id": "api-companion-origins",
+      "title": "Companion API origins",
+      "term": "[api] companion_origins",
+      "summary": "The https addresses a paired companion should call this node's API at. By default the node works them out: its public address, the name its wildcard certificate gives it, its device-domain name, the other names in the certificate, its addresses and its .local name, at most four. When none of those resolves from the companion's network (the companion runs in a container, or on a resolver that is not WrenDNS), list the names or addresses that do, such as https://192.0.2.11 or https://node-a.example.com. Your list comes first, in the order written. They are used for API calls only: never for the web UI, its frame rules or the confirm link.",
+      "when": "A companion pairs but cannot reach a node on the names the node announces, or you want it to use a stable address first.",
+      "example": "A companion in Docker cannot resolve node-a.local: add https://192.0.2.11 for node-a. The companion tries it first and remembers the address that worked.",
+      "caution": "Adding or changing an origin counts as weakening security (a red mark, a sign-in within 10 minutes): a companion sends its bearer token to these origins first, so use only names and addresses you control. Every origin must reach this node's API certificate key. Nothing makes a name resolve. A value in the configuration file wins and locks the control; the way back is the file, clearing the list here, wrendns guarded clear api-companion-origins, or WRENDNS_IGNORE_GUARDED=1.",
+      "docs": "behind-a-reverse-proxy-or-ingress"
+    },
+    {
       "id": "trusted-proxies",
       "title": "Trusted proxies",
       "term": "[api] trusted_proxies",

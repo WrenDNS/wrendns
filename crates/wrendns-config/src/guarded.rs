@@ -166,6 +166,22 @@ static REAL: &[Row] = &[
         weakens: public_url_set,
         test_only: false,
     },
+    // REQ: API-906, API-902 (issue 310; owner decision 2026-12-08) - `[api] companion_origins`, the value
+    // `{"origins": ["https://192.0.2.11", ...]}` (an empty list: back to the origins the node derives).
+    // They are the first entries of this node's `members[].api` in the companion pairing bundle, so a
+    // paired companion sends its calls, and its bearer token, to them first. `immediate`: nothing listens
+    // on them and no socket moves. Adding an entry or changing one is weakening (a red mark and a sign-in
+    // within 10 minutes), because whoever controls the name or address is called first; removing entries
+    // and reordering the ones listed is not.
+    Row {
+        id: API_COMPANION_ORIGINS,
+        label: "Companion API origins",
+        paths: &["api.companion_origins"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: companion_origins_added,
+        test_only: false,
+    },
     // REQ: DNS-901, API-902 (T27.14, ADR-1090 point 1) — the known-ID gate of each DoT, DoH, DoH3
     // and DoQ listener: unset (the default), `true` or `false`. `immediate`: it moves no
     // address and touches no API socket, so it cannot lock an admin out; a reload applies it (a
@@ -411,6 +427,9 @@ pub const DHCP_RECORD_NEW: &str = "dhcp-record-new";
 
 /// The ID of the public web UI address row (T27.14g, ADR-1116).
 pub const API_PUBLIC_URL: &str = "api-public-url";
+
+/// The ID of the companion API origins row (issue 310, API-906).
+pub const API_COMPANION_ORIGINS: &str = "api-companion-origins";
 
 /// The ID of the trusted proxies row (T27.14f).
 pub const TRUSTED_PROXIES: &str = "trusted-proxies";
@@ -765,6 +784,22 @@ pub fn public_url_set(old: &Value, new: &Value) -> bool {
     }
 }
 
+/// REQ: API-906, API-902 (issue 310) - `api.companion_origins` with an origin that the list in force
+/// does not have: an entry added, or one changed to another origin. Removing entries, reordering the
+/// ones listed and writing the same list again never weaken. Origins are compared in their normal form
+/// (`normalize_companion_origin`); an entry that does not normalise is compared as written (the
+/// applier's check refuses it). The value is `{"origins": [...]}`.
+pub fn companion_origins_added(old: &Value, new: &Value) -> bool {
+    fn list(v: &Value) -> Vec<String> {
+        strings(v.get("origins").unwrap_or(&Value::Null))
+            .into_iter()
+            .map(|s| crate::normalize_companion_origin(s).unwrap_or_else(|_| s.trim().to_owned()))
+            .collect()
+    }
+    let old = list(old);
+    list(new).into_iter().any(|n| !old.contains(&n))
+}
+
 /// A switch turned on (`allow_secrets_over_http`, `allow_insecure_basic`).
 pub fn turned_on(old: &Value, new: &Value) -> bool {
     old.as_bool() != Some(true) && new.as_bool() == Some(true)
@@ -884,6 +919,57 @@ pub fn role_removed(old: &Value, new: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // REQ: API-906, API-902 (issue 310) - the companion origins row is real, `immediate`, and weakening
+    // when an origin is added or changed, not when entries are removed, reordered or written again.
+    #[test]
+    fn api_906_companion_origins_row_is_immediate_and_weakening_when_added() {
+        let r = row(API_COMPANION_ORIGINS).expect("the row is real");
+        assert_eq!(r.paths, ["api.companion_origins"]);
+        assert_eq!(r.mode, Mode::Immediate);
+        assert!(r.proof.is_none());
+        assert_eq!(
+            covering("api.companion_origins"),
+            Some(API_COMPANION_ORIGINS)
+        );
+        let w = r.weakens;
+        let none = json!({"origins": []});
+        let a = json!({"origins": ["https://192.0.2.11", "https://node-a.example.com"]});
+        assert!(w(&none, &a), "set where there was none");
+        assert!(
+            w(
+                &a,
+                &json!({"origins": ["https://192.0.2.11", "https://node-b.example.com"]})
+            ),
+            "one changed"
+        );
+        assert!(
+            w(
+                &a,
+                &json!({"origins": ["https://192.0.2.11", "https://node-a.example.com", "https://x.example"]})
+            ),
+            "one added"
+        );
+        assert!(!w(&a, &none), "cleared");
+        assert!(
+            !w(&a, &json!({"origins": ["https://node-a.example.com"]})),
+            "one removed"
+        );
+        assert!(
+            !w(
+                &a,
+                &json!({"origins": ["https://node-a.example.com", "https://192.0.2.11"]})
+            ),
+            "reordered"
+        );
+        assert!(
+            !w(
+                &a,
+                &json!({"origins": ["HTTPS://192.0.2.11:443/", "https://Node-A.example.com"]})
+            ),
+            "the same origins in another spelling"
+        );
+    }
 
     // REQ: API-902 (T27.14g, ADR-1116) - the public address row is real, `immediate`, and weakening
     // when an address is set or changed, not when it is cleared or written again.

@@ -9,6 +9,7 @@
   // picked (T27.14g0, owner decision 2026-11-27) the card shows that node's values, read through the primary
   // (admin only), and stages changes for it; the confirm of such a change is done on that node itself, through
   // the address it announces. An older member cannot report them: the card says so and changes nothing.
+  // The companion API origins (issue 310) are the node's own list too, edited like the public address.
   // The public address (T27.14g, ADR-1116) is that node's own setting too: the address it announces as its web UI,
   // in place of the one it works out (NAT, a load balancer's name); the member list and the confirm link use it.
   import { onMount } from 'svelte';
@@ -28,6 +29,7 @@
   const redirectRow = $derived(setting(guarded.node, 'api-http-redirect'));
   const proxiesRow = $derived(setting(guarded.node, 'trusted-proxies'));
   const publicRow = $derived(setting(guarded.node, 'api-public-url'));
+  const originsRow = $derived(setting(guarded.node, 'api-companion-origins'));
   const view = $derived<S['ApiInfo'] | null | undefined>(target ? nodeApi.data?.api : web);
   const nodeUnread = $derived(!!target && !nodeApi.data);
   const url = $derived(nodeUrl(target));
@@ -53,6 +55,41 @@
   }
   const urlBad = $derived(!urlOk(publicUrl.trim()));
   const urlDirty = $derived(publicUrl.trim().replace(/\/$/, '') !== setUrl.replace(/\/$/, ''));
+  // The companion API origins (issue 310, API-906): this node's own list, the first entries of its member entry in
+  // the companion pairing bundle. Same rule as the server's (it checks again): https, a name or an address (an IPv6
+  // address in brackets) and an optional port, no user name, password or path; at most four, none twice.
+  const originsInForce = $derived(JSON.stringify(view?.companionOrigins ?? []));
+  let originDraft = $state<string[]>([]);
+  let originTyped = $state('');
+  $effect(() => {
+    originDraft = JSON.parse(originsInForce) as string[];
+    originTyped = '';
+  });
+  const MAX_ORIGINS = 4;
+  function originOk(v: string): boolean {
+    const m = /^https:\/\/(\[[0-9a-f:.]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?\/?$/i.exec(v);
+    return !!m && v.length <= 255 && (m[2] === undefined || (Number(m[2]) >= 1 && Number(m[2]) <= 65535));
+  }
+  // The form the server stores, apart from IPv6 compression (the server checks that): lower case,
+  // no final slash, no final dot on the host, port 443 left out.
+  const originNorm = (v: string) =>
+    v.trim().toLowerCase().replace(/\/$/, '').replace(/:443$/, '').replace(/\.(?=(:\d+)?$)/, '');
+  const originBad = $derived(originTyped.trim() !== '' && !originOk(originTyped.trim()));
+  const originDup = $derived(originDraft.some((o) => originNorm(o) === originNorm(originTyped)));
+  const originFull = $derived(originDraft.length >= MAX_ORIGINS);
+  const originsDirty = $derived(JSON.stringify(originDraft) !== originsInForce);
+  function addOrigin() {
+    const v = originTyped.trim();
+    if (!originOk(v) || originDup || originFull) return;
+    originDraft = [...originDraft, originNorm(v)];
+    originTyped = '';
+  }
+  function originUp(i: number) {
+    if (i < 1) return;
+    const d = [...originDraft];
+    [d[i - 1], d[i]] = [d[i], d[i - 1]];
+    originDraft = d;
+  }
   const inForce = $derived(JSON.stringify(view?.trustedProxies ?? []));
   let draft = $state<string[]>([]);
   let typed = $state('');
@@ -112,6 +149,27 @@
       </label>
       {#if urlBad}<p class="small" role="alert" data-testid="api-public-url-bad">Not a plain web address: use http:// or https://, a name or an address and an optional port, with no user name, password or path (for example https://pi-a.example.com).</p>{/if}
       <GuardedChange id="api-public-url" label="Public web UI address" value={{ url: publicUrl.trim() }} node={target} disabled={!urlDirty || urlBad || (publicRow?.setByFile ?? true) || nodeUnread} onDone={changed} />
+    </div>
+    <div data-testid="api-companion-origins" data-setting="api.companion_origins">
+      <h3>{originsRow?.label ?? 'Companion API origins'}<HelpButton id="api-companion-origins" />{#if originsRow?.setByFile} <span class="muted small" data-testid="api-companion-origins-file">(set by file)</span>{/if}</h3>
+      <p class="small muted">The https addresses a paired companion calls {target ?? 'this node'}'s API at, tried first and in this order, when the names the node works out do not resolve from the companion's network. A name or an address, such as https://192.0.2.11. They are for API calls only: never the web UI, its frame rules or the confirm link. Nothing makes a name resolve.</p>
+      {#if !originsRow}<p class="small muted" data-testid="api-companion-origins-unknown">{target ?? 'This node'}'s build does not know the companion origins setting, so it is left as it is. Update the node to set it.</p>{/if}
+      <ul class="plain mono">
+        {#each originDraft as o, i (i)}
+          <li data-testid="api-companion-origins-row">{o}{#if !originsRow?.setByFile && originsRow} {#if i > 0}<button class="link" aria-label="Move {o} up" data-testid="api-companion-origins-up" onclick={() => originUp(i)}>Up</button> {/if}<button class="link" aria-label="Remove {o}" data-testid="api-companion-origins-remove" onclick={() => (originDraft = originDraft.filter((_, j) => j !== i))}>Remove</button>{/if}</li>
+        {/each}
+        {#if !originDraft.length}<li class="muted">none: the node lists the origins it works out</li>{/if}
+      </ul>
+      {#if originsRow && !originsRow.setByFile}
+        <form onsubmit={(e) => { e.preventDefault(); addOrigin(); }}>
+          <input bind:value={originTyped} placeholder="https://192.0.2.11 or https://node-a.example.com:8443" aria-label="Companion API origin" aria-invalid={originBad || originDup} disabled={nodeUnread} data-testid="api-companion-origins-input" />
+          <button disabled={!originTyped.trim() || originBad || originDup || originFull || nodeUnread} data-testid="api-companion-origins-add">Add</button>
+          {#if originBad}<span class="small" role="alert" data-testid="api-companion-origins-bad">Not an https origin: use https://, a name or an address and an optional port, with no user name, password or path (for example https://192.0.2.11).</span>
+          {:else if originDup}<span class="small" role="alert" data-testid="api-companion-origins-dup">Already in the list.</span>
+          {:else if originFull}<span class="small" role="alert" data-testid="api-companion-origins-full">At most {MAX_ORIGINS} origins.</span>{/if}
+        </form>
+      {/if}
+      <GuardedChange id="api-companion-origins" label="Companion API origins" value={{ origins: originDraft }} node={target} disabled={!originsDirty || (originsRow?.setByFile ?? true) || nodeUnread} onDone={changed} />
     </div>
     <div data-testid="trusted-proxies" data-setting="api.trusted_proxies">
       <h3>Trusted proxies<HelpButton id="trusted-proxies" />{#if proxiesRow?.setByFile} <span class="muted small" data-testid="trusted-proxies-file">(set by file)</span>{/if}</h3>

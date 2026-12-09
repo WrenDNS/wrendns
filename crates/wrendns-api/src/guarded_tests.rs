@@ -15,6 +15,7 @@ const GUARDED_IDS: &[&str] = &[
     "api-tls",
     "api-http-redirect",
     "api-public-url",
+    "api-companion-origins",
     "listen-access",
     "dnstap-output",
     "trusted-proxies",
