@@ -1185,6 +1185,14 @@
           "description": "REQ: API-015 (ADR-903 §4) — accept stored secrets' values (`PUT /api/v1/secrets`) over\nplain HTTP from other hosts. Off (the default): a value is taken only over HTTPS (`tls`\nabove, or a proxy in `trusted_proxies` saying `X-Forwarded-Proto: https`) or from the node\nitself (loopback, with no `X-Forwarded-For`/`Forwarded`/`X-Real-IP`), since over plain\nHTTP it would cross the network in clear. A forwarded request's `X-Forwarded-Proto` counts\nonly from `trusted_proxies` here, loopback included: list `127.0.0.1/32` for a TLS proxy\non the same host. Read from this node's own files; the API can't set it.",
           "type": "boolean"
         },
+        "companion_origins": {
+          "description": "REQ: API-906, API-902 (owner decision 2026-12-08, issue 310) - the `https` origins a paired\ncompanion should call this node's API at, for a node whose derived names do not resolve from\nthe companion's network (a wildcard certificate, a companion in a container, another\nresolver): a name or an address (an IPv6 address in brackets) and an optional port, for\nexample `[\"https://192.0.2.11\", \"https://node-a.example.com:8443\"]`. One to four entries,\nno path, user name, password or query, none twice once written in the normal form (lower\ncase, port 443 left out). They come first in the pairing bundle's `members[].api`, in this\norder. They are API-call origins only: never the web UI's launch or shell origins, the\n`frame-ancestors` list or the confirm link. Every origin must reach this node's API\ncertificate key (`tls_pins`). Node-local. Default: empty (the node derives its origins).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
         "confirm_window_secs": {
           "description": "REQ: API-902 (T27.13, ADR-956 §3) — how long a guarded change to an address, certificate\nor proxy list waits to be confirmed through the new address before it is rolled back, in\nseconds: 30 to 600. Read from this node's own files; the API can't set it.",
           "type": "integer",

@@ -31,6 +31,8 @@ mod cmdb;
 mod cmdb_credential_tests;
 mod cmdb_hint;
 mod companion_keys;
+#[cfg(test)]
+mod companion_origins_tests;
 mod companion_proxy;
 mod companions;
 #[cfg(test)]

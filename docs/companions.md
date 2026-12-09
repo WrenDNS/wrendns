@@ -66,6 +66,17 @@ When an authenticated user opens a companion inside the shell:
 - For destructive actions inside a companion, the companion can request **step-up re-authentication** (`purpose: "step_up"`): WrenDNS renders its own confirmation dialog outside the frame and mints a fresh action-bound step-up ticket.
 - For automation and scripts calling a companion directly, admins can create single-scope API tokens (`companion:<id>:<max_role>`) in **Settings → API tokens**. Those tokens are refused (`403`) on all WrenDNS node routes and can only be verified by the target companion via `POST /api/v1/companions/self/introspect`.
 
+### Which addresses a companion calls a node at
+
+The pairing bundle and `GET /api/v1/companions/self/keys` list up to four `https` origins for each member (`members[].api`), in the order the node prefers. A companion tries them in that order and remembers the one that worked, for as long as it stays in the list (a companion calls only listed origins and forgets one that is removed). A node builds the list like this:
+
+1. `[api] companion_origins`, the node's own list, in file order (or **Settings, System, Web UI and API, Companion API origins**).
+2. `[api] public_url`, when it is `https`.
+3. Names the node works out: a certificate with a one-label wildcard name such as `*.home.example` gives `https://<node name>.home.example` (the `[node] name`, or the host name when that is empty; not the cluster's node ID, and nothing when the name is not one valid DNS label), then `<node name>.<device_domain>` with that same name.
+4. The other names in the certificate, then the node's addresses, then `<member>.local`, where `<member>` is the member's ID in the bundle (the cluster node ID in a cluster, which may not resolve).
+
+Set `companion_origins` when the companion cannot resolve those names: it runs in a container, on another network, or with a resolver that is not WrenDNS. An IP address is allowed (`https://192.0.2.11`): the companion accepts it because the node's certificate key is pinned (`tls_pins`), not because the certificate names the address. They are used for API calls only. They never become web UI origins, `frame-ancestors` entries or part of the link that confirms a change. The name still has to resolve from the companion: WrenDNS does not add a record for it.
+
 The companion's own `wdt_` token is restricted strictly to `/api/v1/companions/self*` routes and the scopes explicitly granted in its registration (`403 companion_token_refused` everywhere else). Removing a cluster member automatically rotates companion tokens and sends an empty revocation hint to `/.well-known/wrendns-companion/v1/revoke`.
 
 ---

@@ -1043,6 +1043,15 @@ pub(crate) fn api_info(cfg: &wrendns_config::Config) -> wrendns_api::model::ApiI
             .collect(),
         http_redirect: cfg.api.http_redirect.map(|a| a.to_string()),
         public_url: cfg.api.public_url.as_ref().map(|u| u.as_str().to_owned()),
+        companion_origins: cfg
+            .api
+            .companion_origins
+            .iter()
+            .map(|o| {
+                wrendns_config::normalize_companion_origin(o.as_str())
+                    .unwrap_or_else(|_| o.as_str().to_owned())
+            })
+            .collect(),
     }
 }
 

@@ -609,6 +609,7 @@ fn api_902_test_row_absent_in_release() {
             "restart-now",
             "api-http-redirect",
             "api-public-url",
+            "api-companion-origins",
             "listen-access",
             "listen",
             "dnstap-output",

@@ -795,7 +795,8 @@ pub(crate) fn shell_origins_of(src: &Sources, https: bool, relayed: bool) -> Vec
             },
             |p| std::path::PathBuf::from(p.as_str()),
         );
-        let (sans, _) = cert_sans_and_spki_pin(&cert_path);
+        // Wildcard names are for API-call origins only (issue 310): never a shell origin.
+        let sans = cert_sans_and_spki_pin(&cert_path).names;
         for name in sans {
             if let Some(o) = format_https_origin(&name, port) {
                 set.insert(o);
@@ -967,25 +968,75 @@ fn origin_host(origin: &str) -> &str {
     }
 }
 
-fn cert_sans_and_spki_pin(cert_path: &std::path::Path) -> (Vec<String>, Option<String>) {
+/// What the API certificate says about the node's names and key.
+#[derive(Debug, Default)]
+struct CertFacts {
+    /// The exact (non-wildcard) DNS names and the IP addresses of the SANs.
+    names: Vec<String>,
+    /// REQ: API-906 (issue 310) - the `<rest>` of each one-label wildcard SAN `*.<rest>`.
+    wildcard_suffixes: Vec<String>,
+    /// `spki_sha256:<b64u>` of the leaf key, when the certificate parses.
+    pin: Option<String>,
+}
+
+/// REQ: API-906 (issue 310) - the `<rest>` of a one-label wildcard SAN: `*` is the whole left-most
+/// label, `<rest>` has at least one dot and no other `*`, and every label of it is a valid LDH
+/// label. `*.com`, `f*.example.com` and `*.*.example.com` give `None`.
+fn wildcard_suffix(san: &str) -> Option<String> {
+    let lower = san.trim().trim_end_matches('.').to_ascii_lowercase();
+    let rest = lower.strip_prefix("*.")?;
+    if !rest.contains('.') || rest.len() > 251 || !rest.split('.').all(is_ldh_label) {
+        return None;
+    }
+    Some(rest.to_owned())
+}
+
+/// A valid single DNS label in letters, digits and hyphens (`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`).
+fn is_ldh_label(l: &str) -> bool {
+    let b = l.as_bytes();
+    !b.is_empty()
+        && b.len() <= 63
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b[0] != b'-'
+        && b[b.len() - 1] != b'-'
+}
+
+/// REQ: API-906 (issue 310) - this node's own name as one DNS label, for the name a wildcard
+/// certificate covers: the effective `[node] name` (the host name when empty), which is the name
+/// the node has a record under, never the cluster's node ID. `None` when it is not a valid single
+/// label (a dotted host name, an empty one, odd characters).
+fn effective_node_label(cfg: &wrendns_config::Config) -> Option<String> {
+    let name = crate::http::node_name(cfg).trim().to_ascii_lowercase();
+    is_ldh_label(&name).then_some(name)
+}
+
+fn cert_sans_and_spki_pin(cert_path: &std::path::Path) -> CertFacts {
     let Ok(pem_bytes) = std::fs::read(cert_path) else {
-        return (Vec::new(), None);
+        return CertFacts::default();
     };
     let Some(Ok(first)) = CertificateDer::pem_slice_iter(&pem_bytes).next() else {
-        return (Vec::new(), None);
+        return CertFacts::default();
     };
     let Ok((_, cert)) = X509Certificate::from_der(first.as_ref()) else {
-        return (Vec::new(), None);
+        return CertFacts::default();
     };
     let spki = cert.public_key().raw;
     let spki_hash = URL_SAFE_NO_PAD.encode(digest(&SHA256, spki).as_ref());
     let pin = format!("spki_sha256:{spki_hash}");
     let mut names = Vec::new();
+    let mut wildcard_suffixes = Vec::new();
     if let Ok(Some(san)) = cert.subject_alternative_name() {
         for g in &san.value.general_names {
             match g {
                 x509_parser::extensions::GeneralName::DNSName(d) => {
-                    if !d.starts_with('*') {
+                    if d.contains('*') {
+                        if let Some(rest) = wildcard_suffix(d)
+                            && !wildcard_suffixes.contains(&rest)
+                        {
+                            wildcard_suffixes.push(rest);
+                        }
+                    } else {
                         names.push((*d).to_owned());
                     }
                 }
@@ -1004,11 +1055,66 @@ fn cert_sans_and_spki_pin(cert_path: &std::path::Path) -> (Vec<String>, Option<S
             }
         }
     }
-    (names, Some(pin))
+    CertFacts {
+        names,
+        wildcard_suffixes,
+        pin: Some(pin),
+    }
+}
+
+/// REQ: API-906 (issue 310; owner decision 2026-12-08) - the order of a member's `api` list, at most
+/// [`MAX_API_PER_MEMBER`], none twice:
+/// 1. `companion_origins` (`[api]`), in file order;
+/// 2. the `https` `public_url`;
+/// 3. the names derived per node: wildcard expansions, then `<node>.<device_domain>` (`derived`);
+/// 4. the rest of `launch`: names first (sorted), then IP origins (sorted), then `local_name` (the
+///    `<node>.local` origin) last.
+///
+/// `id_named` is a launch origin built from the cluster node ID, which has no record when the node's
+/// own name is known: it is left out of the list.
+///
+/// `launch` is the web UI's launch set and is not changed here: tiers 1 and 3's new names are API-call
+/// origins only.
+fn ordered_api_origins(
+    companion: &[String],
+    public: Option<&str>,
+    derived: &[String],
+    launch: &BTreeSet<String>,
+    local_name: Option<&str>,
+    id_named: Option<&str>,
+) -> Vec<String> {
+    fn push(out: &mut Vec<String>, o: &str) {
+        if out.len() < MAX_API_PER_MEMBER && !out.iter().any(|x| x == o) {
+            out.push(o.to_owned());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for o in companion.iter().map(String::as_str).chain(public) {
+        push(&mut out, o);
+    }
+    for o in derived {
+        push(&mut out, o);
+    }
+    let is_ip = |o: &&String| origin_host(o).parse::<std::net::IpAddr>().is_ok();
+    let (ips, names): (Vec<&String>, Vec<&String>) = launch.iter().partition(is_ip);
+    for o in names
+        .into_iter()
+        .filter(|o| Some(o.as_str()) != local_name && Some(o.as_str()) != id_named)
+    {
+        push(&mut out, o);
+    }
+    for o in ips {
+        push(&mut out, o);
+    }
+    if let Some(o) = local_name {
+        push(&mut out, o);
+    }
+    out
 }
 
 /// Builds this node's own [`NodeKeySnapshot`] (public JWKs, API endpoints, TLS pins, and HTTPS
 /// shell origins).
+#[allow(clippy::too_many_lines)]
 pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnapshot, Problem> {
     let state = src
         .auth
@@ -1022,8 +1128,18 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
         .public_jwks(&state, &src.secrets, &node, now)?;
     let cfg = src.config.load();
     let mut launch_set: BTreeSet<String> = BTreeSet::new();
-    let mut api_list: Vec<String> = Vec::new();
     let mut tls_pins: Vec<String> = Vec::new();
+    // REQ: API-906 (issue 310) - API-call origins; none of them reaches `launch_set`.
+    let companion_origins: Vec<String> = cfg
+        .api
+        .companion_origins
+        .iter()
+        .filter_map(|o| wrendns_config::normalize_companion_origin(o.as_str()).ok())
+        .collect();
+    let mut public_origin: Option<String> = None;
+    let mut derived: Vec<String> = Vec::new();
+    let mut local_name: Option<String> = None;
+    let mut id_named: Option<String> = None;
 
     if let Some(pub_url) = cfg.api.public_url.as_deref()
         && let Ok(parsed) = parse_upstream(pub_url.trim_end_matches('/'))
@@ -1031,7 +1147,7 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
     {
         let origin = parsed.origin();
         launch_set.insert(origin.clone());
-        api_list.push(origin);
+        public_origin = Some(origin);
     }
 
     let port = cfg.api.listen.port();
@@ -1043,16 +1159,28 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
             },
             |p| std::path::PathBuf::from(p.as_str()),
         );
-        let (sans, spki_pin) = cert_sans_and_spki_pin(&cert_path);
-        for name in sans {
+        let facts = cert_sans_and_spki_pin(&cert_path);
+        for name in facts.names {
             if let Some(origin) = format_https_origin(&name, port) {
                 launch_set.insert(origin);
+            }
+        }
+        // A one-label wildcard SAN `*.<rest>` is expanded with this node's own name (not its
+        // cluster ID, which has no record): `https://<name>.<rest>[:port]`.
+        if let Some(label) = effective_node_label(&cfg) {
+            for rest in &facts.wildcard_suffixes {
+                // A host name is at most 253 bytes.
+                if label.len() + 1 + rest.len() <= 253
+                    && let Some(origin) = format_https_origin(&format!("{label}.{rest}"), port)
+                {
+                    derived.push(origin);
+                }
             }
         }
         if !tls.self_signed && tls.cert.is_some() {
             tls_pins.push("webpki".to_owned());
         }
-        if let Some(pin) = spki_pin
+        if let Some(pin) = facts.pin
             && tls_pins.len() < MAX_PINS_PER_MEMBER
         {
             tls_pins.push(pin);
@@ -1064,8 +1192,20 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
             .filter(|d| !d.trim().is_empty())
         {
             let fqdn = format!("{node}.{}", dom.trim().trim_matches('.'));
-            if let Some(origin) = format_https_origin(&fqdn, port) {
-                launch_set.insert(origin);
+            let id_origin = format_https_origin(&fqdn, port);
+            if let Some(origin) = &id_origin {
+                launch_set.insert(origin.clone());
+            }
+            // The API list takes the name the node has a record under (its own name), not the
+            // cluster ID; without a valid label the ID name stays in the last tier.
+            if let Some(label) = effective_node_label(&cfg) {
+                id_named = id_origin;
+                if let Some(origin) =
+                    format_https_origin(&format!("{label}.{}", dom.trim().trim_matches('.')), port)
+                {
+                    id_named = id_named.filter(|o| *o != origin);
+                    derived.push(origin);
+                }
             }
         }
         if !cfg.api.listen.ip().is_unspecified()
@@ -1074,21 +1214,22 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
             launch_set.insert(origin);
         }
         if let Some(origin) = format_https_origin(&format!("{node}.local"), port) {
-            launch_set.insert(origin);
+            launch_set.insert(origin.clone());
+            local_name = Some(origin);
         }
     }
 
     if tls_pins.is_empty() {
         tls_pins.push("webpki".to_owned());
     }
-    for o in &launch_set {
-        if api_list.len() >= MAX_API_PER_MEMBER {
-            break;
-        }
-        if !api_list.contains(o) {
-            api_list.push(o.clone());
-        }
-    }
+    let mut api_list = ordered_api_origins(
+        &companion_origins,
+        public_origin.as_deref(),
+        &derived,
+        &launch_set,
+        local_name.as_deref(),
+        id_named.as_deref(),
+    );
     if api_list.is_empty() {
         let scheme = if cfg.api.tls.is_some() {
             "https"

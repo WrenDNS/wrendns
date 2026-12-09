@@ -99,6 +99,10 @@ pub struct ApiInfo {
     /// node announces as its web UI and API, in place of the one it works out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
+    /// REQ: API-906, API-902 (issue 310) - `[api] companion_origins` as in force now: the `https`
+    /// origins listed first for this node in the companion pairing bundle, in their normal form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companion_origins: Vec<String>,
 }
 
 /// Node and build information.
