@@ -7665,3 +7665,26 @@ The analysis found that for home and small-business users few gaps matter (curat
 **Alternatives rejected.** Staying a resolver and filter only (M34 no-go: WrenDNS would only sit beside an enterprise suite, never replace it); IPAM in the node (a second store of record on the query host, against the lean-node rule); inline tunnelling checks in the node (the owner chose WrenXDR alone); SIEM formats in WrenXDR (a SIEM would need the companion to read the node's events); open lists only (no managed intelligence); building NetMRI-style configuration compliance (read-only discovery stays the rule, ADR-999).
 
 **Consequences.** M34 changes from a request to a planned milestone; T34.1 is next for it. New milestones M52 (DHCP: PXE, vendor options, DHCPv6), M53 (WrenBridge), M54 (Automation kit) and M55 (security integrations: SIEM formats, the list-action hook). M31 and M36 carry notes for points 2 and 7. Every node task under this ADR reports its image delta against ADR-916 and its memory delta against ADR-1031, and ships its UI control, help topic and Playwright test (API-901). The requirement IDs are set by each milestone's first task.
+
+## ADR-1139 — SIEM formats, audit events on the sinks, and blocks from a companion: twelve owner decisions for M55 (Accepted 2026-12-09, owner decisions through the question tool, all recommendations accepted; OBS-905, OBS-906, API-912; OBS-010, API-906, API-004, API-901; M55, T55.1, T55.2; implements ADR-1138 points 3 and 6)
+
+**Context.** ADR-1138 put SIEM formats in the node (point 6) and gave WrenXDR a way to send block entries back (point 3). The plan for M55 found three facts. The sinks (`crates/wrendns/src/sinks.rs`) carry query events only, and a block is a query event with status Blocked; audit entries never reach a sink. Quick rules (`[[rule]]`, `wrendns-policy/src/quick.rs`) already have an expiry, a note, a shared replicated kind, an expiry sweeper and an Explain line. A companion token (`auth/companion.rs`) is limited to a closed list of routes per scope.
+
+**Decision (owner, 2026-12-09).**
+
+1. **A companion's block takes effect at once.** It needs no approval. It carries an expiry, an audit entry and a banner on the companion's card, and the administrator has a "remove all" action per companion. A later setting per companion may switch to shadow or approval; it is not built in M55.
+2. **At most 500 entries per companion.** Companion entries count toward `MAX_RULES` (1,000) with the administrator's rules.
+3. **A reason and an expiry are required.** Reason 1 to 200 characters. Expiry default 24 hours, at least 1 minute, at most 30 days. The expiry sweeper deletes a lapsed entry; the lookup ignores it at once.
+4. **Storage: quick rules with a companion prefix.** An entry is a `[[rule]]` with `action = "block"`, `created_by = "companion:<id>"`, an id `c-<id>-<entry>` and the reason in `note`. No new lookup on the DNS path. A companion writes and deletes only ids with its own prefix; the routes for administrator rules refuse those ids unless the caller is an administrator.
+5. **Scope `block:write`.** Any companion can be granted it, in the guarded registration as every scope is; it is never in a default grant. Block only, never allow. The node refuses the node's and the cluster members' own names, the root, and public suffixes.
+6. **Targets.** Everyone by default; a list of groups or devices is allowed.
+7. **ECS goes as NDJSON over the webhook sink**, also on the syslog and file sinks as one JSON object per line. No new sink kind, no Elastic bulk format.
+8. **LEEF 2.0 only.**
+9. **A fixed severity table.** CEF (0 to 10): allowed or cached answer 1, blocked 3, blocked by a security or malware list 5, routine audit 2, a security change in the audit 5, a refusal or failed sign-in 6. LEEF `sev` (1 to 10) and ECS `event.severity` use the same numbers, with 1 for the CEF 0 to 1 band.
+10. **Audit events on a sink are off by default.** A sink's `events` list (`query`, `block`, `audit`) turns them on. Each node exports its own audit entries; the audit is not replicated.
+11. **The SIEM formats keep the query log's privacy level**, like the other formats.
+12. **A companion's entries carry no client data**, so they meet every privacy level.
+
+**Alternatives rejected.** Approval before a block (a detector's answer would wait on a person; the expiry, the audit and "remove all" are the safety); a new replicated kind and lookup for companion blocks (code on the DNS path, kept for later if the rate of writes proves too high); a scope only WrenXDR can hold (other companions could not use it); an Elastic bulk sink (a new sink kind for little gain); LEEF 1.0 (its tab delimiter is fixed and older).
+
+**Consequences.** T55.1 covers OBS-905 and OBS-906; T55.2 covers API-912. The companion contract gains the scope and routes additively (contract version 1; an older node ignores the unknown scope, CLU-010). The guarded registration shows `block:write` with a warning that the companion can block names. Each task reports its image delta against ADR-916 and its memory delta against ADR-1031, and ships its UI controls, help topics and Playwright tests (API-901).
