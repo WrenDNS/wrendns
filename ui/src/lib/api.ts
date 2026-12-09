@@ -756,6 +756,11 @@ export const api = {
   deleteCompanion: (id: string, keepRecord = false) =>
     call<void>('DELETE', `/companions/${enc(id)}`, { query: keepRecord ? { keepRecord: true } : undefined }),
   issueCompanionToken: (id: string) => post<S['CompanionPairingBundle']>(`/companions/${enc(id)}/token`),
+  // REQ: API-912 (T55.2) — a companion's block entries (administrators, interactive session).
+  companionBlocks: (id: string) => get<S['CompanionBlocks']>(`/companions/${enc(id)}/blocks`),
+  deleteCompanionBlock: (id: string, entry: string) =>
+    call<S['CompanionBlockChange']>('DELETE', `/companions/${enc(id)}/blocks/${enc(entry)}`),
+  deleteCompanionBlocks: (id: string) => call<S['CompanionBlocksRemoved']>('DELETE', `/companions/${enc(id)}/blocks`),
   rotateCompanionKeys: () => post<S['CompanionKeys']>('/companions/keys/rotate'),
   issueCompanionTicket: (id: string, body: S['CompanionTicketRequest']) =>
     post<S['CompanionTicketAnswer']>(`/companions/${enc(id)}/ticket`, body),

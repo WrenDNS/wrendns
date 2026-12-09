@@ -2924,6 +2924,16 @@
       "docs": "running"
     },
     {
+      "id": "companion-blocks",
+      "title": "Let a companion block names",
+      "term": "Companion block entries",
+      "summary": "A companion given the block:write scope can ask this network to block a domain (and its subdomains) for a limited time, with a reason. Each entry is a quick rule from the companion, applies to every device unless it names groups or devices, ends by itself (default 24 hours, at most 30 days) and is listed on its card in Settings, Companions, where you can remove one entry or all of them.",
+      "when": "Turn it on when a security companion (such as an XDR) should be able to cut off a name it has found in a detection without waiting for you.",
+      "example": "The XDR sees a device call a command-and-control name and adds it for 24 hours with the reason; the name stops resolving at once, the audit log shows the companion and the reason, and the entry disappears on its own.",
+      "caution": "The companion can block names without asking you, but only block (never allow), at most 500 at a time, never this node's own name, a cluster member, the root, a public suffix or a single label, and not faster than 60 writes a minute. Granting the scope needs the guarded confirmation phrase and a recent admin sign-in. Removing the companion removes its entries. Only an administrator removes an entry on its behalf.",
+      "docs": "companions"
+    },
+    {
       "id": "unifi-config-backups",
       "title": "Encrypted UniFi configuration backups",
       "term": "UniFi configuration backups",

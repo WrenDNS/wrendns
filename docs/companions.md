@@ -124,3 +124,12 @@ Framing same-site companions requires strict cookie and request isolation on the
 - **Remove:** Permanently removes the companion from the cluster registry, revokes its companion token (`401 companion_removed`), clears any pending sessions, and removes its managed DNS record unless you choose to keep the record.
 - **Companion shows "did not answer":** Confirm the companion's HTTPS certificate is trusted by your browser, that its `Content-Security-Policy: frame-ancestors` includes your node's origin from `/api/v1/companions/self`, and that it loads `wrendns-companion.js` (or posts `hello` within 10 seconds).
 - **Rotate signing keys / re-pair:** Use **Rotate signing key** on Settings → Companions for immediate Ed25519 key rotation, or **Issue pairing bundle** on a companion row to rotate its `wdt_` token and generate a fresh bundle.
+
+## 9. Letting a companion block names
+
+A security companion (for example an XDR) can be allowed to block names on your network. Tick **Let it block names (block:write)** when you register it, or add the scope to an existing companion in the guarded change; it is never part of a default grant. The companion can then add, list and remove block entries of its own, each with a reason and an end time (24 hours by default, 30 days at most). Entries block the name and its subdomains for every device unless the companion names groups or devices.
+
+- Entries appear on the companion's row in **Settings → Companions**, under a banner while any are active, with **Remove** for one and **Remove all**. They also show in Explain ("from companion xdr: reason, ends in N min") and in the audit log (`companion.block.add`, `companion.block.remove`, `companion.block.expire`).
+- A companion holds at most 500 entries and 60 writes a minute. It cannot block this node, a cluster member, a companion, the root, a public suffix or a single label, and it cannot allow anything.
+- Removing the companion removes its entries. Only an administrator can touch the `c-` rule IDs through the rules API.
+- Because entries are quick rules, they replicate to every node as other quick rules do. A cluster accepts the first grant of the scope only when every node is new enough to know it.

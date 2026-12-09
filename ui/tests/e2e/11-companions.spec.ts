@@ -789,3 +789,75 @@ test('api_906 Stage 2 pass-through shell mode handles opaque iframe, affinity st
     await page.unroute('**/c/xdr/p/**');
   }
 });
+
+test('api_912 block:write scope warning, a companion adds entries, the card lists and removes them', async () => {
+  await page.goto('/#/settings?tab=companions');
+  const card = page.getByTestId('companions-card');
+  await expect(card).toBeVisible();
+  await card.getByTestId('companion-add-btn').click();
+  await card.getByTestId('companion-upstream').fill('https://e2e-blk.home.example.net');
+  await card.getByTestId('companion-address').fill('192.0.2.45');
+  await card.getByTestId('companion-id').fill('e2e-blk');
+  await card.getByTestId('companion-label').fill('E2E Blocker');
+  await expect(card.getByTestId('companion-block-warning')).toHaveCount(0);
+  await card.getByTestId('companion-allow-block').check();
+  await expect(card.getByTestId('companion-block-warning')).toContainText('block names for every device');
+
+  await card.getByRole('button', { name: 'Review registration' }).click();
+  const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+  await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+  const phrase = (await phraseEl.innerText()).trim();
+  await card.getByLabel('Confirmation phrase').fill(phrase);
+  await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+  await expect(card.getByTestId('companion-row-e2e-blk')).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByTestId('companion-scope-block-e2e-blk')).toContainText('block:write');
+  await expect(card.getByTestId('companion-blocks-none-e2e-blk')).toBeVisible({ timeout: 15_000 });
+
+  // The companion's own token (the pairing bundle) adds entries through its routes.
+  const bundle = await (await page.request.post('/api/v1/companions/e2e-blk/token', { headers: h() })).json();
+  const auth = { Authorization: `Bearer ${bundle.token}` };
+  for (const [entry, domain] of [
+    ['det_1', 'bad-one.example.org'],
+    ['det_2', 'bad-two.example.org'],
+  ]) {
+    const put = await page.request.put(`/api/v1/companions/self/blocks/${entry}`, {
+      headers: auth,
+      data: { domain, reason: `seen in ${entry}`, expires_in: 3600 },
+    });
+    expect(put.status()).toBe(200);
+  }
+  // A companion cannot reach the rule routes or the admin routes.
+  const refused = await page.request.put('/api/v1/rules/c-e2e-blk-x', {
+    headers: auth,
+    data: { action: 'block', domain: 'x.example.org' },
+  });
+  expect(refused.status()).toBe(403);
+  // An administrator's token or session cannot write a `c-` rule through a non-admin route; the
+  // refused-names rule holds.
+  const root = await page.request.put('/api/v1/companions/self/blocks/bad', {
+    headers: auth,
+    data: { domain: 'co.uk', reason: 'too wide' },
+  });
+  expect(root.status()).toBe(422);
+
+  await page.goto('/#/');
+  await page.goto('/#/settings?tab=companions');
+  const banner = card.getByTestId('companion-blocks-banner-e2e-blk');
+  await expect(banner).toContainText('is blocking 2 names', { timeout: 15_000 });
+  await expect(banner).toContainText('bad-one.example.org');
+  await expect(banner).toContainText('seen in det_2');
+
+  await card.getByTestId('companion-block-remove-e2e-blk-det_1').click();
+  await expect(banner).toContainText('is blocking 1 name', { timeout: 15_000 });
+  await expect(banner).not.toContainText('bad-one.example.org');
+
+  await card.getByTestId('companion-blocks-all-e2e-blk').click();
+  await card.getByTestId('companion-blocks-all-go-e2e-blk').click();
+  await expect(card.getByTestId('companion-blocks-none-e2e-blk')).toBeVisible({ timeout: 15_000 });
+  const left = await (await page.request.get('/api/v1/companions/e2e-blk/blocks')).json();
+  expect(left.items).toEqual([]);
+
+  // Clean up.
+  await page.request.delete('/api/v1/companions/e2e-blk?keepRecord=false', { headers: h() });
+  await page.request.delete('/api/v1/records/e2e-blk.home.example.net', { headers: h() }).catch(() => {});
+});

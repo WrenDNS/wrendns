@@ -9,6 +9,7 @@
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
+  import CompanionBlocks from './CompanionBlocks.svelte';
 
   let list = $state<S['CompanionsList'] | null>(null);
   let error = $state<unknown>(null);
@@ -32,6 +33,8 @@
   let pages = $state<S['CompanionPageInfo'][]>([{ id: 'home', label: 'Overview', path: '/' }]);
   let product = $state('');
   let allowRelay = $state(false);
+  // REQ: API-912 — off unless the administrator ticks it; never in a default grant.
+  let allowBlock = $state(false);
   let adoptExisting = $state(false);
   let discovery = $state<S['CompanionDiscovery'] | null>(null);
   let discoverBusy = $state(false);
@@ -94,7 +97,7 @@
       pages,
       min_role: minRole,
       claims: allowRelay ? ['name', 'address'] : ['name'],
-      scopes: ['companion:self'],
+      scopes: allowBlock ? ['companion:self', 'block:write'] : ['companion:self'],
       allow_relay: allowRelay,
       ...(product.trim() ? { product: product.trim() } : {}),
       enabled: true,
@@ -354,6 +357,19 @@
           <input type="checkbox" bind:checked={allowRelay} data-testid="companion-allow-relay" />
           Allow through WrenDNS Cloud relay
         </label>
+        <label class="small">
+          <input type="checkbox" bind:checked={allowBlock} data-testid="companion-allow-block" />
+          Let it block names (block:write)
+        </label>
+      </div>
+      {#if allowBlock}
+        <p class="notice warn small" data-testid="companion-block-warning">
+          Warning: this companion will be able to block names for every device on your network, for up to 30 days at a
+          time, without asking you. Its entries are listed here and you can remove them at any time.
+          <HelpButton id="companion-blocks" />
+        </p>
+      {/if}
+      <div class="row">
       </div>
 
       <GuardedChange
@@ -402,6 +418,9 @@
               <td class="small">
                 <span class="badge">{c.enabled === false ? 'disabled' : c.state}</span>
                 {#if c.reason}<div class="muted">{c.reason}</div>{/if}
+                {#if (c.scopes ?? []).includes('block:write')}
+                  <div class="muted" data-testid={`companion-scope-block-${c.id}`}>Can block names (block:write)</div>
+                {/if}
                 {#if c.skewSeconds != null && Math.abs(c.skewSeconds) > 30}
                   <div class="muted">Clock skew: {c.skewSeconds} s</div>
                 {/if}
@@ -426,6 +445,9 @@
                 </button>
               </td>
             </tr>
+            {#if (c.scopes ?? []).includes('block:write')}
+              <tr><td colspan="5"><CompanionBlocks id={c.id} label={c.label} /></td></tr>
+            {/if}
           {/each}
         </tbody>
       </table>

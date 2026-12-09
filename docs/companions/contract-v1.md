@@ -94,7 +94,7 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `POST /api/v1/companions/self/token/rotated` | Old companion token (once, 24 h window) | none | `{"token": string}` | Same as `self`; 409 `token_already_pulled` |
 | `GET /api/v1/companions/self/entitlement` | Companion token | none | 404 `not_in_version_1` until T36.18 / T31.21 entitlement lands | Same as `self` |
 
-**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`; future: `companion:certificate`).
+**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`; for any entry: `block:write`, the self block routes of section 3.2; future: `companion:certificate`).
 
 ### 3.1 Node Wire Shapes
 
@@ -247,6 +247,24 @@ Response (`TicketAnswer`, NumericDate integers):
 ```
 
 At most 500 entries per response, oldest first. Without `since`, returns the last 24 hours. Each member retains entries for 24 hours for sessions whose tickets it signed; a cursor older than 24 hours answers `410 cursor_expired`. Valid `reason` values: `signed_out`, `expired`, `revoked`, `password_changed`, `role_changed`, `user_disabled`, `user_deleted`.
+
+#### Block entries (scope `block:write`; additive, version 1 unchanged)
+
+A companion granted `block:write` (never part of a default or wildcard grant; the guarded registration shows it with a warning) manages block entries of its own. The companion is taken from the token, never from the path. A token without the scope gets `403 companion_token_refused`.
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /api/v1/companions/self/blocks` | none | `{"companion", "items": [{"entry","domain","reason","expires","expires_in","groups","devices"}], "limit": 500}` |
+| `PUT /api/v1/companions/self/blocks/{entry}` | `{"domain", "reason", "expires_in"?, "groups"? \| "devices"?}` | `{"block": {...}, "replaced": bool}` |
+| `DELETE /api/v1/companions/self/blocks/{entry}` | none | `{"block": {...}}` or 404 |
+
+- `entry` is 1 to 64 characters of `a-z 0-9 _ .`, starting with a letter or digit (no `-`). Writing an existing entry replaces it.
+- `reason` is 1 to 200 characters. `expires_in` is seconds: default 86400, minimum 60, maximum 2592000. Entries always expire.
+- The entry blocks the domain and its subdomains for everyone, or only for the named groups or devices. It can only block, never allow.
+- Limits: 500 entries per companion (409 `block_limit_reached`, which also covers the shared rule limit), 60 writes a minute per token (429 `rate_limited`).
+- Refused names (422 `block_domain_refused`): the node's own name, the names of cluster members and registered companions, the root, single labels, `.arpa`, IP literals, wildcards, and a built-in list of public suffixes (a short list, not the full Public Suffix List), and any name above one of the protected ones.
+- An entry is stored as a quick rule with ID `c-<companion>-<entry>` and `created_by` `companion:<companion>`; the rule routes refuse that ID space to everyone but an administrator (409 `block_entry_taken` when a companion meets an administrator-made rule in its space).
+- The audit records `companion.block.add`, `companion.block.remove` and `companion.block.expire` with the companion as actor and the reason. Removing the companion removes its entries. Administrators list and remove entries under `/api/v1/companions/{id}/blocks` (interactive session only).
 
 #### `Introspect` (`POST /api/v1/companions/self/introspect`)
 
