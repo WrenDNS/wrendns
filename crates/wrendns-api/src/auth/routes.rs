@@ -79,7 +79,8 @@ pub(crate) fn body<T>(b: Result<Json<T>, JsonRejection>) -> Result<T, Problem> {
 /// reported address and never reads `X-Forwarded-For` or `ConnectInfo` (REQ: CLD-901, `spec/14`
 /// §12.2). Behind a trusted proxy (`[api] trusted_proxies`: an ingress, a reverse proxy) it's the
 /// rightmost `X-Forwarded-For` entry that isn't itself a trusted proxy; entries further left are
-/// client-supplied and can be forged. Used for lockouts, break-glass networks, Stage 2 pass
+/// client-supplied and can be forged, and an entry that isn't a bare address stops the walk (the
+/// client is then the peer). Used for lockouts, the per-client sign-in limit, break-glass networks, Stage 2 pass
 /// binding, and audit entries.
 pub fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap) -> IpAddr {
     if let Some(relay) = req_ext.get::<super::RelayContext>() {
@@ -94,17 +95,29 @@ pub fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap
     if !is_trusted_proxy(auth, peer) {
         return peer;
     }
-    headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .find(|ip| !is_trusted_proxy(auth, *ip))
-        .unwrap_or(peer)
+    forwarded_client(headers, peer, |ip| is_trusted_proxy(auth, ip))
+}
+
+/// REQ: API-004 (T56.3, ADR-1142; upstream b826d811e) — the client address from the
+/// `X-Forwarded-For` field lines, read from the right, per entry: an entry is trimmed of ASCII
+/// whitespace only and must be a bare IPv4 or IPv6 address; an address that `trusted` calls a
+/// proxy is walked past, and the first other address is the client. An entry that is not a bare
+/// address (not text, empty, with a port or brackets, a zone id, a token) ends the walk with
+/// `peer`, as with no header: the entries to its left are the client's own and are never read.
+fn forwarded_client(headers: &HeaderMap, peer: IpAddr, trusted: impl Fn(IpAddr) -> bool) -> IpAddr {
+    for line in headers.get_all("x-forwarded-for").iter().rev() {
+        for entry in line.as_bytes().rsplit(|b| *b == b',') {
+            let ip = std::str::from_utf8(entry.trim_ascii())
+                .ok()
+                .and_then(|s| s.parse::<IpAddr>().ok());
+            match ip {
+                Some(ip) if trusted(ip) => {}
+                Some(ip) => return ip,
+                None => return peer,
+            }
+        }
+    }
+    peer
 }
 
 /// REQ: API-902 (ADR-956 §3) — [`remote`] under another proxy list: what the client address would
@@ -128,17 +141,7 @@ pub(crate) fn remote_under(
     if !trusted(peer) {
         return peer;
     }
-    headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .find(|ip| !trusted(*ip))
-        .unwrap_or(peer)
+    forwarded_client(headers, peer, trusted)
 }
 
 /// REQ: API-902 (ADR-956 §3, ADR-977 point 7 as amended 2026-11-27) — what a `proxy_list` proof
@@ -3442,6 +3445,129 @@ mod api_004_proxy_tests {
             IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))
         );
         assert!(!break_glass_proxied(&a, &e, &h));
+    }
+
+    fn forwarded(lines: &[&[u8]]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for l in lines {
+            h.append("x-forwarded-for", HeaderValue::from_bytes(l).unwrap());
+        }
+        h
+    }
+
+    fn proxies() -> Auth {
+        auth(Settings {
+            trusted_proxies: vec![
+                (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), 32),
+                (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 32),
+            ],
+            ..Settings::default()
+        })
+    }
+
+    // REQ: API-004 (T56.3, ADR-1142; upstream b826d811e) - the walk from the right stops at the
+    // first entry that is not a bare address, and the client is then the peer; it never goes on
+    // to an entry further left, which the client wrote.
+    #[test]
+    fn api_004_xff_unparsable_entry_is_not_skipped() {
+        let a = proxies();
+        let peer = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let mut wrong = Vec::new();
+        for (lines, what) in [
+            (
+                &[&b"172.16.1.5, 203.0.113.9:4711"[..]][..],
+                "an address and a port",
+            ),
+            (
+                &[&b"172.16.1.5, [2001:db8::1]"[..]][..],
+                "a bracketed IPv6 address",
+            ),
+            (&[&b"172.16.1.5, unknown"[..]][..], "a token"),
+            (
+                &[&b"172.16.1.5, 203.0.113.9:4711, 10.0.0.2"[..]][..],
+                "behind a listed proxy",
+            ),
+            (&[&b"172.16.1.5, , 10.0.0.2"[..]][..], "an empty entry"),
+            (&[&b"172.16.1.5,"[..]][..], "an empty last entry"),
+            (
+                &[&b"172.16.1.5"[..], &b"203.0.113.9:4711"[..]][..],
+                "on the last field line",
+            ),
+            (
+                &[&b"172.16.1.5"[..], &b"\xfe"[..]][..],
+                "a last line that is not text",
+            ),
+            (
+                &[&b"172.16.1.5, \xfe, 10.0.0.2"[..]][..],
+                "an entry that is not text",
+            ),
+            (
+                &[&b"172.16.1.5, 10.0.0.2:80"[..]][..],
+                "a listed proxy with a port",
+            ),
+            (&[&b"172.16.1.5, fe80::1%eth0"[..]][..], "a zone id"),
+            (&[&b"172.16.1.5, 010.0.0.2"[..]][..], "leading zeros"),
+        ] {
+            let got = remote(&a, &ext([10, 0, 0, 1]), &forwarded(lines));
+            if got != peer {
+                wrong.push(format!("{what}: gave {got}"));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "the peer every time:\n{}",
+            wrong.join("\n")
+        );
+    }
+
+    // REQ: API-004 (T56.3, ADR-1142) - what a well-formed header answered before, it still
+    // answers, and bytes left of the deciding entry never matter.
+    #[test]
+    fn api_004_xff_well_formed_headers_keep_their_answers() {
+        let a = proxies();
+        for (lines, want) in [
+            (&[&b"172.16.1.5"[..]][..], "172.16.1.5"),
+            (&[&b"172.16.1.5, 10.0.0.2"[..]][..], "172.16.1.5"),
+            (
+                &[&b"127.0.0.1, 172.16.1.5, 10.0.0.2, 10.0.0.1"[..]][..],
+                "172.16.1.5",
+            ),
+            (&[&b"10.0.0.2, 10.0.0.1"[..]][..], "10.0.0.1"),
+            (&[&b"  172.16.1.5  ,\t10.0.0.2 "[..]][..], "172.16.1.5"),
+            (&[&b"172.16.1.5"[..], &b"10.0.0.2"[..]][..], "172.16.1.5"),
+            (&[&b"172.16.1.5, ::ffff:10.0.0.2"[..]][..], "172.16.1.5"),
+            (
+                &[&b"unknown, 203.0.113.9:1, 172.16.1.5"[..]][..],
+                "172.16.1.5",
+            ),
+            (&[&b"\xfe, 203.0.113.9"[..]][..], "203.0.113.9"),
+            (&[&b"\xfe"[..], &b"203.0.113.9"[..]][..], "203.0.113.9"),
+        ] {
+            let got = remote(&a, &ext([10, 0, 0, 1]), &forwarded(lines));
+            assert_eq!(got, want.parse::<IpAddr>().unwrap(), "{lines:?}");
+        }
+        // No header, or an empty one: the peer.
+        assert_eq!(
+            remote(&a, &ext([10, 0, 0, 1]), &HeaderMap::new()),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1))
+        );
+        // A peer that is not a listed proxy is never read past.
+        assert_eq!(
+            remote(&a, &ext([192, 168, 1, 50]), &forwarded(&[b"127.0.0.1"])),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50))
+        );
+    }
+
+    // REQ: API-004 (T56.3, ADR-1142; ADR-944) - an unusable entry from a listed same-host proxy
+    // leaves the client at loopback, and the break-glass rule still sees a proxied request.
+    #[test]
+    fn api_004_xff_bad_entry_from_a_listed_loopback_proxy_stays_proxied() {
+        let a = loopback_default(vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), 32)]);
+        let h = forwarded(&[b"203.0.113.9:4711"]);
+        let e = ext([127, 0, 0, 1]);
+        assert_eq!(remote(&a, &e, &h), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let unlisted = loopback_default(Vec::new());
+        assert!(break_glass_proxied(&unlisted, &e, &h));
     }
 
     // REQ: API-004 (ADR-944) - in-process MCP calls keep the address they were made with, and
