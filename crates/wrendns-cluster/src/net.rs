@@ -32,7 +32,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, S
 use rustls_pki_types::pem::PemObject;
 use serde::{Deserialize, Serialize};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{debug, info, warn};
 
 use crate::node::{Identity, JoinRequest, JoinResponse, Role};
@@ -822,6 +822,10 @@ pub const HANDOVER_GIVE_UP_MS: u64 = 60_000;
 /// Host samples kept per peer: one hour at the collector's 15 s interval (T6.11).
 pub const HOST_HISTORY: usize = 240;
 
+/// REQ: CLU-009 (ADR-1141; upstream 07a779ce8) — nodes whose host samples are kept (about 40 KB
+/// each when full). Past it, the node heard from least recently loses its samples first.
+pub const HOST_HISTORY_NODES: usize = 256;
+
 /// Something that happened in the cluster, for the Cluster page's timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
@@ -884,6 +888,245 @@ type PendingCalls = HashMap<
 /// Largest RPC answer (the frame limit, less framing).
 const MAX_RPC: usize = crate::wire::MAX_FRAME - 1024;
 
+/// REQ: CLU-002, CLU-004 (ADR-1141; upstream 07a779ce8, 4c0073f70) — the most requests of one
+/// stream being answered at once, and the most this node answers at once over all streams, for
+/// every kind but the election's and a pod leaving (a read, a forwarded write, a shipped segment,
+/// a drill: one lane).
+///
+/// Sized from what a healthy peer sends at once: a federated read of a range of time is one call
+/// for each window of it on each peer, all at once on the peer's one stream, at most 256 windows a
+/// read, and a dashboard refresh makes two such reads. So one stream may have 512 requests in
+/// flight, and 2,048 over all streams is four such streams. A peer that asks for more is told the
+/// node is busy for the rest ([`RPC_BUSY`]).
+pub(crate) const RPC_STREAM_READS: usize = 512;
+pub(crate) const RPC_NODE_READS: usize = 2048;
+/// The lane of the election's and the certificate upkeep's requests, which a full read lane never
+/// holds up: votes and lease renewals (`elect.ask`), a handover, a certificate renewal. A node
+/// asks each voter once a round and renews every few seconds, so a stream has a handful at once:
+/// 16 is well over that, and 128 over all streams is two for each of fifty nodes.
+pub(crate) const RPC_STREAM_CONTROL: usize = 16;
+pub(crate) const RPC_NODE_CONTROL: usize = 128;
+/// The lane of a resolver pod leaving (`cluster.leave`), apart from the election's: a scale-in
+/// sends one from each pod it removes at about the same moment, and each takes the registry's lock
+/// and writes it. A leave told busy costs only time: the registry drops the pod after
+/// `cluster.ephemeral_ttl_secs` without a stream, as it does when the primary can't be reached.
+pub(crate) const RPC_STREAM_LEAVE: usize = 8;
+pub(crate) const RPC_NODE_LEAVE: usize = 64;
+/// REQ: CLU-002, CLU-004 (ADR-1141) — the lane of the state-changing orders ([`ORDER_KINDS`]): a
+/// forwarded write, a guarded change, an update step, a maintenance order, a node's removal, a
+/// certificate renewal. A person or the rollout engine sends one at a time, each waiting for its
+/// answer, so a stream has a few at once: 32 is well over that, and 128 over all streams is four
+/// such streams. They have a lane of their own so a full read lane (a dashboard's time series)
+/// never answers an order "busy", and an order flood never fills the election's lane.
+pub(crate) const RPC_STREAM_ORDERS: usize = 32;
+pub(crate) const RPC_NODE_ORDERS: usize = 128;
+/// REQ: CLU-004 (ADR-1141) — how many times [`Cluster::call`] sends an order again when the
+/// answer is "busy" (the request was not handled), and the wait before the first of them (it
+/// doubles), all inside the call's own timeout.
+const ORDER_BUSY_RETRIES: u32 = 3;
+const ORDER_BUSY_BACKOFF: Duration = Duration::from_millis(100);
+/// REQ: CLU-004 (ADR-1141) — how long a handler may run before its places are given back and the
+/// peer is answered with an error: a handler that hangs holds no place forever. Callers wait
+/// seconds, so this is far past any healthy answer; the kinds in [`handler_limit`] that may run
+/// long (an update step installs a build, a guarded change probes listeners) get the longer one.
+const HANDLER_LIMIT: Duration = Duration::from_secs(120);
+const HANDLER_LIMIT_LONG: Duration = Duration::from_mins(15);
+
+/// The longest `kind`'s handler may run (see [`HANDLER_LIMIT`]).
+fn handler_limit(kind: &str) -> Duration {
+    if kind.starts_with("update.")
+        || kind.starts_with("guarded")
+        || kind == "rollout.call"
+        || kind == "sim.run"
+        || kind == "api.read"
+    {
+        HANDLER_LIMIT_LONG
+    } else {
+        HANDLER_LIMIT
+    }
+}
+
+/// REQ: CLU-002, CLU-004 (ADR-1141) — the kinds of the orders lane: every request that changes
+/// state on the node that answers it, listed by name (a read, shipped telemetry and the election
+/// are not here). A test in the binary crate checks each kind constant it has for these against
+/// this list.
+pub const ORDER_KINDS: &[&str] = &[
+    "api.write",
+    "guarded.forward",
+    "guarded.entry",
+    "companions.write",
+    "secrets.adopt",
+    "secret.put",
+    "secret.delete",
+    "maint.set",
+    "maint.clear",
+    "cluster.remove",
+    "rollout.call",
+    "drill",
+    "update.step",
+    "update.commit",
+    "update.restore",
+    "update.extend",
+    "update.rollout",
+    "cert.renew",
+    "cloud.binding.push",
+    "cloud.binding.slug_moved",
+    "cloud.cert.relay",
+    "cloud.needs_new_key",
+];
+
+/// Whether `kind` is one of the [`ORDER_KINDS`].
+pub fn is_order_kind(kind: &str) -> bool {
+    ORDER_KINDS.contains(&kind)
+}
+/// Frames the control channel of a stream holds: the answers to the election's requests and the
+/// requests this node makes for it.
+const RPC_CONTROL_OUTBOX: usize = 32;
+/// How long an answer waits for room on a stream that isn't being read before it is dropped (the
+/// peer's own call gave up long before: its deadline is a few seconds).
+const RPC_ANSWER_WAIT: Duration = Duration::from_secs(30);
+/// REQ: CLU-004 (ADR-1141) — what a peer is told when its request finds the lane full. It is an
+/// ordinary answer error, so a node that predates it reads it as any failed call, and a node that
+/// has it can tell it with [`is_rpc_busy`]: the request was not handled and may be sent again.
+pub const RPC_BUSY: &str = "this node is busy answering other requests; try again shortly";
+
+/// REQ: CLU-004 (ADR-1141) — whether an RPC error is the "busy" answer: the request was not
+/// handled and may be sent again shortly.
+pub fn is_rpc_busy(error: &str) -> bool {
+    error == RPC_BUSY
+}
+
+/// REQ: CLU-002, CLU-005 (ADR-1141) — whether `kind` is the election's (a vote or lease request, a
+/// handover): its own lane at admission and its own channel on a stream. A certificate renewal is
+/// an order, not the election's: a burst of them takes places of the orders lane, never a vote's.
+fn is_control_kind(kind: &str) -> bool {
+    kind == crate::failover::KIND || kind == crate::failover::HANDOVER_KIND
+}
+
+/// REQ: CLU-002, CLU-004 (ADR-1141) — the lanes a request is admitted in, each with places of its
+/// own on a stream and on the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RpcLane {
+    /// Everything but the two below: reads, forwarded writes, shipped segments, drills.
+    Reads,
+    /// Votes, lease renewals and handovers.
+    Control,
+    /// A pod leaving.
+    Leave,
+    /// State-changing orders ([`ORDER_KINDS`]).
+    Orders,
+}
+
+impl RpcLane {
+    /// Every lane, in the order of [`Cluster::rpc_busy`].
+    pub const ALL: [Self; 4] = [Self::Reads, Self::Control, Self::Leave, Self::Orders];
+
+    /// The lane's name in the metric `wrendns_cluster_rpc_busy_total{lane}` and the log.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Reads => "reads",
+            Self::Control => "control",
+            Self::Leave => "leave",
+            Self::Orders => "orders",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Reads => 0,
+            Self::Control => 1,
+            Self::Leave => 2,
+            Self::Orders => 3,
+        }
+    }
+
+    /// The lane a request of `kind` is admitted in.
+    pub fn of(kind: &str) -> Self {
+        if kind == LEAVE {
+            Self::Leave
+        } else if is_control_kind(kind) {
+            Self::Control
+        } else if is_order_kind(kind) {
+            Self::Orders
+        } else {
+            Self::Reads
+        }
+    }
+}
+
+/// REQ: CLU-004, OBS-005 (ADR-1141) — the requests answered "busy", by lane, and each lane's log
+/// line: written for the first, then at most once a minute, with the number since the last one.
+/// Atomics only, taken on the refusing path.
+#[derive(Debug, Default)]
+struct RpcBusy {
+    total: [AtomicU64; 4],
+    unlogged: [AtomicU64; 4],
+    /// When each lane's line was last due (Unix ms; 0: never).
+    last_line: [AtomicU64; 4],
+}
+
+impl RpcBusy {
+    /// Counts one request refused in `lane` at `now_ms`; `Some(n)` when the lane's line is due:
+    /// `n` requests were refused in it since the last line, this one included.
+    fn record(&self, lane: RpcLane, now_ms: u64) -> Option<u64> {
+        let i = lane.index();
+        self.total[i].fetch_add(1, Ordering::Relaxed);
+        self.unlogged[i].fetch_add(1, Ordering::Relaxed);
+        let last = self.last_line[i].load(Ordering::Relaxed);
+        let due = last == 0 || now_ms.saturating_sub(last) >= 60_000;
+        (due && self.last_line[i]
+            .compare_exchange(last, now_ms.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok())
+        .then(|| self.unlogged[i].swap(0, Ordering::Relaxed))
+    }
+
+    fn counts(&self) -> [(&'static str, u64); 4] {
+        RpcLane::ALL.map(|l| (l.label(), self.total[l.index()].load(Ordering::Relaxed)))
+    }
+}
+
+/// REQ: CLU-002, CLU-004 (ADR-1141) — room for requests being answered, by lane: taken without
+/// waiting when a request arrives, given back when its answer has been handled.
+#[derive(Debug)]
+struct RpcLanes {
+    reads: Arc<Semaphore>,
+    control: Arc<Semaphore>,
+    leave: Arc<Semaphore>,
+    orders: Arc<Semaphore>,
+}
+
+impl RpcLanes {
+    fn new(reads: usize, control: usize, leave: usize, orders: usize) -> Self {
+        Self {
+            reads: Arc::new(Semaphore::new(reads)),
+            control: Arc::new(Semaphore::new(control)),
+            leave: Arc::new(Semaphore::new(leave)),
+            orders: Arc::new(Semaphore::new(orders)),
+        }
+    }
+
+    fn lane(&self, lane: RpcLane) -> &Arc<Semaphore> {
+        match lane {
+            RpcLane::Reads => &self.reads,
+            RpcLane::Control => &self.control,
+            RpcLane::Leave => &self.leave,
+            RpcLane::Orders => &self.orders,
+        }
+    }
+}
+
+impl Default for RpcLanes {
+    /// One stream's room.
+    fn default() -> Self {
+        Self::new(
+            RPC_STREAM_READS,
+            RPC_STREAM_CONTROL,
+            RPC_STREAM_LEAVE,
+            RPC_STREAM_ORDERS,
+        )
+    }
+}
+
 /// Heartbeats kept per stream for round-trip times (a peer echoes one of the last few).
 const ECHO_KEPT: usize = 16;
 
@@ -896,6 +1139,8 @@ const ECHO_KEPT: usize = 16;
 struct EchoState {
     received: Option<(u64, tokio::time::Instant)>,
     sent: VecDeque<(u64, tokio::time::Instant)>,
+    /// REQ: CLU-002, CLU-004 (ADR-1141) — the requests this stream's peer has being answered.
+    rpc: Arc<RpcLanes>,
 }
 
 /// The echo state of one stream, shared by its reader and writer.
@@ -1007,6 +1252,17 @@ pub struct Cluster {
     /// REQ: CLU-903 (T51.6; ADR-1132) — dedicated per-peer bounded DHCP replication lane
     /// (`DHCP_LANE_CAP`), separate from `outbox` so lease floods never starve `elect.ask`.
     dhcp_outbox: Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<DhcpFrame>>>>,
+    /// REQ: CLU-002, CLU-005 (ADR-1141; upstream 4c0073f70) — a second channel to each stream's
+    /// writer, for the election's requests and answers, which the writer looks at before the
+    /// first channel (a read's answers). Listed and unlisted with `outbox`, stream for stream.
+    control_outbox: Mutex<HashMap<String, Vec<tokio::sync::mpsc::Sender<Frame>>>>,
+    /// REQ: CLU-002, CLU-004 (ADR-1141) — the requests this node is answering for all streams.
+    rpc_node: RpcLanes,
+    /// REQ: CLU-004, OBS-005 (ADR-1141) — the requests answered "busy", by lane
+    /// (`wrendns_cluster_rpc_busy_total`).
+    rpc_busy: RpcBusy,
+    /// A test's shorter handler bound, in ms (0: [`handler_limit`]).
+    handler_limit_ms: AtomicU64,
     /// REQ: CLU-903 (T51.6) — bounded inbox delivering fenced [`InboundDhcp`] events to the DHCP
     /// thread without blocking stream readers.
     dhcp_inbox: Mutex<Option<tokio::sync::mpsc::Sender<InboundDhcp>>>,
@@ -1061,8 +1317,10 @@ pub struct Cluster {
     bootstrap: std::sync::OnceLock<BootstrapSecret>,
     /// When this process started (Unix ms), for expiring ephemeral members.
     started_ms: u64,
-    /// Each peer's recent host samples, oldest first (T6.11).
-    host_history: Mutex<HashMap<String, VecDeque<crate::wire::HostStats>>>,
+    /// Each peer's recent host samples, oldest first (T6.11), and when (Unix ms, this node's
+    /// clock) the newest arrived. REQ: CLU-009 (ADR-1141) — a node's entry goes when the node does
+    /// ([`Cluster::forget_host`]), and there are at most [`HOST_HISTORY_NODES`] of them.
+    host_history: Mutex<HashMap<String, (u64, VecDeque<crate::wire::HostStats>)>>,
     /// REQ: OPS-010 — when this primary started handing over (Unix ms; 0: it isn't).
     handover_since_ms: AtomicU64,
     /// REQ: CLU-005 (ADR-154) — since when this node has left the election to a Git-managed node
@@ -1286,6 +1544,15 @@ impl Cluster {
             config_source: Mutex::new("file".into()),
             outbox: Mutex::new(HashMap::new()),
             dhcp_outbox: Mutex::new(HashMap::new()),
+            control_outbox: Mutex::new(HashMap::new()),
+            rpc_node: RpcLanes::new(
+                RPC_NODE_READS,
+                RPC_NODE_CONTROL,
+                RPC_NODE_LEAVE,
+                RPC_NODE_ORDERS,
+            ),
+            rpc_busy: RpcBusy::default(),
+            handler_limit_ms: AtomicU64::new(0),
             dhcp_inbox: Mutex::new(None),
             dhcp_outbox_dropped: AtomicU64::new(0),
             dhcp_inbox_dropped: AtomicU64::new(0),
@@ -1852,6 +2119,7 @@ impl Cluster {
             let mut m = self.members.lock().unwrap_or_else(PoisonError::into_inner);
             for id in &gone {
                 m.remove(id);
+                self.forget_host(id);
                 self.event("expired", id, "ephemeral member not heard from");
             }
         }
@@ -1880,10 +2148,15 @@ impl Cluster {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
+        self.forget_host(id);
         // Nothing can be asked of a member that left (the reply to its own leave goes out on a
         // sender the caller already holds). Without this its stream lingered in the outbox and
         // every federated read listed it as a node that didn't answer, by bare node ID.
         self.outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(id);
+        self.control_outbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(id);
@@ -1912,8 +2185,13 @@ impl Cluster {
             let mut members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
             for id in ids {
                 members.remove(id);
+                self.forget_host(id);
             }
         }
+        self.control_outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|k, _| !ids.contains(k));
         let mut outbox = self.outbox.lock().unwrap_or_else(PoisonError::into_inner);
         let mut drops = self
             .link_drops
@@ -1996,7 +2274,12 @@ impl Cluster {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(node);
+        self.forget_host(node);
         self.outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(node);
+        self.control_outbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(node);
@@ -2126,8 +2409,56 @@ impl Cluster {
             .and_then(|v| v.iter().rev().find(|tx| !tx.is_closed()).cloned())
     }
 
+    /// REQ: CLU-005 (ADR-1141) — for the vote tests: this node hears a Hello from `node_id`, the
+    /// primary of `epoch` (what a live stream from it tells a voter).
+    #[cfg(test)]
+    pub(crate) fn hear_primary(self: &Arc<Self>, node_id: &str, epoch: u64) {
+        let mut peer = None;
+        let hello = Hello {
+            protocol: PROTOCOL,
+            cluster_id: self.identity.meta.cluster_id.clone(),
+            node_id: node_id.to_owned(),
+            primary: true,
+            eligible: true,
+            epoch,
+            ..Hello::default()
+        };
+        let frame = Frame {
+            body: Some(Body::Hello(hello)),
+        };
+        let _ = self.on_frame(&mut peer, frame, "inbound", &EchoSlot::default());
+    }
+
+    /// REQ: CLU-005 (ADR-1141) — [`Self::rpc_sender`], or for the election's kinds (`control`) the
+    /// newest stream's control channel, which its writer takes ahead of a read's answers.
+    fn rpc_lane_sender(
+        &self,
+        peer: &str,
+        control: bool,
+    ) -> Option<tokio::sync::mpsc::Sender<Frame>> {
+        if control {
+            let found = self
+                .control_outbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(peer)
+                .and_then(|v| v.iter().rev().find(|tx| !tx.is_closed()).cloned());
+            if found.is_some() {
+                return found;
+            }
+        }
+        self.rpc_sender(peer)
+    }
+
     /// Calls `kind` on `peer` over its stream; fails fast when no stream is open, and after
     /// `timeout` when the peer doesn't answer (CLU-002: a dead node never hangs a read).
+    ///
+    /// REQ: CLU-004 (ADR-1141) — an order ([`ORDER_KINDS`]) the peer answers "busy" was not
+    /// handled, so it is sent again, at most [`ORDER_BUSY_RETRIES`] times with a doubling wait,
+    /// inside `timeout`; what the caller then gets is the busy error ([`is_rpc_busy`]), which every
+    /// order caller treats as any other failed call (an API write answers 503, the rollout engine
+    /// sends its step again at the next tick). A read answered "busy" is not retried: its node is
+    /// listed as one that did not answer.
     pub async fn call(
         &self,
         peer: &str,
@@ -2135,8 +2466,48 @@ impl Cluster {
         body: Vec<u8>,
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
+        if !is_order_kind(kind) {
+            return self.call_once(peer, kind, body, timeout).await;
+        }
+        let end = tokio::time::Instant::now() + timeout;
+        let mut wait = ORDER_BUSY_BACKOFF;
+        let mut tries = 0;
+        loop {
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            let r = self.call_once(peer, kind, body.clone(), left).await;
+            match r {
+                Err(e)
+                    if is_rpc_busy(&e)
+                        && tries < ORDER_BUSY_RETRIES
+                        && end.saturating_duration_since(tokio::time::Instant::now()) > wait =>
+                {
+                    tries += 1;
+                    tokio::time::sleep(wait).await;
+                    wait *= 2;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// REQ: CLU-004 (ADR-1141) — for the handler-bound test: handlers are cut off after `ms`.
+    #[cfg(test)]
+    pub(crate) fn set_handler_limit_ms(&self, ms: u64) {
+        self.handler_limit_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// One send of [`Self::call`].
+    async fn call_once(
+        &self,
+        peer: &str,
+        kind: &str,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        // REQ: CLU-005 (ADR-1141) — a vote or a lease renewal goes out on the stream's control
+        // channel: it doesn't wait behind the frames of a read's answers.
         let tx = self
-            .rpc_sender(peer)
+            .rpc_lane_sender(peer, is_control_kind(kind))
             .ok_or_else(|| format!("no stream to {peer}"))?;
         let id = self
             .next_rpc
@@ -2184,38 +2555,96 @@ impl Cluster {
         peers.into_iter().zip(answers).collect()
     }
 
+    /// REQ: CLU-004, OBS-005 (ADR-1141) — the requests this node answered "busy" since it
+    /// started, by lane (`(label, count)`, every lane), for `wrendns_cluster_rpc_busy_total`.
+    pub fn rpc_busy(&self) -> [(&'static str, u64); 4] {
+        self.rpc_busy.counts()
+    }
+
+    /// REQ: CLU-004, OBS-005 (ADR-1141) — counts a request answered "busy" in `lane` and logs it:
+    /// the first one, then at most one line a minute for each lane, with how many since the last.
+    fn rpc_refused(&self, lane: RpcLane) {
+        if let Some(n) = self.rpc_busy.record(lane, now_ms()) {
+            warn!(
+                lane = lane.label(),
+                refused = n,
+                "cluster: answered {n} request(s) in the {} lane \"busy\" since the last such line, because its places on a stream or on this node were all taken (counted in wrendns_cluster_rpc_busy_total; logged at most once a minute)",
+                lane.label()
+            );
+        }
+    }
+
     /// Answers an RPC from a peer on its stream.
-    fn on_rpc(self: &Arc<Self>, peer: &str, req: RpcRequest) {
-        let Some(tx) = self.rpc_sender(peer) else {
+    ///
+    /// REQ: CLU-002, CLU-004 (ADR-1141; upstream 07a779ce8) — the room for requests being
+    /// answered (this stream's and this node's, in the lane of the request's kind) is taken here,
+    /// without waiting: a request that finds none is answered "busy" at once, and no task is
+    /// started for it. The stream's room is given back once the answer is on the stream (or has
+    /// waited [`RPC_ANSWER_WAIT`] for room there), the node's as soon as the handler is done, so a
+    /// stream whose peer doesn't read holds only its own room.
+    fn on_rpc(self: &Arc<Self>, peer: &str, req: RpcRequest, stream: &RpcLanes) {
+        let lane = RpcLane::of(&req.kind);
+        let Some(tx) = self.rpc_lane_sender(peer, lane == RpcLane::Control) else {
+            return;
+        };
+        let (Ok(stream_room), Ok(node_room)) = (
+            Arc::clone(stream.lane(lane)).try_acquire_owned(),
+            Arc::clone(self.rpc_node.lane(lane)).try_acquire_owned(),
+        ) else {
+            self.rpc_refused(lane);
+            // Without waiting: on a stream with no room even for this, the peer isn't answered
+            // (its call times out).
+            let _ = tx.try_send(Frame {
+                body: Some(Body::RpcResponse(RpcResponse {
+                    id: req.id,
+                    error: RPC_BUSY.to_owned(),
+                    body: Vec::new(),
+                })),
+            });
             return;
         };
         let handler = self.rpc_handler.get().map(|h| Arc::clone(&h.0));
         let peer = peer.to_owned();
         let me = Arc::clone(self);
         tokio::spawn(async move {
+            let limit = match me.handler_limit_ms.load(Ordering::Relaxed) {
+                0 => handler_limit(&req.kind),
+                ms => Duration::from_millis(ms),
+            };
+            let kind = req.kind.clone();
             let result = if req.kind == LEAVE {
                 // The peer's ID comes from its certificate: a member can only remove itself.
                 me.remove_ephemeral(&peer).map(|()| Vec::new())
             } else {
                 match handler {
-                    Some(h) => h(peer, req.kind, req.body).await,
+                    // REQ: CLU-004 (ADR-1141) — a handler that hangs gives its places back.
+                    Some(h) => tokio::time::timeout(limit, h(peer, req.kind, req.body))
+                        .await
+                        .unwrap_or_else(|_| {
+                            warn!(kind, "cluster: a request's handler ran past {limit:?}; its places are given back");
+                            Err(format!("the handler of {kind} took longer than {limit:?}"))
+                        }),
                     None => Err("this node doesn't answer federated reads".into()),
                 }
             };
+            drop(node_room);
             let (body, error) = match result {
                 Ok(b) if b.len() <= MAX_RPC => (b, String::new()),
                 Ok(b) => (Vec::new(), format!("answer too large ({} bytes)", b.len())),
                 Err(e) => (Vec::new(), e),
             };
-            let _ = tx
-                .send(Frame {
+            let _ = tokio::time::timeout(
+                RPC_ANSWER_WAIT,
+                tx.send(Frame {
                     body: Some(Body::RpcResponse(RpcResponse {
                         id: req.id,
                         error,
                         body,
                     })),
-                })
-                .await;
+                }),
+            )
+            .await;
+            drop(stream_room);
         });
     }
 
@@ -2859,8 +3288,17 @@ impl Cluster {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(node_id)
-            .map(|h| h.iter().cloned().collect())
+            .map(|(_, h)| h.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// REQ: CLU-009 (ADR-1141) — drops a node's host samples: it left, was removed or was
+    /// forgotten.
+    fn forget_host(&self, node_id: &str) {
+        self.host_history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(node_id);
     }
 
     /// Updates what this node reports (qps from telemetry, applied version from replication).
@@ -2913,10 +3351,25 @@ impl Cluster {
             .host_history
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let q = all.entry(node_id.to_owned()).or_default();
-        if q.back().is_some_and(|last| last.ts_ms == h.ts_ms) {
+        if all
+            .get(node_id)
+            .is_some_and(|(_, q)| q.back().is_some_and(|last| last.ts_ms == h.ts_ms))
+        {
             return;
         }
+        // REQ: CLU-009 (ADR-1141) — room for a node not kept yet: the one heard from longest ago
+        // gives up its samples.
+        if all.len() >= HOST_HISTORY_NODES
+            && !all.contains_key(node_id)
+            && let Some(stalest) = all
+                .iter()
+                .min_by_key(|(_, (heard, _))| *heard)
+                .map(|(k, _)| k.clone())
+        {
+            all.remove(&stalest);
+        }
+        let (heard, q) = all.entry(node_id.to_owned()).or_default();
+        *heard = now_ms();
         if q.len() == HOST_HISTORY {
             q.pop_front();
         }
@@ -3360,7 +3813,8 @@ impl Cluster {
             Some(Body::RpcRequest(r)) => {
                 let id = peer.as_ref().ok_or("request before Hello")?.clone();
                 drop(members);
-                self.on_rpc(&id, r);
+                let lanes = Arc::clone(&echo.lock().unwrap_or_else(PoisonError::into_inner).rpc);
+                self.on_rpc(&id, r, &lanes);
                 return Ok(());
             }
             Some(Body::RpcResponse(r)) => {
@@ -3627,6 +4081,7 @@ struct Listed {
     cluster: Arc<Cluster>,
     peer: String,
     tx: tokio::sync::mpsc::Sender<Frame>,
+    control_tx: tokio::sync::mpsc::Sender<Frame>,
     dhcp_tx: tokio::sync::mpsc::Sender<DhcpFrame>,
 }
 
@@ -3644,6 +4099,18 @@ impl Drop for Listed {
             }
         }
         drop(outbox);
+        let mut control_outbox = self
+            .cluster
+            .control_outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(v) = control_outbox.get_mut(&self.peer) {
+            v.retain(|t| !t.same_channel(&self.control_tx));
+            if v.is_empty() {
+                control_outbox.remove(&self.peer);
+            }
+        }
+        drop(control_outbox);
         let mut dhcp_outbox = self
             .cluster
             .dhcp_outbox
@@ -3666,10 +4133,16 @@ fn register_stream_lanes(
 ) -> (
     Option<Listed>,
     tokio::sync::mpsc::Receiver<Frame>,
+    tokio::sync::mpsc::Receiver<Frame>,
     tokio::sync::mpsc::Receiver<DhcpFrame>,
 ) {
     // RPC frames for this peer go out on this stream (CLU-002).
     let (out_tx, outbox) = tokio::sync::mpsc::channel::<Frame>(64);
+    // REQ: CLU-002, CLU-005 (ADR-1141; upstream 4c0073f70) — a second channel for the election's
+    // frames, which the writer looks at before the first: a vote is not queued behind the
+    // answers of a read. It holds few frames (the stream's 16 upkeep requests at once and this
+    // node's own asks).
+    let (control_tx, control_rx) = tokio::sync::mpsc::channel::<Frame>(RPC_CONTROL_OUTBOX);
     // REQ: CLU-903 (T51.6; ADR-1132) — DHCP replication frames use their own bounded lane so
     // bursts never fill the RPC outbox or delay `elect.ask`.
     let (dhcp_tx, dhcp_rx) = tokio::sync::mpsc::channel::<DhcpFrame>(DHCP_LANE_CAP);
@@ -3684,6 +4157,13 @@ fn register_stream_lanes(
             .or_default()
             .push(out_tx.clone());
         cluster
+            .control_outbox
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(p.to_owned())
+            .or_default()
+            .push(control_tx.clone());
+        cluster
             .dhcp_outbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -3694,10 +4174,11 @@ fn register_stream_lanes(
             cluster: Arc::clone(cluster),
             peer: p.to_owned(),
             tx: out_tx,
+            control_tx,
             dhcp_tx,
         }
     });
-    (listed, outbox, dhcp_rx)
+    (listed, outbox, control_rx, dhcp_rx)
 }
 
 /// Sends our Hello, then heartbeats, until the receiver goes away.
@@ -3719,7 +4200,8 @@ async fn write_frames(
     // REQ: CLU-013 — the canary head reaches only its peers (`head_for`).
     let mut canaries = cluster.canary.subscribe();
     let mut changed = cluster.local_changed.subscribe();
-    let (_listed, mut outbox, mut dhcp_rx) = register_stream_lanes(&cluster, peer.as_deref());
+    let (_listed, mut outbox, mut control, mut dhcp_rx) =
+        register_stream_lanes(&cluster, peer.as_deref());
     let mut tick = tokio::time::interval(HEARTBEAT);
     tick.tick().await;
     // A heartbeat right away, so the peer can echo it and both sides know the round-trip
@@ -3788,6 +4270,9 @@ async fn write_frames(
                 }
                 // REQ: CLU-903 (T51.6; ADR-1132) — control RPCs (including `elect.ask`) always
                 // preempt the dedicated DHCP lane below.
+                // REQ: CLU-005 (ADR-1141) — the election's channel before the first, so a vote's
+                // frame is the next one written after the one being written.
+                Some(f) = control.recv() => f,
                 Some(f) = outbox.recv() => f,
                 Some(d) = dhcp_rx.recv() => Frame {
                     body: Some(Body::Dhcp(d)),
@@ -4190,6 +4675,14 @@ async fn join_one(
     req: &JoinRequest,
 ) -> Result<JoinResponse, String> {
     let tls = tls_connect(url, cfg).await?;
+    // REQ: CLU-005 (ADR-1141; upstream 58b346a32) — the node ID in the certificate that answered:
+    // `PinnedCa` has checked that certificate against the CA the token pins.
+    let server_id = tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|c| c.first())
+        .and_then(peer_node_id);
     let (mut send, conn) =
         hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
             .await
@@ -4213,7 +4706,17 @@ async fn join_one(
     if !status.is_success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&bytes)));
     }
-    serde_json::from_slice(&bytes).map_err(|e| format!("{url}: bad join response: {e}"))
+    let resp: JoinResponse =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{url}: bad join response: {e}"))?;
+    Ok(with_issuer(resp, server_id))
+}
+
+/// REQ: CLU-005 (ADR-1141) — `resp` with its `issuer` set to `server_id`, the node ID in the
+/// certificate that answered (empty when that names no node): what the certificate says, never
+/// what the answer itself carries.
+fn with_issuer(mut resp: JoinResponse, server_id: Option<String>) -> JoinResponse {
+    resp.issuer = server_id.unwrap_or_default();
+    resp
 }
 
 /// REQ: CLU-005, CLU-903 (ADR-056, T51.6 rule 6) — whether this node should dial `n` in [`mesh`]:

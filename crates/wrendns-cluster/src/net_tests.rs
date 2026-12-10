@@ -3244,8 +3244,8 @@ mod voters_linked {
         .unwrap();
         assert!(c.members().iter().all(|m| m.connected));
         let listed = |c: &Arc<Cluster>| {
-            let (l, rx, drx) = register_stream_lanes(c, Some("peer"));
-            (l.unwrap(), (rx, drx))
+            let (l, rx, crx, drx) = register_stream_lanes(c, Some("peer"));
+            (l.unwrap(), (rx, crx, drx))
         };
         let ((a, _ra), (b, _rb)) = (listed(&c), listed(&c));
         let mut ca = StreamCount::new(&c);
@@ -3955,4 +3955,470 @@ async fn clu_903_mesh_connects_manual_eligible_peers_when_dhcp_mesh_on() {
     assert_eq!(got, (aid, msg));
 
     let _ = stop_tx.send(true);
+}
+
+/// A cluster of one node for the tests of what a stream may ask: `peer` has a stream whose
+/// answers go to the returned receivers (the first channel and the election's).
+fn stream_from(
+    peer: &str,
+) -> (
+    Arc<Cluster>,
+    tempfile::TempDir,
+    Listed,
+    tokio::sync::mpsc::Receiver<Frame>,
+    tokio::sync::mpsc::Receiver<Frame>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(
+        dir.path(),
+        "node-a",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    let (listed, rx, crx, _drx) = register_stream_lanes(&c, Some(peer));
+    (c, dir, listed.unwrap(), rx, crx)
+}
+
+/// A request frame from a peer.
+fn request(id: u64, kind: &str) -> Frame {
+    Frame {
+        body: Some(Body::RpcRequest(RpcRequest {
+            id,
+            kind: kind.to_owned(),
+            body: Vec::new(),
+        })),
+    }
+}
+
+/// The answer in `f`: `(request ID, error)`.
+fn answered(f: Frame) -> (u64, String) {
+    match f.body {
+        Some(Body::RpcResponse(r)) => (r.id, r.error),
+        other => panic!("expected an RPC answer, got {other:?}"),
+    }
+}
+
+/// The next answer to request `id` on `rx`, as its error text.
+async fn answer_to(rx: &mut tokio::sync::mpsc::Receiver<Frame>, id: u64) -> String {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (got, error) = answered(rx.recv().await.expect("the stream is open"));
+            if got == id {
+                return error;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("request {id} wasn't answered"))
+}
+
+// REQ: CLU-002, CLU-004 (ADR-1141; upstream 07a779ce8) — a stream with a lot of requests in
+// flight is told the node is busy for the rest (and each refusal is counted), and a vote request
+// on the same stream is still answered, on the election's channel.
+#[tokio::test]
+async fn clu_004_a_stream_with_many_requests_in_flight_is_told_busy_and_votes_still_answer() {
+    let (c, _dir, _listed, mut rx, mut crx) = stream_from("peer");
+    let (open, gate) = watch::channel(false);
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&started);
+    c.set_rpc_handler(Arc::new(move |_peer, kind, _body| {
+        let (seen, mut gate) = (Arc::clone(&seen), gate.clone());
+        Box::pin(async move {
+            if kind == crate::failover::KIND {
+                return Ok(b"vote".to_vec());
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = gate.wait_for(|open| *open).await;
+            Ok(b"read".to_vec())
+        })
+    }));
+    let mut peer = Some("peer".to_owned());
+    let echo = EchoSlot::default();
+    for id in 1..=2000 {
+        c.on_frame(&mut peer, request(id, "api.read"), "inbound", &echo)
+            .unwrap();
+    }
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        RPC_STREAM_READS,
+        "handlers started of 2000 requests"
+    );
+    let refused = u64::try_from(2000 - RPC_STREAM_READS).unwrap();
+    assert_eq!(c.rpc_busy()[0], ("reads", refused), "counted");
+    assert_eq!(c.rpc_busy()[1], ("control", 0));
+    // What fit on the stream's channel is the busy answer, which a caller can tell.
+    let (_, error) = answered(rx.try_recv().expect("a busy answer"));
+    assert!(is_rpc_busy(&error), "{error}");
+    // A vote request still goes through while the reads are held.
+    c.on_frame(
+        &mut peer,
+        request(9000, crate::failover::KIND),
+        "inbound",
+        &echo,
+    )
+    .unwrap();
+    assert_eq!(answer_to(&mut crx, 9000).await, "", "the vote was served");
+    // Once the reads end, their room is free again.
+    let _ = open.send(true);
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    while rx.try_recv().is_ok() {}
+    c.on_frame(&mut peer, request(9001, "api.read"), "inbound", &echo)
+        .unwrap();
+    assert_eq!(
+        answer_to(&mut rx, 9001).await,
+        "",
+        "served after the others ended"
+    );
+}
+
+// REQ: CLU-002, CLU-004 (ADR-1141) — the node's own room is shared by every stream and the lanes
+// do not hold each other: with every read place taken a read is told busy and a vote is answered;
+// with every control place taken a vote is told busy and a read is answered; a leave has its own.
+#[tokio::test]
+async fn clu_004_the_nodes_room_is_shared_by_streams_and_the_lanes_do_not_hold_each_other() {
+    let (c, _dir, _listed, mut rx, mut crx) = stream_from("peer");
+    c.set_rpc_handler(Arc::new(|_peer, _kind, _body| {
+        Box::pin(async { Ok(b"ok".to_vec()) })
+    }));
+    let mut peer = Some("peer".to_owned());
+    let echo = EchoSlot::default();
+    let vote = crate::failover::KIND;
+    macro_rules! ask {
+        ($id:expr, $kind:expr) => {{
+            c.on_frame(&mut peer, request($id, $kind), "inbound", &echo)
+                .unwrap();
+            if $kind == vote {
+                answer_to(&mut crx, $id).await
+            } else {
+                answer_to(&mut rx, $id).await
+            }
+        }};
+    }
+    assert_eq!(ask!(1, "api.read"), "");
+    assert_eq!(ask!(2, vote), "");
+
+    let all_reads = u32::try_from(RPC_NODE_READS).unwrap();
+    let held = Arc::clone(&c.rpc_node.reads)
+        .try_acquire_many_owned(all_reads)
+        .unwrap();
+    assert!(is_rpc_busy(&ask!(3, "api.read")));
+    assert_eq!(ask!(5, vote), "", "a vote while every read place is taken");
+    drop(held);
+    assert_eq!(ask!(7, "api.read"), "");
+
+    let all_control = u32::try_from(RPC_NODE_CONTROL).unwrap();
+    let held = Arc::clone(&c.rpc_node.control)
+        .try_acquire_many_owned(all_control)
+        .unwrap();
+    assert!(is_rpc_busy(&ask!(8, vote)));
+    assert_eq!(
+        ask!(10, "api.read"),
+        "",
+        "a read while the control places are taken"
+    );
+    drop(held);
+    assert_eq!(ask!(11, vote), "");
+    assert_eq!(c.rpc_busy()[1], ("control", 1));
+}
+
+// REQ: CLU-004 (ADR-1141) — the log line for refused requests is due for the first and then once
+// a minute for each lane, with the count since the last line; every refusal is counted.
+#[test]
+fn clu_004_busy_log_lines_are_due_once_a_minute_per_lane() {
+    let b = RpcBusy::default();
+    assert_eq!(b.record(RpcLane::Reads, 1_000), Some(1));
+    assert_eq!(b.record(RpcLane::Reads, 2_000), None);
+    assert_eq!(b.record(RpcLane::Reads, 30_000), None);
+    assert_eq!(b.record(RpcLane::Control, 30_000), Some(1), "another lane");
+    assert_eq!(b.record(RpcLane::Reads, 61_000), Some(3));
+    assert_eq!(b.counts()[0], ("reads", 4));
+    assert_eq!(b.counts()[1], ("control", 1));
+    assert_eq!(b.counts()[2], ("leave", 0));
+    assert_eq!(b.counts()[3], ("orders", 0));
+    assert_eq!(RpcLane::of(LEAVE), RpcLane::Leave);
+    assert_eq!(RpcLane::of(crate::failover::KIND), RpcLane::Control);
+    assert_eq!(
+        RpcLane::of(crate::failover::HANDOVER_KIND),
+        RpcLane::Control
+    );
+    for kind in [
+        "api.write",
+        "update.step",
+        "cluster.remove",
+        crate::renew::KIND,
+    ] {
+        assert_eq!(RpcLane::of(kind), RpcLane::Orders, "{kind}");
+    }
+    assert_eq!(RpcLane::of("api.read"), RpcLane::Reads);
+}
+
+// REQ: CLU-005 (ADR-1141; upstream 4c0073f70) — a vote request this node makes goes out on the
+// stream's election channel, not behind the first channel's frames.
+#[tokio::test]
+async fn clu_005_a_vote_request_goes_out_on_the_election_channel() {
+    let (c, _dir, _listed, mut rx, mut crx) = stream_from("peer");
+    let call = {
+        let c = Arc::clone(&c);
+        tokio::spawn(async move {
+            c.call(
+                "peer",
+                crate::failover::KIND,
+                Vec::new(),
+                Duration::from_millis(200),
+            )
+            .await
+        })
+    };
+    let f = tokio::time::timeout(Duration::from_secs(5), crx.recv())
+        .await
+        .unwrap()
+        .expect("the election channel is open");
+    assert!(matches!(f.body, Some(Body::RpcRequest(_))));
+    assert!(rx.try_recv().is_err(), "nothing on the first channel");
+    let _ = call.await;
+    // A read goes out on the first channel.
+    let call = {
+        let c = Arc::clone(&c);
+        tokio::spawn(async move {
+            c.call("peer", "api.read", Vec::new(), Duration::from_millis(200))
+                .await
+        })
+    };
+    let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .expect("the first channel is open");
+    assert!(matches!(f.body, Some(Body::RpcRequest(_))));
+    assert!(crx.try_recv().is_err());
+    let _ = call.await;
+}
+
+// REQ: CLU-009 (ADR-1141; upstream 07a779ce8) — host samples are kept for at most 256 nodes (the
+// one heard from longest ago goes first) and are dropped with the node they belong to.
+#[test]
+fn clu_009_host_samples_are_bounded_by_node_and_dropped_with_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(
+        dir.path(),
+        "node-a",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    let sample = |ts_ms| crate::wire::HostStats {
+        ts_ms,
+        ..crate::wire::HostStats::default()
+    };
+    for n in 0..HOST_HISTORY_NODES + 40 {
+        c.record_host(&format!("pod-{n}"), &sample(1));
+        // The clock has a resolution: make "heard" strictly increasing.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let kept = |c: &Cluster| c.host_history.lock().unwrap().len();
+    assert_eq!(kept(&c), HOST_HISTORY_NODES);
+    assert!(c.host_history("pod-0").is_empty(), "the stalest went first");
+    assert_eq!(
+        c.host_history(&format!("pod-{}", HOST_HISTORY_NODES + 39))
+            .len(),
+        1
+    );
+    // The same sample again isn't recorded twice.
+    c.record_host("pod-299", &sample(1));
+    assert_eq!(c.host_history("pod-299").len(), 1);
+    c.forget_host("pod-299");
+    assert_eq!(c.host_history("pod-299").len(), 0);
+    assert_eq!(kept(&c), HOST_HISTORY_NODES - 1);
+}
+
+/// What a peer sends back for request `id`.
+fn response(id: u64, error: &str, body: &[u8]) -> Frame {
+    Frame {
+        body: Some(Body::RpcResponse(RpcResponse {
+            id,
+            error: error.to_owned(),
+            body: body.to_vec(),
+        })),
+    }
+}
+
+/// The ID of the request frame next on `rx`.
+async fn next_request(rx: &mut tokio::sync::mpsc::Receiver<Frame>) -> u64 {
+    let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("a request was sent")
+        .expect("the stream is open");
+    match f.body {
+        Some(Body::RpcRequest(r)) => r.id,
+        other => panic!("expected a request, got {other:?}"),
+    }
+}
+
+// REQ: CLU-002, CLU-004 (ADR-1141) — the orders lane is its own: with every read place taken an
+// order is still answered, and with every order place taken a read is, and the election's lane
+// does not hold either. A certificate renewal is an order, not the election's.
+#[tokio::test]
+async fn clu_004_orders_have_their_own_lane() {
+    let (c, _dir, _listed, mut rx, mut crx) = stream_from("peer");
+    c.set_rpc_handler(Arc::new(|_peer, _kind, _body| {
+        Box::pin(async { Ok(b"ok".to_vec()) })
+    }));
+    let mut peer = Some("peer".to_owned());
+    let echo = EchoSlot::default();
+    macro_rules! ask {
+        ($id:expr, $kind:expr) => {{
+            c.on_frame(&mut peer, request($id, $kind), "inbound", &echo)
+                .unwrap();
+            answer_to(&mut rx, $id).await
+        }};
+    }
+    let reads = u32::try_from(RPC_NODE_READS).unwrap();
+    let held = Arc::clone(&c.rpc_node.reads)
+        .try_acquire_many_owned(reads)
+        .unwrap();
+    assert!(is_rpc_busy(&ask!(1, "api.read")));
+    assert_eq!(
+        ask!(2, "api.write"),
+        "",
+        "an order while every read place is taken"
+    );
+    assert_eq!(ask!(3, "update.step"), "");
+    drop(held);
+    let orders = u32::try_from(RPC_NODE_ORDERS).unwrap();
+    let held = Arc::clone(&c.rpc_node.orders)
+        .try_acquire_many_owned(orders)
+        .unwrap();
+    assert!(is_rpc_busy(&ask!(4, "api.write")));
+    assert!(
+        is_rpc_busy(&ask!(5, crate::renew::KIND)),
+        "a renewal is an order"
+    );
+    assert_eq!(
+        ask!(6, "api.read"),
+        "",
+        "a read while the order places are taken"
+    );
+    c.on_frame(
+        &mut peer,
+        request(7, crate::failover::KIND),
+        "inbound",
+        &echo,
+    )
+    .unwrap();
+    assert_eq!(
+        answer_to(&mut crx, 7).await,
+        "",
+        "a vote while the order places are taken"
+    );
+    drop(held);
+    assert_eq!(ask!(8, "api.write"), "");
+    assert_eq!(c.rpc_busy()[3], ("orders", 2));
+}
+
+// REQ: CLU-004 (ADR-1141) — a handler's bound: the long kinds (an update step installs a build, a
+// guarded change probes listeners, a read may build a backup) get a longer one.
+#[test]
+fn clu_004_a_handler_has_a_bound_and_the_long_kinds_a_longer_one() {
+    assert_eq!(handler_limit("api.write"), HANDLER_LIMIT);
+    assert_eq!(handler_limit("cluster.remove"), HANDLER_LIMIT);
+    for kind in [
+        "update.step",
+        "guarded.forward",
+        "rollout.call",
+        "sim.run",
+        "api.read",
+    ] {
+        assert_eq!(handler_limit(kind), HANDLER_LIMIT_LONG, "{kind}");
+    }
+    assert!(HANDLER_LIMIT_LONG > HANDLER_LIMIT);
+}
+
+// REQ: CLU-004 (ADR-1141) — a handler that hangs is answered with an error and gives its places
+// back (the test shortens the bound to 200 ms).
+#[tokio::test]
+async fn clu_004_a_hung_handler_gives_its_places_back() {
+    let (c, _dir, _listed, mut rx, _crx) = stream_from("peer");
+    c.set_handler_limit_ms(200);
+    c.set_rpc_handler(Arc::new(|_peer, _kind, _body| {
+        Box::pin(async {
+            std::future::pending::<()>().await;
+            Ok(Vec::new())
+        })
+    }));
+    let mut peer = Some("peer".to_owned());
+    let echo = EchoSlot::default();
+    c.on_frame(&mut peer, request(1, "api.write"), "inbound", &echo)
+        .unwrap();
+    tokio::task::yield_now().await;
+    assert_eq!(c.rpc_node.orders.available_permits(), RPC_NODE_ORDERS - 1);
+    let error = answer_to(&mut rx, 1).await;
+    assert!(error.contains("took longer"), "{error}");
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(c.rpc_node.orders.available_permits(), RPC_NODE_ORDERS);
+}
+
+// REQ: CLU-004 (ADR-1141) — an order answered "busy" was not handled, so `call` sends it again
+// (a doubling wait, inside the call's timeout); a read answered busy is not sent again; and
+// after the retries the caller gets the busy error.
+#[tokio::test]
+async fn clu_004_a_busy_order_is_sent_again_and_a_busy_read_is_not() {
+    let (c, _dir, _listed, mut rx, _crx) = stream_from("peer");
+    let mut peer = Some("peer".to_owned());
+    let echo = EchoSlot::default();
+
+    let call = {
+        let c = Arc::clone(&c);
+        tokio::spawn(async move {
+            c.call("peer", "api.write", vec![1], Duration::from_secs(10))
+                .await
+        })
+    };
+    let first = next_request(&mut rx).await;
+    c.on_frame(&mut peer, response(first, RPC_BUSY, &[]), "inbound", &echo)
+        .unwrap();
+    let second = next_request(&mut rx).await;
+    assert_ne!(first, second, "the order was sent again");
+    c.on_frame(&mut peer, response(second, "", b"done"), "inbound", &echo)
+        .unwrap();
+    assert_eq!(call.await.unwrap(), Ok(b"done".to_vec()));
+
+    // A peer that stays busy: the first send and three more, then the busy error.
+    let call = {
+        let c = Arc::clone(&c);
+        tokio::spawn(async move {
+            c.call("peer", "maint.set", Vec::new(), Duration::from_secs(10))
+                .await
+        })
+    };
+    for _ in 0..=ORDER_BUSY_RETRIES {
+        let id = next_request(&mut rx).await;
+        c.on_frame(&mut peer, response(id, RPC_BUSY, &[]), "inbound", &echo)
+            .unwrap();
+    }
+    let e = call.await.unwrap().unwrap_err();
+    assert!(is_rpc_busy(&e), "{e}");
+    assert!(rx.try_recv().is_err(), "no fifth send");
+
+    // A read is asked once.
+    let call = {
+        let c = Arc::clone(&c);
+        tokio::spawn(async move {
+            c.call("peer", "api.read", Vec::new(), Duration::from_secs(10))
+                .await
+        })
+    };
+    let id = next_request(&mut rx).await;
+    c.on_frame(&mut peer, response(id, RPC_BUSY, &[]), "inbound", &echo)
+        .unwrap();
+    assert!(is_rpc_busy(&call.await.unwrap().unwrap_err()));
+    assert!(rx.try_recv().is_err(), "a read is not sent again");
 }

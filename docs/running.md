@@ -2797,6 +2797,22 @@ wrendns cluster set-failover auto
 - **Seeing it:** the Cluster page's **Failover** line (voters reachable, the lease, the latest
   vote) and the `failover` check. Metrics: `wrendns_cluster_primary`, `wrendns_cluster_epoch`,
   `wrendns_cluster_failover_auto`, `wrendns_cluster_lease_held`.
+- **A node that is asked too much says "busy".** A node answers a bounded number of requests
+  from its peers at once, per peer and over all peers, with separate room for state-changing orders, the election's own
+  messages and a resolver pod leaving. A request over the bound is answered "busy" and the
+  peer tries again later (a federated read then lists the node as one that didn't answer, a
+  vote is asked again in the next round). `wrendns_cluster_rpc_busy_total{lane}` counts them
+  (`reads`, `orders`, `control`, `leave`) and the log says so once a minute per lane. An order
+  (a forwarded change, an update step) answered busy is sent again a few times by the sender
+  and then fails like any other failed call, so a change made through a busy replica can answer
+  an error once. On a healthy cluster
+  it stays at 0; a rising `reads` count means a peer is asking for more than its share.
+- **Automatic failover before the first version.** A cluster that turns automatic failover on
+  right after nodes joined, before they applied a first configuration version, elects its
+  primary: a voter that holds no member list yet answers the node it joined through. Once it
+  has a member list, the list decides.
+- **A node that wins but can't save its role** (a failing disk) steps down and waits 30 seconds
+  before it stands again, then 60, doubling up to 8 minutes, so a healthy node can be elected.
 - **Manual promotion is refused while automatic failover runs**; `wrendns cluster
   set-failover manual` on the primary switches back. With fewer than three voters, `auto` acts
   as `manual`, and the Cluster page says so.

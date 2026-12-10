@@ -25,7 +25,7 @@ use crate::election::{
     Ask, Ballot, Choice, Contender, Elector, LEASE_MS, Out, Reply, choose_fallback,
 };
 use crate::net::{Cluster, Member};
-use crate::node::{Identity, Role};
+use crate::node::{Identity, NodeRecord, Role};
 
 /// The vote RPC.
 pub const KIND: &str = "elect.ask";
@@ -85,36 +85,80 @@ fn load_ballot(cluster: &Cluster, now: u64) -> Ballot {
     b
 }
 
+/// REQ: CLU-005 (T10.7) — what a voter answers a node it won't give a vote to (the candidate side
+/// recognises it by this text).
+pub const NOT_ELIGIBLE: &str = "only an eligible node can ask for votes";
+
+/// REQ: CLU-005 (ADR-1141; upstream 523fb0bdc, issue 144) — whether `peer`, the node a vote request
+/// came from, may ask this node for votes. True for a node the member list (`registry`) names as an
+/// eligible node and not a witness. True also for the node this node joined through (`joined_via`),
+/// while this node holds no member list (`has_registry` false: it has applied no version) and
+/// votes itself (`is_voter`: an eligible node or a witness): a node's list comes in the first
+/// version it applies, and the primary can publish that version only once its voters grant it a
+/// lease. Once a member list exists the list decides alone, and a node that doesn't vote never
+/// takes the second case. One vote per epoch, the stored ballot and the lease refusal are
+/// unchanged.
+fn may_ask_for_votes(
+    registry: &[NodeRecord],
+    has_registry: bool,
+    is_voter: bool,
+    joined_via: Option<&str>,
+    peer: &str,
+) -> bool {
+    registry
+        .iter()
+        .any(|n| n.node_id == peer && n.eligible && !n.witness)
+        || (!has_registry && is_voter && joined_via == Some(peer))
+}
+
 /// Answers `peer`'s vote request. Without a running election (a witness, or a node in manual
 /// mode) the stored ballot answers, with nothing applied.
 pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    answer_at(cluster, peer, body, now_ms())
+}
+
+/// [`answer`] with the time on the election clock given, so a test drives both sides of an
+/// election on one clock.
+fn answer_at(cluster: &Cluster, peer: &str, body: &[u8], now: u64) -> Result<Vec<u8>, String> {
     let ask: Ask = serde_json::from_slice(body).map_err(|e| format!("bad vote request: {e}"))?;
     if ask.candidate != peer {
         return Err("a node can only ask for votes for itself".into());
     }
-    // REQ: CLU-005 (T10.7) — only a node the registry lists as eligible may stand: a resolver
+    // REQ: CLU-005 (T10.7, ADR-1141) — only a node the registry lists as eligible may stand (or,
+    // for a node that votes and has applied no version, the node it joined through): a resolver
     // pod or a witness asking is refused before the ballot moves (a granted vote would bind
-    // this node to it for the epoch, and a high epoch would fence the primary).
-    if !cluster
-        .identity
-        .registry()
-        .iter()
-        .any(|n| n.node_id == peer && n.eligible && !n.witness)
-    {
-        return Err("only an eligible node can ask for votes".into());
+    // this node to it for the epoch, and a high epoch would fence the primary). The registry is
+    // read first and its file's presence after, so a version applied in between refuses.
+    let id = &cluster.identity;
+    let registry = id.registry();
+    let has_registry = id.has_registry();
+    let is_voter = id.meta.eligible || id.meta.witness;
+    if !may_ask_for_votes(
+        &registry,
+        has_registry,
+        is_voter,
+        id.meta.joined_via.as_deref(),
+        peer,
+    ) {
+        return Err(NOT_ELIGIBLE.into());
     }
-    let now = now_ms();
     let mut guard = cluster
         .election
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (reply, ballot) = if let Some(el) = guard.as_mut() {
+    // REQ: CLU-005 (ADR-1141; upstream a351bf722, issue 121) — whether this node's vote changed (a
+    // new epoch or candidate): a renewal only extends the lease the vote granted, and isn't
+    // another vote in the event log.
+    let vote_of = |b: &Ballot| (b.epoch, b.candidate.clone());
+    let (reply, ballot, voted) = if let Some(el) = guard.as_mut() {
+        let before = vote_of(&el.ballot);
         // Stored (or refused) before the vote leaves this node.
         let reply = answer_with_election(el, &ask, now, |b| cluster.identity.save_ballot(b))?;
+        let voted = vote_of(&el.ballot) != before;
         // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — an ask at a higher epoch steps down a
         // leader inside `on_ask`; refresh the snapshot under the election lock before returning.
         cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
-        (reply, None)
+        (reply, None, voted)
     } else {
         let mut b = load_ballot(cluster, now);
         let before = b.clone();
@@ -125,14 +169,15 @@ pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, Str
                 .iter()
                 .any(|m| m.primary && m.node_id == ask.candidate && m.epoch == ask.epoch);
         let reply = decide_without_election(&mut b, &ask, now, renewal);
-        (reply, (b != before).then_some(b))
+        let voted = vote_of(&b) != vote_of(&before);
+        (reply, (b != before).then_some(b), voted)
     };
     if let Some(b) = ballot {
         // Durable before the vote leaves this node.
         cluster.identity.save_ballot(&b)?;
     }
     drop(guard);
-    if reply.granted && !ask.pre {
+    if reply.granted && !ask.pre && voted {
         cluster.note_vote(&ask.candidate, ask.epoch);
     }
     serde_json::to_vec(&reply).map_err(|e| e.to_string())
@@ -599,12 +644,54 @@ fn dispatch(
     }
 }
 
+/// REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — a win this node can't take up (`why`): the elector
+/// stops leading, the lease is no longer renewed, the lease snapshot and the Cluster page's
+/// failover line are cleared, a `stepped_down` event says so, and the node does not stand again
+/// for a wait that doubles with each failure in a row.
+fn step_down_unusable_win(cluster: &Cluster, id: &Identity, epoch: u64, why: &str) {
+    let wait = cluster
+        .election
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|el| el.role_not_stored(epoch));
+    cluster.set_lease_ok(false);
+    // Not the elector's snapshot only: the page and the DHCP thread read these too.
+    cluster.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+    let mut view = cluster.failover_view();
+    view.leading = None;
+    view.lease_ms_left = 0;
+    cluster.set_failover_view(view);
+    if let Some(ms) = wait {
+        warn!(
+            epoch,
+            "cluster: {why}: stepping down, and not standing again for {} s",
+            ms / 1000
+        );
+        cluster.event(
+            "stepped_down",
+            &id.meta.node_id,
+            format!(
+                "{why}: gave up epoch {epoch}, and doesn't stand again for {} s",
+                ms / 1000
+            ),
+        );
+    } else {
+        warn!("cluster: {why}");
+    }
+}
+
 /// Becomes the primary of `epoch` after winning it.
 fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
     if !id.holds_ca() {
-        warn!(
+        // REQ: CLU-005 (ADR-1141) — a win that can't be taken up leaves the elector leading
+        // and renewing a lease nobody can use: it steps down and waits, as when the role can't be
+        // stored.
+        step_down_unusable_win(
+            cluster,
+            id,
             epoch,
-            "cluster: won the election but doesn't hold the cluster key yet; staying a replica"
+            "won the election but doesn't hold the cluster key yet",
         );
         return;
     }
@@ -617,6 +704,14 @@ fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
     };
     match cluster.set_role(role, epoch) {
         Ok(()) => {
+            if let Some(el) = cluster
+                .election
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+            {
+                el.role_stored();
+            }
             info!(epoch, ?role, "cluster: elected primary");
             cluster.event(
                 "elected",
@@ -624,7 +719,18 @@ fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
                 format!("epoch {epoch} by vote"),
             );
         }
-        Err(e) => warn!("cluster: elected but can't store the new role: {e}"),
+        Err(e) => {
+            // REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — a node whose role can't be stored isn't
+            // the primary: it stops leading and waits before it stands again. Left leading, it
+            // renewed a lease that kept every other node from being elected, with nobody
+            // publishing.
+            step_down_unusable_win(
+                cluster,
+                id,
+                epoch,
+                &format!("elected but can't store the new role ({e})"),
+            );
+        }
     }
 }
 
@@ -1425,3 +1531,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "failover_tests.rs"]
+mod vote_tests;
