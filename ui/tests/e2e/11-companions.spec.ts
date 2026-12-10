@@ -458,6 +458,82 @@ test('api_906 t31_22 frame postMessage state machine, doc_id, route, step_up, an
   await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
+test('api_906 companion list refresh keeps a live frame (no "did not answer" after 10 s)', async () => {
+  // Regression: every 60 s (and on `wrendns:companions-changed`) `refreshCompanions` replaces the
+  // companion entries with equal copies. The pane's mount effect re-ran on the new object, reset
+  // `hasEverTalked` and restarted the 10 s hello timer without reloading the frame, so a frame
+  // that had already said `hello` was replaced by "<label> did not answer." 10 s later.
+  const origin = new URL(page.url()).origin;
+  const stubComp = {
+    homeDomain: 'home.example.net',
+    companions: [
+      {
+        id: 'stub-refresh',
+        label: 'Stub Refresh',
+        icon: 'inventory',
+        section: 'Companions',
+        pages: [{ id: 'home', label: 'Overview', path: '/' }],
+        origin,
+        open: 'frame',
+        state: 'available',
+        enabled: true,
+      },
+    ],
+  };
+  let ticketCalls = 0;
+  await page.route('**/api/v1/companions', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stubComp) }),
+  );
+  await page.route('**/api/v1/companions/stub-refresh/ticket', (route) => {
+    ticketCalls += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ticket: `hdr.signin.sig-${ticketCalls}`,
+        sid: 'RRRRRRRRRRRRRRRRRRRRRR',
+        expires_at: Math.floor(Date.now() / 1000) + 60,
+        session_exp: Math.floor(Date.now() / 1000) + 3600,
+      }),
+    });
+  });
+  let embedLoads = 0;
+  await page.route('**/.well-known/wrendns-companion/v1/embed*', (route) => {
+    embedLoads += 1;
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/html; charset=utf-8',
+      // Says `hello` once, like a companion page that has already been answered.
+      body: `<!doctype html><html><body><p id="stub-ready">stub</p><script>
+        window.__inbox = [];
+        window.addEventListener('message', (e) => { window.__inbox.push(e.data); });
+        window.parent.postMessage({ wrendns: 1, type: 'hello', contract: 1, doc: 'embed', doc_id: 'doc-r', nonce: 'RRRRRRRRRRRRRRRRRRRRRR' }, '*');
+      </script></body></html>`,
+    });
+  });
+
+  await page.goto('/#/');
+  await page.evaluate(() => window.dispatchEvent(new Event('wrendns:companions-changed')));
+  await expect(page.getByTestId('nav-companion-stub-refresh-home')).toBeVisible({ timeout: 10_000 });
+  await page.goto('/#/c/stub-refresh/');
+  const frame = page.frameLocator('[data-testid="companion-frame"]');
+  await expect(frame.locator('#stub-ready')).toBeVisible({ timeout: 10_000 });
+  await expect.poll(() => ticketCalls).toBe(1);
+
+  // The list refresh hands the pane an equal but new companion object.
+  const refreshed = page.waitForResponse('**/api/v1/companions');
+  await page.evaluate(() => window.dispatchEvent(new Event('wrendns:companions-changed')));
+  await refreshed;
+  // Past the 10 s hello timeout: the frame must still be there, not replaced by the error.
+  await page.waitForTimeout(11_000);
+  await expect(page.getByTestId('companion-frame-error')).toHaveCount(0);
+  await expect(frame.locator('#stub-ready')).toBeVisible();
+  expect(embedLoads, 'refresh must not reload the frame').toBe(1);
+  expect(ticketCalls, 'refresh must not mint another sign-in ticket').toBe(1);
+
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 test('api_906 t31_23 real Rust node interop with Contract v1 schemas and Ed25519 conformance verifier', async () => {
   // Dynamically import the independent Node.js Contract v1 verifier & JSON Schema validator.
   const { CompanionState } = await import('../../../tools/companion-conformance/verifier.mjs');

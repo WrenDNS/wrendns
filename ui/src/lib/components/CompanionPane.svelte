@@ -653,12 +653,26 @@
     postToFrame({ type: 'step_up_cancelled', doc_id: docId, request_id: requestId });
   }
 
+  // REQ: API-906 — the mount effect depends on the companion's id and open mode only. The 60 s
+  // `refreshCompanions` poll hands this pane an equal but new `companion` object; re-running the
+  // effect on that reset `hasEverTalked` and restarted the hello timer without reloading the frame
+  // (and, in pass mode, deleted and re-issued the pass), so a live frame turned into
+  // "<label> did not answer." 10 s later. Primitive deriveds only change when the values do.
+  const companionId = $derived(companion.id);
+  const companionOpen = $derived(companion.open);
+
   // Mount lifecycle: initialize state for this companion, listen for messages & theme changes, and
   // hook node sign-out (`signed_out`).
   $effect(() => {
-    const id = companion.id;
-    const open = companion.open;
-    const initial = untrack(() => targetRoute);
+    const id = companionId;
+    const open = companionOpen;
+    // Everything else read while setting up (the `companion` prop, `companionsState`, frame
+    // state) must not re-run this effect.
+    return untrack(() => mountFrame(id, open));
+  });
+
+  function mountFrame(id: string, open: S['CompanionEntry']['open']): () => void {
+    const initial = targetRoute;
     const from = consumeRouteFrom();
     resetFrameState(initial, from);
     if (open === 'pass') {
@@ -695,7 +709,7 @@
       if (companionsState.activeId === id) companionsState.activeId = null;
       document.title = 'WrenDNS';
     };
-  });
+  }
 
   // External shell hash change to another route of the SAME companion sends `route` without reload!
   $effect(() => {
