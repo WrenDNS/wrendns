@@ -33,6 +33,10 @@ fn framed(msg: &[u8]) -> Option<Vec<u8>> {
     Some(v)
 }
 
+/// How long a TCP or DoT client has to send a query or take an answer (`spec/03` §1), and the
+/// deadline the DoH listener's requests share (ADR-1144).
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// TCP listener settings.
 #[derive(Clone, Debug)]
 pub struct TcpConfig {
@@ -60,7 +64,7 @@ impl TcpConfig {
     pub fn new(addr: SocketAddr) -> Self {
         Self {
             addr,
-            idle_timeout: Duration::from_secs(10),
+            idle_timeout: IDLE_TIMEOUT,
             max_inflight: 64,
             max_connections: 1024,
             max_connections_per_address: crate::peer_limit::DEFAULT_PER_ADDRESS,
