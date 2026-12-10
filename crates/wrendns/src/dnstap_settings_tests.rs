@@ -774,6 +774,7 @@ async fn forwarded(
         src: Arc::clone(&h.src),
     };
     b.write_managed(wrendns_api::ManagedWrite {
+        session: false,
         kind: wrendns_api::ManagedKind::TelemetryDnstap,
         name: "default".into(),
         body,

@@ -823,6 +823,8 @@ pub trait Backend: Send + Sync + 'static {
         model::OidcProviderList {
             items: Vec::new(),
             public_url: String::new(),
+            unlisted_proxy: None,
+            unreadable_proxy: None,
         }
     }
     /// REQ: API-016 (T23.11) — the event sinks in the configuration (the files' and the ones made
@@ -1902,6 +1904,10 @@ pub struct ManagedWrite {
     /// `operator`, `admin`, or custom role slug) so the primary resolves custom-role create vs
     /// update permissions under `If-Match`. `None` from older nodes.
     pub role_name: Option<String>,
+    /// REQ: API-004 (T56.3, ADR-1142) — whether the caller was a signed-in session (not a token,
+    /// Basic or an agent). Set by the entry node from the principal, never from the body; `false`
+    /// from an older node that forwarded the write. A sign-in provider change is refused without it.
+    pub session: bool,
     /// REQ: API-014 — the agent token's name when an agent asks: agents never make the
     /// admin-only credential changes, whatever their scopes.
     pub agent: Option<String>,
@@ -2217,7 +2223,10 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         // REQ: OBS-901 (T26.2, ADR-958) — the live network map: snapshot, stream, world, health.
         .merge(map_api::read_routes(Arc::clone(&backend)))
         // REQ: API-016 (T23.10) — OIDC providers and their status (admin-only, by the handler).
-        .merge(oidc_providers_api::read_routes(Arc::clone(&backend)))
+        .merge(oidc_providers_api::read_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         // REQ: FLT-004 (T24.28) — which lists add little, and the plan to turn them off.
         .merge(lists_overlap::read_routes(Arc::clone(&backend)))
         // REQ: API-016 (T23.11) — event sinks and the OTLP export (read: any signed-in role).

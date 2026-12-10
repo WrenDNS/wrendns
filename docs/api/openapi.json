@@ -2328,6 +2328,16 @@
               }
             }
           },
+          "429": {
+            "description": "This client already has the most sign-ins in progress that one address may have: wait for Retry-After seconds, or finish one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Not available on this node right now.",
             "content": {
@@ -2565,7 +2575,7 @@
           "system"
         ],
         "summary": "Download a backup of this node.",
-        "description": "One `.ttbk` file (ADR-063) with the configuration files, users and API tokens, devices and\nnames made through the API, the audit log, statistics history, and anomaly baselines.\nSign-in sessions, lists, and the cluster identity aren't included, and neither is the\nquery log (use `POST /api/v1/backup` with `includeQlog`, or `wrendns backup create\n--include-qlog`, for that). **The stored secrets are left out** (they are encrypted with this\nnode's key, which no backup holds): `X-Wrendns-Backup-Secrets: omitted; count=N` says how\nmany. `POST /api/v1/backup` with a passphrase carries them. Restore it with\n`wrendns backup restore FILE` on the new machine.\n\nThe file holds password hashes: keep it private. Admin only; audited as `backup.create`.",
+        "description": "One `.ttbk` file (ADR-063) with the configuration files, users and API tokens, devices and\nnames made through the API, the audit log, statistics history, and anomaly baselines.\nSign-in sessions, lists, and the cluster identity aren't included, and neither is the\nquery log (use `POST /api/v1/backup` with `includeQlog`, or `wrendns backup create\n--include-qlog`, for that). **The stored secrets are left out** (they are encrypted with this\nnode's key, which no backup holds): `X-Wrendns-Backup-Secrets: omitted; count=N` says how\nmany. `POST /api/v1/backup` with a passphrase carries them. Restore it with\n`wrendns backup restore FILE` on the new machine.\n\nThe file holds password hashes: keep it private. Admin only; audited as `backup.create`.\nNeeds a signed-in session: API tokens and Basic credentials get 403 (for scripts and cron, run\n`wrendns backup create` on the node).",
         "operationId": "backup_download",
         "responses": {
           "200": {
@@ -2591,6 +2601,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not signed in with a session (an API token, Basic or an agent token), or not an admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Backups aren't available on this node.",
             "content": {
@@ -2608,7 +2628,7 @@
           "system"
         ],
         "summary": "Make a backup, optionally with the stored secrets.",
-        "description": "Like `GET /api/v1/backup` (one `.ttbk`; ADR-063), and with a body it can carry more:\n- `includeQlog`: the query log too;\n- `passphrase` (at least 12 characters): the node's stored secrets, encrypted under a key made\n  from it (Argon2id m = 19 MiB, t = 2, p = 1; ChaCha20-Poly1305), as `data/secrets.enc`.\n  The archive is then format 2, which builds before this one refuse. Restore needs the\n  passphrase (`wrendns backup restore --secrets-passphrase-file`) or `--skip-secrets`.\n\n`X-Wrendns-Backup-Secrets` says `included; count=N` or `omitted; count=N` (how many were left\nout), and `X-Wrendns-Backup-Warnings` lists what to know (credentials held inline in the\nconfiguration are copied as they are).\n\nAdmin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node\nitself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in\nwithin the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to\nrun `wrendns backup create` on the node. One key derivation runs at a time: a second request\ngets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which\nholds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and\na backup with secrets raises the alert event `secrets_exported`. It takes no\n`Idempotency-Key`: it changes no state.",
+        "description": "Like `GET /api/v1/backup` (one `.ttbk`; ADR-063), and with a body it can carry more:\n- `includeQlog`: the query log too;\n- `passphrase` (at least 12 characters): the node's stored secrets, encrypted under a key made\n  from it (Argon2id m = 19 MiB, t = 2, p = 1; ChaCha20-Poly1305), as `data/secrets.enc`.\n  The archive is then format 2, which builds before this one refuse. Restore needs the\n  passphrase (`wrendns backup restore --secrets-passphrase-file`) or `--skip-secrets`.\n\n`X-Wrendns-Backup-Secrets` says `included; count=N` or `omitted; count=N` (how many were left\nout), and `X-Wrendns-Backup-Warnings` lists what to know (credentials held inline in the\nconfiguration are copied as they are).\n\nAdmin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node\nitself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in\nwithin the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to\nrun `wrendns backup create` on the node. Without one it needs a signed-in session too (an API\ntoken or Basic gets 403 `forbidden`). One key derivation runs at a time: a second request\ngets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which\nholds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and\na backup with secrets raises the alert event `secrets_exported`. It takes no\n`Idempotency-Key`: it changes no state.",
         "operationId": "backup_create",
         "requestBody": {
           "description": "Optional: `includeQlog`, `passphrase`.",
@@ -2662,7 +2682,7 @@
             }
           },
           "403": {
-            "description": "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`).",
+            "description": "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`), or no signed-in session at all (a token or Basic).",
             "content": {
               "application/json": {
                 "schema": {
@@ -14755,7 +14775,7 @@
           "config"
         ],
         "summary": "Add or change an OIDC sign-in provider.",
-        "description": "API-016 (T23.10, ADR-903 §6, ADR-967). The body has the fields of `[[auth.oidc.provider]]`\n(the ID comes from the path): `issuer`, `client_id`, `name`, `scopes`, the claims and the role\nrules. The client secret is a name, never a value: `client_secret_ref` names a stored secret\n(422 `secret_missing` when none has that name); `client_secret` and `client_secret_file` are\nset in the configuration file, not through the API. Admins only: an operator or an agent is\nrefused (403). A provider the config files define is read-only here (409 `set_by_file`). The\nprovider is read and applied on every node without a restart; a node without `public_url`\nshows it as inactive. Under a Git source the write is refused (409 `gitops_managed`).",
+        "description": "API-016 (T23.10, ADR-903 §6, ADR-967). The body has the fields of `[[auth.oidc.provider]]`\n(the ID comes from the path): `issuer`, `client_id`, `name`, `scopes`, the claims and the role\nrules. The client secret is a name, never a value: `client_secret_ref` names a stored secret\n(422 `secret_missing` when none has that name); `client_secret` and `client_secret_file` are\nset in the configuration file, not through the API. Admins only: an operator or an agent is\nrefused (403). A provider the config files define is read-only here (409 `set_by_file`). The\nprovider is read and applied on every node without a restart; a node without `public_url`\nshows it as inactive. Under a Git source the write is refused (409 `gitops_managed`). Needs a\nsigned-in session: API tokens and Basic credentials get 403.",
         "operationId": "put_oidc_provider",
         "parameters": [
           {
@@ -14863,7 +14883,7 @@
           "config"
         ],
         "summary": "Remove an OIDC provider that the API added.",
-        "description": "API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions\nthat were opened through it end. The users it created stay (they can sign in again if the\nprovider returns).",
+        "description": "API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions\nthat were opened through it end. The users it created stay (they can sign in again if the\nprovider returns). Needs a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "delete_oidc_provider",
         "parameters": [
           {
@@ -21400,7 +21420,7 @@
           "auth"
         ],
         "summary": "Add a user (admin).",
-        "description": "`role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.",
+        "description": "`role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "create_user",
         "requestBody": {
           "content": {
@@ -21442,7 +21462,7 @@
           "auth"
         ],
         "summary": "Delete a user (admin).",
-        "description": "Also deletes their sessions and tokens. The last enabled admin can't be deleted.",
+        "description": "Also deletes their sessions and tokens. The last enabled admin can't be deleted.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "delete_user",
         "parameters": [
           {
@@ -21487,7 +21507,7 @@
           "auth"
         ],
         "summary": "Change a user (admin).",
-        "description": "Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.\nThe last enabled admin can't be demoted or disabled.",
+        "description": "Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.\nThe last enabled admin can't be demoted or disabled.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "update_user",
         "parameters": [
           {
@@ -29183,6 +29203,13 @@
           "name"
         ],
         "properties": {
+          "backupRead": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "User tokens with scope `admin`: also the opt-in `backup:read` scope, which lets the token\ncall `GET` and `POST /api/v1/backup`. **A backup holds every password hash**, and with a\npassphrase every stored secret: the token can download all of it. Default: off; never in a\npreset; refused for agent tokens and companions; needs a signed-in built-in admin."
+          },
           "expiresInDays": {
             "type": [
               "integer",
@@ -39379,6 +39406,10 @@
                 "createdUnixSeconds"
               ],
               "properties": {
+                "backupRead": {
+                  "type": "boolean",
+                  "description": "For user tokens: the opt-in `backup:read` scope, which lets this token download a backup\n(every password hash, and with a passphrase every stored secret). Granted only by a\nsigned-in admin session."
+                },
                 "createdUnixSeconds": {
                   "type": "integer",
                   "format": "int64",
@@ -42135,6 +42166,28 @@
           "publicUrl": {
             "type": "string",
             "description": "This node's `[auth.oidc] public_url` (node-local, set in its file); empty when unset, and\nthen every provider is inactive here."
+          },
+          "unlistedProxy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnlistedProxy",
+                "description": "REQ: API-004 (T56.3, ADR-1142) — set when, in the last day, proxy headers arrived with a\nsign-in start from a peer that is not in `[api] trusted_proxies`. Add it only if it is your\nreverse proxy (any client can send these headers itself); then everyone behind it counts as\none client for the limit of 20 sign-ins in progress. Filled by the API; absent otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unreadableProxy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnlistedProxy",
+                "description": "REQ: API-004 (T56.3, ADR-1142) — set when a listed proxy sent client addresses this node\ncan't read (`ip:port`, brackets, a word) in the last day: everyone behind it counts as one\nclient for the limit."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -46749,6 +46802,10 @@
           "createdUnixSeconds"
         ],
         "properties": {
+          "backupRead": {
+            "type": "boolean",
+            "description": "For user tokens: the opt-in `backup:read` scope, which lets this token download a backup\n(every password hash, and with a passphrase every stored secret). Granted only by a\nsigned-in admin session."
+          },
           "createdUnixSeconds": {
             "type": "integer",
             "format": "int64",
@@ -47017,6 +47074,26 @@
               "null"
             ],
             "description": "The node (cluster nodes only)."
+          }
+        }
+      },
+      "UnlistedProxy": {
+        "type": "object",
+        "description": "REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed.",
+        "required": [
+          "address",
+          "lastSeenUnixSeconds"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Its address (the connection's peer)."
+          },
+          "lastSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, when a sign-in start last came through it.",
+            "minimum": 0
           }
         }
       },

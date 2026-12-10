@@ -273,6 +273,43 @@ impl Harness {
         (s, h, serde_json::from_str(&t).unwrap_or(Value::String(t)))
     }
 
+    /// REQ: API-003, API-016 (T56.3, ADR-1142) — like [`Self::call`], from the admin's signed-in
+    /// session (the cookie and its CSRF token), which the sign-in provider routes now need.
+    pub(crate) async fn call_session(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<&Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, Value) {
+        let user = self.auth.state().user(self.admin_id).unwrap().unwrap();
+        let s = self
+            .auth
+            .start_session(
+                &user,
+                "127.0.0.1".parse().unwrap(),
+                crate::pipeline::unix_now(),
+            )
+            .unwrap();
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(
+                "cookie",
+                format!("{}={}", wrendns_api::auth::routes::COOKIE, s.cookie),
+            )
+            .header("x-csrf-token", &s.csrf)
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .extension(axum::extract::ConnectInfo(SocketAddr::from((
+                [127, 0, 0, 1],
+                40000,
+            ))))
+            .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+            .unwrap();
+        let (st, h, t) = self.send(req).await;
+        (st, h, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+    }
+
     pub(crate) fn audit_text(&self) -> String {
         self.auth
             .state()

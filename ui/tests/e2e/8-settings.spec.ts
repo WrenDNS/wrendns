@@ -569,3 +569,54 @@ test.describe('obs_902 own fetches', () => {
     }
   });
 });
+
+test.describe('api_007 backup:read token scope and the sign-in notice (T56.3)', () => {
+  test('api_007 an admin ticks backup:read, sees the warning, and the token downloads a backup', async ({ browser, request }) => {
+    // REQ: API-003, API-007 (T56.3, ADR-1142) — a backup needs a session unless an admin gave the
+    // token the opt-in scope, and the page says what that hands over.
+    const page = await signedIn(browser, ADMIN, 'settings?tab=tokens');
+    try {
+      await page.getByLabel('Token name').fill('backup-script');
+      await expect(page.getByTestId('token-backup-read-row')).toHaveCount(0);
+      await page.getByLabel('Scope', { exact: true }).selectOption('admin');
+      await expect(page.getByTestId('token-backup-read')).not.toBeChecked();
+      await page.getByTestId('token-backup-read').check();
+      await expect(page.getByTestId('token-backup-read-warning')).toContainText('every password hash and secret');
+      await page.getByRole('button', { name: 'Create token' }).click();
+      const token = (await page.locator('code.token').textContent())?.trim() ?? '';
+      expect(token).toMatch(/^tt_/);
+      await expect(page.getByTestId('token-backup-read-badge')).toBeVisible();
+      const r = request; // no cookies: the token alone
+      const bearer = { authorization: `Bearer ${token}` };
+      const res = await r.get('/api/v1/backup', { headers: bearer });
+      expect(res.status()).toBe(200);
+      // A plain admin token still gets 403, and a token can't mint users.
+      await page.getByLabel('Token name').fill('plain-admin');
+      await page.getByRole('button', { name: 'Create token' }).click();
+      await expect(page.locator('code.token')).not.toHaveText(token);
+      const plain = (await page.locator('code.token').textContent())?.trim() ?? '';
+      expect((await r.get('/api/v1/backup', { headers: { authorization: `Bearer ${plain}` } })).status()).toBe(403);
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  test('api_004 the sign-in tab names a proxy that is not in trusted_proxies', async ({ browser }) => {
+    const page = await signedIn(browser, ADMIN, 'settings?tab=signin', async (p) => {
+      await p.route('**/api/v1/oidc-providers', async (route) => {
+        const res = await route.fetch();
+        const body = await res.json();
+        await route.fulfill({
+          response: res,
+          json: { ...body, unlistedProxy: { address: '10.9.8.7', lastSeenUnixSeconds: Math.floor(Date.now() / 1000) } },
+        });
+      });
+    });
+    try {
+      await expect(page.getByTestId('oidc-unlisted-proxy')).toContainText('10.9.8.7', { timeout: 30_000 });
+      await expect(page.getByTestId('oidc-unlisted-proxy')).toContainText('trusted_proxies');
+    } finally {
+      await page.context().close();
+    }
+  });
+});

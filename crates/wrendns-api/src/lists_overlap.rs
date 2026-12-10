@@ -525,6 +525,7 @@ pub(crate) async fn prune(
             }
         }
         let w = ManagedWrite {
+            session: false,
             kind: ManagedKind::List,
             name: name.clone(),
             body: Some(body),

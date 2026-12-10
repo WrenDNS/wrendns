@@ -729,11 +729,14 @@ pub(crate) async fn cluster_promote(
 /// `wrendns backup restore FILE` on the new machine.
 ///
 /// The file holds password hashes: keep it private. Admin only; audited as `backup.create`.
+/// Needs a signed-in session: API tokens and Basic credentials get 403 (for scripts and cron, run
+/// `wrendns backup create` on the node).
 #[utoipa::path(get, path = "/api/v1/backup", tag = "system",
     responses(
         (status = 200, content_type = "application/octet-stream", body = Vec<u8>,
             headers(("X-Wrendns-Backup-Secrets" = String, description = "`omitted; count=N`: how many stored secrets were left out.")),
             description = "The backup, as an attachment named `wrendns-<node>-<time>.ttbk`."),
+        (status = 403, body = Problem, description = "Not signed in with a session (an API token, Basic or an agent token), or not an admin."),
         (status = 503, body = Problem, description = "Backups aren't available on this node."),
     ))]
 pub(crate) async fn backup_download(
@@ -754,8 +757,15 @@ pub(crate) async fn backup_download(
         .hint("Sign in to the node's own web UI on your local network.")
         .into_response();
     }
+    // REQ: API-003, API-007 (T56.3, ADR-1142; upstream ADR-256) — a backup holds the user database,
+    // so it is downloaded from a signed-in session, like the account changes (an agent token is
+    // never a session), or by a user token an admin granted the opt-in `backup:read` scope.
+    if let Err(e) = auth.require_backup_access(&p) {
+        return e.into_response();
+    }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
-    backup_response(backend, &auth, &actor, false, None).await
+    let by_token = matches!(p.via, crate::auth::Via::Token { .. });
+    backup_response(backend, &auth, &actor, false, None, by_token).await
 }
 
 /// REQ: API-007 (T23.9, ADR-903 §8) — the body of `POST /api/v1/backup`.
@@ -789,7 +799,8 @@ pub struct BackupRequest {
 /// Admin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node
 /// itself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in
 /// within the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to
-/// run `wrendns backup create` on the node. One key derivation runs at a time: a second request
+/// run `wrendns backup create` on the node. Without one it needs a signed-in session too (an API
+/// token or Basic gets 403 `forbidden`). One key derivation runs at a time: a second request
 /// gets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which
 /// holds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and
 /// a backup with secrets raises the alert event `secrets_exported`. It takes no
@@ -804,7 +815,7 @@ pub struct BackupRequest {
             ),
             description = "The backup, as an attachment named `wrendns-<node>-<time>.ttbk`."),
         (status = 400, body = Problem, description = "The body isn't valid, or the passphrase is under 12 characters, or the query log is too big for the API."),
-        (status = 403, body = Problem, description = "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`)."),
+        (status = 403, body = Problem, description = "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`), or no signed-in session at all (a token or Basic)."),
         (status = 409, body = Problem, description = "A backup with a passphrase on a cluster replica: make it on the primary."),
         (status = 429, body = Problem, description = "Another backup with a passphrase is deriving its key: wait for Retry-After seconds."),
         (status = 503, body = Problem, description = "Backups aren't available on this node, or its secrets key can't be read (`secrets_locked`)."),
@@ -891,12 +902,19 @@ pub(crate) async fn backup_create(
             return no_store(e.into_response());
         }
     }
+    // REQ: API-003, API-007 (T56.3, ADR-1142) — without a passphrase the archive still holds the
+    // user database, so it too comes from a signed-in session (`GET` does the same).
+    if let Err(e) = auth.require_backup_access(&p) {
+        return no_store(e.into_response());
+    }
+    let by_token = matches!(p.via, crate::auth::Via::Token { .. });
     backup_response(
         backend,
         &auth,
         &actor,
         req.include_qlog.unwrap_or(false),
         passphrase,
+        by_token,
     )
     .await
 }
@@ -916,6 +934,7 @@ async fn backup_response(
     actor: &crate::auth::Actor,
     include_qlog: bool,
     passphrase: Option<zeroize::Zeroizing<String>>,
+    by_token: bool,
 ) -> Response {
     let b2 = Arc::clone(&backend);
     let result = tokio::task::spawn_blocking(move || b2.backup_create(include_qlog, passphrase))
@@ -934,6 +953,9 @@ async fn backup_response(
                     "secretsIncluded": out.secrets_included,
                     "count": out.secrets_count,
                     "includeQlog": include_qlog,
+                    // REQ: API-007 (T56.3, ADR-1142) — a download by a `backup:read` token is
+                    // marked (the actor names the token and its owner).
+                    "viaToken": by_token,
                 }),
             );
             let mut resp = out.bytes.into_response();
@@ -1448,6 +1470,15 @@ pub(crate) async fn delete_dhcp_reservation(
     .await
 }
 
+/// REQ: API-003, API-016 (T56.3, ADR-1142) — a sign-in provider decides who gets a session and
+/// with what role (`default_role`, the role rules), so adding, changing or removing one needs a
+/// signed-in session, like adding a user: a leaked admin token must not be able to register an
+/// issuer it controls and sign in through it.
+fn oidc_provider_session(ext: &axum::http::Extensions) -> Result<(), Problem> {
+    let p = principal(ext)?;
+    Auth::require_session(&p)
+}
+
 /// Add or change an OIDC sign-in provider.
 ///
 /// API-016 (T23.10, ADR-903 §6, ADR-967). The body has the fields of `[[auth.oidc.provider]]`
@@ -1457,7 +1488,8 @@ pub(crate) async fn delete_dhcp_reservation(
 /// set in the configuration file, not through the API. Admins only: an operator or an agent is
 /// refused (403). A provider the config files define is read-only here (409 `set_by_file`). The
 /// provider is read and applied on every node without a restart; a node without `public_url`
-/// shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`).
+/// shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`). Needs a
+/// signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(put, path = "/api/v1/oidc-providers/{id}", tag = "config",
     params(("id" = String, Path, description = "The provider ID: 1-32 lowercase letters, digits, or -."), DryRun),
     request_body = Object,
@@ -1476,6 +1508,9 @@ pub(crate) async fn put_oidc_provider(
     ext: axum::http::Extensions,
     b: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
+    if let Err(e) = oidc_provider_session(&ext) {
+        return e.into_response();
+    }
     let input = match body(b) {
         Ok(i) => i,
         Err(p) => return p.into_response(),
@@ -1498,7 +1533,7 @@ pub(crate) async fn put_oidc_provider(
 ///
 /// API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions
 /// that were opened through it end. The users it created stay (they can sign in again if the
-/// provider returns).
+/// provider returns). Needs a signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(delete, path = "/api/v1/oidc-providers/{id}", tag = "config",
     params(("id" = String, Path, description = "The provider ID."), DryRun),
     responses(
@@ -1514,6 +1549,9 @@ pub(crate) async fn delete_oidc_provider(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    if let Err(e) = oidc_provider_session(&ext) {
+        return e.into_response();
+    }
     let request = format!("DELETE /oidc-providers/{id}");
     write(
         backend,
@@ -4924,6 +4962,7 @@ async fn write_inner(
         // would fail the same way, and a DELETE is never let through unjudged.
         let judged = backend
             .write_managed(ManagedWrite {
+                session: false,
                 kind: ManagedKind::Access,
                 name: name.clone(),
                 body: body.clone(),
@@ -4990,6 +5029,8 @@ async fn write_inner(
                 // REQ: API-014 (T23.2) — the backend holds credential changes to the role.
                 role: Some(p.role),
                 role_name: Some(p.role_name.clone()),
+                // REQ: API-004 (T56.3, ADR-1142) - the entry node's attestation, from the principal.
+                session: matches!(p.via, crate::auth::Via::Session { .. }) && p.agent.is_none(),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,

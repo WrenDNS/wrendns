@@ -1078,6 +1078,8 @@ export interface paths {
          *     `wrendns backup restore FILE` on the new machine.
          *
          *     The file holds password hashes: keep it private. Admin only; audited as `backup.create`.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403 (for scripts and cron, run
+         *     `wrendns backup create` on the node).
          */
         get: operations["backup_download"];
         put?: never;
@@ -1097,7 +1099,8 @@ export interface paths {
          *     Admin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node
          *     itself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in
          *     within the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to
-         *     run `wrendns backup create` on the node. One key derivation runs at a time: a second request
+         *     run `wrendns backup create` on the node. Without one it needs a signed-in session too (an API
+         *     token or Basic gets 403 `forbidden`). One key derivation runs at a time: a second request
          *     gets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which
          *     holds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and
          *     a backup with secrets raises the alert event `secrets_exported`. It takes no
@@ -5138,7 +5141,8 @@ export interface paths {
          *     set in the configuration file, not through the API. Admins only: an operator or an agent is
          *     refused (403). A provider the config files define is read-only here (409 `set_by_file`). The
          *     provider is read and applied on every node without a restart; a node without `public_url`
-         *     shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`).
+         *     shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`). Needs a
+         *     signed-in session: API tokens and Basic credentials get 403.
          */
         put: operations["put_oidc_provider"];
         post?: never;
@@ -5146,7 +5150,7 @@ export interface paths {
          * Remove an OIDC provider that the API added.
          * @description API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions
          *     that were opened through it end. The users it created stay (they can sign in again if the
-         *     provider returns).
+         *     provider returns). Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         delete: operations["delete_oidc_provider"];
         options?: never;
@@ -7013,6 +7017,7 @@ export interface paths {
         /**
          * Add a user (admin).
          * @description `role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         post: operations["create_user"];
         delete?: never;
@@ -7034,6 +7039,7 @@ export interface paths {
         /**
          * Delete a user (admin).
          * @description Also deletes their sessions and tokens. The last enabled admin can't be deleted.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         delete: operations["delete_user"];
         options?: never;
@@ -7042,6 +7048,7 @@ export interface paths {
          * Change a user (admin).
          * @description Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.
          *     The last enabled admin can't be demoted or disabled.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         patch: operations["update_user"];
         trace?: never;
@@ -10108,6 +10115,13 @@ export interface components {
             permissions: string[];
         };
         CreateToken: {
+            /**
+             * @description User tokens with scope `admin`: also the opt-in `backup:read` scope, which lets the token
+             *     call `GET` and `POST /api/v1/backup`. **A backup holds every password hash**, and with a
+             *     passphrase every stored secret: the token can download all of it. Default: off; never in a
+             *     preset; refused for agent tokens and companions; needs a signed-in built-in admin.
+             */
+            backupRead?: boolean | null;
             /**
              * Format: int32
              * @description Default: never expires.
@@ -14472,6 +14486,12 @@ export interface components {
         /** @description List wrapper. */
         Listed_TokenInfo: {
             items: {
+                /**
+                 * @description For user tokens: the opt-in `backup:read` scope, which lets this token download a backup
+                 *     (every password hash, and with a passphrase every stored secret). Granted only by a
+                 *     signed-in admin session.
+                 */
+                backupRead?: boolean;
                 /** Format: int64 */
                 createdUnixSeconds: number;
                 /** Format: int64 */
@@ -15696,6 +15716,8 @@ export interface components {
              *     then every provider is inactive here.
              */
             publicUrl: string;
+            unlistedProxy?: components["schemas"]["UnlistedProxy"] | null;
+            unreadableProxy?: components["schemas"]["UnlistedProxy"] | null;
         };
         /** @description One group to role rule of an OIDC provider. */
         OidcRoleRuleInfo: {
@@ -17647,6 +17669,12 @@ export interface components {
             total: number;
         };
         TokenInfo: {
+            /**
+             * @description For user tokens: the opt-in `backup:read` scope, which lets this token download a backup
+             *     (every password hash, and with a passphrase every stored secret). Granted only by a
+             *     signed-in admin session.
+             */
+            backupRead?: boolean;
             /** Format: int64 */
             createdUnixSeconds: number;
             /** Format: int64 */
@@ -17773,6 +17801,16 @@ export interface components {
             nextReadingS?: number | null;
             /** @description The node (cluster nodes only). */
             node?: string | null;
+        };
+        /** @description REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed. */
+        UnlistedProxy: {
+            /** @description Its address (the connection's peer). */
+            address: string;
+            /**
+             * Format: int64
+             * @description Unix seconds, when a sign-in start last came through it.
+             */
+            lastSeenUnixSeconds: number;
         };
         /** @description REQ: CLU-005 (T24.38, ADR-1018) — a voter this node reaches only some of the time. */
         UnstableVoter: {
@@ -20414,6 +20452,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description This client already has the most sign-ins in progress that one address may have: wait for Retry-After seconds, or finish one. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not available on this node right now. */
             503: {
                 headers: {
@@ -20631,6 +20678,15 @@ export interface operations {
                     "application/octet-stream": number[];
                 };
             };
+            /** @description Not signed in with a session (an API token, Basic or an agent token), or not an admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Backups aren't available on this node. */
             503: {
                 headers: {
@@ -20678,7 +20734,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`). */
+            /** @description Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`), or no signed-in session at all (a token or Basic). */
             403: {
                 headers: {
                     [name: string]: unknown;
