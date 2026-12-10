@@ -2289,3 +2289,98 @@ async fn api_004_a_fetch_that_hangs_or_panics_leaves_a_window_and_frees_the_gate
         "a panic leaves its window"
     );
 }
+
+/// REQ: API-004 (T56.3, ADR-1142) - a start through a proxy that is not listed (non-loopback, with
+/// proxy headers) is noted for the notice on Settings, Sign-in; a listed proxy's start and a direct
+/// one are not.
+#[tokio::test]
+async fn api_004_a_start_through_an_unlisted_proxy_is_noticed() {
+    let h = harness(Settings {
+        trusted_proxies: vec![(addr("192.0.2.77"), 32)],
+        ..Settings::default()
+    });
+    let start = |peer: &str, xff: Option<&str>| {
+        let mut req = Request::get("/api/v1/auth/oidc/fake/start")
+            .body(Body::empty())
+            .unwrap();
+        if let Some(x) = xff {
+            req.headers_mut()
+                .insert("x-forwarded-for", x.parse().unwrap());
+        }
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+                addr(peer),
+                40_000,
+            )));
+        req
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    h.app
+        .clone()
+        .oneshot(start("192.0.2.77", Some("198.51.100.4")))
+        .await
+        .unwrap();
+    h.app
+        .clone()
+        .oneshot(start("192.0.2.30", None))
+        .await
+        .unwrap();
+    assert!(h.auth.unlisted_proxy(now).is_none());
+    h.app
+        .clone()
+        .oneshot(start("192.0.2.31", Some("198.51.100.4")))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.auth.unlisted_proxy(now).map(|(p, _)| p),
+        Some(addr("192.0.2.31"))
+    );
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) - a LISTED proxy on loopback that sends an unusable
+/// `X-Forwarded-For` is counted for the sign-in limit (as one shared client), not exempted as
+/// loopback; with a usable entry each person counts on their own address.
+#[tokio::test]
+async fn api_004_a_listed_proxy_with_an_unusable_entry_is_counted() {
+    let h = harness(Settings {
+        trusted_proxies: vec![(addr("127.0.0.1"), 32)],
+        ..Settings::default()
+    });
+    let start = |xff: &str| {
+        let mut req = Request::get("/api/v1/auth/oidc/fake/start")
+            .body(Body::empty())
+            .unwrap();
+        req.headers_mut()
+            .insert("x-forwarded-for", xff.parse().unwrap());
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+                addr("127.0.0.1"),
+                40_000,
+            )));
+        req
+    };
+    for _ in 0..20 {
+        let r = h
+            .app
+            .clone()
+            .oneshot(start("198.51.100.4:99"))
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FOUND);
+    }
+    let r = h
+        .app
+        .clone()
+        .oneshot(start("198.51.100.4:99"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    let r = h.app.clone().oneshot(start("198.51.100.5")).await.unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::FOUND,
+        "a usable entry counts on its own"
+    );
+}

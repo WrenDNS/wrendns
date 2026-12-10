@@ -5404,6 +5404,21 @@ pub struct OidcProviderList {
     /// This node's `[auth.oidc] public_url` (node-local, set in its file); empty when unset, and
     /// then every provider is inactive here.
     pub public_url: String,
+    /// REQ: API-004 (T56.3, ADR-1142) — set when, in the last day, sign-in starts arrived through a
+    /// reverse proxy that is not in `[api] trusted_proxies`: everyone behind it counts as one client
+    /// for the limit of 20 sign-ins in progress. Filled by the API; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlisted_proxy: Option<UnlistedProxy>,
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlistedProxy {
+    /// Its address (the connection's peer).
+    pub address: String,
+    /// Unix seconds, when a sign-in start last came through it.
+    pub last_seen_unix_seconds: u64,
 }
 
 /// REQ: API-016, OBS-010 (T23.11, ADR-984) — one event sink in the configuration: its settings

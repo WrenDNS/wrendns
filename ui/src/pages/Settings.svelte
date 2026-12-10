@@ -193,6 +193,8 @@
   let tokens = $state<S['TokenInfo'][]>([]);
   let tokenName = $state('');
   let tokenScope = $state<S['Scope']>('read');
+  // REQ: API-007 (T56.3, ADR-1142) — the opt-in `backup:read` scope of an admin user token.
+  let tokenBackupRead = $state(false);
   let tokenDays = $state('');
   // REQ: AGT-004, API-906 (T31.21, Q8) — agent tokens (scopes) and companion API-client tokens (`companion:<id>:<role>`).
   let tokenKind = $state<'user' | 'agent' | 'companion'>('user');
@@ -252,11 +254,13 @@
           : {
               name: tokenName.trim(),
               scope: tokenScope,
+              backupRead: tokenScope === 'admin' && tokenBackupRead ? true : undefined,
               expiresInDays: tokenDays ? Number(tokenDays) : undefined,
             },
       );
       newToken = t.token;
       tokenName = '';
+      tokenBackupRead = false;
       await loadTokens();
     } catch (err) {
       tokenError = err;
@@ -626,6 +630,18 @@
         <HelpButton id="token-scope" />
         <button class="primary" type="submit">Create token</button>
       </form>
+      {#if tokenKind === 'user' && tokenScope === 'admin'}
+        <label class="check-top" data-testid="token-backup-read-row">
+          <input type="checkbox" bind:checked={tokenBackupRead} data-testid="token-backup-read" />
+          Also let this token download backups (<code>backup:read</code>)
+        </label>
+        {#if tokenBackupRead}
+          <p class="notice warn small" role="status" data-testid="token-backup-read-warning">
+            This token can download every password hash and secret in the backup. Keep it off unless a script needs it, give it an
+            expiry, and store it like a password. Without it a backup needs you signed in.
+          </p>
+        {/if}
+      {/if}
       {#if tokenKind === 'agent'}
         <fieldset class="agent-scopes">
           <legend>What the agent may do<HelpButton id="agent-tokens" /></legend>
@@ -669,6 +685,7 @@
                       <div class="muted small">{(t.scopes ?? []).join(', ')}{t.group ? ` · group ${t.group}` : ''}</div>
                     {:else}
                       <span class="badge">{t.scope}</span>
+                      {#if t.backupRead}<span class="badge warn" data-testid="token-backup-read-badge">backups</span>{/if}
                     {/if}
                   </td>
                   <td class="small">{ago(t.createdUnixSeconds)}</td>

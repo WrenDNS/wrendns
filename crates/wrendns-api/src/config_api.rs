@@ -759,12 +759,13 @@ pub(crate) async fn backup_download(
     }
     // REQ: API-003, API-007 (T56.3, ADR-1142; upstream ADR-256) — a backup holds the user database,
     // so it is downloaded from a signed-in session, like the account changes (an agent token is
-    // never a session).
-    if let Err(e) = Auth::require_session_for_backup(&p) {
+    // never a session), or by a user token an admin granted the opt-in `backup:read` scope.
+    if let Err(e) = auth.require_backup_access(&p) {
         return e.into_response();
     }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
-    backup_response(backend, &auth, &actor, false, None).await
+    let by_token = matches!(p.via, crate::auth::Via::Token { .. });
+    backup_response(backend, &auth, &actor, false, None, by_token).await
 }
 
 /// REQ: API-007 (T23.9, ADR-903 §8) — the body of `POST /api/v1/backup`.
@@ -903,15 +904,17 @@ pub(crate) async fn backup_create(
     }
     // REQ: API-003, API-007 (T56.3, ADR-1142) — without a passphrase the archive still holds the
     // user database, so it too comes from a signed-in session (`GET` does the same).
-    if let Err(e) = Auth::require_session_for_backup(&p) {
+    if let Err(e) = auth.require_backup_access(&p) {
         return no_store(e.into_response());
     }
+    let by_token = matches!(p.via, crate::auth::Via::Token { .. });
     backup_response(
         backend,
         &auth,
         &actor,
         req.include_qlog.unwrap_or(false),
         passphrase,
+        by_token,
     )
     .await
 }
@@ -931,6 +934,7 @@ async fn backup_response(
     actor: &crate::auth::Actor,
     include_qlog: bool,
     passphrase: Option<zeroize::Zeroizing<String>>,
+    by_token: bool,
 ) -> Response {
     let b2 = Arc::clone(&backend);
     let result = tokio::task::spawn_blocking(move || b2.backup_create(include_qlog, passphrase))
@@ -949,6 +953,9 @@ async fn backup_response(
                     "secretsIncluded": out.secrets_included,
                     "count": out.secrets_count,
                     "includeQlog": include_qlog,
+                    // REQ: API-007 (T56.3, ADR-1142) — a download by a `backup:read` token is
+                    // marked (the actor names the token and its owner).
+                    "viaToken": by_token,
                 }),
             );
             let mut resp = out.bytes.into_response();
@@ -1463,6 +1470,15 @@ pub(crate) async fn delete_dhcp_reservation(
     .await
 }
 
+/// REQ: API-003, API-016 (T56.3, ADR-1142) — a sign-in provider decides who gets a session and
+/// with what role (`default_role`, the role rules), so adding, changing or removing one needs a
+/// signed-in session, like adding a user: a leaked admin token must not be able to register an
+/// issuer it controls and sign in through it.
+fn oidc_provider_session(ext: &axum::http::Extensions) -> Result<(), Problem> {
+    let p = principal(ext)?;
+    Auth::require_session(&p)
+}
+
 /// Add or change an OIDC sign-in provider.
 ///
 /// API-016 (T23.10, ADR-903 §6, ADR-967). The body has the fields of `[[auth.oidc.provider]]`
@@ -1472,7 +1488,8 @@ pub(crate) async fn delete_dhcp_reservation(
 /// set in the configuration file, not through the API. Admins only: an operator or an agent is
 /// refused (403). A provider the config files define is read-only here (409 `set_by_file`). The
 /// provider is read and applied on every node without a restart; a node without `public_url`
-/// shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`).
+/// shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`). Needs a
+/// signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(put, path = "/api/v1/oidc-providers/{id}", tag = "config",
     params(("id" = String, Path, description = "The provider ID: 1-32 lowercase letters, digits, or -."), DryRun),
     request_body = Object,
@@ -1491,6 +1508,9 @@ pub(crate) async fn put_oidc_provider(
     ext: axum::http::Extensions,
     b: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
+    if let Err(e) = oidc_provider_session(&ext) {
+        return e.into_response();
+    }
     let input = match body(b) {
         Ok(i) => i,
         Err(p) => return p.into_response(),
@@ -1513,7 +1533,7 @@ pub(crate) async fn put_oidc_provider(
 ///
 /// API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions
 /// that were opened through it end. The users it created stay (they can sign in again if the
-/// provider returns).
+/// provider returns). Needs a signed-in session: API tokens and Basic credentials get 403.
 #[utoipa::path(delete, path = "/api/v1/oidc-providers/{id}", tag = "config",
     params(("id" = String, Path, description = "The provider ID."), DryRun),
     responses(
@@ -1529,6 +1549,9 @@ pub(crate) async fn delete_oidc_provider(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    if let Err(e) = oidc_provider_session(&ext) {
+        return e.into_response();
+    }
     let request = format!("DELETE /oidc-providers/{id}");
     write(
         backend,

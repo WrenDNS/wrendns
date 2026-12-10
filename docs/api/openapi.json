@@ -14775,7 +14775,7 @@
           "config"
         ],
         "summary": "Add or change an OIDC sign-in provider.",
-        "description": "API-016 (T23.10, ADR-903 §6, ADR-967). The body has the fields of `[[auth.oidc.provider]]`\n(the ID comes from the path): `issuer`, `client_id`, `name`, `scopes`, the claims and the role\nrules. The client secret is a name, never a value: `client_secret_ref` names a stored secret\n(422 `secret_missing` when none has that name); `client_secret` and `client_secret_file` are\nset in the configuration file, not through the API. Admins only: an operator or an agent is\nrefused (403). A provider the config files define is read-only here (409 `set_by_file`). The\nprovider is read and applied on every node without a restart; a node without `public_url`\nshows it as inactive. Under a Git source the write is refused (409 `gitops_managed`).",
+        "description": "API-016 (T23.10, ADR-903 §6, ADR-967). The body has the fields of `[[auth.oidc.provider]]`\n(the ID comes from the path): `issuer`, `client_id`, `name`, `scopes`, the claims and the role\nrules. The client secret is a name, never a value: `client_secret_ref` names a stored secret\n(422 `secret_missing` when none has that name); `client_secret` and `client_secret_file` are\nset in the configuration file, not through the API. Admins only: an operator or an agent is\nrefused (403). A provider the config files define is read-only here (409 `set_by_file`). The\nprovider is read and applied on every node without a restart; a node without `public_url`\nshows it as inactive. Under a Git source the write is refused (409 `gitops_managed`). Needs a\nsigned-in session: API tokens and Basic credentials get 403.",
         "operationId": "put_oidc_provider",
         "parameters": [
           {
@@ -14883,7 +14883,7 @@
           "config"
         ],
         "summary": "Remove an OIDC provider that the API added.",
-        "description": "API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions\nthat were opened through it end. The users it created stay (they can sign in again if the\nprovider returns).",
+        "description": "API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions\nthat were opened through it end. The users it created stay (they can sign in again if the\nprovider returns). Needs a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "delete_oidc_provider",
         "parameters": [
           {
@@ -29203,6 +29203,13 @@
           "name"
         ],
         "properties": {
+          "backupRead": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "User tokens with scope `admin`: also the opt-in `backup:read` scope, which lets the token\ncall `GET` and `POST /api/v1/backup`. **A backup holds every password hash**, and with a\npassphrase every stored secret: the token can download all of it. Default: off; never in a\npreset; refused for agent tokens and companions; needs a signed-in built-in admin."
+          },
           "expiresInDays": {
             "type": [
               "integer",
@@ -39399,6 +39406,10 @@
                 "createdUnixSeconds"
               ],
               "properties": {
+                "backupRead": {
+                  "type": "boolean",
+                  "description": "For user tokens: the opt-in `backup:read` scope, which lets this token download a backup\n(every password hash, and with a passphrase every stored secret). Granted only by a\nsigned-in admin session."
+                },
                 "createdUnixSeconds": {
                   "type": "integer",
                   "format": "int64",
@@ -42155,6 +42166,17 @@
           "publicUrl": {
             "type": "string",
             "description": "This node's `[auth.oidc] public_url` (node-local, set in its file); empty when unset, and\nthen every provider is inactive here."
+          },
+          "unlistedProxy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnlistedProxy",
+                "description": "REQ: API-004 (T56.3, ADR-1142) — set when, in the last day, sign-in starts arrived through a\nreverse proxy that is not in `[api] trusted_proxies`: everyone behind it counts as one client\nfor the limit of 20 sign-ins in progress. Filled by the API; absent otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -46769,6 +46791,10 @@
           "createdUnixSeconds"
         ],
         "properties": {
+          "backupRead": {
+            "type": "boolean",
+            "description": "For user tokens: the opt-in `backup:read` scope, which lets this token download a backup\n(every password hash, and with a passphrase every stored secret). Granted only by a\nsigned-in admin session."
+          },
           "createdUnixSeconds": {
             "type": "integer",
             "format": "int64",
@@ -47037,6 +47063,26 @@
               "null"
             ],
             "description": "The node (cluster nodes only)."
+          }
+        }
+      },
+      "UnlistedProxy": {
+        "type": "object",
+        "description": "REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed.",
+        "required": [
+          "address",
+          "lastSeenUnixSeconds"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Its address (the connection's peer)."
+          },
+          "lastSeenUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, when a sign-in start last came through it.",
+            "minimum": 0
           }
         }
       },

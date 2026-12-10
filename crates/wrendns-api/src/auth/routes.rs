@@ -105,6 +105,24 @@ pub fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap
 /// address (not text, empty, with a port or brackets, a zone id, a token) ends the walk with
 /// `peer`, as with no header: the entries to its left are the client's own and are never read.
 fn forwarded_client(headers: &HeaderMap, peer: IpAddr, trusted: impl Fn(IpAddr) -> bool) -> IpAddr {
+    match forwarded_walk(headers, trusted) {
+        Walk::Client(ip) => ip,
+        Walk::Unusable | Walk::Exhausted => peer,
+    }
+}
+
+/// How the `X-Forwarded-For` walk ended.
+#[derive(Debug, PartialEq, Eq)]
+enum Walk {
+    /// The first address that is not a listed proxy.
+    Client(IpAddr),
+    /// An entry that is not a bare address ended the walk.
+    Unusable,
+    /// Every entry was a listed proxy, or there was no header.
+    Exhausted,
+}
+
+fn forwarded_walk(headers: &HeaderMap, trusted: impl Fn(IpAddr) -> bool) -> Walk {
     for line in headers.get_all("x-forwarded-for").iter().rev() {
         for entry in line.as_bytes().rsplit(|b| *b == b',') {
             let ip = std::str::from_utf8(entry.trim_ascii())
@@ -112,12 +130,60 @@ fn forwarded_client(headers: &HeaderMap, peer: IpAddr, trusted: impl Fn(IpAddr) 
                 .and_then(|s| s.parse::<IpAddr>().ok());
             match ip {
                 Some(ip) if trusted(ip) => {}
-                Some(ip) => return ip,
-                None => return peer,
+                Some(ip) => return Walk::Client(ip),
+                None => return Walk::Unusable,
             }
         }
     }
-    peer
+    Walk::Exhausted
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) — the peer is a listed proxy, but its `X-Forwarded-For` has an
+/// entry that is not a bare address, so the client can't be told. The request is then treated as
+/// proxied, not as the proxy's own address (often loopback): break-glass refuses it, and the
+/// per-client sign-in limit counts it (under [`UNUSABLE_FORWARDED_CLIENT`]).
+pub(crate) fn forwarded_unusable(
+    auth: &Auth,
+    req_ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+) -> bool {
+    if super::is_relayed(req_ext) || req_ext.get::<OnBehalfOf>().is_some() {
+        return false;
+    }
+    let Some(peer) = req_ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip()) else {
+        return false;
+    };
+    is_trusted_proxy(auth, peer)
+        && forwarded_walk(headers, |ip| is_trusted_proxy(auth, ip)) == Walk::Unusable
+}
+
+/// The address the per-client sign-in limit counts a request under when a listed proxy sent an
+/// unusable `X-Forwarded-For` ([`forwarded_unusable`]): from the discard-only range, so it is never
+/// a real client and is not loopback.
+pub(crate) const UNUSABLE_FORWARDED_CLIENT: IpAddr =
+    IpAddr::V6(std::net::Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 1));
+
+/// REQ: API-004 (T56.3, ADR-1142) — a request from a peer that is not a listed proxy, not loopback,
+/// and carries proxy headers: a reverse proxy that is missing from `[api] trusted_proxies`. Every
+/// person behind it looks like one client, so the per-client sign-in limit is shared by all of
+/// them. `Some(peer)` then.
+pub(crate) fn unlisted_proxy_peer(
+    auth: &Auth,
+    req_ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+) -> Option<IpAddr> {
+    if super::is_relayed(req_ext) || req_ext.get::<OnBehalfOf>().is_some() {
+        return None;
+    }
+    let peer = req_ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())?;
+    let canonical = peer.to_canonical();
+    (!canonical.is_loopback()
+        && !canonical.is_unspecified()
+        && !is_trusted_proxy(auth, peer)
+        && ["x-forwarded-for", "forwarded", "x-real-ip"]
+            .iter()
+            .any(|h| headers.contains_key(*h)))
+    .then_some(peer)
 }
 
 /// REQ: API-902 (ADR-956 §3) — [`remote`] under another proxy list: what the client address would
@@ -210,7 +276,9 @@ pub(crate) fn break_glass_proxied(
     let peer = req_ext
         .get::<ConnectInfo<SocketAddr>>()
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |c| c.0.ip());
-    !is_trusted_proxy(auth, peer) && PROXY_HEADERS.iter().any(|h| headers.contains_key(*h))
+    (!is_trusted_proxy(auth, peer) && PROXY_HEADERS.iter().any(|h| headers.contains_key(*h)))
+        // REQ: API-004 (T56.3, ADR-1142) — a listed proxy whose forwarded client can't be read.
+        || forwarded_unusable(auth, req_ext, headers)
 }
 
 /// REQ: API-004, API-016, CLD-902 (T36.6 AC 11, ADR-1049) — true only when the incoming HTTP
@@ -1375,6 +1443,11 @@ pub struct TokenInfo {
     /// For agent tokens: what it may do (e.g. `analytics:read`, `config:write:clients`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
+    /// For user tokens: the opt-in `backup:read` scope, which lets this token download a backup
+    /// (every password hash, and with a passphrase every stored secret). Granted only by a
+    /// signed-in admin session.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub backup_read: bool,
     /// For agent tokens: restricted to this client group.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -1399,6 +1472,12 @@ pub struct CreateToken {
     pub kind: Option<TokenKind>,
     /// User tokens. Default: `read`.
     pub scope: Option<Scope>,
+    /// User tokens with scope `admin`: also the opt-in `backup:read` scope, which lets the token
+    /// call `GET` and `POST /api/v1/backup`. **A backup holds every password hash**, and with a
+    /// passphrase every stored secret: the token can download all of it. Default: off; never in a
+    /// preset; refused for agent tokens and companions; needs a signed-in built-in admin.
+    #[serde(default)]
+    pub backup_read: Option<bool>,
     /// Agent tokens: any of `analytics:read`, `querylog:read`, `config:read`,
     /// `config:write:clients`, `config:write:records`, `config:write:forwards`
     /// (`config:write:*` for all three), `ops:pause`, `ops:cache`, `ops:anomalies`,
@@ -1538,7 +1617,8 @@ fn token_info(t: &wrendns_store::state::Token) -> TokenInfo {
         } else {
             TokenKind::User
         },
-        scope: Scope::parse(&t.scope).unwrap_or(Scope::Read),
+        scope: Scope::parse_stored(&t.scope).0.unwrap_or(Scope::Read),
+        backup_read: t.agent_scopes.is_none() && Scope::parse_stored(&t.scope).1,
         scopes: t
             .agent_scopes
             .as_deref()
@@ -2400,7 +2480,23 @@ pub(crate) async fn oidc_start(
         .unwrap_or_default();
     // REQ: API-004 (T56.3, ADR-1142) — a client's own limit is answered as a rate limit with
     // `Retry-After`, not as a page for a browser.
-    let client = remote(&auth, &req_ext, &headers);
+    let client = if forwarded_unusable(&auth, &req_ext, &headers) {
+        UNUSABLE_FORWARDED_CLIENT
+    } else {
+        remote(&auth, &req_ext, &headers)
+    };
+    // REQ: API-004 (T56.3, ADR-1142) — a proxy missing from `trusted_proxies` makes everyone
+    // behind it one client for the sign-in limit: say so in the log and on Settings, Sign-in.
+    if let Some(peer) = unlisted_proxy_peer(&auth, &req_ext, &headers)
+        && auth.note_unlisted_proxy(peer, now())
+    {
+        tracing::warn!(
+            "sign-in starts arrive through {peer}, which sends proxy headers but is not in \
+             `[api] trusted_proxies`: everyone behind it counts as one client for the limit of 20 \
+             sign-ins in progress, and for sign-in lockouts; list it so each person counts on their \
+             own address (logged at most every 10 minutes)"
+        );
+    }
     match oidc
         .start_for_host(&id, &back, raw_host.as_deref(), &verified_custom, client)
         .await
@@ -2839,11 +2935,32 @@ pub(crate) async fn create_token(
         }
         let kind = r.kind.unwrap_or_default();
         let agent = agent_scopes(&r, kind, &p)?;
+        let backup_read = r.backup_read.unwrap_or(false);
         let scope = match &agent {
             Some((_, Role::Admin)) => Scope::Admin,
             Some((_, Role::Operator)) => Scope::Write,
             Some(_) => Scope::Read,
             None => r.scope.unwrap_or(Scope::Read),
+        };
+        // REQ: API-003, API-007 (T56.3, ADR-1142) — `backup:read` is for an `admin` user token that
+        // a built-in admin grants from a session (`require_session` above): never an agent token,
+        // a companion or a lesser scope.
+        if backup_read
+            && (agent.is_some()
+                || !matches!(scope, Scope::Admin)
+                || p.is_custom_role
+                || p.role != Role::Admin)
+        {
+            return Err(Problem::new(
+                Code::Forbidden,
+                "`backupRead` is for a user token with scope `admin`, made by an admin",
+            )
+            .hint("Agent tokens and companions never download backups; use `wrendns backup create` on the node."));
+        }
+        let stored_scope = if backup_read {
+            format!("{} {}", scope.as_str(), super::BACKUP_READ_SCOPE)
+        } else {
+            scope.as_str().to_owned()
         };
         if !p.is_custom_role {
             if scope.role() > p.role {
@@ -2889,7 +3006,7 @@ pub(crate) async fn create_token(
                 p.user_id,
                 name,
                 &crypto::secret_hash(&secret),
-                scope.as_str(),
+                &stored_scope,
                 expires,
                 now,
             )
@@ -2919,6 +3036,7 @@ pub(crate) async fn create_token(
             &serde_json::json!({
                 "name": name, "kind": if agent.is_some() { "agent" } else { "user" },
                 "scope": scope.as_str(), "scopes": agent.as_ref().map(|(s, _)| s),
+                "backupRead": backup_read,
                 "group": r.group, "owner": p.username, "expiresUnixSeconds": expires
             }),
         );
@@ -3405,7 +3523,7 @@ mod api_004_proxy_tests {
     use axum::http::{Extensions, HeaderMap, HeaderValue};
     use wrendns_store::state::State;
 
-    use super::{OnBehalfOf, break_glass_proxied, remote};
+    use super::{OnBehalfOf, break_glass_proxied, forwarded_unusable, remote, unlisted_proxy_peer};
     use crate::auth::{Auth, Settings};
 
     fn auth(s: Settings) -> Auth {
@@ -3579,16 +3697,49 @@ mod api_004_proxy_tests {
         );
     }
 
-    // REQ: API-004 (T56.3, ADR-1142; ADR-944) - an unusable entry from a listed same-host proxy
-    // leaves the client at loopback, and the break-glass rule still sees a proxied request.
+    // REQ: API-004 (T56.3, ADR-1142; ADR-944) - a LISTED same-host proxy that sends an unusable
+    // entry: the request is treated as proxied (break-glass refuses it, the sign-in limit counts
+    // it), not as the proxy's own loopback address. A listed proxy with a usable entry, with no
+    // header, or with only listed proxies in it is unchanged.
     #[test]
-    fn api_004_xff_bad_entry_from_a_listed_loopback_proxy_stays_proxied() {
+    fn api_004_xff_bad_entry_from_a_listed_loopback_proxy_is_proxied() {
         let a = loopback_default(vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), 32)]);
-        let h = forwarded(&[b"203.0.113.9:4711"]);
         let e = ext([127, 0, 0, 1]);
-        assert_eq!(remote(&a, &e, &h), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let bad = forwarded(&[b"203.0.113.9:4711"]);
+        assert_eq!(remote(&a, &e, &bad), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert!(forwarded_unusable(&a, &e, &bad));
+        assert!(break_glass_proxied(&a, &e, &bad));
+        for fine in [
+            forwarded(&[b"203.0.113.9"]),
+            HeaderMap::new(),
+            forwarded(&[b"127.0.0.1"]),
+        ] {
+            assert!(!forwarded_unusable(&a, &e, &fine));
+            assert!(!break_glass_proxied(&a, &e, &fine));
+        }
+        // An unlisted proxy was already refused.
         let unlisted = loopback_default(Vec::new());
-        assert!(break_glass_proxied(&unlisted, &e, &h));
+        assert!(break_glass_proxied(&unlisted, &e, &bad));
+        assert!(!forwarded_unusable(&unlisted, &e, &bad));
+    }
+
+    // REQ: API-004 (T56.3, ADR-1142) - a proxy that is not listed, not loopback, and sends proxy
+    // headers is named for the sign-in limit's notice; a listed one, a loopback one and a direct
+    // client are not.
+    #[test]
+    fn api_004_an_unlisted_proxy_is_noticed() {
+        let a = loopback_default(vec![(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 32)]);
+        let h = xff("203.0.113.9");
+        assert_eq!(
+            unlisted_proxy_peer(&a, &ext([10, 0, 0, 9]), &h),
+            Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9)))
+        );
+        assert_eq!(unlisted_proxy_peer(&a, &ext([10, 0, 0, 5]), &h), None);
+        assert_eq!(unlisted_proxy_peer(&a, &ext([127, 0, 0, 1]), &h), None);
+        assert_eq!(
+            unlisted_proxy_peer(&a, &ext([10, 0, 0, 9]), &HeaderMap::new()),
+            None
+        );
     }
 
     // REQ: API-004 (ADR-944) - in-process MCP calls keep the address they were made with, and

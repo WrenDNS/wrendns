@@ -656,7 +656,7 @@
       "summary": "Keycloak, Authentik, Google or any OpenID Connect provider. A person signs in at the provider and WrenDNS gives them a role from the groups the provider reports. A provider you add, change or remove here applies on every node within seconds, with no restart.",
       "when": "You want family or colleagues to sign in with their own account instead of a password kept here.",
       "example": "Issuer https://id.example.com/realms/home, client ID wrendns, the client secret stored as oidc.keycloak.client_secret, and the group dns-admins mapped to admin.",
-      "caution": "Register each node's redirect URI (shown on the provider's card) with the provider. Each node's configuration file sets its own public_url; without it the provider is inactive on that node. Removing a provider ends the sessions it opened. The break-glass admin's password sign-in is never affected. A provider the configuration file defines is read-only here.",
+      "caution": "Register each node's redirect URI (shown on the provider's card) with the provider. Each node's configuration file sets its own public_url; without it the provider is inactive on that node. Adding, changing or removing a provider needs you signed in (a token is refused). Removing a provider ends the sessions it opened. One address may have 20 sign-ins in progress; if the notice says sign-ins arrive through a proxy that is not listed, add it to trusted_proxies so people are counted one by one. The break-glass admin's password sign-in is never affected. A provider the configuration file defines is read-only here.",
       "docs": "users-and-sign-in"
     },
     {
@@ -756,7 +756,7 @@
       "summary": "read can look, write can also change settings like device names, admin can change anything a token may; never more than its owner's role.",
       "when": "Creating a token.",
       "example": "Dashboards need read; a script that names devices needs write.",
-      "caution": "A token can read the user list but never add, change or remove a user or download a backup: those need you signed in. Keep admin tokens rare and short-lived.",
+      "caution": "A token can read the user list but never add, change or remove a user or a sign-in provider: those need you signed in. It can download a backup only if you tick backup:read on an admin token, and then it can download every password hash and secret in the backup. Keep admin tokens rare and short-lived.",
       "docs": "api"
     },
     {

@@ -5141,7 +5141,8 @@ export interface paths {
          *     set in the configuration file, not through the API. Admins only: an operator or an agent is
          *     refused (403). A provider the config files define is read-only here (409 `set_by_file`). The
          *     provider is read and applied on every node without a restart; a node without `public_url`
-         *     shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`).
+         *     shows it as inactive. Under a Git source the write is refused (409 `gitops_managed`). Needs a
+         *     signed-in session: API tokens and Basic credentials get 403.
          */
         put: operations["put_oidc_provider"];
         post?: never;
@@ -5149,7 +5150,7 @@ export interface paths {
          * Remove an OIDC provider that the API added.
          * @description API-016 (T23.10). The provider stops serving sign-ins on every node at once, and the sessions
          *     that were opened through it end. The users it created stay (they can sign in again if the
-         *     provider returns).
+         *     provider returns). Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         delete: operations["delete_oidc_provider"];
         options?: never;
@@ -10112,6 +10113,13 @@ export interface components {
         };
         CreateToken: {
             /**
+             * @description User tokens with scope `admin`: also the opt-in `backup:read` scope, which lets the token
+             *     call `GET` and `POST /api/v1/backup`. **A backup holds every password hash**, and with a
+             *     passphrase every stored secret: the token can download all of it. Default: off; never in a
+             *     preset; refused for agent tokens and companions; needs a signed-in built-in admin.
+             */
+            backupRead?: boolean | null;
+            /**
              * Format: int32
              * @description Default: never expires.
              */
@@ -14475,6 +14483,12 @@ export interface components {
         /** @description List wrapper. */
         Listed_TokenInfo: {
             items: {
+                /**
+                 * @description For user tokens: the opt-in `backup:read` scope, which lets this token download a backup
+                 *     (every password hash, and with a passphrase every stored secret). Granted only by a
+                 *     signed-in admin session.
+                 */
+                backupRead?: boolean;
                 /** Format: int64 */
                 createdUnixSeconds: number;
                 /** Format: int64 */
@@ -15699,6 +15713,7 @@ export interface components {
              *     then every provider is inactive here.
              */
             publicUrl: string;
+            unlistedProxy?: components["schemas"]["UnlistedProxy"] | null;
         };
         /** @description One group to role rule of an OIDC provider. */
         OidcRoleRuleInfo: {
@@ -17650,6 +17665,12 @@ export interface components {
             total: number;
         };
         TokenInfo: {
+            /**
+             * @description For user tokens: the opt-in `backup:read` scope, which lets this token download a backup
+             *     (every password hash, and with a passphrase every stored secret). Granted only by a
+             *     signed-in admin session.
+             */
+            backupRead?: boolean;
             /** Format: int64 */
             createdUnixSeconds: number;
             /** Format: int64 */
@@ -17776,6 +17797,16 @@ export interface components {
             nextReadingS?: number | null;
             /** @description The node (cluster nodes only). */
             node?: string | null;
+        };
+        /** @description REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed. */
+        UnlistedProxy: {
+            /** @description Its address (the connection's peer). */
+            address: string;
+            /**
+             * Format: int64
+             * @description Unix seconds, when a sign-in start last came through it.
+             */
+            lastSeenUnixSeconds: number;
         };
         /** @description REQ: CLU-005 (T24.38, ADR-1018) — a voter this node reaches only some of the time. */
         UnstableVoter: {

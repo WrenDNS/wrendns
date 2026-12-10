@@ -90,7 +90,7 @@ fn data_dir(h: &Harness) -> std::path::PathBuf {
 async fn api_016_oidc_put_applies_live_and_delete_ends_sessions() {
     let (h, _stop) = live();
     let (s, _, out) = h
-        .call(
+        .call_session(
             "PUT",
             &format!("{PROVIDERS}/lab"),
             Some(&body("https://idp.test")),
@@ -150,7 +150,9 @@ async fn api_016_oidc_put_applies_live_and_delete_ends_sessions() {
         .unwrap();
     assert!(h.auth.state().session(&hash).unwrap().is_some());
 
-    let (s, _, out) = h.call("DELETE", &format!("{PROVIDERS}/lab"), None).await;
+    let (s, _, out) = h
+        .call_session("DELETE", &format!("{PROVIDERS}/lab"), None)
+        .await;
     assert_eq!(s, StatusCode::OK, "{out}");
     assert!(
         eventually(|| !has_provider(&h, "lab")).await,
@@ -168,7 +170,7 @@ async fn api_016_oidc_put_applies_live_and_delete_ends_sessions() {
 async fn api_016_oidc_file_provider_wins() {
     let h = harness("");
     let (s, _, out) = h
-        .call(
+        .call_session(
             "PUT",
             &format!("{PROVIDERS}/kc"),
             Some(&body("https://idp.test")),
@@ -176,7 +178,9 @@ async fn api_016_oidc_file_provider_wins() {
         .await;
     assert_eq!(s, StatusCode::CONFLICT, "{out}");
     assert_eq!(out["code"], "set_by_file");
-    let (s, _, _) = h.call("DELETE", &format!("{PROVIDERS}/kc"), None).await;
+    let (s, _, _) = h
+        .call_session("DELETE", &format!("{PROVIDERS}/kc"), None)
+        .await;
     assert_eq!(s, StatusCode::CONFLICT);
     // Even a row planted for the same ID (say, a blob from a primary that didn't have the file)
     // doesn't replace the file's provider.
@@ -217,6 +221,13 @@ async fn api_016_oidc_provider_admin_only_and_references_only() {
         let (s, _, out) = call_as(&h, &op, m, &uri, b.as_ref(), &[]).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{m} {out}");
     }
+    // REQ: API-003, API-016 (T56.3, ADR-1142) - an admin's token is refused too: a provider decides
+    // who gets a session, so changing one needs a signed-in session.
+    for (m, b) in [("PUT", Some(body("https://idp.test"))), ("DELETE", None)] {
+        let (s, _, out) = h.call(m, &format!("{PROVIDERS}/lab"), b.as_ref()).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{m} {out}");
+        assert!(out.to_string().contains("signed-in session"), "{m} {out}");
+    }
     let agent = token(
         &h,
         "bot",
@@ -239,14 +250,18 @@ async fn api_016_oidc_provider_admin_only_and_references_only() {
     for field in ["client_secret", "client_secret_file"] {
         let mut b = body("https://idp.test");
         b[field] = "planted-secret-value".into();
-        let (s, _, out) = h.call("PUT", &format!("{PROVIDERS}/lab"), Some(&b)).await;
+        let (s, _, out) = h
+            .call_session("PUT", &format!("{PROVIDERS}/lab"), Some(&b))
+            .await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {out}");
         assert!(!out.to_string().contains("planted-secret-value"));
     }
     // A reference to a secret nobody stored is refused; once stored, it's accepted.
     let mut b = body("https://idp.test");
     b["client_secret_ref"] = "oidc.lab".into();
-    let (s, _, out) = h.call("PUT", &format!("{PROVIDERS}/lab"), Some(&b)).await;
+    let (s, _, out) = h
+        .call_session("PUT", &format!("{PROVIDERS}/lab"), Some(&b))
+        .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
     assert_eq!(out["code"], "secret_missing");
     h.src
@@ -265,7 +280,9 @@ async fn api_016_oidc_provider_admin_only_and_references_only() {
             1,
         )
         .unwrap();
-    let (s, _, out) = h.call("PUT", &format!("{PROVIDERS}/lab"), Some(&b)).await;
+    let (s, _, out) = h
+        .call_session("PUT", &format!("{PROVIDERS}/lab"), Some(&b))
+        .await;
     assert_eq!(s, StatusCode::OK, "{out}");
     let (_, _, list) = h.call("GET", PROVIDERS, None).await;
     let lab = list["items"]
