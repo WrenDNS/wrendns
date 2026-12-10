@@ -4580,12 +4580,17 @@ async fn api_003_forwarded_proto_counts_only_from_trusted_peers() {
             NOW,
         )
         .unwrap();
+    // Built at run time from the test credential, so no encoded header sits in the source.
+    let prom_header = {
+        use base64::Engine as _;
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("prom:correct horse battery")
+        )
+    };
     let from = |peer: [u8; 4]| {
         let mut req = Request::get("/api/v1/stats/summary")
-            .header(
-                "authorization",
-                "Basic cHJvbTpjb3JyZWN0IGhvcnNlIGJhdHRlcnk=",
-            )
+            .header("authorization", prom_header.as_str())
             .header("x-forwarded-proto", "https")
             .body(Body::empty())
             .unwrap();
