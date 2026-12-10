@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use wrendns_proto::{NameBuf, ResponseBuilder, parse_query, rcode, rtype, summarize};
-use wrendns_upstream::health::Breaker;
+use wrendns_upstream::health::{Admission, Breaker};
 use wrendns_upstream::{Endpoint, Group, Question, Strategy, Upstream};
 
 #[derive(Clone, Copy)]
@@ -34,6 +34,15 @@ enum Fake {
     SlowName {
         delay: Duration,
     },
+    /// Answers A 192.0.2.<tag> after `base`, and names whose first label is `slow` after
+    /// `slow`: a public resolver with its own cached-answer latency.
+    Paced {
+        tag: u8,
+        base: Duration,
+        slow: Duration,
+    },
+    /// Answers over UDP with TC=1; over TCP it reads the query and never answers.
+    TruncatingSilentTcp,
 }
 
 fn answer(req: &[u8], rc: u16, tag: u8, tc: bool) -> Option<Vec<u8>> {
@@ -58,7 +67,7 @@ async fn fake(kind: Fake) -> SocketAddr {
     for _ in 0..50 {
         let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = sock.local_addr().unwrap();
-        if !matches!(kind, Fake::Truncating) {
+        if !matches!(kind, Fake::Truncating | Fake::TruncatingSilentTcp) {
             bound = Some((sock, None));
             break;
         }
@@ -78,6 +87,10 @@ async fn fake(kind: Fake) -> SocketAddr {
                     s.read_exact(&mut len).await.ok()?;
                     let mut req = vec![0; usize::from(u16::from_be_bytes(len))];
                     s.read_exact(&mut req).await.ok()?;
+                    if matches!(kind, Fake::TruncatingSilentTcp) {
+                        // Keep the connection open, and never answer.
+                        std::future::pending::<()>().await;
+                    }
                     let resp = answer(&req, rcode::NOERROR, 99, false)?;
                     let mut framed = (resp.len() as u16).to_be_bytes().to_vec();
                     framed.extend(resp);
@@ -99,12 +112,19 @@ async fn fake(kind: Fake) -> SocketAddr {
                     }
                     Fake::ServFail => answer(&req, rcode::SERVFAIL, 0, false),
                     Fake::Blackhole => None,
-                    Fake::Truncating => answer(&req, rcode::NOERROR, 0, true),
+                    Fake::Truncating | Fake::TruncatingSilentTcp => {
+                        answer(&req, rcode::NOERROR, 0, true)
+                    }
                     Fake::SlowName { delay } => {
                         if req.get(12..17) == Some(b"\x04slow".as_slice()) {
                             tokio::time::sleep(delay).await;
                         }
                         answer(&req, rcode::NOERROR, 1, false)
+                    }
+                    Fake::Paced { tag, base, slow } => {
+                        let slow_name = req.get(12..17) == Some(b"\x04slow".as_slice());
+                        tokio::time::sleep(if slow_name { slow } else { base }).await;
+                        answer(&req, rcode::NOERROR, tag, false)
                     }
                 };
                 if let Some(r) = resp {
@@ -456,6 +476,236 @@ async fn ups_006_last_healthy_member_waits_for_a_slow_answer() {
     );
 }
 
+/// REQ: UPS-005, UPS-006 (ADR-165, ADR-1145; upstream issue 75) — `parallel` starts its members
+/// together, so none has anyone to hand over to: the faster one isn't cut off at its adaptive
+/// timeout on a name it has to resolve itself (its answer would be thrown away, the client would
+/// wait for the slower member, and a timeout would be counted against an upstream that was only
+/// resolving).
+#[tokio::test]
+async fn ups_005_parallel_members_each_wait_for_a_slow_answer() {
+    // Like two public resolvers: the faster answers cached names at once and a cold one in
+    // 300 ms; the other answers 20 ms later and the cold name in 700 ms.
+    let fast = upstream_default(
+        1,
+        fake(Fake::Paced {
+            tag: 1,
+            base: Duration::ZERO,
+            slow: Duration::from_millis(300),
+        })
+        .await,
+    );
+    let slower = upstream_default(
+        2,
+        fake(Fake::Paced {
+            tag: 2,
+            base: Duration::from_millis(20),
+            slow: Duration::from_millis(700),
+        })
+        .await,
+    );
+    let g = Group::new(
+        "p",
+        vec![Arc::clone(&fast), Arc::clone(&slower)],
+        Strategy::Parallel { fanout: 2 },
+    );
+    warm(&g).await;
+    assert!(
+        fast.attempt_timeout() < Duration::from_millis(300),
+        "the adaptive timeout is below the cold answer: {:?}",
+        fast.attempt_timeout()
+    );
+    let before = timeouts_of(&fast);
+    let t = Instant::now();
+    let ans = g
+        .resolve(question("slow.example"), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        ans.upstream_id, 1,
+        "the faster member's answer was used, not cut off at its adaptive timeout"
+    );
+    assert_eq!(answer_tag(&ans.bytes), 1);
+    assert!(
+        t.elapsed() < Duration::from_millis(600),
+        "did not wait for the slower member: {:?}",
+        t.elapsed()
+    );
+    assert_eq!(timeouts_of(&fast), before, "no timeout counted against it");
+}
+
+/// How many of an upstream's attempts timed out.
+fn timeouts_of(u: &Upstream) -> u64 {
+    use wrendns_upstream::health::Outcome;
+    let s = u.health.snapshot();
+    Outcome::FAILURES
+        .iter()
+        .zip(s.failures_by_kind)
+        .find(|(k, _)| **k == Outcome::Timeout)
+        .map_or(0, |(_, n)| n)
+}
+
+/// Waits until `ok` holds, for at most `secs`.
+async fn wait_until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while !ok() {
+        assert!(Instant::now() < until, "not met in time: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// REQ: UPS-006 (ADR-165, ADR-1145; upstream 768326fc7) — a query that ends at its deadline with
+/// only a SERVFAIL in hand lets the silent member's patient attempt finish in the background: its
+/// timeout is recorded, so three such queries bench it. The client still gets the SERVFAIL at the
+/// deadline.
+#[tokio::test]
+async fn ups_006_silent_member_behind_a_servfail_is_benched() {
+    let silent = upstream(1, fake(Fake::Blackhole).await, 1);
+    let servfail = upstream(2, fake(Fake::ServFail).await, 1);
+    let g = Group::new(
+        "p",
+        vec![Arc::clone(&silent), Arc::clone(&servfail)],
+        Strategy::Parallel { fanout: 2 },
+    );
+    let budget = Duration::from_millis(300);
+    for i in 0..3 {
+        let t = Instant::now();
+        let ans = g
+            .resolve(question(&format!("q{i}.example")), budget)
+            .await
+            .unwrap();
+        let took = t.elapsed();
+        assert_eq!(summarize(&ans.bytes).unwrap().rcode, rcode::SERVFAIL);
+        assert!(
+            took < budget + Duration::from_millis(150),
+            "answered at the deadline: {took:?}"
+        );
+        wait_until("the silent member's attempt is recorded", 2, || {
+            silent.health.snapshot().requests == i + 1
+        })
+        .await;
+    }
+    assert_eq!(timeouts_of(&silent), 3);
+    assert_eq!(silent.health.snapshot().breaker, Breaker::Open);
+    assert_eq!(servfail.health.snapshot().breaker, Breaker::Closed);
+}
+
+/// REQ: UPS-006 (ADR-165, ADR-1145) — a dead sole upstream: each query waits for it up to the
+/// budget and ends at its deadline, and the attempt's timeout is still recorded, so three queries
+/// bench it.
+#[tokio::test]
+async fn ups_006_dead_sole_upstream_is_benched() {
+    let dead = upstream(1, fake(Fake::Blackhole).await, 1);
+    let g = Group::new("one", vec![Arc::clone(&dead)], Strategy::Failover);
+    let budget = Duration::from_millis(300);
+    for i in 0..3 {
+        let t = Instant::now();
+        let err = g
+            .resolve(question(&format!("q{i}.example")), budget)
+            .await
+            .unwrap_err();
+        let took = t.elapsed();
+        assert!(
+            took < budget + Duration::from_millis(150),
+            "{err}: answered at the deadline: {took:?}"
+        );
+        wait_until("the dead member's attempt is recorded", 2, || {
+            dead.health.snapshot().requests == i + 1
+        })
+        .await;
+    }
+    assert_eq!(timeouts_of(&dead), 3);
+    assert_eq!(dead.health.snapshot().breaker, Breaker::Open);
+}
+
+/// REQ: UPS-006 (ADR-165, ADR-1145) — the client gets its answer at the query's deadline and
+/// doesn't wait for an attempt that runs past it: this one retries a truncated answer over TCP
+/// with `timeout_ms` (400 ms) of its own, after a 200 ms budget. The attempt still finishes in
+/// the background, within its own timeout, and its outcome is recorded.
+#[tokio::test]
+async fn ups_006_query_ends_at_its_deadline_while_its_attempt_finishes() {
+    let up = upstream(1, fake(Fake::TruncatingSilentTcp).await, 1);
+    let g = Group::new("one", vec![Arc::clone(&up)], Strategy::Failover);
+    let t = Instant::now();
+    let err = g
+        .resolve(question("big.example"), Duration::from_millis(200))
+        .await
+        .unwrap_err();
+    let took = t.elapsed();
+    assert!(
+        took < Duration::from_millis(300),
+        "{err}: answered at the deadline: {took:?}"
+    );
+    wait_until("the attempt's outcome is recorded", 3, || {
+        up.health.snapshot().requests == 1
+    })
+    .await;
+    let ended = t.elapsed();
+    assert!(
+        ended < Duration::from_secs(1),
+        "it ended at its own timeout: {ended:?}"
+    );
+    assert_eq!(timeouts_of(&up), 1);
+}
+
+/// REQ: UPS-006 (ADR-1145) — a burst of cache misses through two silent members: every attempt
+/// the burst started (at most one per member per query) ends within its own timeout and records
+/// its outcome, and the runtime is back to the tasks it had before: nothing is left running.
+#[tokio::test]
+async fn ups_006_burst_of_misses_leaves_no_attempt_behind() {
+    const N: u64 = 64;
+    let first = upstream(1, fake(Fake::Blackhole).await, 1);
+    let second = upstream(2, fake(Fake::Blackhole).await, 1);
+    let group = Arc::new(Group::new(
+        "p",
+        vec![Arc::clone(&first), Arc::clone(&second)],
+        Strategy::Parallel { fanout: 2 },
+    ));
+    let budget = Duration::from_millis(300);
+    let recorded = || first.health.snapshot().requests + second.health.snapshot().requests;
+    let alive = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let tasks_before = alive();
+    let start = Instant::now();
+    let burst: Vec<_> = (0..N)
+        .map(|i| {
+            let group = Arc::clone(&group);
+            tokio::spawn(async move {
+                group
+                    .resolve(question(&format!("b{i}.example")), budget)
+                    .await
+            })
+        })
+        .collect();
+    let mut launched = 0;
+    for query in burst {
+        launched += match query.await.unwrap() {
+            Ok(ans) => u64::from(ans.attempts),
+            Err(
+                wrendns_upstream::ResolveError::Budget { attempts }
+                | wrendns_upstream::ResolveError::AllFailed { attempts, .. },
+            ) => u64::from(attempts),
+            Err(other) => panic!("{other}"),
+        };
+    }
+    assert!(
+        launched <= 2 * N,
+        "at most one attempt per member per query: {launched}"
+    );
+    wait_until("every attempt has recorded its outcome", 3, || {
+        recorded() == launched
+    })
+    .await;
+    assert!(
+        start.elapsed() < budget + Duration::from_secs(4), // slack: 128 socket binds on a loaded host
+        "within the attempts' own timeouts: {:?}",
+        start.elapsed()
+    );
+    wait_until("no task is left running", 3, || alive() <= tasks_before).await;
+}
+
 fn p99(mut v: Vec<Duration>) -> Duration {
     v.sort();
     v[(v.len() * 99 / 100).min(v.len() - 1)]
@@ -617,6 +867,74 @@ async fn ups_006_servfail_is_an_answer_not_a_dead_upstream() {
             .await;
     }
     assert_eq!(dead.health.snapshot().breaker, Breaker::Open);
+}
+
+/// Opens `up`'s breaker with three timeouts recorded `ago`: its 10 s backoff runs out 10 s
+/// after that.
+fn bench(up: &Upstream, ago: Duration) {
+    let then = Instant::now().checked_sub(ago).unwrap();
+    for _ in 0..3 {
+        up.health.record(false, Duration::from_millis(1), then);
+    }
+    assert_eq!(up.health.snapshot().breaker, Breaker::Open);
+}
+
+/// REQ: UPS-006 (ADR-1145; upstream issue 116) — an upstream benched during an outage, on a node
+/// whose clients send it no queries, is closed again by the first active check after its backoff:
+/// the check is the half-open probe.
+#[tokio::test]
+async fn ups_006_active_check_closes_a_recovered_idle_upstream() {
+    let up = upstream(
+        1,
+        fake(Fake::Healthy {
+            tag: 1,
+            delay: Duration::ZERO,
+        })
+        .await,
+        1,
+    );
+    bench(&up, Duration::from_secs(11));
+    up.health_check().await;
+    assert_eq!(up.health.snapshot().breaker, Breaker::Closed);
+    assert_eq!(up.health.admit(Instant::now()), Admission::Yes);
+}
+
+/// REQ: UPS-006 (ADR-1145) — before its backoff runs out, a benched upstream stays benched
+/// whatever the check sees, as with a query's last-resort attempt.
+#[tokio::test]
+async fn ups_006_active_check_waits_for_the_backoff() {
+    let up = upstream(
+        1,
+        fake(Fake::Healthy {
+            tag: 1,
+            delay: Duration::ZERO,
+        })
+        .await,
+        1,
+    );
+    bench(&up, Duration::ZERO);
+    up.health_check().await;
+    assert_eq!(up.health.snapshot().breaker, Breaker::Open);
+}
+
+/// REQ: UPS-006 (ADR-1145) — a check that fails as the probe opens the breaker again with the
+/// backoff doubled, as a query's failed probe does.
+#[tokio::test]
+async fn ups_006_failed_active_check_doubles_the_backoff() {
+    let up = upstream(1, fake(Fake::Blackhole).await, 1);
+    bench(&up, Duration::from_secs(11));
+    up.health_check().await;
+    assert_eq!(up.health.snapshot().breaker, Breaker::Open);
+    let now = Instant::now();
+    assert_eq!(
+        up.health.admit(now + Duration::from_secs(15)),
+        Admission::No,
+        "backoff now 20 s"
+    );
+    assert_eq!(
+        up.health.admit(now + Duration::from_secs(21)),
+        Admission::Probe
+    );
 }
 
 /// REQ: DNS-015 (T9.9) — `ecs = "client"`: the query carries the client's /24, and a

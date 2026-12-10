@@ -88,10 +88,12 @@ impl Group {
     }
 
     /// Attempt order: admitted members in strategy order (probes marked), then the rest
-    /// least-recently-failed first as a last resort. Each entry: `(upstream, must_hedge)`.
-    /// Also the position of the last member with a closed breaker, whose attempt is patient
-    /// ([`Upstream::timeout_for`], ADR-165): `None` when every breaker is open or probing.
-    fn attempt_order(&self, now: Instant) -> (Vec<(Arc<Upstream>, bool)>, Option<usize>) {
+    /// least-recently-failed first as a last resort. Each entry:
+    /// `(upstream, must_hedge, patient)`, where a patient attempt ([`Upstream::timeout_for`],
+    /// ADR-165) is the last member with a closed breaker and, for `parallel`, every member with a
+    /// closed breaker among the first `fanout`, which start together (ADR-1145). None is patient
+    /// when every breaker is open or probing.
+    fn attempt_order(&self, now: Instant) -> Vec<(Arc<Upstream>, bool, bool)> {
         let mut ready = Vec::with_capacity(self.members.len());
         let mut rest = Vec::new();
         let mut closed = Vec::with_capacity(self.members.len());
@@ -131,16 +133,28 @@ impl Group {
             Strategy::Failover | Strategy::RoundRobin | Strategy::Weighted => {}
         }
         rest.sort_by_key(|&i| self.members[i].health.last_failure());
-        let patient = ready.iter().rposition(|(i, _)| closed.contains(i));
-        let order = ready
-            .into_iter()
-            .map(|(i, hedge)| (Arc::clone(&self.members[i]), hedge))
+        let last_closed = ready.iter().rposition(|(i, _)| closed.contains(i));
+        // REQ: UPS-005, UPS-006 (ADR-165, ADR-1145; upstream 3ff5de3ae, issue 75) — the adaptive
+        // timeout is there to give up on one member and hand over to the next. `parallel` starts
+        // its first `fanout` members at once, so none of them has anyone to hand over to:
+        // cutting one off only throws away its answer (a name it had to resolve itself) while
+        // the other is still waiting.
+        let racing = match self.strategy {
+            Strategy::Parallel { fanout } => fanout.max(1),
+            _ => 0,
+        };
+        ready
+            .iter()
+            .enumerate()
+            .map(|(pos, &(i, hedge))| {
+                let patient = closed.contains(&i) && (pos < racing || Some(pos) == last_closed);
+                (Arc::clone(&self.members[i]), hedge, patient)
+            })
             .chain(
                 rest.into_iter()
-                    .map(|i| (Arc::clone(&self.members[i]), true)),
+                    .map(|i| (Arc::clone(&self.members[i]), true, false)),
             )
-            .collect();
-        (order, patient)
+            .collect()
     }
 
     /// Smooth weighted round robin (nginx algorithm) over the admitted members.
@@ -172,7 +186,7 @@ impl Group {
     /// fallback while other members are tried.
     pub async fn resolve(&self, q: Question, budget: Duration) -> Result<Answer, ResolveError> {
         let start = Instant::now();
-        let (order, patient) = self.attempt_order(start);
+        let order = self.attempt_order(start);
         if order.is_empty() {
             return Err(ResolveError::Empty);
         }
@@ -188,9 +202,10 @@ impl Group {
                       next: &mut usize,
                       attempts: &mut u8|
          -> Option<(Duration, bool)> {
-            let (up, hedge_now) = order.get(*next)?.clone();
-            // REQ: UPS-006 (ADR-165) — the last healthy member has nobody to hand over to.
-            let timeout = up.timeout_for(patient == Some(*next));
+            let (up, hedge_now, patient) = order.get(*next)?.clone();
+            // REQ: UPS-006 (ADR-165) — the last healthy member, and `parallel`'s racing ones,
+            // have nobody to hand over to.
+            let timeout = up.timeout_for(patient);
             *next += 1;
             *attempts = attempts.saturating_add(1);
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -265,6 +280,13 @@ impl Group {
                 }
             }
         }
+        // REQ: UPS-006 (ADR-165, ADR-1145; upstream 768326fc7) — attempts still running when the
+        // query ends (at its deadline, or with only a SERVFAIL or REFUSED in hand) finish in the
+        // background, as the losers above do, so their outcome reaches the health tracker:
+        // dropping the set would abort them, and a dead sole upstream would never be benched.
+        // Each still ends at its own timeout (`Upstream::exchange` is bounded by the `timeout`
+        // set above from what was left of the budget).
+        set.detach_all();
         match fallback {
             Some(mut a) => {
                 a.attempts = attempts;

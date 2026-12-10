@@ -1086,6 +1086,11 @@ impl Upstream {
     /// REQ: UPS-006 — one active health check. A stub upstream (DNS-022) is up by
     /// [`Self::stub_liveness`]; any other asks [`Self::health_question`] as a client would.
     pub async fn health_check(&self) {
+        // REQ: UPS-006 (ADR-1145; upstream e8e51b863, issue 116) — the active check is the
+        // breaker's half-open probe: an open breaker whose cool-down is over hands out its one
+        // probe here, so a check of a dead upstream closes or re-opens it rather than leaving the
+        // probe for a client query.
+        let _probe = self.health.admit(Instant::now());
         let t0 = Instant::now();
         if let Some(up) = self.stub_liveness().await {
             let (outcome, latency) = if up {
