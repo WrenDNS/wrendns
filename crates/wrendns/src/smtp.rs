@@ -142,26 +142,58 @@ fn rfc5322_date(unix: u64) -> String {
     )
 }
 
+/// REQ: OBS-010 (ADR-1144) — the longest line of a reply that is read, with its line end (RFC 5321
+/// allows 512 bytes; this leaves room), and the most lines one reply may have.
+const MAX_LINE: usize = 2048;
+const MAX_LINES: usize = 100;
+
+/// One line of the server's reply, read within [`MAX_LINE`] bytes: the bytes are taken from the
+/// reader's buffer a piece at a time and the read stops with an error as soon as the line is over
+/// the limit, so a server that sends no line end holds back at most the reader's buffer and
+/// [`MAX_LINE`] bytes. `None`: the connection ended before a byte of a line.
+async fn read_line<S: AsyncRead + Unpin>(r: &mut BufReader<S>) -> Result<Option<Vec<u8>>, String> {
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let buf = r.fill_buf().await.map_err(|e| e.to_string())?;
+        if buf.is_empty() {
+            return Ok((!line.is_empty()).then_some(line));
+        }
+        let (take, done) = match buf.iter().position(|b| *b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        if line.len() + take > MAX_LINE {
+            return Err("the mail server's reply is too long".into());
+        }
+        line.extend_from_slice(&buf[..take]);
+        r.consume(take);
+        if done {
+            return Ok(Some(line));
+        }
+    }
+}
+
 /// One server reply: its code and the text of every line.
 async fn reply<S: AsyncRead + Unpin>(r: &mut BufReader<S>) -> Result<(u16, Vec<String>), String> {
     let mut lines = Vec::new();
     loop {
-        let mut line = String::new();
-        let n = tokio::time::timeout(STEP, r.read_line(&mut line))
+        let raw = tokio::time::timeout(STEP, read_line(r))
             .await
-            .map_err(|_| "the mail server stopped answering".to_owned())?
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("the mail server closed the connection".into());
-        }
-        if line.len() > 2048 || lines.len() > 100 {
+            .map_err(|_| "the mail server stopped answering".to_owned())??
+            .ok_or_else(|| "the mail server closed the connection".to_owned())?;
+        if lines.len() >= MAX_LINES {
             return Err("the mail server's reply is too long".into());
         }
-        let line = line.trim_end().to_owned();
+        let line = String::from_utf8_lossy(&raw).trim_end().to_owned();
+        // REQ: OBS-010 (ADR-1144) — what a server that isn't an SMTP server sent is not part of
+        // the error (the node's own debug log has the start of it).
         let code: u16 = line
             .get(..3)
             .and_then(|c| c.parse().ok())
-            .ok_or_else(|| format!("not an SMTP reply: {line:.80}"))?;
+            .ok_or_else(|| {
+                tracing::debug!(received = %line.chars().take(80).collect::<String>().escape_debug(), "the mail server's reply isn't an SMTP reply");
+                "not an SMTP reply".to_owned()
+            })?;
         let last = line.as_bytes().get(3) != Some(&b'-');
         lines.push(line.get(4..).unwrap_or("").to_owned());
         if last {
@@ -290,16 +322,53 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// Connects to `host:port` on the addresses the node's resolver gives, the first that answers.
+/// REQ: OBS-010, API-002 (ADR-1144) — connects to `host:port`: the name is resolved through the
+/// node's own resolver (REQ: UPS-009, T26.8: an own block list does not stop the alert and a
+/// failure names the list), an address that is link-local or the cloud metadata address
+/// ([`wrendns_filter::fetch::is_link_local_or_metadata`]) is dropped, and the connection is made to
+/// one of the others by address, so the name is not looked up again. Loopback and private
+/// addresses stay reachable (a local mail catcher).
 async fn connect(host: &str, port: u16) -> Result<TcpStream, String> {
-    let ips = crate::node_resolver::resolve_host(host)
+    let at = format!("{host}:{port}");
+    let found = crate::node_resolver::resolve_host(host)
         .await
-        .map_err(|e| format!("{host}:{port}: {e}"))?;
-    let mut last = format!("{host}:{port}: the server has no address");
-    for ip in ips {
-        match TcpStream::connect((ip, port)).await {
-            Ok(t) => return Ok(t),
-            Err(e) => last = format!("{host}:{port}: {e}"),
+        .map_err(|e| format!("{at}: {e}"))?;
+    let allowed: Vec<std::net::SocketAddr> = found
+        .iter()
+        .filter(|ip| !wrendns_filter::fetch::is_link_local_or_metadata(**ip))
+        .map(|ip| std::net::SocketAddr::new(*ip, port))
+        .collect();
+    if allowed.is_empty() {
+        return Err(if found.is_empty() {
+            format!("{at}: the server has no address")
+        } else {
+            format!("{at}: a link-local or cloud-metadata address: refused")
+        });
+    }
+    connect_any(&at, allowed, CONNECT_EACH, TcpStream::connect).await
+}
+
+/// REQ: OBS-010 (ADR-1144) — the longest one address gets to answer, like the HTTP client's, so an
+/// address that never answers doesn't use up the connect step before the next one is tried.
+const CONNECT_EACH: Duration = Duration::from_secs(10);
+
+/// Tries `addrs` in order with `dial`, each for at most `each`; the first connection wins.
+async fn connect_any<S, F, Fut>(
+    at: &str,
+    addrs: Vec<std::net::SocketAddr>,
+    each: Duration,
+    dial: F,
+) -> Result<S, String>
+where
+    F: Fn(std::net::SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<S>>,
+{
+    let mut last = String::new();
+    for a in addrs {
+        match tokio::time::timeout(each, dial(a)).await {
+            Ok(Ok(s)) => return Ok(s),
+            Ok(Err(e)) => last = format!("{at}: {e}"),
+            Err(_) => last = format!("{at}: no answer"),
         }
     }
     Err(last)
@@ -366,7 +435,11 @@ async fn expect_greeting<S: AsyncRead + Unpin>(r: &mut BufReader<S>) -> Result<(
     if code == 220 {
         Ok(())
     } else {
-        Err(format!("greeting: {code} {}", text.join(" ")))
+        // REQ: OBS-010 (ADR-1144) — cut at 200 characters, as the other steps' errors are.
+        Err(format!(
+            "greeting: {code} {}",
+            text.join(" ").chars().take(200).collect::<String>()
+        ))
     }
 }
 
@@ -391,6 +464,349 @@ mod tests {
         );
         assert!(parse_url("http://x").is_err());
         assert!(parse_url("smtp://:25").is_err());
+    }
+
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+    use tokio::io::{AsyncReadExt as _, ReadBuf};
+    use tokio::net::TcpListener;
+
+    /// A reader that counts the bytes it hands out.
+    struct Counting<R> {
+        inner: R,
+        n: Arc<AtomicUsize>,
+    }
+
+    impl<R: AsyncRead + Unpin> AsyncRead for Counting<R> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let before = buf.filled().len();
+            let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+            self.n
+                .fetch_add(buf.filled().len() - before, Ordering::Relaxed);
+            r
+        }
+    }
+
+    fn server_at(addr: std::net::SocketAddr) -> Server {
+        Server {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            security: Security::None,
+            login: None,
+            extra_roots: Vec::new(),
+        }
+    }
+
+    fn mail() -> Message {
+        Message {
+            from: "dns@example.com".into(),
+            to: vec!["me@example.com".into()],
+            subject: "test".into(),
+            body: "hello".into(),
+        }
+    }
+
+    /// A stub on a loopback port that runs `behave` on the first connection.
+    async fn stub<F, Fut>(behave: F) -> std::net::SocketAddr
+    where
+        F: FnOnce(tokio::net::TcpStream) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((s, _)) = l.accept().await {
+                behave(s).await;
+            }
+        });
+        addr
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — a reply line is read within its bound: a source that never ends
+    /// a line is stopped after a few KiB, not read to the end.
+    #[tokio::test]
+    async fn obs_010_a_reply_line_is_read_within_its_bound() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let src = Counting {
+            inner: tokio::io::repeat(b'a').take(4 << 20),
+            n: Arc::clone(&n),
+        };
+        let mut r = BufReader::new(src);
+        let e = reply(&mut r).await.unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+        let read = n.load(Ordering::Relaxed);
+        assert!(read <= 16 * 1024, "read {read} bytes of a line with no end");
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — the same for a later line of a multi-line reply.
+    #[tokio::test]
+    async fn obs_010_a_later_line_of_a_reply_is_bounded_too() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let first: &[u8] = b"250-first\r\n";
+        let src = Counting {
+            inner: first.chain(tokio::io::repeat(b'b').take(4 << 20)),
+            n: Arc::clone(&n),
+        };
+        let mut r = BufReader::new(src);
+        let e = reply(&mut r).await.unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+        let read = n.load(Ordering::Relaxed);
+        assert!(read <= 16 * 1024, "read {read} bytes");
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — a reply of more lines than the limit is refused; one at the limit
+    /// is read.
+    #[tokio::test]
+    async fn obs_010_a_reply_has_at_most_so_many_lines() {
+        let many: String = (0..150).map(|_| "250-more\r\n").collect::<String>() + "250 end\r\n";
+        let mut r = BufReader::new(many.as_bytes());
+        let e = reply(&mut r).await.unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+        let ok: String = (0..99).map(|_| "250-more\r\n").collect::<String>() + "250 end\r\n";
+        let mut r = BufReader::new(ok.as_bytes());
+        let (code, lines) = reply(&mut r).await.unwrap();
+        assert_eq!((code, lines.len()), (250, 100));
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — the line bound is on the bytes of a line with its line end: 2,048
+    /// are read, 2,049 are refused.
+    #[tokio::test]
+    async fn obs_010_a_line_of_2048_bytes_is_read_and_2049_is_not() {
+        // "250 " + text + CR LF
+        let line = |text_len: usize| format!("250 {}\r\n", "a".repeat(text_len));
+        let at_limit = line(MAX_LINE - 6);
+        assert_eq!(at_limit.len(), MAX_LINE);
+        let mut r = BufReader::new(at_limit.as_bytes());
+        let (code, lines) = reply(&mut r).await.unwrap();
+        assert_eq!((code, lines[0].len()), (250, MAX_LINE - 6));
+        let over = line(MAX_LINE - 5);
+        assert_eq!(over.len(), MAX_LINE + 1);
+        let mut r = BufReader::new(over.as_bytes());
+        let e = reply(&mut r).await.unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — a line that ends with a bare LF is a line; a NUL byte is data, and
+    /// a NUL where the code is makes it not an SMTP reply.
+    #[tokio::test]
+    async fn obs_010_a_bare_lf_ends_a_line_and_a_nul_is_only_data() {
+        let mut r = BufReader::new(&b"250-one\n250 two\n"[..]);
+        let (code, lines) = reply(&mut r).await.unwrap();
+        assert_eq!(
+            (code, lines),
+            (250, vec!["one".to_owned(), "two".to_owned()])
+        );
+        let mut r = BufReader::new(&b"250 a\0b\r\n"[..]);
+        let (code, lines) = reply(&mut r).await.unwrap();
+        assert_eq!((code, lines), (250, vec!["a\0b".to_owned()]));
+        let mut r = BufReader::new(&b"\0\0\0 x\r\n"[..]);
+        let e = reply(&mut r).await.unwrap_err();
+        assert_eq!(e, "not an SMTP reply");
+        // What follows the first line's end is left for the next read.
+        let mut r = BufReader::new(&b"250 a\r\n354 b\r\n"[..]);
+        assert_eq!(reply(&mut r).await.unwrap().0, 250);
+        assert_eq!(reply(&mut r).await.unwrap().0, 354);
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — a reply of 100 lines is read; the 101st line is refused.
+    #[tokio::test]
+    async fn obs_010_the_101st_line_of_a_reply_is_refused() {
+        let reply_of =
+            |n: usize| (1..n).map(|_| "250-more\r\n").collect::<String>() + "250 end\r\n";
+        let at_limit = reply_of(MAX_LINES);
+        let mut r = BufReader::new(at_limit.as_bytes());
+        assert_eq!(reply(&mut r).await.unwrap().1.len(), MAX_LINES);
+        let over = reply_of(MAX_LINES + 1);
+        let mut r = BufReader::new(over.as_bytes());
+        let e = reply(&mut r).await.unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — the text of a greeting that isn't 220 is cut at 200 characters,
+    /// however many lines of it there are.
+    #[tokio::test]
+    async fn obs_010_a_greeting_error_is_cut_at_200_characters() {
+        let text = "x".repeat(1000);
+        let long: String = format!("421-{text}\r\n").repeat(MAX_LINES - 1) + "421 end\r\n";
+        let mut r = BufReader::new(long.as_bytes());
+        let e = expect_greeting(&mut r).await.unwrap_err();
+        assert!(e.starts_with("greeting: 421 "), "{e}");
+        assert!(
+            e.chars().count() <= "greeting: 421 ".len() + 200,
+            "{} characters",
+            e.len()
+        );
+        let mut r = BufReader::new(&b"220 hello\r\n"[..]);
+        assert!(expect_greeting(&mut r).await.is_ok());
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — an address that never answers is given up on after its own time,
+    /// and the next address is tried; when none answers, the last error is the one reported.
+    #[tokio::test]
+    async fn obs_010_the_next_address_is_tried_when_one_never_answers() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live = l.local_addr().unwrap();
+        let silent: std::net::SocketAddr = "192.0.2.1:25".parse().unwrap();
+        let dial = move |a: std::net::SocketAddr| async move {
+            if a == silent {
+                std::future::pending::<io::Result<TcpStream>>().await
+            } else {
+                TcpStream::connect(a).await
+            }
+        };
+        let got = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_any(
+                "host:25",
+                vec![silent, live],
+                Duration::from_millis(200),
+                dial,
+            ),
+        )
+        .await
+        .expect("not held up by the first address")
+        .unwrap();
+        assert_eq!(got.peer_addr().unwrap(), live);
+        let e = connect_any(
+            "host:25",
+            vec![silent],
+            Duration::from_millis(50),
+            move |_| std::future::pending::<io::Result<TcpStream>>(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e, "host:25: no answer");
+        // A refused address is passed over at once too.
+        let refused = {
+            let t = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            t.local_addr().unwrap()
+        };
+        let got = connect_any(
+            "host:25",
+            vec![refused, live],
+            Duration::from_secs(5),
+            TcpStream::connect,
+        )
+        .await
+        .unwrap();
+        assert_eq!(got.peer_addr().unwrap(), live);
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — a server that sends bytes and no newline is cut off at the bound,
+    /// quickly, not read until the step times out.
+    #[tokio::test]
+    async fn obs_010_a_server_that_never_ends_a_line_is_cut_off() {
+        let addr = stub(|mut s| async move {
+            let chunk = vec![b'x'; 64 * 1024];
+            for _ in 0..1024 {
+                if s.write_all(&chunk).await.is_err() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        })
+        .await;
+        let r = tokio::time::timeout(Duration::from_secs(5), send(&server_at(addr), &mail()))
+            .await
+            .expect("cut off within the bound, not at the step timeout");
+        let e = r.unwrap_err();
+        assert!(e.contains("too long"), "{e}");
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — what a server that isn't an SMTP server said is not in the error.
+    #[tokio::test]
+    async fn obs_010_a_non_smtp_reply_is_not_echoed() {
+        let addr = stub(|mut s| async move {
+            let _ = s
+                .write_all(b"SSH-2.0-OpenSSH_9.6 private-banner-text\r\n")
+                .await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        })
+        .await;
+        let e = send(&server_at(addr), &mail()).await.unwrap_err();
+        assert!(e.contains("not an SMTP reply"), "{e}");
+        assert!(
+            !e.contains("OpenSSH") && !e.contains("SSH-2.0") && !e.contains("banner"),
+            "{e}"
+        );
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — a literal address of the link-local or metadata class is not
+    /// connected to.
+    #[tokio::test]
+    async fn obs_010_smtp_does_not_connect_to_a_link_local_address() {
+        for host in [
+            "169.254.169.254",
+            "169.254.1.1",
+            "fe80::1",
+            "fd00:ec2::254",
+            "::ffff:169.254.169.254",
+        ] {
+            let server = Server {
+                host: host.to_owned(),
+                port: 25,
+                security: Security::None,
+                login: None,
+                extra_roots: Vec::new(),
+            };
+            let r = tokio::time::timeout(Duration::from_secs(5), send(&server, &mail()))
+                .await
+                .unwrap_or_else(|_| panic!("{host}: refused at once, not after a connect attempt"));
+            let e = r.unwrap_err();
+            assert!(e.contains("link-local"), "{host}: {e}");
+        }
+    }
+
+    /// REQ: OBS-010 (ADR-1144) — a loopback mail catcher still works: a whole message goes through.
+    #[tokio::test]
+    async fn obs_010_smtp_still_reaches_a_loopback_catcher() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let addr = stub(|s| async move {
+            let (rd, mut wr) = tokio::io::split(s);
+            let mut rd = BufReader::new(rd);
+            let _ = wr.write_all(b"220 stub ready\r\n").await;
+            let mut data = String::new();
+            let mut in_data = false;
+            loop {
+                let mut line = String::new();
+                if rd.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    break;
+                }
+                if in_data {
+                    if line == ".\r\n" {
+                        in_data = false;
+                        let _ = wr.write_all(b"250 queued\r\n").await;
+                    } else {
+                        data.push_str(&line);
+                    }
+                    continue;
+                }
+                let up = line.to_ascii_uppercase();
+                let answer: &[u8] = if up.starts_with("EHLO") {
+                    b"250-stub\r\n250 SIZE 1000000\r\n"
+                } else if up.starts_with("DATA") {
+                    in_data = true;
+                    b"354 go\r\n"
+                } else if up.starts_with("QUIT") {
+                    let _ = wr.write_all(b"221 bye\r\n").await;
+                    break;
+                } else {
+                    b"250 ok\r\n"
+                };
+                let _ = wr.write_all(answer).await;
+            }
+            let _ = tx.send(data);
+        })
+        .await;
+        send(&server_at(addr), &mail()).await.unwrap();
+        let got = rx.await.unwrap();
+        assert!(got.contains("Subject: test"), "{got}");
     }
 
     /// REQ: OBS-010 (T9.4) — the message: encoded subject, base64 body, a correct date.
