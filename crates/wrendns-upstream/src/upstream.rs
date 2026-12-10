@@ -968,6 +968,7 @@ impl Upstream {
                     &endpoint.path,
                     &opts.headers,
                     opts.idle_timeout,
+                    Arc::clone(&conns),
                 )?))
             }
             Protocol::Recursive => {

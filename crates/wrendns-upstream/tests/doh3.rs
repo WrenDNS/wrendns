@@ -252,6 +252,7 @@ async fn ups_002_doh3_a_connection_the_server_closes_on_a_request_is_retried_on_
     assert_eq!(summarize(&resp).unwrap().answers, 1);
     assert_eq!(seen.conns.load(Ordering::SeqCst), 2, "two connections");
     assert_eq!(seen.requests.load(Ordering::SeqCst), 3);
+    assert_eq!(up.connections().snapshot().retried, 1);
 }
 
 /// REQ: UPS-002 (ADR-1145) — a new HTTP/3 connection is never retried: a server that closes

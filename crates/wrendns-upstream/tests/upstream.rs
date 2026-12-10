@@ -635,9 +635,15 @@ async fn ups_006_query_ends_at_its_deadline_while_its_attempt_finishes() {
         .await
         .unwrap_err();
     let took = t.elapsed();
+    // The deadline is 200 ms; upstream allows 100 ms over, this host's container needs 250.
     assert!(
-        took < Duration::from_millis(700),
+        took >= Duration::from_millis(200) && took < Duration::from_millis(450),
         "{err}: answered at the deadline: {took:?}"
+    );
+    assert_eq!(
+        up.health.snapshot().requests,
+        0,
+        "the attempt was still running when the client got its answer"
     );
     wait_until("the attempt's outcome is recorded", 3, || {
         up.health.snapshot().requests == 1
@@ -645,7 +651,7 @@ async fn ups_006_query_ends_at_its_deadline_while_its_attempt_finishes() {
     .await;
     let ended = t.elapsed();
     assert!(
-        ended < Duration::from_secs(1),
+        ended > Duration::from_millis(350) && ended < Duration::from_secs(1),
         "it ended at its own timeout: {ended:?}"
     );
     assert_eq!(timeouts_of(&up), 1);
@@ -654,9 +660,9 @@ async fn ups_006_query_ends_at_its_deadline_while_its_attempt_finishes() {
 /// REQ: UPS-006 (ADR-1145) — a burst of cache misses through two silent members: every attempt
 /// the burst started (at most one per member per query) ends within its own timeout and records
 /// its outcome, and the runtime is back to the tasks it had before: nothing is left running.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ups_006_burst_of_misses_leaves_no_attempt_behind() {
-    const N: u64 = 24;
+    const N: u64 = 32;
     let _one = SERIAL.lock().await;
     let first = upstream(1, fake(Fake::Blackhole).await, 1);
     let second = upstream(2, fake(Fake::Blackhole).await, 1);
@@ -678,15 +684,20 @@ async fn ups_006_burst_of_misses_leaves_no_attempt_behind() {
         .map(|i| {
             let group = Arc::clone(&group);
             tokio::spawn(async move {
-                group
+                let t = Instant::now();
+                let r = group
                     .resolve(question(&format!("b{i}.example")), budget)
-                    .await
+                    .await;
+                (r, t.elapsed())
             })
         })
         .collect();
     let mut launched = 0;
+    let mut slowest = Duration::ZERO;
     for query in burst {
-        launched += match query.await.unwrap() {
+        let (result, took) = query.await.unwrap();
+        slowest = slowest.max(took);
+        launched += match result {
             Ok(ans) => u64::from(ans.attempts),
             Err(
                 wrendns_upstream::ResolveError::Budget { attempts }
@@ -695,6 +706,12 @@ async fn ups_006_burst_of_misses_leaves_no_attempt_behind() {
             Err(other) => panic!("{other}"),
         };
     }
+    // Every query answered at its deadline (upstream allows 300 ms over for the whole burst; 600 ms
+    // here, per query, because a UDP bind costs about 10 ms on this host, in a debug build).
+    assert!(
+        slowest < budget + Duration::from_secs(1),
+        "every query answered at its deadline: slowest {slowest:?}"
+    );
     assert!(
         launched <= 2 * N,
         "at most one attempt per member per query: {launched}"
@@ -704,11 +721,62 @@ async fn ups_006_burst_of_misses_leaves_no_attempt_behind() {
     })
     .await;
     assert!(
-        start.elapsed() < budget + Duration::from_secs(4), // slack: 128 socket binds on a loaded host
+        start.elapsed() < budget + Duration::from_secs(2),
         "within the attempts' own timeouts: {:?}",
         start.elapsed()
     );
     wait_until("no task is left running", 3, || alive() <= tasks_before).await;
+}
+
+/// REQ: UPS-006 (ADR-1145) — a `resolve` future dropped mid-flight (the DNSSEC validator wraps it in
+/// timeouts of its own) still lets its attempts record their outcome: three cancelled queries bench
+/// a dead sole upstream.
+#[tokio::test]
+async fn ups_006_a_cancelled_query_still_records_its_outcome() {
+    let _one = SERIAL.lock().await;
+    let dead = upstream(1, fake(Fake::Blackhole).await, 1);
+    let g = Group::new("one", vec![Arc::clone(&dead)], Strategy::Failover);
+    for i in 0..3 {
+        let r = tokio::time::timeout(
+            Duration::from_millis(100),
+            g.resolve(question(&format!("c{i}.example")), Duration::from_secs(2)),
+        )
+        .await;
+        assert!(r.is_err(), "cancelled by the caller's timeout");
+        wait_until("the cancelled attempt is recorded", 3, || {
+            dead.health.snapshot().requests == i + 1
+        })
+        .await;
+    }
+    assert_eq!(timeouts_of(&dead), 3);
+    assert_eq!(dead.health.snapshot().breaker, Breaker::Open);
+}
+
+/// REQ: UPS-006 (ADR-1145) — a half-open probe whose query is cancelled records its outcome and
+/// clears the probe flag: the next backoff ends with another probe, not with a breaker stuck
+/// waiting for one that is gone.
+#[tokio::test]
+async fn ups_006_a_cancelled_probe_is_not_left_in_flight() {
+    let _one = SERIAL.lock().await;
+    let dead = upstream(1, fake(Fake::Blackhole).await, 1);
+    bench(&dead, Duration::from_secs(11));
+    let g = Group::new("one", vec![Arc::clone(&dead)], Strategy::Failover);
+    let r = tokio::time::timeout(
+        Duration::from_millis(100),
+        g.resolve(question("probe.example"), Duration::from_secs(2)),
+    )
+    .await;
+    assert!(r.is_err(), "cancelled by the caller's timeout");
+    wait_until("the cancelled probe is recorded", 3, || {
+        dead.health.snapshot().requests == 4
+    })
+    .await;
+    assert_eq!(dead.health.snapshot().breaker, Breaker::Open);
+    // The failed probe doubled the backoff to 20 s; after it, a new probe is admitted.
+    assert_eq!(
+        dead.health.admit(Instant::now() + Duration::from_secs(25)),
+        Admission::Probe
+    );
 }
 
 fn p99(mut v: Vec<Duration>) -> Duration {

@@ -47,6 +47,32 @@ pub enum ResolveError {
     Empty,
 }
 
+/// The attempts of one query. Dropping it, however the query ends (an answer, the deadline, or the
+/// caller dropping the `resolve` future under its own timeout, as the DNSSEC validator does), detaches
+/// them instead of aborting them, so each still records its outcome with the health tracker and a
+/// half-open probe is never left in flight (REQ: UPS-006, ADR-1145). No allocation: the set is the
+/// same one.
+struct Attempts(JoinSet<(u16, Result<Vec<u8>, ExchangeError>)>);
+
+impl std::ops::Deref for Attempts {
+    type Target = JoinSet<(u16, Result<Vec<u8>, ExchangeError>)>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Attempts {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for Attempts {
+    fn drop(&mut self) {
+        self.0.detach_all();
+    }
+}
+
 /// A named set of upstreams with a strategy.
 #[derive(Debug)]
 pub struct Group {
@@ -191,33 +217,31 @@ impl Group {
             return Err(ResolveError::Empty);
         }
         let deadline = tokio::time::Instant::now() + budget;
-        let mut set: JoinSet<(u16, Result<Vec<u8>, ExchangeError>)> = JoinSet::new();
+        let mut set = Attempts(JoinSet::new());
         let mut next = 0usize;
         let mut attempts = 0u8;
         let mut fallback: Option<Answer> = None;
         let mut last_err = String::new();
         let mut next_hedge = tokio::time::Instant::now();
 
-        let launch = |set: &mut JoinSet<_>,
-                      next: &mut usize,
-                      attempts: &mut u8|
-         -> Option<(Duration, bool)> {
-            let (up, hedge_now, patient) = order.get(*next)?.clone();
-            // REQ: UPS-006 (ADR-165) — the last healthy member, and `parallel`'s racing ones,
-            // have nobody to hand over to.
-            let timeout = up.timeout_for(patient);
-            *next += 1;
-            *attempts = attempts.saturating_add(1);
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let timeout = timeout.min(remaining);
-            let delay = if hedge_now {
-                Duration::ZERO
-            } else {
-                up.hedge_delay()
+        let launch =
+            |set: &mut Attempts, next: &mut usize, attempts: &mut u8| -> Option<(Duration, bool)> {
+                let (up, hedge_now, patient) = order.get(*next)?.clone();
+                // REQ: UPS-006 (ADR-165) — the last healthy member, and `parallel`'s racing ones,
+                // have nobody to hand over to.
+                let timeout = up.timeout_for(patient);
+                *next += 1;
+                *attempts = attempts.saturating_add(1);
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let timeout = timeout.min(remaining);
+                let delay = if hedge_now {
+                    Duration::ZERO
+                } else {
+                    up.hedge_delay()
+                };
+                set.spawn(async move { (up.id, up.exchange(&q, timeout).await) });
+                Some((delay, hedge_now))
             };
-            set.spawn(async move { (up.id, up.exchange(&q, timeout).await) });
-            Some((delay, hedge_now))
-        };
 
         // Initial launches: `fanout` members for parallel, else one (plus whatever follows a
         // must-hedge probe immediately).

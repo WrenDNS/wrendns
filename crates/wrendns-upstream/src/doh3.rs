@@ -19,6 +19,7 @@ use quinn::crypto::rustls::QuicClientConfig;
 use rustls::pki_types::ServerName;
 use tokio::sync::Mutex;
 
+use crate::conn::ConnStats;
 use crate::doq::{Endpoints, Resolve};
 use crate::upstream::ExchangeError;
 
@@ -35,6 +36,8 @@ pub(crate) struct Doh3 {
     headers: Vec<(http::HeaderName, http::HeaderValue)>,
     endpoints: Endpoints,
     session: Mutex<Option<(quinn::Connection, Sender)>>,
+    /// REQ: UPS-008 — the upstream's connection counters (here, its retries).
+    stats: Arc<ConnStats>,
 }
 
 impl std::fmt::Debug for Doh3 {
@@ -82,6 +85,7 @@ fn failed(e: &h3::error::StreamError) -> Failed {
 }
 
 impl Doh3 {
+    #[allow(clippy::too_many_arguments)] // one constructor, called once, from `Upstream::build`
     pub(crate) fn new(
         resolve: Resolve,
         tls: Arc<rustls::ClientConfig>,
@@ -90,6 +94,7 @@ impl Doh3 {
         path: &str,
         headers: &[(String, String)],
         idle: Duration,
+        stats: Arc<ConnStats>,
     ) -> Result<Self, String> {
         let crypto =
             QuicClientConfig::try_from(tls).map_err(|e| format!("HTTP/3 needs TLS 1.3: {e}"))?;
@@ -116,6 +121,7 @@ impl Doh3 {
             headers,
             endpoints: Endpoints::default(),
             session: Mutex::new(None),
+            stats,
         })
     }
 
@@ -171,6 +177,7 @@ impl Doh3 {
                     // REQ: UPS-002 (ADR-1145) — the reused connection was gone or closing: the
                     // same query, once more, on a new connection, within this attempt's time.
                     retried = true;
+                    self.stats.retry();
                     tracing::debug!(
                         uri = %self.uri,
                         error = %e,

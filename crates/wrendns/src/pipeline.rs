@@ -8594,24 +8594,31 @@ mod ad_tests {
     }
 
     fn pipeline(up: std::net::SocketAddr) -> Arc<Pipeline> {
+        pipeline_with(up, "")
+    }
+
+    /// As [`pipeline`], with `extra` TOML (a `[dnssec]` table) applied.
+    fn pipeline_with(up: std::net::SocketAddr, extra: &str) -> Arc<Pipeline> {
         let cfg: wrendns_config::Config = wrendns_config::Loader::new()
             .toml_str(
                 "t.toml",
                 format!(
                     "[[upstream]]\nname = \"u\"\nurl = \"udp://{up}\"\n\
-                     [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n"
+                     [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n{extra}"
                 ),
             )
             .env(Vec::<(String, String)>::new())
             .load()
             .unwrap()
             .config;
-        Pipeline::new(
+        let p = Pipeline::new(
             Settings::default(),
             Arc::new(Cache::new(CachePolicy::default())),
             Arc::new(Router::from_config(&cfg).unwrap()),
             Policy::open(),
-        )
+        );
+        p.set_dnssec(&cfg);
+        p
     }
 
     /// A query for `name` with an OPT record, and AD and DO as given.
@@ -8695,6 +8702,34 @@ mod ad_tests {
                 ),
             ],
             "per order: AD on each answer, which came from the cache, the upstream's AD bits"
+        );
+    }
+
+    /// REQ: DNS-011 (ADR-1145) — with validation on, an answer not validated here never carries
+    /// AD, whatever the upstream set (every query asks for it): a client that set CD, a name under
+    /// a negative trust anchor, and a name whose answer is fetched unvalidated after the validator
+    /// had nothing to serve (the mock upstream is unsigned).
+    #[tokio::test]
+    async fn dns_011_validation_on_unvalidated_answers_carry_no_ad() {
+        let (up, _) = upstream().await;
+        let p = pipeline_with(
+            up,
+            "[dnssec]\nmode = \"permissive\"\nnegative_trust_anchors = [\"nta.example\"]\n",
+        );
+        let mut cd = shaped("cd.example", 1, true, true);
+        cd[3] |= 0x10;
+        let nta = shaped("host.nta.example", 2, true, true);
+        let unsigned = shaped("unsigned.example", 3, true, true);
+        let mut got = Vec::new();
+        for (what, req) in [("CD", cd), ("NTA", nta), ("unsigned", unsigned)] {
+            let (resp, _) = answer(&p, &req).await;
+            let rc = resp[3] & 0x0f;
+            got.push((what, rc, has_ad(&resp)));
+        }
+        assert_eq!(
+            got,
+            [("CD", 0, false), ("NTA", 0, false), ("unsigned", 0, false)],
+            "per name: the response code and AD"
         );
     }
 }
