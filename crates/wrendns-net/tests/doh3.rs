@@ -12,6 +12,8 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use wrendns_net::{CertStore, Doh3Config, Doh3Server, RequestMeta, Response, Transport};
 
+mod support;
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
@@ -250,4 +252,227 @@ async fn dns_901_doh3_listener_marks_its_requests_gated() {
         }
         server.shutdown().await;
     }
+}
+
+// ---- ADR-1144: pending handshakes, idle connections, deadlines, Retry ----
+
+use std::net::SocketAddr;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
+
+use wrendns_net::DohStats;
+
+fn server_with(
+    tweak: impl FnOnce(&mut Doh3Config),
+    handler: impl Fn(&[u8], &RequestMeta, &mut [u8]) -> Response + Send + Sync + 'static,
+) -> (Doh3Server, SocketAddr, Arc<DohStats>) {
+    let store = CertStore::load(fixture("a.crt"), fixture("a.key")).unwrap();
+    let mut cfg = Doh3Config::new("127.0.0.1:0".parse().unwrap(), store);
+    tweak(&mut cfg);
+    let s = Doh3Server::bind(&cfg, Arc::new(handler)).unwrap();
+    let (addr, stats) = (s.local_addr(), s.stats_handle());
+    (s, addr, stats)
+}
+
+/// A QUIC endpoint speaking `h3`, with its transport settings changed by `tweak`.
+fn endpoint_with(tweak: impl FnOnce(&mut quinn::TransportConfig)) -> quinn::Endpoint {
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_file(fixture("ca.crt")).unwrap())
+        .unwrap();
+    let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let mut ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    let mut cc = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls).unwrap()));
+    let mut transport = quinn::TransportConfig::default();
+    tweak(&mut transport);
+    cc.transport_config(Arc::new(transport));
+    ep.set_default_client_config(cc);
+    ep
+}
+
+/// A raw HTTP/3 connection: the QUIC connection and its control stream (an empty SETTINGS), kept
+/// so it stays open.
+async fn raw(
+    addr: SocketAddr,
+    tweak: impl FnOnce(&mut quinn::TransportConfig),
+) -> (quinn::Endpoint, quinn::Connection, quinn::SendStream) {
+    let ep = endpoint_with(tweak);
+    let conn = ep.connect(addr, "dns.test").unwrap().await.unwrap();
+    let mut control = conn.open_uni().await.unwrap();
+    control.write_all(&[0x00, 0x04, 0x00]).await.unwrap();
+    (ep, conn, control)
+}
+
+/// REQ: DNS-004 (ADR-1144) — a POST whose body doesn't come in time is answered 408, as on `doh`.
+#[tokio::test]
+async fn dns_004_doh3_a_post_body_that_does_not_come_is_answered_408() {
+    let (s, addr, stats) = server_with(
+        |c| c.request_deadline = Duration::from_millis(500),
+        handler(Arc::default()),
+    );
+    let mut send = connect(addr, "dns.test").await;
+    let req = hyper::Request::builder()
+        .method("POST")
+        .uri("https://dns.test/dns-query")
+        .header("content-type", "application/dns-message")
+        .body(())
+        .unwrap();
+    let mut st = send.send_request(req).await.unwrap();
+    st.send_data(Bytes::from(vec![0u8; 5])).await.unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(3), st.recv_response())
+        .await
+        .expect("an answer within the deadline")
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 408);
+    assert_eq!(stats.bad_requests.load(Relaxed), 1);
+    s.shutdown().await;
+}
+
+/// A connection through `relay` whose handshake never finishes; the task keeps it open.
+fn stalled(relay: SocketAddr) -> tokio::task::JoinHandle<()> {
+    let ep = endpoint_with(|_| {});
+    tokio::spawn(async move {
+        let _ = ep.connect(relay, "dns.test").unwrap().await;
+    })
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("gave up waiting for {what}");
+}
+
+/// REQ: DNS-004 (ADR-1144) — an unfinished handshake holds no place of `max_connections`: with one
+/// place, a client can still connect and ask while another one's handshake is stuck.
+#[tokio::test]
+async fn dns_004_doh3_an_unfinished_handshake_holds_no_connection_place() {
+    let (s, addr, stats) = server_with(|c| c.max_connections = 1, handler(Arc::default()));
+    let relay = support::stalling_relay(addr).await;
+    let stuck = stalled(relay);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut send = connect(addr, "dns.test").await;
+    let (st, _) = request(&mut send, "GET", &get_path(), None, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(stats.rejected.load(Relaxed), 0);
+    stuck.abort();
+    s.shutdown().await;
+}
+
+/// REQ: DNS-004 (ADR-1144) — unfinished handshakes are bounded on their own (one more is refused),
+/// an established connection is not affected, and a handshake that isn't done after
+/// `handshake_timeout` is given up and gives its place back.
+#[tokio::test]
+async fn dns_004_doh3_unfinished_handshakes_are_bounded_and_given_up() {
+    let (s, addr, stats) = server_with(
+        |c| {
+            c.max_connections = 2;
+            c.max_pending_handshakes = 1;
+            c.handshake_timeout = Duration::from_millis(2000);
+        },
+        handler(Arc::default()),
+    );
+    let relay = support::stalling_relay(addr).await;
+    let mut send = connect(addr, "dns.test").await;
+    let first = stalled(relay);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The one pending place is taken: a second handshake is refused (after its Retry).
+    let second = stalled(relay);
+    until("the second handshake to be refused", || {
+        stats.rejected.load(Relaxed) == 1
+    })
+    .await;
+    // With one place, the pool is busy from the first one in use: the second connection was asked
+    // for a Retry first (the relay passes it on and the token comes back).
+    assert_eq!(stats.retries.load(Relaxed), 1);
+    let (st, _) = request(&mut send, "GET", &get_path(), None, None).await;
+    assert_eq!(st, 200, "the established connection still answers");
+    until("the first handshake to be given up", || {
+        stats.tls_failed.load(Relaxed) == 1
+    })
+    .await;
+    // Its place is free again: another connection is taken up.
+    let mut send2 = connect(addr, "dns.test").await;
+    let (st, _) = request(&mut send2, "GET", &get_path(), None, None).await;
+    assert_eq!(st, 200);
+    first.abort();
+    second.abort();
+    s.shutdown().await;
+}
+
+/// REQ: DNS-004 (ADR-1144) — an established connection with no request open is closed after the idle
+/// timeout even though its client keeps sending PINGs, and gives its place back.
+#[tokio::test]
+async fn dns_004_doh3_a_ping_only_connection_is_closed_when_idle() {
+    let (s, addr, stats) = server_with(
+        |c| {
+            c.idle_timeout = Duration::from_millis(600);
+            c.max_connections = 1;
+        },
+        handler(Arc::default()),
+    );
+    let (_ep, conn, _control) = raw(addr, |t| {
+        t.keep_alive_interval(Some(Duration::from_millis(100)));
+    })
+    .await;
+    let reason = tokio::time::timeout(Duration::from_secs(4), conn.closed())
+        .await
+        .expect("the idle connection should be closed by the listener");
+    assert!(
+        matches!(&reason, quinn::ConnectionError::ApplicationClosed(_)),
+        "{reason:?}"
+    );
+    assert_eq!(stats.idle_closed.load(Relaxed), 1);
+    let mut send = connect(addr, "dns.test").await;
+    let (st, _) = request(&mut send, "GET", &get_path(), None, None).await;
+    assert_eq!(st, 200, "the place is free again");
+    s.shutdown().await;
+}
+
+// ---- ADR-1144: address validation (QUIC Retry) when the pending places are busy ----
+
+/// REQ: DNS-004 (ADR-1144) — with at least half of the pending places in use, a connection from an
+/// address that is not validated is answered with a Retry; the client comes back with the token and
+/// is served. Below half there is no Retry.
+#[tokio::test]
+async fn dns_004_doh3_a_busy_listener_asks_a_new_address_for_a_retry() {
+    let (s, addr, stats) = server_with(|c| c.max_pending_handshakes = 4, handler(Arc::default()));
+    let relay = support::stalling_relay(addr).await;
+    // One unfinished handshake of 4 places: not busy, so a client is served with no Retry.
+    let first = stalled(relay);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut send = connect(addr, "dns.test").await;
+    let (st, _) = request(&mut send, "GET", &get_path(), None, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(stats.retries.load(Relaxed), 0, "not busy: no Retry");
+    // A second one: 2 of 4 in use, busy.
+    let second = stalled(relay);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(stats.retries.load(Relaxed), 0, "it took a place on arrival");
+    let mut send2 = connect(addr, "dns.test").await;
+    let (st, _) = request(&mut send2, "GET", &get_path(), None, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        stats.retries.load(Relaxed),
+        1,
+        "busy: one Retry, then served"
+    );
+    assert_eq!(stats.rejected.load(Relaxed), 0);
+    first.abort();
+    second.abort();
+    s.shutdown().await;
+}
+
+fn get_path() -> String {
+    format!("/dns-query?dns={}", b64url(&query()))
 }

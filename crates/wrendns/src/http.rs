@@ -2191,6 +2191,23 @@ fn write_doq_metrics(w: &mut PromWriter, src: &Sources) {
             "DoQ streams that broke RFC 9250 (the connection was closed).",
             qsum(|s| s.protocol_errors.load(Relaxed)),
         ),
+        // REQ: DNS-004, OBS-005 (ADR-1144) — the life of a QUIC connection: handshakes given up,
+        // idle connections closed, and address validation.
+        (
+            "wrendns_doq_handshake_timeouts_total",
+            "DoQ handshakes given up because they took longer than the handshake time limit.",
+            qsum(|s| s.handshake_timeouts.load(Relaxed)),
+        ),
+        (
+            "wrendns_doq_idle_closed_total",
+            "DoQ connections closed after the idle limit with no stream open on them (PINGs included).",
+            qsum(|s| s.idle_closed.load(Relaxed)),
+        ),
+        (
+            "wrendns_doq_retries_total",
+            "DoQ connections from an address not yet validated that were answered with a QUIC Retry (while at least half of the pending handshake places were in use).",
+            qsum(|s| s.retries.load(Relaxed)),
+        ),
     ] {
         w.family(name, "counter", help).sample(name, &[], v);
     }
@@ -2322,6 +2339,27 @@ fn write_doh_metrics(w: &mut PromWriter, src: &Sources) {
             "wrendns_doh_bad_requests_total",
             "DoH requests refused with a 4xx status (path, method, media type, message).",
             dsum(|s| s.bad_requests.load(Relaxed)),
+        ),
+        // REQ: DNS-003, DNS-004, OBS-005 (ADR-1144) — connection limits of the DoH listeners.
+        (
+            "wrendns_doh_stalled_closed_total",
+            "DoH (HTTP/2 and HTTP/1.1) connections ended because an answer waited past the deadline for room for its next part.",
+            dsum(|s| s.stalled_closed.load(Relaxed)),
+        ),
+        (
+            "wrendns_doh_idle_closed_total",
+            "DoH connections ended after the idle limit with no request on them (HTTP/2, HTTP/1.1 and HTTP/3).",
+            dsum(|s| s.idle_closed.load(Relaxed)),
+        ),
+        (
+            "wrendns_doh_handshake_timeouts_total",
+            "DoH over HTTP/3: handshakes given up because they took longer than the handshake time limit.",
+            dsum(|s| s.handshake_timeouts.load(Relaxed)),
+        ),
+        (
+            "wrendns_doh_retries_total",
+            "DoH over HTTP/3: connections from an address not yet validated that were answered with a QUIC Retry (while at least half of the pending handshake places were in use).",
+            dsum(|s| s.retries.load(Relaxed)),
         ),
     ] {
         w.family(name, "counter", help).sample(name, &[], v);
