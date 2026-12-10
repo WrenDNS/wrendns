@@ -55,7 +55,8 @@ wrendns 1.1.0-edge.64 (commit 3f46fd4, built 2026-10-05T12:00:00Z, channel edge,
   <h2>Update checks</h2>
   <p>Each node checks for a newer build of its channel by itself. <b>Nothing is installed:</b> WrenDNS never updates itself from the UI.</p>
   <ul>
-    <li><b>When:</b> a minute after the node starts, then every 24 hours (an hour after a failed check).</li>
+    <li><b>When:</b> a minute after the node starts, then every hour on the edge channel and every 24 hours on stable, or as often as <code>[updates] check_interval_secs</code> says (900 to 604800 seconds; <b>Settings → System</b> has a choice from 15 minutes to 7 days). After a failed check the node tries again after the interval or an hour, whichever is shorter.</li>
+    <li><b>In a cluster, the primary is the source:</b> every node shows the newest release the primary verified, and when it checked. <b>Check now</b> on a replica, and opening the update plan, make the primary read the index. A replica never installs anything because of what it shows.</li>
     <li><b>How:</b> the node reads its channel's <code>releases.json</code>, which is published with every release and signed with the release key. An index whose signature doesn't verify is ignored.</li>
     <li><b>The result</b> is <code>up_to_date</code>, <code>available</code>, <code>newer</code> (a dev build), or <code>unknown</code> (not checked yet, or failing).</li>
     <li><b>Where it shows:</b> an <b>update</b> pill next to the version in the sidebar, the <b>Version and updates</b> panel (with the step for your install), each node's version on the <b>Cluster</b> page, and <code>wrendns_update_available</code> (1 when an update exists).</li>
