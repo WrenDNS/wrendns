@@ -2712,6 +2712,11 @@ one. So an old configuration that a former primary sends again after a failover 
 trust the retired CA again, or drop the CA a rotation is adding. A witness follows the rotation
 too, with no restart. A node that joins after step 2 gets a certificate from the new CA.
 
+If a node ever refuses the primary's CA steps because its mark is wrong, run
+`wrendns cluster rotate-ca --reset-trust-mark` on that node: its next configuration from the primary
+is taken. During a rotation, `--status` lists members on an older build (they take any CA bundle
+that verifies, so upgrade them first). A rotation can be started by one `rotate-ca` run at a time.
+
 A member that's away holds the rotation until it's back; the Cluster page shows the rotation
 and whom it waits for. Ephemeral members (resolver pods) don't hold it up. A node that's away
 for the whole rotation can't connect afterwards and must join again with a token. Join tokens
