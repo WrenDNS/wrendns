@@ -2172,6 +2172,25 @@ fn render_exported(w: &mut PromWriter, src: &Sources, state: &crate::pipeline::D
         "Queries refused or dropped by per-client rate limiting (DNS-014).",
     )
     .sample("wrendns_ratelimited_total", &[], limited);
+    rate_limit_overflow_metrics(w, state.policy.limiter.as_ref());
+}
+
+/// REQ: DNS-014 — the rate limit's shared overflow bucket: the queries that drew on it and the
+/// ones it refused. Zero when rate limiting is off or no shard has been full.
+fn rate_limit_overflow_metrics(w: &mut PromWriter, limiter: Option<&wrendns_policy::RateLimiter>) {
+    let (draws, refused) = limiter.map_or((0, 0), wrendns_policy::RateLimiter::overflow_counts);
+    w.family(
+        "wrendns_ratelimit_overflow_total",
+        "counter",
+        "Queries that found no room in a full rate-limit shard and drew on its shared overflow bucket (DNS-014).",
+    )
+    .sample("wrendns_ratelimit_overflow_total", &[], draws);
+    w.family(
+        "wrendns_ratelimit_overflow_refused_total",
+        "counter",
+        "Of the queries that drew on the shared rate-limit overflow bucket, those it refused (DNS-014).",
+    )
+    .sample("wrendns_ratelimit_overflow_refused_total", &[], refused);
 }
 
 /// REQ: DNS-004 (T7.7) — DoQ listener counters.

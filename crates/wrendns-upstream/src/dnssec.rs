@@ -1161,14 +1161,15 @@ mod depth_tests {
         let hash = Nsec3HashAlgorithm::SHA1.hash(salt, &apex, 5).unwrap();
         let owner = Name::from_ascii(format!("{}.example.", base32hex(hash.as_ref()))).unwrap();
         let nsec3 = |owner: &Name, types: &[RecordType]| {
-            let n = NSEC3::new(
+            let n = NSEC3::try_new(
                 Nsec3HashAlgorithm::SHA1,
                 false,
                 5,
                 salt.to_vec(),
                 vec![0; 20],
                 types.iter().copied(),
-            );
+            )
+            .unwrap();
             let mut r =
                 Record::from_rdata(owner.clone(), 300, RData::DNSSEC(DNSSECRData::NSEC3(n)));
             r.proof = Proof::Secure;

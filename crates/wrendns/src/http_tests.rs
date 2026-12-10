@@ -283,6 +283,43 @@ fn obs_005_render_includes_core_families() {
 /// REQ: FLT-003, OBS-011 (review 02-09) — the active filter's lookup mode is a gauge: none
 /// without a filter, `walk` for a matcher without the index (as before the index is built, or
 /// when the snapshot has too many list combinations for it).
+/// REQ: DNS-014 — the overflow counters are exported: zero without a limiter, and after a full
+/// shard the draws and refusals of the limiter's own count.
+#[test]
+fn dns_014_overflow_counters_are_exported() {
+    let mut w = PromWriter::new();
+    rate_limit_overflow_metrics(&mut w, None);
+    let text = w.finish();
+    assert!(text.contains("# TYPE wrendns_ratelimit_overflow_total counter"));
+    assert!(text.contains("wrendns_ratelimit_overflow_total 0\n"));
+    assert!(text.contains("wrendns_ratelimit_overflow_refused_total 0\n"));
+
+    let cfg = wrendns_config::RateLimitConfig {
+        queries: 2,
+        window_secs: 3600,
+        ..wrendns_config::RateLimitConfig::default()
+    };
+    let rl = wrendns_policy::RateLimiter::new(&cfg).unwrap();
+    let t = std::time::Instant::now();
+    // Far past the cap of every shard, all in use: the rest go to the overflow buckets.
+    for n in 0..40_000u32 {
+        let ip = std::net::IpAddr::from((0x0A00_0000 + n).to_be_bytes());
+        rl.check(ip, t);
+    }
+    let (draws, refused) = rl.overflow_counts();
+    assert!(
+        draws > 0 && refused > 0 && refused <= draws,
+        "{draws} {refused}"
+    );
+    let mut w = PromWriter::new();
+    rate_limit_overflow_metrics(&mut w, Some(&rl));
+    let text = w.finish();
+    assert!(text.contains(&format!("wrendns_ratelimit_overflow_total {draws}\n")));
+    assert!(text.contains(&format!(
+        "wrendns_ratelimit_overflow_refused_total {refused}\n"
+    )));
+}
+
 #[test]
 fn obs_011_lookup_mode_is_exported() {
     let src = sources();

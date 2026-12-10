@@ -564,14 +564,17 @@ mod tests {
         let mut r = Record::from_rdata(
             n(&nsec3_owner(zone, owner)),
             86_400,
-            RData::DNSSEC(DNSSECRData::NSEC3(NSEC3::new(
-                Nsec3HashAlgorithm::SHA1,
-                opt_out,
-                it,
-                SALT.to_vec(),
-                next.to_vec(),
-                types.iter().copied(),
-            ))),
+            RData::DNSSEC(DNSSECRData::NSEC3(
+                NSEC3::try_new(
+                    Nsec3HashAlgorithm::SHA1,
+                    opt_out,
+                    it,
+                    SALT.to_vec(),
+                    next.to_vec(),
+                    types.iter().copied(),
+                )
+                .unwrap(),
+            )),
         );
         r.proof = Proof::Secure;
         r
