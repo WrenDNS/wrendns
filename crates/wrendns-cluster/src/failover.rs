@@ -644,12 +644,54 @@ fn dispatch(
     }
 }
 
+/// REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — a win this node can't take up (`why`): the elector
+/// stops leading, the lease is no longer renewed, the lease snapshot and the Cluster page's
+/// failover line are cleared, a `stepped_down` event says so, and the node does not stand again
+/// for a wait that doubles with each failure in a row.
+fn step_down_unusable_win(cluster: &Cluster, id: &Identity, epoch: u64, why: &str) {
+    let wait = cluster
+        .election
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|el| el.role_not_stored(epoch));
+    cluster.set_lease_ok(false);
+    // Not the elector's snapshot only: the page and the DHCP thread read these too.
+    cluster.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+    let mut view = cluster.failover_view();
+    view.leading = None;
+    view.lease_ms_left = 0;
+    cluster.set_failover_view(view);
+    if let Some(ms) = wait {
+        warn!(
+            epoch,
+            "cluster: {why}: stepping down, and not standing again for {} s",
+            ms / 1000
+        );
+        cluster.event(
+            "stepped_down",
+            &id.meta.node_id,
+            format!(
+                "{why}: gave up epoch {epoch}, and doesn't stand again for {} s",
+                ms / 1000
+            ),
+        );
+    } else {
+        warn!("cluster: {why}");
+    }
+}
+
 /// Becomes the primary of `epoch` after winning it.
 fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
     if !id.holds_ca() {
-        warn!(
+        // REQ: CLU-005 (ADR-1141) — a win that can't be taken up leaves the elector leading
+        // and renewing a lease nobody can use: it steps down and waits, as when the role can't be
+        // stored.
+        step_down_unusable_win(
+            cluster,
+            id,
             epoch,
-            "cluster: won the election but doesn't hold the cluster key yet; staying a replica"
+            "won the election but doesn't hold the cluster key yet",
         );
         return;
     }
@@ -682,28 +724,12 @@ fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
             // the primary: it stops leading and waits before it stands again. Left leading, it
             // renewed a lease that kept every other node from being elected, with nobody
             // publishing.
-            let wait = cluster
-                .election
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_mut()
-                .and_then(|el| el.role_not_stored(epoch));
-            cluster.set_lease_ok(false);
-            // Not the elector's snapshot only: the page and the DHCP thread read these too.
-            cluster.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
-            let mut view = cluster.failover_view();
-            view.leading = None;
-            view.lease_ms_left = 0;
-            cluster.set_failover_view(view);
-            if let Some(ms) = wait {
-                warn!(
-                    epoch,
-                    "cluster: elected but can't store the new role ({e}): stepping down, and not standing again for {} s",
-                    ms / 1000
-                );
-            } else {
-                warn!("cluster: elected but can't store the new role: {e}");
-            }
+            step_down_unusable_win(
+                cluster,
+                id,
+                epoch,
+                &format!("elected but can't store the new role ({e})"),
+            );
         }
     }
 }

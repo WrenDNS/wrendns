@@ -509,6 +509,13 @@ fn clu_005_a_winner_that_cannot_store_its_role_steps_down_and_waits_before_stand
         );
     }
 
+    let stepped = pc
+        .events()
+        .into_iter()
+        .filter(|e| e.kind == "stepped_down")
+        .count();
+    assert_eq!(stepped, 2, "each step-down is in the timeline");
+
     // The disk heals: a won election is stored, and the wait starts over.
     std::fs::remove_dir(&role_file).unwrap();
     std::fs::write(&role_file, backup).unwrap();
@@ -545,4 +552,59 @@ fn clu_005_a_renewal_is_not_recorded_as_another_vote() {
         assert!(granted(asks(&voter, &p, &p, 1, false, 6_000 + i * 5_000)));
     }
     assert_eq!(recorded(), 1, "a renewal isn't another vote");
+}
+
+// REQ: CLU-005 (ADR-1141) — a step-down for a win that can't be taken up is in the event log
+// (`stepped_down`), and a win on a node without the cluster key steps down the same way instead
+// of leaving the elector leading.
+#[test]
+fn clu_005_a_win_without_the_cluster_key_steps_down_and_is_in_the_timeline() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let primary = first_node(dirs[0].path());
+    let via = primary.meta.node_id.clone();
+    let _eligible = joined(&primary, dirs[1].path(), Kind::Eligible, Some(&via));
+    let _witness = joined(&primary, dirs[2].path(), Kind::Witness, Some(&via));
+    primary.save_failover("auto").unwrap();
+    let pc = Cluster::new(primary.reload(), "0.1.0");
+    let id = pc.identity.reload();
+    let mut state = PrimaryState::default();
+    step(&pc, &id, None, 1_000, &mut state);
+    {
+        let mut g = pc.election.lock().unwrap();
+        let el = g.as_mut().unwrap();
+        el.phase = Phase::Leader {
+            epoch: 5,
+            round: 1,
+            round_started_ms: 2_000,
+            grants: std::collections::BTreeSet::new(),
+            lease_until_ms: 2_000 + LEASE_MS,
+        };
+        el.tick(2_000, 0);
+    }
+    // The key file goes away: the win can't be taken up.
+    std::fs::remove_file(id.dir.join("ca.key")).unwrap();
+    let id = pc.identity.reload();
+    assert!(!id.holds_ca());
+    elected(&pc, &id, 5);
+    assert_eq!(
+        pc.election
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(Elector::leading),
+        None,
+        "the elector still leads a win it can't take up"
+    );
+    let stepped: Vec<_> = pc
+        .events()
+        .into_iter()
+        .filter(|e| e.kind == "stepped_down")
+        .collect();
+    assert_eq!(stepped.len(), 1, "{stepped:?}");
+    assert!(
+        stepped[0].detail.contains("cluster key"),
+        "{}",
+        stepped[0].detail
+    );
+    drop(dirs);
 }
