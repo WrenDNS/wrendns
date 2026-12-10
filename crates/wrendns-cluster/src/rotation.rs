@@ -39,6 +39,11 @@ pub struct Rotation {
     /// Members not ready for the next phase, as of the last step.
     #[serde(default)]
     pub pending: Vec<String>,
+    /// REQ: CLU-001 (ADR-1143) - members running a build older than this one, which still take
+    /// any CA bundle that verifies (they have no rule that trust moves forward only), so a
+    /// replayed old step can undo the rotation on them. Shown by `--status`, and once as an event.
+    #[serde(default)]
+    pub old_nodes: Vec<String>,
 }
 
 fn path(id: &Identity) -> PathBuf {
@@ -74,9 +79,53 @@ fn fp(cert: &str) -> String {
     pki::fingerprint(cert).map_or_else(|_| String::new(), |f| pki::hex(&f))
 }
 
+/// REQ: CLU-001 (ADR-1143) - the OS lock on the cluster directory's rotation (`rotation.lock`),
+/// held for a whole [`start`] and each [`step`]. The in-process key-file lock can't order two
+/// processes: `wrendns cluster rotate-ca` runs apart from the server, and two runs of it at once
+/// could leave `ca-next.key` holding another run's key. It is released when the file is closed,
+/// or the process ends.
+fn os_lock(dir: &Path, wait: bool) -> Result<Option<std::fs::File>, String> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("rotation.lock"))
+        .map_err(|e| e.to_string())?;
+    if wait {
+        f.lock().map_err(|e| e.to_string())?;
+        return Ok(Some(f));
+    }
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
+    }
+}
+
+/// The numbers of a `major.minor.patch` version (anything after is ignored); `None` if it isn't one.
+fn version_of(v: &str) -> Option<(u64, u64, u64)> {
+    let mut it = v.split(['.', '-', '+']).map(|p| p.parse::<u64>().ok());
+    Some((it.next()??, it.next()??, it.next()??))
+}
+
+/// Whether a member's version predates the rule that trust moves forward only: it is older than
+/// this build, or isn't a version at all.
+fn predates_trust_order(version: &str) -> bool {
+    match (version_of(version), version_of(env!("CARGO_PKG_VERSION"))) {
+        (Some(m), Some(me)) => m < me,
+        (None, _) => true,
+        (Some(_), None) => false,
+    }
+}
+
 /// Starts a rotation on the primary: a new CA, trusted after the current one. `label` names
 /// it (a date), so the two CAs never share a subject.
 pub fn start(id: &Identity, label: &str) -> Result<Rotation, String> {
+    // REQ: CLU-001 (ADR-1143) - one start at a time, across processes and in this one, and not
+    // while a key share or a step changes the key files.
+    let _os = os_lock(&id.dir, true)?;
+    let lock = crate::node::key_files_lock(&id.dir);
+    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let id = id.reload();
     if !id.is_primary() || !id.holds_ca() {
         return Err("run this on the primary".into());
@@ -106,6 +155,7 @@ pub fn start(id: &Identity, label: &str) -> Result<Rotation, String> {
         new_fp: fp(&new.cert_pem),
         old_fp: fp(old),
         pending: Vec::new(),
+        old_nodes: Vec::new(),
     };
     save(&id, &r)?;
     Ok(r)
@@ -128,6 +178,11 @@ pub fn step(cluster: &Cluster) -> Option<String> {
     // done. The identity is read under it.
     let lock = crate::node::key_files_lock(&cluster.identity.dir);
     let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    // A `rotate-ca` run in another process is starting a rotation: this step waits for the next
+    // tick (the lock is held for moments).
+    let Ok(Some(_os)) = os_lock(&cluster.identity.dir, false) else {
+        return None;
+    };
     let id = cluster.identity.reload();
     if !id.is_primary() {
         return None;
@@ -144,6 +199,27 @@ pub fn step(cluster: &Cluster) -> Option<String> {
                 .into_iter()
                 .filter(|n| !seen(n, &|m| m.trust_fp == want))
                 .collect();
+            // REQ: CLU-001 (ADR-1143) - say once which members still take any bundle that verifies.
+            let old_nodes: Vec<String> = required(&id)
+                .into_iter()
+                .filter(|n| {
+                    members
+                        .iter()
+                        .any(|m| &m.node_id == n && predates_trust_order(&m.version))
+                })
+                .collect();
+            if old_nodes != r.old_nodes {
+                if !old_nodes.is_empty() {
+                    let list = old_nodes.join(", ");
+                    tracing::warn!(nodes = %list, "CA rotation: members on an older version take any CA bundle that verifies; upgrade them first");
+                    cluster.event(
+                        "rotation_warning",
+                        &id.meta.node_id,
+                        format!("members on an older version don't keep trust moving forward only: {list}"),
+                    );
+                }
+                r.old_nodes = old_nodes;
+            }
             if !r.pending.is_empty() {
                 let _ = save(&id, &r);
                 return None;
@@ -233,7 +309,7 @@ mod tests {
 
     /// Takes `bundle` as from manifest `seq`; whether trust changed.
     fn adopt(id: &Identity, bundle: &str, seq: u64) -> bool {
-        id.adopt_trust(bundle, &at(id, seq)).unwrap() == crate::node::TrustStep::Changed
+        id.adopt_trust(bundle, &at(id, seq), None).unwrap() == crate::node::TrustStep::Changed
     }
 
     // REQ: CLU-001 (T5.4c) — a rotation starts once, on the primary, with both CAs trusted and
@@ -264,7 +340,8 @@ mod tests {
         let (_d, id) = primary();
         let stranger = pki::new_ca("evil").unwrap();
         assert!(
-            id.adopt_trust(&stranger.cert_pem, &at(&id, 1)).is_err(),
+            id.adopt_trust(&stranger.cert_pem, &at(&id, 1), None)
+                .is_err(),
             "an unrelated CA can't replace trust"
         );
         let next = pki::new_ca_labeled("home", "next").unwrap();
@@ -365,5 +442,71 @@ mod tests {
         assert!(step(&cluster).is_some());
         assert_eq!(mode("ca.key"), 0o600);
         assert_eq!(mode("ca-old.key"), 0o600);
+    }
+
+    // REQ: CLU-001 (ADR-1143) - two `rotate-ca` runs at once start one rotation: the loser is told
+    // so, and `ca-next.key` is the key of the CA the bundle added (it used to be possible to
+    // leave one run's key beside the other's certificate).
+    #[test]
+    fn clu_001_two_starts_at_once_leave_one_consistent_rotation() {
+        let (_d, id) = primary();
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let id = id.clone();
+                std::thread::spawn(move || start(&id, &format!("run {i}")))
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        let now = id.reload();
+        let cas = pki::certs_of(&now.ca_pem);
+        assert_eq!(cas.len(), 2);
+        let next = std::fs::read_to_string(id.dir.join("ca-next.key")).unwrap();
+        assert_eq!(
+            crate::sync::public_of(&next).unwrap(),
+            crate::sync::ca_public_key(&cas[1]).unwrap(),
+            "ca-next.key isn't the key of the CA the bundle added"
+        );
+    }
+
+    // REQ: CLU-001 (ADR-1143) - a step waits while another process holds the rotation lock (a
+    // `rotate-ca` run starting a rotation): it does nothing this tick, and goes on the next.
+    #[test]
+    fn clu_001_a_step_waits_while_another_process_holds_the_rotation_lock() {
+        let (_d, id) = primary();
+        start(&id, "test").unwrap();
+        let cluster = Cluster::new(id.reload(), "0.1.0");
+        let held = os_lock(&id.dir, true).unwrap();
+        assert!(step(&cluster).is_none());
+        assert_eq!(current(&id).unwrap().phase, "trust");
+        drop(held);
+        assert!(step(&cluster).is_some_and(|m| m.contains("now signs")));
+    }
+
+    // REQ: CLU-001 (ADR-1143) - a member on a build older than this one (or with no version) is
+    // named in the rotation's warning: it still takes any CA bundle that verifies.
+    #[test]
+    fn clu_001_members_on_older_builds_are_named() {
+        assert!(predates_trust_order("0.9.0"));
+        assert!(predates_trust_order(""));
+        assert!(predates_trust_order("dev"));
+        assert!(!predates_trust_order(env!("CARGO_PKG_VERSION")));
+        assert!(!predates_trust_order("999.0.0"));
+    }
+
+    // REQ: CLU-001 (ADR-1143) - a renewal reads the bundle and the key, and issues, under the
+    // key-file lock: it waits for a step in progress.
+    #[test]
+    fn clu_001_a_renewal_waits_for_the_key_file_lock() {
+        let (_d, id) = primary();
+        let cluster = Cluster::new(id.reload(), "0.1.0");
+        let r = crate::node::waits_for_key_files_lock(&id.dir, move || {
+            crate::renew::answer(&cluster, "node-x", b"csr")
+        });
+        assert!(r.is_err());
     }
 }

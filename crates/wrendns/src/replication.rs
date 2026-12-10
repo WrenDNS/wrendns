@@ -1495,7 +1495,9 @@ impl Primary {
         }
         // REQ: CLU-001 (T5.4c) — the trusted CAs travel with every version; a CA rotation
         // step is a new version.
-        let id_now = self.cluster.identity.reload();
+        // REQ: CLU-001 (ADR-1143) - the bundle and the signing key are read together (under the
+        // key-file lock), so a manifest names the CA that signed it first.
+        let (id_now, key_now) = self.cluster.identity.reload_with_key();
         let ca_bundle = id_now.ca_pem.clone();
         // REQ: OBS-003 (review 04-05) — the cluster's level-1 hash key (an emergency primary
         // passes on the one it inherited).
@@ -1614,7 +1616,7 @@ impl Primary {
                 b => (b, h),
             }
         };
-        let key = id_now.ca_key_pem().unwrap_or_else(|_| self.key.clone());
+        let key = key_now.unwrap_or_else(|_| self.key.clone());
         Gather::Ready(Box::new(Gathered {
             shared,
             filter,

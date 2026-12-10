@@ -162,6 +162,11 @@ pub struct JoinResponse {
 /// which manifest this node last took its trusted CAs from ([`TrustVersion`]).
 const TRUST_MARK: &str = "ca.version";
 
+/// REQ: CLU-001, CLU-005 (ADR-1143) - the file beside `ca.crt` that lists the CAs that once
+/// signed here and were replaced (fingerprints, hex): a replayed or forged step can neither make
+/// one of them sign again nor trust it again.
+const RETIRED_FILE: &str = "ca.retired";
+
 /// REQ: CLU-001, CLU-005 (ADR-1143) — the version of the manifest a trust step comes from. Trust
 /// follows manifests in order: [`Identity::adopt_trust`] takes nothing from a manifest older
 /// (epoch first, then seq) than the one it last took the CAs from, and keeps that version in
@@ -215,27 +220,54 @@ pub(crate) fn write(path: &Path, data: &[u8], secret: bool) -> std::io::Result<(
     // A name per write: two streams can store the same thing at once (a key share arrives on
     // both directions of a link).
     static N: AtomicU64 = AtomicU64::new(0);
-    let tmp = path.with_extension(format!(
-        "tmp.{}.{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    // Secrets are owner-only from the first byte.
-    #[cfg(unix)]
-    if secret {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = secret;
-    let result = opts.open(&tmp).and_then(|mut f| f.write_all(data));
+    // REQ: CLU-001 (ADR-1143) — the temporary file is created new (`O_EXCL`), owner-only from its
+    // creation when a secret; one a crash left behind is never reused or written through (the
+    // next name is tried), and nothing a peer could have put there is followed.
+    let mut attempts = 0;
+    let (tmp, mut file) = loop {
+        let tmp = path.with_extension(format!(
+            "tmp.{}.{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if secret {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = secret;
+        match opts.open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 16 => {
+                attempts += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    // REQ: CLU-001 (ADR-1143) — durable before it is named: the bytes reach the disk, then the
+    // rename, then the directory entry, so a power cut leaves the old file or the whole new one.
+    let result = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    std::fs::rename(&tmp, path)
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // Not every platform lets a directory be opened to sync (Windows does not); the file itself
+    // is already on disk there.
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Ok(d) = std::fs::File::open(dir)
+    {
+        d.sync_all()?;
+    }
+    Ok(())
 }
 
 /// REQ: CLU-001, CLU-005 (ADR-066, ADR-1143; upstream 2ab567eb2, 031a30eb5) — the lock for the
@@ -441,7 +473,12 @@ impl Identity {
     /// crash cut short). The version is recorded in `ca.version` after `ca.crt`, also when the
     /// bundle doesn't change, so a node with no mark (upgraded from a build without one) or with
     /// one a crash left behind has the current one after its next manifest.
-    pub fn adopt_trust(&self, bundle: &str, at: &TrustVersion) -> Result<TrustStep, String> {
+    pub fn adopt_trust(
+        &self,
+        bundle: &str,
+        at: &TrustVersion,
+        floor: Option<(u64, u64)>,
+    ) -> Result<TrustStep, String> {
         // REQ: CLU-001, CLU-005 — one change of the key files at a time (see `key_files_lock`).
         // The mark is read and written under the same lock.
         let lock = key_files_lock(&self.dir);
@@ -449,6 +486,12 @@ impl Identity {
         // A mark another cluster left in this directory is no mark.
         let mark = self.trust_mark().filter(|m| m.cluster_id == at.cluster_id);
         if mark.as_ref().is_some_and(|m| at.order() < m.order()) {
+            return Ok(TrustStep::Older);
+        }
+        // REQ: CLU-001, CLU-005 (ADR-1143) — with no mark (a fresh join, an upgrade, a file lost)
+        // the version this node already applied is the floor: nothing older than what it runs is
+        // taken. The mark starts from the first manifest taken.
+        if mark.is_none() && floor.is_some_and(|f| at.order() < f) {
             return Ok(TrustStep::Older);
         }
         let moves_on = mark.as_ref().is_none_or(|m| at.order() > m.order());
@@ -462,6 +505,21 @@ impl Identity {
                 self.save_trust_mark(at);
             }
             return Ok(TrustStep::Unchanged);
+        }
+        // REQ: CLU-001 (ADR-1143) - a CA that signed here and was replaced never signs again, and
+        // is never trusted again once dropped, whatever manifest says so.
+        let hex_of = |c: &str| pki::fingerprint(c).ok().map(|f| pki::hex(&f));
+        let retired = self.retired_cas();
+        let trusted_now: Vec<Option<String>> = pki::certs_of(&me.ca_pem)
+            .iter()
+            .map(|c| hex_of(c))
+            .collect();
+        if new.iter().enumerate().any(|(i, c)| {
+            hex_of(c).is_some_and(|h| {
+                retired.contains(&h) && (i == 0 || !trusted_now.contains(&Some(h.clone())))
+            })
+        }) {
+            return Ok(TrustStep::Older);
         }
         let old: Vec<[u8; 32]> = pki::certs_of(&me.ca_pem)
             .iter()
@@ -524,10 +582,34 @@ impl Identity {
         }
         write(&self.dir.join("ca.crt"), new.concat().as_bytes(), false)
             .map_err(|e| e.to_string())?;
+        self.retire_replaced(&me.ca_pem, &new[0], retired);
         if moves_on {
             self.save_trust_mark(at);
         }
         Ok(TrustStep::Changed)
+    }
+
+    /// REQ: CLU-001 (ADR-1143) - the CA that signed until now is retired by a step that makes
+    /// another one sign: its fingerprint goes into `ca.retired`.
+    fn retire_replaced(&self, was_bundle: &str, now_first: &str, mut retired: Vec<String>) {
+        let hex_of = |c: &str| pki::fingerprint(c).ok().map(|f| pki::hex(&f));
+        let Some(was) = pki::certs_of(was_bundle).first().and_then(|c| hex_of(c)) else {
+            return;
+        };
+        if hex_of(now_first).is_some_and(|now| now != was) && !retired.contains(&was) {
+            retired.push(was);
+            if let Ok(b) = serde_json::to_vec(&retired) {
+                let _ = write(&self.dir.join(RETIRED_FILE), &b, false);
+            }
+        }
+    }
+
+    /// REQ: CLU-001 (ADR-1143) - the CAs (fingerprints, hex) that signed here and were replaced.
+    pub fn retired_cas(&self) -> Vec<String> {
+        std::fs::read(self.dir.join(RETIRED_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
 
     /// REQ: CLU-001, CLU-005 (ADR-1143) — the version of the manifest this node last took its
@@ -575,6 +657,39 @@ impl Identity {
             .parent()
             .and_then(|d| Self::load(d).ok().flatten())
             .unwrap_or_else(|| self.clone())
+    }
+
+    /// REQ: CLU-001 (ADR-1143) — this identity as it is on disk now, with the signing CA's key
+    /// ([`Self::ca_key_pem`]), read under the key-file lock so the bundle and the key are of one
+    /// state (a rotation's switch is never seen half done).
+    pub fn reload_with_key(&self) -> (Self, Result<String, String>) {
+        let lock = key_files_lock(&self.dir);
+        let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = self.reload();
+        let key = id.ca_key_pem();
+        (id, key)
+    }
+
+    /// REQ: CLU-001 (ADR-1143) — [`Self::reload`] under the key-file lock: `ca.crt` is read when
+    /// no step is writing it.
+    #[must_use]
+    pub fn reload_locked(&self) -> Self {
+        let lock = key_files_lock(&self.dir);
+        let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.reload()
+    }
+
+    /// REQ: CLU-001 (ADR-1143) — removes the trust mark (`ca.version`), the operator's recovery
+    /// when a mark is wrong (`wrendns cluster rotate-ca --reset-trust-mark`): the next manifest
+    /// from the primary is taken and starts a new one. Returns whether a mark was there.
+    pub fn reset_trust_mark(&self) -> Result<bool, String> {
+        let lock = key_files_lock(&self.dir);
+        let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::fs::remove_file(self.dir.join(TRUST_MARK)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// REQ: CLU-902 (ADR-1125 point 22d) — the cluster's configuration authority as `cluster.json`
@@ -681,11 +796,21 @@ impl Identity {
             .into_iter()
             .next()
             .unwrap_or_else(|| self.ca_pem.clone());
+        let key_pem = std::fs::read_to_string(self.dir.join("ca.key")).map_err(|_| {
+            "this node doesn't hold the cluster CA (run this on the primary)".to_owned()
+        })?;
+        // REQ: CLU-001 (ADR-1143) — never issue or sign from a key that isn't the key of the CA
+        // that signs now (the bundle's first): a switch caught half done, or a missed key.
+        let matches = crate::sync::public_of(&key_pem)
+            .ok()
+            .zip(crate::sync::ca_public_key(&first).ok())
+            .is_some_and(|(k, c)| k == c);
+        if !matches {
+            return Err("this node's CA key isn't the key of the CA that signs now".to_owned());
+        }
         Ok(Ca {
             cert_pem: first,
-            key_pem: std::fs::read_to_string(self.dir.join("ca.key")).map_err(|_| {
-                "this node doesn't hold the cluster CA (run this on the primary)".to_owned()
-            })?,
+            key_pem,
         })
     }
 
@@ -742,6 +867,7 @@ impl Identity {
         let e = |e: std::io::Error| e.to_string();
         // REQ: CLU-001 (ADR-1143) — a trust mark left here belongs to an identity before this one.
         let _ = std::fs::remove_file(dir.join(TRUST_MARK));
+        let _ = std::fs::remove_file(dir.join(RETIRED_FILE));
         write(&dir.join("ca.key"), ca.key_pem.as_bytes(), true).map_err(e)?;
         write(&dir.join("ca.crt"), ca.cert_pem.as_bytes(), false).map_err(e)?;
         write(&dir.join("node.key"), key.key_pem.as_bytes(), true).map_err(e)?;
@@ -964,6 +1090,7 @@ impl Identity {
         let e = |e: std::io::Error| e.to_string();
         // REQ: CLU-001 (ADR-1143) — a trust mark left here belongs to an identity before this one.
         let _ = std::fs::remove_file(dir.join(TRUST_MARK));
+        let _ = std::fs::remove_file(dir.join(RETIRED_FILE));
         write(&dir.join("ca.crt"), r.ca_pem.as_bytes(), false).map_err(e)?;
         write(&dir.join("node.key"), key_pem.as_bytes(), true).map_err(e)?;
         write(&dir.join("node.crt"), r.cert_pem.as_bytes(), false).map_err(e)?;
@@ -1216,7 +1343,7 @@ mod tests {
             seq: 1,
         };
         assert_eq!(
-            waits_for_key_files_lock(&id.dir, move || i.adopt_trust(&bundle, &at)),
+            waits_for_key_files_lock(&id.dir, move || i.adopt_trust(&bundle, &at, None)),
             Ok(TrustStep::Changed)
         );
     }
@@ -1236,15 +1363,91 @@ mod tests {
         let trusting = format!("{}{}", id.ca_pem, new.cert_pem);
         let switched = format!("{}{}", new.cert_pem, id.ca_pem);
         assert!(!id.store_ca_key(&new.key_pem).unwrap());
-        id.adopt_trust(&trusting, &at(1)).unwrap();
-        id.adopt_trust(&switched, &at(2)).unwrap();
+        id.adopt_trust(&trusting, &at(1), None).unwrap();
+        id.adopt_trust(&switched, &at(2), None).unwrap();
         // What a share that raced the switch stores: the signing key again, as the next key.
         write(&id.dir.join("ca-next.key"), new.key_pem.as_bytes(), true).unwrap();
-        id.adopt_trust(&new.cert_pem, &at(3)).unwrap();
+        id.adopt_trust(&new.cert_pem, &at(3), None).unwrap();
         for f in ["ca-old.key", "ca-next.key", "ca-pending.key"] {
             assert!(!id.dir.join(f).exists(), "{f} is left");
         }
         assert!(id.reload().signs_now());
+    }
+
+    // REQ: CLU-001 (ADR-1143; upstream 3cdda4a9d) - a node never issues or signs from a key that
+    // isn't the key of the CA that signs now: a switch caught half done (the key moved, the bundle
+    // not yet), or a key a node missed.
+    #[test]
+    fn clu_001_nothing_is_issued_from_a_key_that_isnt_the_signing_cas() {
+        let d = tempfile::tempdir().unwrap();
+        let id = Identity::init(d.path(), "home", vec!["https://p:8443".into()], "x").unwrap();
+        assert!(id.ca_key_pem().is_ok());
+        let other = pki::new_ca_labeled("home", "other").unwrap();
+        write(&id.dir.join("ca.key"), other.key_pem.as_bytes(), true).unwrap();
+        let key = pki::new_node_key().unwrap();
+        assert!(id.ca_key_pem().is_err());
+        assert!(id.issue_for(&key.csr_pem, &[]).is_err());
+        let t = id.create_token(60, None);
+        assert!(t.is_err(), "a token was made without the signing key");
+    }
+
+    // REQ: CLU-001 (ADR-1143) - the operator's recovery: removing the mark lets the next manifest
+    // from the primary be taken (a mark ahead of every real manifest refuses them all).
+    #[test]
+    fn clu_001_resetting_the_trust_mark_lets_the_next_manifest_in() {
+        let d = tempfile::tempdir().unwrap();
+        let id = Identity::init(d.path(), "home", vec!["https://p:8443".into()], "x").unwrap();
+        let new = pki::new_ca_labeled("home", "next").unwrap();
+        let at = |seq| TrustVersion {
+            cluster_id: id.meta.cluster_id.clone(),
+            epoch: 1,
+            seq,
+        };
+        let bundle = format!("{}{}", id.ca_pem, new.cert_pem);
+        assert_eq!(
+            id.adopt_trust(&id.ca_pem, &at(900), None),
+            Ok(TrustStep::Unchanged)
+        );
+        assert_eq!(id.adopt_trust(&bundle, &at(5), None), Ok(TrustStep::Older));
+        assert_eq!(id.reset_trust_mark(), Ok(true));
+        assert_eq!(id.reset_trust_mark(), Ok(false));
+        assert_eq!(
+            id.adopt_trust(&bundle, &at(5), None),
+            Ok(TrustStep::Changed)
+        );
+        assert_eq!(id.trust_mark().map(|m| m.seq), Some(5));
+    }
+
+    // REQ: CLU-001 (ADR-1143) - a CA that signed here and was replaced never signs again and is
+    // never trusted again once dropped, whatever a manifest says (its key may have leaked).
+    #[test]
+    fn clu_001_a_replaced_ca_never_signs_or_gets_trusted_again() {
+        let d = tempfile::tempdir().unwrap();
+        let id = Identity::init(d.path(), "home", vec!["https://p:8443".into()], "x").unwrap();
+        let old = id.ca_pem.clone();
+        let new = pki::new_ca_labeled("home", "next").unwrap();
+        let at = |seq| TrustVersion {
+            cluster_id: id.meta.cluster_id.clone(),
+            epoch: 1,
+            seq,
+        };
+        let step = |b: String, seq| id.adopt_trust(&b, &at(seq), None).unwrap();
+        assert_eq!(
+            step(format!("{old}{}", new.cert_pem), 1),
+            TrustStep::Changed
+        );
+        assert_eq!(
+            step(format!("{}{old}", new.cert_pem), 2),
+            TrustStep::Changed
+        );
+        assert_eq!(id.retired_cas().len(), 1);
+        // Back to the old CA first, with no mark to say it is older: refused.
+        assert_eq!(step(format!("{old}{}", new.cert_pem), 3), TrustStep::Older);
+        assert_eq!(step(old.clone(), 4), TrustStep::Older);
+        assert_eq!(step(new.cert_pem.clone(), 5), TrustStep::Changed);
+        // Dropped: it can't be added back beside the new one.
+        assert_eq!(step(format!("{}{old}", new.cert_pem), 6), TrustStep::Older);
+        assert_eq!(pki::certs_of(&id.reload().ca_pem).len(), 1);
     }
 
     #[test]

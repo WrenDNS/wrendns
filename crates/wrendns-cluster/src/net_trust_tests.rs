@@ -94,10 +94,15 @@ impl Rotating {
         Arc::new(Signed::sign(m, key).unwrap())
     }
 
+    /// The trust step as the followers take it: `m`, signed the way the primary signs it.
+    fn adopt(&self, m: &ClusterManifest) -> bool {
+        adopt_manifest_trust(&self.node, &self.signed(m), m)
+    }
+
     /// Takes the CAs of each manifest in turn, as the node's follower does.
     fn take(&self, steps: &[(u64, u64, String)]) {
         for (epoch, seq, bundle) in steps {
-            adopt_manifest_trust(&self.node, &self.manifest(*epoch, *seq, bundle));
+            self.adopt(&self.manifest(*epoch, *seq, bundle));
         }
     }
 
@@ -193,7 +198,7 @@ fn clu_001_trust_is_not_taken_from_an_older_manifest() {
     assert_eq!(r.trust(), ["new"]);
     assert!(!r.has("ca-old.key"));
     for (epoch, seq, bundle) in steps[..3].iter().rev() {
-        adopt_manifest_trust(&r.node, &r.manifest(*epoch, *seq, bundle));
+        r.adopt(&r.manifest(*epoch, *seq, bundle));
         assert_eq!(
             r.trust(),
             ["new"],
@@ -396,4 +401,110 @@ fn clu_001_a_node_without_a_trust_mark_starts_one_with_its_next_manifest() {
         ["new", "other"],
         "a manifest older than the head was taken"
     );
+}
+
+use crate::wire::{Body, Frame, Hello};
+
+/// A Hello from `node_id` saying whether it is the primary, at `epoch`.
+fn hello(r: &Rotating, node_id: &str, primary: bool, epoch: u64) -> Frame {
+    Frame {
+        body: Some(Body::Hello(Hello {
+            protocol: crate::wire::PROTOCOL,
+            cluster_id: r.node.identity.meta.cluster_id.clone(),
+            node_id: node_id.to_owned(),
+            version: "0.1.0".into(),
+            site: "x".into(),
+            eligible: true,
+            advertise: vec![],
+            epoch,
+            applied_seq: 0,
+            primary,
+            config_source: String::new(),
+            instance: String::new(),
+            features: Vec::new(),
+            api_url: String::new(),
+            source_commit: String::new(),
+        })),
+    }
+}
+
+// REQ: CLU-001, CLU-005 (ADR-1143) — a manifest frame is taken only from the node this one
+// believes is the primary, as a key share is: the same signed manifest from another peer (a
+// replay) goes no further than the frame handler.
+#[test]
+fn clu_001_a_manifest_from_a_peer_that_isnt_the_primary_goes_nowhere() {
+    let r = Rotating::new();
+    let signed = r.signed(&r.manifest(1, 1, &r.before()));
+    let frame = || manifest_frame(&signed);
+    let mut incoming = r.node.incoming();
+    let mut replayer = Some("node-a".to_owned());
+    let echo = EchoSlot::default();
+    for (who, primary) in [("node-a", false), ("node-b", true)] {
+        let mut peer = Some(who.to_owned());
+        r.node
+            .on_frame(&mut peer, hello(&r, who, primary, 1), "inbound", &echo)
+            .unwrap();
+    }
+    r.node
+        .on_frame(&mut replayer, frame(), "inbound", &echo)
+        .unwrap();
+    assert!(
+        incoming.borrow_and_update().is_none(),
+        "a manifest from a peer that isn't the primary was taken"
+    );
+    let mut primary = Some("node-b".to_owned());
+    r.node
+        .on_frame(&mut primary, frame(), "inbound", &echo)
+        .unwrap();
+    assert!(incoming.borrow_and_update().is_some());
+}
+
+// REQ: CLU-001, CLU-005 (ADR-1143) — a node with no trust mark (a fresh join, an upgrade) takes
+// no CAs from a manifest older than the configuration it runs: after the rotation finished, the
+// switch's `[new, old]` (signed by the new CA, so it verifies) can't re-trust the retired CA. Red
+// without the floor: the same replay on a node that doesn't know what it runs moves trust back.
+#[test]
+fn clu_001_with_no_mark_the_applied_version_is_the_floor() {
+    let replay = |floor: (u64, u64)| {
+        let r = Rotating::new();
+        r.take(&whole_rotation(&r));
+        // A fresh join: no mark, and no memory of the CA that signed before.
+        let _ = std::fs::remove_file(r.dir().join(MARK));
+        let _ = std::fs::remove_file(r.dir().join("ca.retired"));
+        *r.node.applied_floor.lock().unwrap() = floor;
+        r.take(&[(1, 3, r.switched())]);
+        r.trust()
+    };
+    assert_eq!(replay((1, 4)), ["new"], "the retired CA is trusted again");
+    assert_eq!(
+        replay((0, 0)),
+        ["new", "old"],
+        "(the replay does move trust when the node doesn't know what it runs)"
+    );
+}
+
+// REQ: CLU-001 (ADR-1143) — after the switch, a manifest signed by the retiring CA's key moves
+// no trust, whatever it says: only the CA that signs now (or the one a switch promotes) does.
+// Nor does an epoch far ahead of any this node knows of, even signed by the signing CA: that
+// would pin the trust mark above every real manifest. The real steps are taken after both.
+#[test]
+fn clu_001_a_forged_manifest_cant_pin_trust_or_the_mark() {
+    let r = Rotating::new();
+    r.take(&whole_rotation(&r)[..3]);
+    assert_eq!(r.trust(), ["new", "old"]);
+    let mark = r.node.identity.trust_mark().unwrap();
+    // Signed by the retiring CA (the old key), at a huge version.
+    assert!(!r.adopt(&r.manifest(1, 9_999, &r.before())));
+    // Signed by the new (signing) CA, at an epoch far above any known.
+    assert!(!r.adopt(&r.manifest(u64::MAX, u64::MAX, &r.retired())));
+    assert!(!r.adopt(&r.manifest(1_000, 1, &r.retired())));
+    assert_eq!(r.trust(), ["new", "old"]);
+    assert_eq!(
+        r.node.identity.trust_mark().unwrap(),
+        mark,
+        "the mark moved"
+    );
+    // The real retire is taken.
+    assert!(r.adopt(&r.manifest(1, 4, &r.retired())));
+    assert_eq!(r.trust(), ["new"]);
 }

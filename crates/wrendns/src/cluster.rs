@@ -1616,6 +1616,7 @@ pub(crate) fn rotate_ca(
     cfg: &wrendns_config::Config,
     out: &mut impl Write,
     status: bool,
+    reset_trust_mark: bool,
 ) -> ExitCode {
     use wrendns_cluster::rotation;
     let id = match Identity::load(data_dir(cfg)) {
@@ -1623,6 +1624,24 @@ pub(crate) fn rotate_ca(
         Ok(None) => return fail("this node isn't in a cluster"),
         Err(e) => return fail(&e),
     };
+    // REQ: CLU-001 (ADR-1143) - the operator's recovery if a trust mark is ever wrong.
+    if reset_trust_mark {
+        return match id.reset_trust_mark() {
+            Ok(had) => {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    if had {
+                        "The trust mark is removed: the next configuration from the primary is taken, and starts a new one."
+                    } else {
+                        "This node has no trust mark."
+                    }
+                );
+                ExitCode::SUCCESS
+            }
+            Err(e) => fail(&e),
+        };
+    }
     if status {
         match rotation::current(&id) {
             None => {
@@ -1752,7 +1771,7 @@ pub(crate) fn witness(cfg: &wrendns_config::Config) -> ExitCode {
 }
 
 /// What a witness keeps from the primary's signed manifest: the member registry and the
-/// failover mode (ADR-056). Returns whether the manifest verified.
+/// failover mode (ADR-056). Returns whether the manifest verified and was in order.
 ///
 /// REQ: CLU-005, CLU-001 (T5.4c, ADR-1143; upstream d895e106d) — checked against the CAs the
 /// witness trusts now, as the replica's follower checks them (`net::verify_now`): a rotation
@@ -1767,6 +1786,13 @@ fn witness_keep(cluster: &Cluster, signed: &wrendns_cluster::sync::Signed) -> bo
             return false;
         }
     };
+    // REQ: CLU-001, CLU-005 (ADR-1143) - in order, as the trust path takes manifests: one it
+    // refuses (an older version, an epoch far ahead, not signed by the signing CA) rewrites
+    // neither the registry nor the failover mode. `follow_trust` takes the same step for the
+    // same frame; a version already taken is taken again without change.
+    if !net::adopt_manifest_trust(cluster, signed, &m) {
+        return false;
+    }
     debug!(
         epoch = m.epoch,
         seq = m.seq,
@@ -1845,6 +1871,50 @@ pub(crate) fn parse_ttl(s: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ: CLU-005, CLU-001 (ADR-1143) - a witness keeps the registry and the failover mode only
+    /// from a manifest that is in order, as the trust path takes manifests: a replayed older one
+    /// (it still verifies) rewrites neither.
+    #[test]
+    fn clu_005_a_witness_ignores_a_replayed_older_manifest() {
+        use wrendns_cluster::node::NodeRecord;
+        use wrendns_cluster::sync::{ClusterManifest, Signed};
+        let dir = tempfile::tempdir().unwrap();
+        let id =
+            Identity::init(dir.path(), "home", vec!["https://127.0.0.1:1".into()], "w").unwrap();
+        let witness = Cluster::new(id, "0.1.0");
+        let key = std::fs::read_to_string(dir.path().join("cluster").join("ca.key")).unwrap();
+        let bundle = witness.identity.reload().ca_pem;
+        let signed = |seq: u64, failover: &str| {
+            let m = ClusterManifest {
+                cluster_id: witness.identity.meta.cluster_id.clone(),
+                epoch: 1,
+                seq,
+                primary: "p".into(),
+                ca_bundle: bundle.clone(),
+                nodes: vec![NodeRecord {
+                    node_id: format!("node-{seq}"),
+                    site: "lab".into(),
+                    eligible: true,
+                    advertise: vec![],
+                    joined: 0,
+                    witness: false,
+                    ephemeral: false,
+                }],
+                failover: failover.into(),
+                ..ClusterManifest::default()
+            };
+            Signed::sign(&m, &key).unwrap()
+        };
+        assert!(witness_keep(&witness, &signed(9, "auto")));
+        assert!(!witness_keep(&witness, &signed(5, "manual")));
+        let now = witness.identity.reload();
+        assert!(now.registry().iter().any(|n| n.node_id == "node-9"));
+        assert!(!now.registry().iter().any(|n| n.node_id == "node-5"));
+        assert_eq!(now.meta.failover, "auto");
+        // The same version again is kept (a primary sends its head to every new stream).
+        assert!(witness_keep(&witness, &signed(9, "auto")));
+    }
 
     /// REQ: CLU-005 (ADR-056), CLU-001 (T5.4c, ADR-1143) — a witness keeps taking the registry and
     /// the failover mode from the primary's manifests after a CA rotation: it checks them against

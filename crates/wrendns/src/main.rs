@@ -591,6 +591,11 @@ enum ClusterCommand {
         /// Show the rotation's phase and which members it's waiting for.
         #[arg(long)]
         status: bool,
+        /// Recovery: forget which configuration version this node last took its trusted CAs from
+        /// (`cluster/ca.version`), so its next manifest from the primary is taken. Use it only if
+        /// the node refuses the primary's CA steps (ADR-1143).
+        #[arg(long, conflicts_with = "status")]
+        reset_trust_mark: bool,
     },
     /// Join tokens (run on the primary).
     Token {
@@ -1296,9 +1301,10 @@ fn run_cluster(command: ClusterCommand, config: Vec<PathBuf>) -> ExitCode {
             cluster::set_failover(&cfg, &mut io::stdout().lock(), &mode)
         }
         ClusterCommand::Witness => cluster::witness(&cfg),
-        ClusterCommand::RotateCa { status } => {
-            cluster::rotate_ca(&cfg, &mut io::stdout().lock(), status)
-        }
+        ClusterCommand::RotateCa {
+            status,
+            reset_trust_mark,
+        } => cluster::rotate_ca(&cfg, &mut io::stdout().lock(), status, reset_trust_mark),
         ClusterCommand::Token {
             command:
                 ClusterTokenCommand::Create {

@@ -45,6 +45,12 @@ pub fn stale_issuer(cert_pem: &str, ca_bundle: &str) -> bool {
 
 /// Signs `peer`'s renewal request (on a node holding the cluster key).
 pub fn answer(cluster: &Cluster, peer: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    // REQ: CLU-001 (ADR-1143) - under the key-file lock: the bundle and the key are read, and the
+    // certificate issued, with no rotation step half done.
+    let lock = crate::node::key_files_lock(&cluster.identity.dir);
+    let _held = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let id = cluster.identity.reload();
     if !id.holds_ca() {
         return Err("this node doesn't hold the cluster key".into());
