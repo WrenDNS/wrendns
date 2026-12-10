@@ -27,7 +27,7 @@
   <div class="notice banner" role="status" data-testid="update-banner" data-state="available">
     <strong>Version {o.available.version} is available</strong>
     {o.nodes.length === 1 ? 'for this node' : `for ${late.length} of ${o.nodes.length} nodes`}.
-    {#if o.available.notesUrl}<a href={o.available.notesUrl} target="_blank" rel="noreferrer">What's new</a>{/if}
+    {#if o.available.notesUrl?.startsWith('https://')}<a href={o.available.notesUrl} target="_blank" rel="noreferrer">What's new</a>{/if}
     {#if can('admin') && canOffer(o)}
       <button class="primary" onclick={() => openUpdate('plan')} data-testid="update-open">Update</button>
     {:else if can('operator')}

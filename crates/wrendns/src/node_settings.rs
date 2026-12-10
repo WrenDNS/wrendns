@@ -249,7 +249,10 @@ pub(crate) fn plan(src: &Sources, state: &State, w: &ManagedWrite) -> Result<Man
     let impact = if stored.is_some() && w.kind == ManagedKind::Updates && !restart_changed {
         format!(
             "Applies at once on `{node}`: {}",
-            if after.get("from_ui") == Some(&Value::Bool(false)) {
+            if before.get("from_ui") == after.get("from_ui") {
+                // REQ: OPS-004 (ADR-1125 point 31) - only the check interval moved.
+                "its next release check follows the new interval (on the primary it also sets how fresh the release every node shows is)."
+            } else if after.get("from_ui") == Some(&Value::Bool(false)) {
                 "the Update button is hidden for it and it refuses the cluster's update order."
             } else {
                 "it can be updated from the web UI again (where its update helper allows it)."
@@ -340,13 +343,15 @@ fn may_change_for_write(
 pub(crate) const FROM_UI_NOT_A_LOCK: &str = "This switch hides the Update button for this node and makes it refuse the cluster's update order. It is not a lock: the update helper runs as root and does not read it. To lock updates from the UI on this node, set `[updates] from_ui = false` in `/etc/wrendns/wrendns.toml` or run `sudo wrendns update-helper disable`.";
 
 /// REQ: API-910 (T43.4) - the fields of a section that need a restart: all of them, except
-/// `[updates] from_ui`, which the node reads at each update order (so it applies at once).
+/// `[updates] from_ui` (and `check_interval_secs`, ADR-1125 point 31), which the node reads at each update order (so it applies at once).
 fn restart_fields(kind: ManagedKind, v: &Value) -> Value {
     let mut v = v.clone();
     if kind == ManagedKind::Updates
         && let Value::Object(o) = &mut v
     {
         o.remove("from_ui");
+        // REQ: OPS-004 (ADR-1125 point 31) - the check loop reads its interval while it waits.
+        o.remove("check_interval_secs");
     }
     v
 }

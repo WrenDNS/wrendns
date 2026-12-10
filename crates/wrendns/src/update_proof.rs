@@ -306,6 +306,7 @@ pub(crate) fn op_detail(op: &Op) -> serde_json::Value {
         Op::Skip { node } => json!({"operation": "skip", "node": node}),
         Op::Cancel => json!({"operation": "cancel"}),
         Op::Plan => json!({"operation": "plan"}),
+        Op::Check => json!({"operation": "check"}),
         // REQ: API-910 — a flow's begin names the operation it is for; a return or a code names
         // nothing of the flow (its state, code, binding and handle are secrets).
         Op::OidcBegin {

@@ -5798,9 +5798,18 @@
       "type": "object",
       "properties": {
         "check": {
-          "description": "Read this build's channel's signed release index once a day to see whether a newer\nbuild exists. `false`: nothing leaves the node, and the status is `off`.",
+          "description": "Read this build's channel's signed release index (every `check_interval_secs`) to see\nwhether a newer build exists. `false`: nothing leaves the node, and the status is `off`.",
           "type": "boolean",
           "default": true
+        },
+        "check_interval_secs": {
+          "description": "REQ: OPS-004, CLU-902 (ADR-1125 point 31) — how often, in seconds, this node reads the\nsigned release index (900 to 604800). Unset: the channel's default, 3600 (an hour) on edge\nand 86400 (a day) on stable. A failed check is tried again after the interval or an hour,\nwhichever is shorter. Applies on reload. In a cluster the primary's value decides how fresh\nthe release every node shows is (the primary is the source), so set it there.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
         },
         "from_ui": {
           "description": "`false` turns off updates from the web UI on this node: the root update helper reads\nthis key from the root-owned configuration files and refuses every install\n(`disabled`). `sudo wrendns self-update` is unaffected.",

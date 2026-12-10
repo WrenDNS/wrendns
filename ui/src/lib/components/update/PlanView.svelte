@@ -83,7 +83,7 @@
   {:else if plan}
     <h3>Version {plan.targetVersion} <span class="muted small">({plan.channel} channel)</span><HelpButton id="update-rollout" /></h3>
     <p class="small" data-testid="update-plan-release">
-      {#if plan.notesUrl}<a href={plan.notesUrl} target="_blank" rel="noreferrer">Release notes</a> ·{/if}
+      {#if plan.notesUrl?.startsWith('https://')}<a href={plan.notesUrl} target="_blank" rel="noreferrer">Release notes</a> ·{/if}
       release index of <span data-testid="update-plan-date">{plan.date}</span> · planned by {name(plan.primary)}, the primary
     </p>
 
