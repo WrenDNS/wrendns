@@ -1606,6 +1606,35 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
     }
 }
 
+/// The largest `cluster.git.max_bytes` (64 MiB). REQ: CLU-003 (ADR-1144).
+const GIT_MAX_BYTES_CEILING: u64 = 64 * 1024 * 1024;
+
+/// Whether `url` is a plain `http://` URL whose host is this machine itself: exactly
+/// `127.0.0.1`, `localhost` or `[::1]`, with an optional port, then `/` or the end, and no
+/// user information. Anything else (a longer name that starts the same way, a name after an
+/// `@`) is not loopback. REQ: CLU-003 (ADR-1144).
+fn is_loopback_http(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split_once('/').map_or(rest, |(a, _)| a);
+    let (host, tail) = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(i) => authority.split_at(i + 1),
+            None => return false,
+        }
+    } else {
+        authority
+            .find(':')
+            .map_or((authority, ""), |i| authority.split_at(i))
+    };
+    let port_ok = tail.is_empty()
+        || tail.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()
+        });
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]") && port_ok
+}
+
 // REQ: CLU-001 — the cluster port can't share an address with a listener (both default to
 // 8443 for DoH and the cluster channel).
 fn cluster(cfg: &Config, r: &mut Report<'_>) {
@@ -1646,10 +1675,7 @@ fn cluster(cfg: &Config, r: &mut Report<'_>) {
     // REQ: CLU-003 (ADR-049) — the Git config source.
     if let Some(g) = &c.git {
         let repo = g.repo.as_str();
-        let local_http = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
-            .iter()
-            .any(|p| repo.starts_with(p));
-        if !repo.starts_with("https://") && !local_http {
+        if !repo.starts_with("https://") && !is_loopback_http(repo) {
             r.err(
                 "cluster.git.repo",
                 "must be an https:// URL (plain http only on this host, for testing)",
@@ -1667,6 +1693,12 @@ fn cluster(cfg: &Config, r: &mut Report<'_>) {
         }
         if g.poll_secs < 5 {
             r.err("cluster.git.poll_secs", "must be at least 5");
+        }
+        // REQ: CLU-003 (ADR-1144) — a fetch may inflate 16 times `max_bytes` in all, so the
+        // setting has a ceiling: 64 MiB for one file is far beyond a settings file, and 16 times
+        // it (1 GiB) still fits an address space of 32 bits.
+        if g.max_bytes.bytes() > GIT_MAX_BYTES_CEILING {
+            r.err("cluster.git.max_bytes", "must be at most 64MiB");
         }
         if g.require_signed && g.allowed_signers_file.is_none() {
             r.err(

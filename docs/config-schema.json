@@ -3107,7 +3107,7 @@
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "max_bytes": {
-          "description": "Largest file accepted.",
+          "description": "Largest file accepted, at most 64 MiB. A fetch reads at most 16 times this in all.",
           "default": "1MiB",
           "oneOf": [
             {

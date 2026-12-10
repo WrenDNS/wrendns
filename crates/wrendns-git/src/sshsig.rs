@@ -11,8 +11,9 @@ fn take_string<'a>(b: &mut &'a [u8]) -> Result<&'a [u8], String> {
         .try_into()
         .map_err(|_| "sig")?;
     let n = u32::from_be_bytes(len) as usize;
-    let s = b.get(4..4 + n).ok_or("truncated signature")?;
-    *b = &b[4 + n..];
+    let end = n.checked_add(4).ok_or("truncated signature")?;
+    let s = b.get(4..end).ok_or("truncated signature")?;
+    *b = &b[end..];
     Ok(s)
 }
 

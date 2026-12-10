@@ -195,6 +195,15 @@ pub(super) fn link_local(ip: IpAddr) -> bool {
     }
 }
 
+/// REQ: OBS-010, API-002 (ADR-255) — whether `ip` is of the class a fetcher or a mail client
+/// that takes its host from the configuration or an API doesn't connect to (the one [`Client`]
+/// refuses unless `allow_link_local`): link-local, and the cloud metadata address. Loopback and
+/// private ranges are not in it.
+#[must_use]
+pub fn is_link_local_or_metadata(ip: IpAddr) -> bool {
+    link_local(ip)
+}
+
 impl Client {
     /// The client for the TLS configuration `cfg` (ALPN `http/1.1`); the HTTP/2 connector
     /// ([`Client::request_h2`]) is the same configuration offering `h2`.
@@ -906,6 +915,16 @@ mod tests {
             "a LAN list is fine"
         );
         assert!(!link_local("fd00::5".parse().unwrap()));
+        // The public name of the same test (a mail client uses it): the same class, no wider.
+        assert!(is_link_local_or_metadata(
+            "169.254.169.254".parse().unwrap()
+        ));
+        assert!(is_link_local_or_metadata(
+            "::ffff:169.254.169.254".parse().unwrap()
+        ));
+        assert!(!is_link_local_or_metadata("127.0.0.1".parse().unwrap()));
+        assert!(!is_link_local_or_metadata("10.0.0.5".parse().unwrap()));
+        assert!(!is_link_local_or_metadata("::1".parse().unwrap()));
         let client = Client::new(Arc::new(Metadata), &[]).unwrap();
         let e = client
             .get(

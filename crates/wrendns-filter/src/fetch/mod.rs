@@ -21,7 +21,7 @@ use wrendns_config::Config;
 
 pub use self::http::{
     BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response, Streamed,
-    SystemResolver,
+    SystemResolver, is_link_local_or_metadata,
 };
 pub use self::store::{ListMeta, Store, content_hash, count_lines};
 
