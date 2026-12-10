@@ -297,6 +297,34 @@ pub struct Heartbeat {
     /// [`CLOUD_BINDING_FETCH`]. Absent when unlinked and from older nodes (which ignore tag 51).
     #[prost(message, optional, tag = "51")]
     pub cloud_binding_head: Option<CloudBindingHeadMsg>,
+    /// REQ: CLU-902, OPS-004 (ADR-1125 point 31, issue #323) - the newest release index this node
+    /// verified, as a summary: every node shows the primary's, so the cluster says one thing and
+    /// the primary's plan is the one the screen names. Absent before the node's first check and
+    /// from older nodes (which ignore tag 52): a node that reads none from the primary shows its
+    /// own index, as before.
+    #[prost(message, optional, tag = "52")]
+    pub update_latest: Option<UpdateLatestMsg>,
+}
+
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) - the newest verified release as a node's heartbeat
+/// carries it: for display only. Nothing is installed or planned from it; the plan is the
+/// primary's own, from its own verified index.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UpdateLatestMsg {
+    #[prost(string, tag = "1")]
+    pub version: String,
+    #[prost(string, tag = "2")]
+    pub commit: String,
+    #[prost(string, tag = "3")]
+    pub channel: String,
+    #[prost(string, tag = "4")]
+    pub date: String,
+    /// The release notes address, empty when none.
+    #[prost(string, tag = "5")]
+    pub notes_url: String,
+    /// When the node read the index (Unix seconds, the node's clock).
+    #[prost(uint64, tag = "6")]
+    pub checked_s: u64,
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of `cloud_binding` carried in
@@ -787,6 +815,14 @@ mod tests {
                 }],
                 ..UpdateRolloutMsg::default()
             }),
+            update_latest: Some(UpdateLatestMsg {
+                version: "1.4.0-edge.277".into(),
+                commit: "abc1234".into(),
+                channel: "edge".into(),
+                date: "2026-12-10".into(),
+                notes_url: String::new(),
+                checked_s: 1_000,
+            }),
             emergency: Some(true),
             ..Heartbeat::default()
         };
@@ -808,8 +844,35 @@ mod tests {
         assert_eq!(from_old.update_job, None);
         assert_eq!(from_old.update_order, None);
         assert_eq!(from_old.update_rollout, None);
+        // REQ: CLU-902 (ADR-1125 point 31) - an older peer's heartbeat has no summary.
+        assert_eq!(from_old.update_latest, None);
         assert_eq!(from_old.emergency, None);
         assert!(from_old.ready);
+    }
+
+    // REQ: CLU-902 (ADR-1125 point 31) - a node from before the release summary decodes a heartbeat
+    // that carries it (tag 52) and reads every field it knows unchanged, and a new node reads the
+    // old node's heartbeat as "no summary".
+    #[test]
+    fn clu_902_old_node_accepts_new_heartbeat() {
+        let hb = Heartbeat {
+            ts_ms: 9,
+            epoch: 2,
+            ready: true,
+            primary: Some(true),
+            api_url: Some("https://192.0.2.9:8443".into()),
+            update_latest: Some(UpdateLatestMsg {
+                version: "1.4.0-edge.277".into(),
+                checked_s: 5,
+                ..UpdateLatestMsg::default()
+            }),
+            ..Heartbeat::default()
+        };
+        let old = HeartbeatN1::decode(&hb.encode_to_vec()[..]).unwrap();
+        assert_eq!(old.ts_ms, 9);
+        assert_eq!(old.primary, Some(true));
+        let from_old = Heartbeat::decode(&old.encode_to_vec()[..]).unwrap();
+        assert_eq!(from_old.update_latest, None);
     }
 
     /// The rollout record and a step as a T43.4 build decodes them: tags 1 to 6 and 1 to 5.

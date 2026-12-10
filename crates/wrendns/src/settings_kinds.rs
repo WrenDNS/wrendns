@@ -170,7 +170,8 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
         ManagedKind::Cache => CACHE_KEYS,
         ManagedKind::Support => &["persist_logs"],
         // REQ: API-910 (T43.4) - `from_ui`: the node's own switch for updates from the web UI.
-        ManagedKind::Updates => &["check", "from_ui"],
+        // REQ: OPS-004 (ADR-1125 point 31) - `check_interval_secs`: this node's check interval.
+        ManagedKind::Updates => &["check", "from_ui", "check_interval_secs"],
         ManagedKind::Dnssec => &["mode", "negative_trust_anchors", "aggressive_nsec"],
         // REQ: FLT-004 (T27.11), FLT-901 (T24.29) - the list refresh settings and the two fields
         // that bound the category selection.

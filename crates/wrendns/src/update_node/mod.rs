@@ -266,9 +266,11 @@ pub(crate) fn how(install: &str, channel: &str, helper: Option<&HelperView>) -> 
         HelperState::Off => format!(
             "Updates from the web UI are turned off for this node (Allow updates from the web UI, on Settings → System). To update by hand: {by_hand}. In a cluster, replicas first."
         ),
-        HelperState::Present => format!(
-            "The update helper is installed on this node, so it can be updated from here. To update by hand: {by_hand}. In a cluster, replicas first."
-        ),
+        // REQ: OPS-903, API-910 (ADR-1125 point 31, issue #323) - the button is the way; the by-hand
+        // command is not named here (the UI keeps it under "Update by hand instead").
+        HelperState::Present => {
+            "The update helper is installed on this node, so it can be updated from here: when a newer release is available, start it with Update cluster (Update this node on a single node) on this page.".to_owned()
+        }
     }
 }
 

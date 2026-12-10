@@ -87,3 +87,38 @@ async fn ops_004_check_now_respects_check_off() {
     assert_eq!(st.error, None);
     assert_eq!(st.checked_unix_seconds, None);
 }
+
+/// REQ: OPS-004 (ADR-1125 point 31) — the next check follows the interval; after a failure, the
+/// interval or an hour, whichever is shorter.
+#[test]
+fn ops_004_check_wait_follows_interval_and_failure_retries_within_an_hour() {
+    let day = Duration::from_hours(24);
+    let quarter = Duration::from_mins(15);
+    assert_eq!(wait_after(true, day), day);
+    assert_eq!(wait_after(false, day), Duration::from_hours(1));
+    assert_eq!(wait_after(true, quarter), quarter);
+    assert_eq!(wait_after(false, quarter), quarter);
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — a plan reads the index again when the last check is a minute
+/// old or more (or none was made), and not before.
+#[tokio::test]
+async fn clu_902_plan_refreshes_stale_index() {
+    assert!(stale(None, 1_000));
+    assert!(stale(Some(1_000 - 60), 1_000));
+    assert!(stale(Some(1), 1_000));
+    assert!(!stale(Some(1_000 - 59), 1_000));
+    assert!(!stale(Some(1_000), 1_000));
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    refresh_if_stale(Some(900), 1_000, async {
+        ran.store(true, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
+    ran.store(false, std::sync::atomic::Ordering::SeqCst);
+    refresh_if_stale(Some(990), 1_000, async {
+        ran.store(true, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
+}

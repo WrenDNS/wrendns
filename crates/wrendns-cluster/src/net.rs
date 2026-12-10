@@ -609,6 +609,29 @@ pub struct UpdateMark {
     pub job: Option<crate::wire::UpdateJobMsg>,
     pub order: Option<crate::wire::UpdateOrderMsg>,
     pub rollout: Option<crate::wire::UpdateRolloutMsg>,
+    /// REQ: CLU-902, OPS-004 (ADR-1125 point 31) - the newest release index it verified, for
+    /// display (every node shows the primary's). Absent from an older node.
+    pub latest: Option<crate::wire::UpdateLatestMsg>,
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — a peer's release summary is shown to administrators, so each
+/// text is cut to a sane length (a real one is a version, a hash, a channel, a date, an address).
+fn bounded_latest(mut l: crate::wire::UpdateLatestMsg) -> crate::wire::UpdateLatestMsg {
+    fn cut(s: &mut String, max: usize) {
+        if s.len() > max {
+            let mut end = max;
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.truncate(end);
+        }
+    }
+    cut(&mut l.version, 64);
+    cut(&mut l.commit, 64);
+    cut(&mut l.channel, 32);
+    cut(&mut l.date, 64);
+    cut(&mut l.notes_url, 512);
+    l
 }
 
 /// REQ: CLU-902 (ADR-1124 point 16) — a rollout record a node keeps: at most 64 steps and 8 KiB.
@@ -3016,6 +3039,7 @@ impl Cluster {
                 update_job: l.update.job.clone(),
                 update_order: l.update.order.clone(),
                 update_rollout: l.update.rollout.clone(),
+                update_latest: l.update.latest.clone(),
                 emergency: Some(matches!(self.role().0, Role::Emergency)),
                 maintenance_update: l
                     .maintenance
@@ -3236,6 +3260,7 @@ impl Cluster {
                         job: hb.update_job.take(),
                         order: hb.update_order.take(),
                         rollout: bounded_rollout(hb.update_rollout.take()),
+                        latest: hb.update_latest.take().map(bounded_latest),
                     };
                     m.last_seen_ms = now;
                     if !hb.trust_fp.is_empty() {

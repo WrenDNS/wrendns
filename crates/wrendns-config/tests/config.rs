@@ -109,6 +109,41 @@ fn ops_005_env_override_applies() {
     assert_eq!(c.cache.max_bytes, ByteSize::mib(64));
 }
 
+// REQ: OPS-004 (ADR-1125 point 31) — the check interval: unset means the channel's default (an hour
+// on edge, a day on stable); a set value is kept.
+#[test]
+fn ops_004_check_interval_default_by_channel() {
+    let c = load_str("").unwrap().config.updates;
+    assert_eq!(c.check_interval_secs, None);
+    assert_eq!(c.effective_check_interval_secs("edge"), 3_600);
+    assert_eq!(c.effective_check_interval_secs("stable"), 86_400);
+    let c = load_str("[updates]\ncheck_interval_secs = 900\n")
+        .unwrap()
+        .config
+        .updates;
+    assert_eq!(c.effective_check_interval_secs("edge"), 900);
+    assert_eq!(c.effective_check_interval_secs("stable"), 900);
+    // Unset is left out when written, so an older reader of a stored section keeps reading it.
+    let v = serde_json::to_value(wrendns_config::UpdatesConfig::default()).unwrap();
+    assert!(v.get("check_interval_secs").is_none());
+}
+
+// REQ: OPS-004 (ADR-1125 point 31) — 900 to 604800 seconds; anything else is refused by name.
+#[test]
+fn ops_004_check_interval_range_rejected() {
+    for ok in [900, 3_600, 604_800] {
+        assert!(load_str(&format!("[updates]\ncheck_interval_secs = {ok}\n")).is_ok());
+    }
+    for bad in [0, 899, 604_801] {
+        let errs = load_str(&format!("[updates]\ncheck_interval_secs = {bad}\n")).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.path == "updates.check_interval_secs" && e.message.contains("900")),
+            "{errs:?}"
+        );
+    }
+}
+
 // REQ: OPS-903 (design 4.3) — a node loads a file that sets the update helper's off switch,
 // `[updates] from_ui = false`, and the same switch from its environment; it is on by default.
 #[test]

@@ -2801,8 +2801,8 @@ impl Default for DnssecConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct UpdatesConfig {
-    /// Read this build's channel's signed release index once a day to see whether a newer
-    /// build exists. `false`: nothing leaves the node, and the status is `off`.
+    /// Read this build's channel's signed release index (every `check_interval_secs`) to see
+    /// whether a newer build exists. `false`: nothing leaves the node, and the status is `off`.
     pub check: bool,
     /// Where to read the index instead of GitHub (a mirror); its signature is still checked
     /// with the release key built into the binary.
@@ -2814,6 +2814,27 @@ pub struct UpdatesConfig {
     // REQ: OPS-903 (ADR-1124 point 3, design 4.3) — the node only loads the key; the helper
     // reads it itself (`updatehelper/unitview.rs`).
     pub from_ui: bool,
+    /// REQ: OPS-004, CLU-902 (ADR-1125 point 31) — how often, in seconds, this node reads the
+    /// signed release index (900 to 604800). Unset: the channel's default, 3600 (an hour) on edge
+    /// and 86400 (a day) on stable. A failed check is tried again after the interval or an hour,
+    /// whichever is shorter. Applies on reload. In a cluster the primary's value decides how fresh
+    /// the release every node shows is (the primary is the source), so set it there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_interval_secs: Option<u32>,
+}
+
+/// REQ: OPS-004 (ADR-1125 point 31) — the range of `[updates] check_interval_secs`.
+pub const UPDATE_CHECK_INTERVAL_MIN_SECS: u32 = 900;
+pub const UPDATE_CHECK_INTERVAL_MAX_SECS: u32 = 604_800;
+
+impl UpdatesConfig {
+    /// REQ: OPS-004 (ADR-1125 point 31) — the seconds between index checks for a build on
+    /// `channel`: the setting, else 3600 on `edge` and 86400 on anything else.
+    #[must_use]
+    pub fn effective_check_interval_secs(&self, channel: &str) -> u32 {
+        self.check_interval_secs
+            .unwrap_or(if channel == "edge" { 3_600 } else { 86_400 })
+    }
 }
 
 impl Default for UpdatesConfig {
@@ -2822,6 +2843,7 @@ impl Default for UpdatesConfig {
             check: true,
             index_url: None,
             from_ui: true,
+            check_interval_secs: None,
         }
     }
 }

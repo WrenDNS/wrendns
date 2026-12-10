@@ -2605,3 +2605,61 @@ fn api_910_update_metrics_in_metrics() {
         assert!(!l.contains("node="), "{l}");
     }
 }
+
+// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — "check now" from a replica is the `check` operation:
+// it parses as the wire carries it, is never performed as a rollout step, and an older primary,
+// whose operation list stops at `plan`, refuses it as a request that does not parse (so the replica
+// falls back to checking for itself).
+#[test]
+fn clu_902_check_op_wire_and_never_performed() {
+    let ask = Request {
+        op: Op::Check,
+        by: "check".into(),
+        proof: None,
+    };
+    let parsed: Request =
+        serde_json::from_value(json!({"op": {"name": "check"}, "by": "check"})).unwrap();
+    assert_eq!(parsed, ask);
+    assert_eq!(Op::Check.name(), "check");
+    // Never performed as a step of a rollout.
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let hub = Hub::new(dir.path().join(record::FILE));
+    let ok = |_: &crate::http::Sources, _: &Entry, _: &Request| Ok("password".to_owned());
+    let e = perform(
+        &hub,
+        &src,
+        &three(),
+        Some(&target()),
+        &Entry::forwarded("pi-b"),
+        &ask,
+        ok,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "bad_request");
+}
+
+// REQ: CLU-902 (ADR-1125 point 31) — the summary the primary answers a forwarded check with, and a
+// replica keeps for its screen: it round-trips, and is kept per primary.
+#[test]
+fn clu_902_latest_view_round_trips_and_is_kept_per_primary() {
+    let v = LatestView {
+        version: NEW.into(),
+        commit: "abc".into(),
+        channel: "edge".into(),
+        date: "2026-12-10".into(),
+        notes_url: String::new(),
+        checked_s: 42,
+    };
+    let back: LatestView = serde_json::from_value(serde_json::to_value(&v).unwrap()).unwrap();
+    assert_eq!(back, v);
+    // An answer without the optional fields still reads.
+    let min: LatestView = serde_json::from_value(
+        json!({"version": "1.0.0", "commit": "c", "channel": "stable", "date": "d"}),
+    )
+    .unwrap();
+    assert_eq!(min.checked_s, 0);
+    remember_latest("pi-1", v.clone());
+    assert_eq!(forwarded_latest("pi-1"), Some(v));
+    assert_eq!(forwarded_latest("pi-2"), None);
+}

@@ -6665,9 +6665,12 @@ export interface paths {
         };
         get?: never;
         /**
-         * REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4) — `[updates] check` and `from_ui` for one
-         *     node. Admins only.
-         * @description `check`: the node checks for a newer build once a day (or not), from its next start. `from_ui`
+         * REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4), OPS-004 (ADR-1125 point 31) — `[updates] check`,
+         *     `from_ui` and `check_interval_secs` for one node. Admins only.
+         * @description `check`: the node checks for a newer build (or not), from its next start.
+         *     `check_interval_secs` (900 to 604800; leave it out for the channel's default, an hour on edge and
+         *     a day on stable): how often, applied at once; in a cluster the primary's value decides how fresh
+         *     the release every node shows is. `from_ui`
          *     (*Allow updates from the web UI*, on by default): off hides the Update button for the node and
          *     makes it refuse the cluster's update order, at once; it is not a lock (the root update helper
          *     does not read it: `[updates] from_ui = false` in the files, or `sudo wrendns update-helper
@@ -18083,11 +18086,25 @@ export interface components {
         /** @description The newest release this node's channel offers, from the verified index. */
         UpdateTargetInfo: {
             channel: string;
+            /**
+             * Format: int64
+             * @description REQ: CLU-902, OPS-004 (ADR-1125 point 31) — when the node that holds this index read it
+             *     (Unix seconds): the primary, in a cluster.
+             */
+            checkedUnixSeconds?: number | null;
             commit: string;
             /** @description The index's date. */
             date: string;
+            /**
+             * @description The index is the primary's (a replica shows it; the plan is the primary's own). False on a
+             *     single node, on the primary itself, and on a replica whose primary does not send one yet
+             *     (an older build), where the node's own index is shown, as before.
+             */
+            fromPrimary: boolean;
             /** @description The release notes. */
             notesUrl?: string | null;
+            /** @description This node's own build against this release: `available`, `up_to_date` or `newer`. */
+            state?: string | null;
             version: string;
         };
         UpdateUser: {

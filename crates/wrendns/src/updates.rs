@@ -1,4 +1,5 @@
-//! Update status (REQ: OPS-004; T6.9, ADR-046): once a day, read this build's channel's
+//! Update status (REQ: OPS-004; T6.9, ADR-046): every `[updates] check_interval_secs` (an hour on
+//! edge, a day on stable, ADR-1125 point 31), read this build's channel's
 //! signed `releases.json`, verify it with the release key built into this binary, and compare
 //! versions. Off with `[updates] check = false`, and then nothing leaves the node. Never on the
 //! DNS path: a failing check only shows as `unknown`.
@@ -41,6 +42,10 @@ pub(crate) struct Index {
 /// REQ: CLU-902 (T43.5) — the last index this node verified, for the rollout's plan.
 static LAST_INDEX: Mutex<Option<Index>> = Mutex::new(None);
 
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — when the last successful check read the index (Unix
+/// seconds; 0: none yet).
+static LAST_CHECKED_S: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The last index this node verified (none before the first check). Read only by the rollout, which
 /// is built for Unix only (ADR-1125 point 22g: unused, and so a warning, elsewhere).
 #[cfg(unix)]
@@ -49,6 +54,21 @@ pub(crate) fn last_index() -> Option<Index> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
+}
+
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the last verified index as the summary a heartbeat
+/// carries (and the primary answers a replica's "check now" with): none before the first check.
+#[cfg(unix)]
+pub(crate) fn latest_summary() -> Option<wrendns_cluster::wire::UpdateLatestMsg> {
+    let ix = last_index()?;
+    Some(wrendns_cluster::wire::UpdateLatestMsg {
+        version: ix.version,
+        commit: ix.commit,
+        channel: ix.channel,
+        date: ix.date,
+        notes_url: ix.notes.unwrap_or_default(),
+        checked_s: LAST_CHECKED_S.load(std::sync::atomic::Ordering::Relaxed),
+    })
 }
 
 /// Where this build's channel publishes its index (`[updates] index_url` overrides, e.g. a
@@ -152,11 +172,24 @@ async fn check_once(override_url: Option<&str>) -> Result<Index, String> {
     verified(RELEASE_KEY, &index, &sig)
 }
 
-/// Checks now and then once a day until `stop`, keeping `status` current.
+/// REQ: OPS-004 (ADR-1125 point 31) — the wait after a check: the interval, or after a failure the
+/// interval or an hour, whichever is shorter. Read again while waiting (see [`run`]).
+pub(crate) fn wait_after(ok: bool, interval: Duration) -> Duration {
+    if ok {
+        interval
+    } else {
+        interval.min(Duration::from_secs(3600))
+    }
+}
+
+/// Checks a minute after start and then every `interval()` until `stop`, keeping `status`
+/// current. `interval` is read afresh while waiting, so a changed setting applies on reload
+/// without a restart (REQ: OPS-004, ADR-1125 point 31).
 pub(crate) async fn run(
     status: Arc<Mutex<UpdateStatus>>,
     check: bool,
     override_url: Option<String>,
+    interval: impl Fn() -> Duration,
     mut stop: watch::Receiver<bool>,
 ) {
     if !check {
@@ -170,18 +203,23 @@ pub(crate) async fn run(
         return;
     }
     // Not at start-up: let the node settle (and keep restarts from hammering GitHub).
-    let mut wait = Duration::from_secs(60);
+    tokio::select! {
+        _ = stop.changed() => return,
+        () = tokio::time::sleep(Duration::from_secs(60)) => {}
+    }
     loop {
-        tokio::select! {
-            _ = stop.changed() => return,
-            () = tokio::time::sleep(wait) => {}
+        let ok = check_and_record(&status, override_url.as_deref()).await;
+        let at = tokio::time::Instant::now();
+        loop {
+            let wait = wait_after(ok, interval()).saturating_sub(at.elapsed());
+            if wait.is_zero() {
+                break;
+            }
+            tokio::select! {
+                _ = stop.changed() => return,
+                () = tokio::time::sleep(wait.min(Duration::from_secs(60))) => {}
+            }
         }
-        // Try again sooner after a failure.
-        wait = if check_and_record(&status, override_url.as_deref()).await {
-            Duration::from_hours(24)
-        } else {
-            Duration::from_secs(3600)
-        };
     }
 }
 
@@ -195,6 +233,7 @@ async fn check_and_record(status: &Mutex<UpdateStatus>, override_url: Option<&st
     match result {
         Ok(ix) => {
             *LAST_INDEX.lock().unwrap_or_else(PoisonError::into_inner) = Some(ix.clone());
+            LAST_CHECKED_S.store(now, std::sync::atomic::Ordering::Relaxed);
             let state = compare(build_info::VERSION, &ix.version);
             if state == "available" && s.state != "available" {
                 info!(latest = %ix.version, "a newer WrenDNS build is available");
@@ -245,6 +284,51 @@ pub(crate) async fn check_now(
     }
     check_and_record(&status, override_url.as_deref()).await;
     current(&status)
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — a check older than this is read again before a plan.
+const FRESH_SECS: u64 = 60;
+
+/// Whether the last successful check (Unix seconds, none yet) is too old for a plan to use.
+pub(crate) fn stale(last_checked_s: Option<u64>, now_s: u64) -> bool {
+    last_checked_s.is_none_or(|t| now_s.saturating_sub(t) >= FRESH_SECS)
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — runs `refresh` when the last check is stale. The primary calls
+/// it before it plans, so the plan names the newest release it can verify.
+pub(crate) async fn refresh_if_stale(
+    last_checked_s: Option<u64>,
+    now_s: u64,
+    refresh: impl std::future::Future<Output = ()>,
+) {
+    if stale(last_checked_s, now_s) {
+        refresh.await;
+    }
+}
+
+/// When the last successful check read the index (Unix seconds), none before the first.
+pub(crate) fn last_checked_s() -> Option<u64> {
+    match LAST_CHECKED_S.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => None,
+        t => Some(t),
+    }
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — reads the index again when the last check is older than a
+/// minute, within [`check_now`]'s one-minute limit (every caller shares it). Off or a local build:
+/// nothing. Never an error: a failing check leaves the plan on the index already held.
+pub(crate) async fn ensure_fresh(
+    status: Arc<Mutex<UpdateStatus>>,
+    check: bool,
+    override_url: Option<String>,
+) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    refresh_if_stale(last_checked_s(), now, async {
+        check_now(status, check, override_url).await;
+    })
+    .await;
 }
 
 #[cfg(test)]
