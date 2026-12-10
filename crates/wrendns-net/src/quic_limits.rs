@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DNS-004 (ADR-259) — what the `doq` and `doh3` listeners share about the life of a
 //! connection: how many handshakes may be unfinished at once, how long one may take, and the
 //! place a finished connection holds.
