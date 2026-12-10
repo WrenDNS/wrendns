@@ -703,6 +703,13 @@ fn bogus_marker(code: u16) -> Arc<[u8]> {
     Arc::from(vec![0xBE, u8::try_from(code).unwrap_or(6)])
 }
 
+/// REQ: DNS-011 (ADR-1145) — `msg` with its header's AD bit (0x20 of the flags' low byte) cleared.
+fn without_ad(msg: &mut [u8]) {
+    if let Some(b) = msg.get_mut(3) {
+        *b &= !0x20;
+    }
+}
+
 /// REQ: DNS-902 (RFC 9276 §3.2) — an insecure answer that must reach the client with EDE 27
 /// travels through the shared lookup as the message with opcode 15 (never a real answer's),
 /// and is not cached: a cache hit would lose the EDE.
@@ -2760,7 +2767,16 @@ impl Pipeline {
                 .resolve_validated(&st, q, key, &group, &question, &d, started)
                 .await;
         }
-        let result = group.resolve(question, self.settings.budget).await;
+        let mut result = group.resolve(question, self.settings.budget).await;
+        // REQ: DNS-011 (ADR-1145; upstream 199eea83f's rule, now that every query asks for AD) —
+        // with validation on, an answer not validated here (a client that set CD, a name under a
+        // negative trust anchor) never carries AD, whatever the upstream set; with it off, the
+        // upstream's AD is kept for clients that set DO or AD.
+        if let Ok(a) = result.as_mut()
+            && self.dnssec.load().is_some()
+        {
+            without_ad(&mut a.bytes);
+        }
         // REQ: OBS-001 — one event per upstream exchange (prefetches and coalesced misses
         // included), for per-upstream analytics.
         let (upstream, attempts) = result
@@ -2801,7 +2817,10 @@ impl Pipeline {
                 *question,
                 self.settings.budget,
                 client_do,
-                q.header.flags.ad(),
+                // REQ: DNS-011 (ADR-1145; upstream 0fc7aa20a) — AD asked for on every answer
+                // validated: a secure answer is cached with AD whichever client missed first, and
+                // each client's copy keeps it only if that client set DO or AD (`Client::ad_ok`).
+                true,
             )
             .await;
         let (upstream, attempts) = result
@@ -2832,7 +2851,8 @@ impl Pipeline {
         if v.bytes.is_empty() && v.verdict != Verdict::Secure {
             // Nothing validated to serve (permissive, validation couldn't finish, or a zone
             // proven unsigned, T10.9): fetch it unvalidated.
-            let a = group.resolve(*question, self.settings.budget).await.ok()?;
+            let mut a = group.resolve(*question, self.settings.budget).await.ok()?;
+            without_ad(&mut a.bytes);
             let _ = self.cache.insert(&key, q, &a.bytes, Instant::now());
             self.after_upstream(st, group, question, &a.bytes, a.upstream_id);
             return Some((a.bytes.into(), a.upstream_id));
@@ -8522,5 +8542,138 @@ mod relayed_tests {
             best = best.min(started.elapsed() / 5_000);
         }
         println!("handle(), cache miss, stub upstream: {best:?} per query (best of 5 x 5000)");
+    }
+}
+
+/// REQ: DNS-011, DNS-006 (ADR-1145; upstream 0fc7aa20a, issue 155) — with validation off, every
+/// forwarded query asks the upstream for AD, and the upstream's AD bit reaches each client that set
+/// DO or AD, whichever client's query cached the answer.
+#[cfg(test)]
+mod ad_tests {
+    use std::sync::Mutex;
+
+    use wrendns_cache::CachePolicy;
+    use wrendns_proto::{ResponseBuilder, build_query};
+
+    use super::*;
+
+    /// An upstream on loopback that sets AD as a validating resolver does (RFC 6840 §5.8): only
+    /// when the query has DO or AD; and the AD bits of the queries it got.
+    async fn upstream() -> (std::net::SocketAddr, Arc<Mutex<Vec<bool>>>) {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let record = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((n, from)) = sock.recv_from(&mut buf).await {
+                let Ok(question) = parse_query(&buf[..n]) else {
+                    continue;
+                };
+                let ad = question.header.flags.ad();
+                let dnssec_ok = question.edns.is_some_and(|e| e.dnssec_ok);
+                if let Ok(mut r) = record.lock() {
+                    r.push(ad);
+                }
+                let mut out = [0u8; 512];
+                let Ok(mut reply) = ResponseBuilder::new(&question, &mut out, rcode::NOERROR)
+                else {
+                    continue;
+                };
+                let _ = reply.answer_a(60, std::net::Ipv4Addr::new(192, 0, 2, 8));
+                let Ok(len) = reply.finish(None) else {
+                    continue;
+                };
+                if ad || dnssec_ok {
+                    out[3] |= 0x20;
+                }
+                let _ = sock.send_to(&out[..len], from).await;
+            }
+        });
+        (addr, asked)
+    }
+
+    fn pipeline(up: std::net::SocketAddr) -> Arc<Pipeline> {
+        let cfg: wrendns_config::Config = wrendns_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                format!(
+                    "[[upstream]]\nname = \"u\"\nurl = \"udp://{up}\"\n\
+                     [[upstream_group]]\nname = \"default\"\nmembers = [\"u\"]\n"
+                ),
+            )
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .unwrap()
+            .config;
+        Pipeline::new(
+            Settings::default(),
+            Arc::new(Cache::new(CachePolicy::default())),
+            Arc::new(Router::from_config(&cfg).unwrap()),
+            Policy::open(),
+        )
+    }
+
+    /// A query for `name` with an OPT record, and AD and DO as given.
+    fn shaped(name: &str, id: u16, ad: bool, dnssec_ok: bool) -> Vec<u8> {
+        let mut buf = [0u8; 512];
+        let n = NameBuf::from_presentation(name).unwrap();
+        let edns = EdnsOut {
+            dnssec_ok,
+            ..EdnsOut::new(1232)
+        };
+        let len = build_query(&mut buf, id, &n, rtype::A, 1, true, Some(edns)).unwrap();
+        if ad {
+            buf[3] |= 0x20;
+        }
+        buf[..len].to_vec()
+    }
+
+    /// The answer to `req` and whether the cache gave it.
+    async fn answer(p: &Arc<Pipeline>, req: &[u8]) -> (Vec<u8>, bool) {
+        let meta = RequestMeta {
+            peer: "127.0.0.1:5000".parse().unwrap(),
+            local: None,
+            transport: Transport::Udp,
+            client_id: None,
+            gated: false,
+        };
+        let mut out = [0u8; 4096];
+        match Handler(Arc::clone(p)).handle(req, &meta, &mut out) {
+            Response::Ready(n) => (out[..n].to_vec(), true),
+            Response::Deferred(f) => (f.await.expect("an answer"), false),
+            _ => panic!("no answer"),
+        }
+    }
+
+    fn has_ad(msg: &[u8]) -> bool {
+        msg[3] & 0x20 != 0
+    }
+
+    #[tokio::test]
+    async fn dns_011_dnssec_off_ad_reaches_clients_that_ask_whoever_asked_first() {
+        let mut got = Vec::new();
+        for (what, first, second) in [
+            ("neither, then AD only", (false, false), (true, false)),
+            ("AD only, then neither", (true, false), (false, false)),
+            ("DO only, then neither", (false, true), (false, false)),
+        ] {
+            let (up, asked) = upstream().await;
+            let p = pipeline(up);
+            let (a, hit_a) = answer(&p, &shaped("order.example", 1, first.0, first.1)).await;
+            let (b, hit_b) = answer(&p, &shaped("order.example", 2, second.0, second.1)).await;
+            let asked = asked.lock().unwrap().clone();
+            got.push((what, has_ad(&a), has_ad(&b), hit_a, hit_b, asked));
+        }
+        // The upstream is asked once, with AD set; each client has AD only if it set DO or AD.
+        assert_eq!(
+            got,
+            [
+                ("neither, then AD only", false, true, false, true, vec![true]),
+                ("AD only, then neither", true, false, false, true, vec![true]),
+                ("DO only, then neither", true, false, false, false, vec![true, true]),
+            ],
+            "per order: AD on each answer, which came from the cache, the upstream's AD bits"
+        );
     }
 }
