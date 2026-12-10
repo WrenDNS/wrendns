@@ -949,6 +949,8 @@ fn restart_only_changes(old: &Config, new: &Config) -> Vec<&'static str> {
     }
     // REQ: OPS-012 (T27.11, ADR-1006) — the update check's loop starts with the value it had.
     // REQ: API-910 (T43.4) — `from_ui` is read at each update order: it applies on reload.
+    // REQ: OPS-004 (ADR-1125 point 31) — `check_interval_secs` is read by the loop while it waits:
+    // it applies on reload too, so it is not listed here.
     if old.updates.check != new.updates.check || old.updates.index_url != new.updates.index_url {
         v.push("[updates]");
     }
@@ -1856,11 +1858,22 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     crate::drill::spawn(Arc::clone(&sources), http_stopped.clone());
     // REQ: CLU-011 (T8.1) — warm the cache from the cluster's hot names.
     tokio::spawn(crate::warm::run(Arc::clone(&sources), http_stopped.clone()));
-    // REQ: OPS-004 (ADR-046) — a daily check of the signed release index (off: nothing leaves).
+    // REQ: OPS-004 (ADR-046) — a periodic check of the signed release index (off: nothing leaves);
+    // the interval is read from the current configuration, so a reload applies it (ADR-1125 point 31).
+    let interval_src = Arc::clone(&sources);
     tokio::spawn(crate::updates::run(
         Arc::clone(&sources.update),
         cfg.updates.check,
         cfg.updates.index_url.as_ref().map(ToString::to_string),
+        move || {
+            Duration::from_secs(u64::from(
+                interval_src
+                    .config
+                    .load()
+                    .updates
+                    .effective_check_interval_secs(crate::build_info::CHANNEL),
+            ))
+        },
         http_stopped.clone(),
     ));
     let api_tls = start_http(&cfg, &sources, &http_stopped).await?;
