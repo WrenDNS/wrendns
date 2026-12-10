@@ -6,6 +6,9 @@
   // from_ui`, on by default): applies at once, is not a lock (the root update helper does not read
   // it), a file value is read-only, and turning it back on needs a sign-in from the last 10 minutes,
   // so a 403 `reauth_required` opens a password prompt and the change is sent again.
+  // REQ: OPS-004 (ADR-1125 point 31) — "How often to look for a new build" (`[updates]
+  // check_interval_secs`): a choice, empty for the channel's default; applies at once. In a cluster the
+  // primary's value decides how fresh the release every node shows is.
   import { api, ApiError, type S } from '../api';
   import { can, session, signedIn } from '../session.svelte';
   import ErrorNote from './ErrorNote.svelte';
@@ -57,16 +60,31 @@
     }
   }
 
-  /** The `[updates]` body for a change of one of its two fields, the other kept as it is (a field the
-   *  files set is left out: the files' value stays). */
-  function updatesBody(k: 'check' | 'from_ui', on: boolean): Record<string, unknown> {
+  /** The `[updates]` body for a change of one of its fields, the others kept as they are (a field the
+   *  files set is left out: the files' value stays; an interval left at the default is left out too). */
+  function updatesBody(k: 'check' | 'from_ui' | 'check_interval_secs', v: boolean | number | null): Record<string, unknown> {
     const body: Record<string, unknown> = {};
     for (const f of ['check', 'from_ui'] as const) {
       if (f !== k && fileSet(updates, f)) continue;
-      body[f] = f === k ? on : updates?.fields[f] !== false;
+      body[f] = f === k ? v : updates?.fields[f] !== false;
+    }
+    const secs = k === 'check_interval_secs' ? v : updates?.fields.check_interval_secs;
+    if ((k === 'check_interval_secs' || !fileSet(updates, 'check_interval_secs')) && typeof secs === 'number') {
+      body.check_interval_secs = secs;
     }
     return body;
   }
+
+  /** The choices for the check interval, in seconds (empty: the channel's default). */
+  const INTERVALS: [number, string][] = [
+    [900, 'Every 15 minutes'],
+    [3600, 'Every hour'],
+    [21600, 'Every 6 hours'],
+    [86400, 'Every 24 hours'],
+    [604800, 'Every 7 days'],
+  ];
+  const intervalNow = $derived(typeof updates?.fields.check_interval_secs === 'number' ? (updates.fields.check_interval_secs as number) : null);
+  const intervalOdd = $derived(intervalNow !== null && !INTERVALS.some(([n]) => n === intervalNow));
 
   async function apply() {
     const p = preview;
@@ -75,6 +93,7 @@
     error = null;
     try {
       await api.putEntry(path(p.kind), node, p.body, false);
+      // `from_ui` and `check_interval_secs` apply at once; a change of `check` takes a restart.
       const onlySwitch =
         p.kind === 'updates' && (p.body.check === undefined || p.body.check === (updates?.fields.check !== false));
       notice = onlySwitch ? 'Saved. It applies at once.' : 'Saved. It takes effect when this node restarts.';
@@ -162,10 +181,35 @@
         disabled={!admin || busy || fileSet(updates, 'check')}
         onchange={(e) => check('updates', updatesBody('check', (e.currentTarget as HTMLInputElement).checked))}
       />
-      Check for new builds once a day
+      Check for new builds
       {#if fileSet(updates, 'check')}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{/if}
       {#if updates.pendingRestart}<span class="badge warn">pending restart</span>{/if}
     </label>
+    <div class="mt2" data-testid="updates-interval-row">
+      <label class="small">
+        How often to look for a new build
+        <select
+          aria-label="How often to look for a new build"
+          data-testid="updates-interval"
+          value={intervalNow === null ? '' : String(intervalNow)}
+          disabled={!admin || busy || fileSet(updates, 'check_interval_secs') || updates.fields.check === false}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLSelectElement).value;
+            void check('updates', updatesBody('check_interval_secs', v === '' ? null : Number(v)));
+          }}
+        >
+          <option value="">Default (1 hour on edge, 24 hours on stable)</option>
+          {#if intervalOdd}<option value={String(intervalNow)}>Every {intervalNow} seconds</option>{/if}
+          {#each INTERVALS as [n, label] (n)}<option value={String(n)}>{label}</option>{/each}
+        </select>
+      </label>
+      <HelpButton id="update-check" />
+      {#if fileSet(updates, 'check_interval_secs')}<span class="muted small" data-testid="updates-interval-file">Set by the configuration file (<code>[updates] check_interval_secs</code>): change it there.</span>{/if}
+      <p class="muted small" data-testid="updates-interval-help">
+        How often this node reads the signed release list. In a cluster, every node shows the primary's release, so
+        the primary's setting decides how fresh it is; Check now and opening the update plan read it again at once.
+      </p>
+    </div>
     <div class="mt2" data-testid="updates-from-ui-row">
       <label class="check">
         <input

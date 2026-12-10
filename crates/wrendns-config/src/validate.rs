@@ -50,6 +50,7 @@ pub(crate) fn validate(
     let groups = groups(cfg, &upstreams, &mut r);
     routes(cfg, &groups, &mut r);
     lists(cfg, &mut r);
+    updates(cfg, &mut r);
     clients(cfg, &mut r);
     router_names(cfg, &mut r);
     rules(cfg, &mut r);
@@ -2372,6 +2373,20 @@ fn rpz_list(l: &crate::schema::FilterList, p: &str, r: &mut Report<'_>) {
 }
 
 // REQ: FLT-004 — list sources and fetch limits.
+/// REQ: OPS-004 (ADR-1125 point 31) — `[updates]`: the release index's check interval.
+fn updates(cfg: &Config, r: &mut Report<'_>) {
+    // REQ: OPS-004 (ADR-1125 point 31) — the release index's check interval.
+    if let Some(s) = cfg.updates.check_interval_secs
+        && !(crate::UPDATE_CHECK_INTERVAL_MIN_SECS..=crate::UPDATE_CHECK_INTERVAL_MAX_SECS)
+            .contains(&s)
+    {
+        r.err(
+            "updates.check_interval_secs",
+            "must be between 900 (15 minutes) and 604800 (7 days)",
+        );
+    }
+}
+
 fn lists(cfg: &Config, r: &mut Report<'_>) {
     if cfg.list.len() > MAX_LISTS {
         r.err("list", format!("at most {MAX_LISTS} lists are supported"));

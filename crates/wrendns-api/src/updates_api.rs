@@ -293,6 +293,17 @@ pub struct UpdateTargetInfo {
     /// The release notes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes_url: Option<String>,
+    /// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — when the node that holds this index read it
+    /// (Unix seconds): the primary, in a cluster.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_unix_seconds: Option<u64>,
+    /// This node's own build against this release: `available`, `up_to_date` or `newer`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// The index is the primary's (a replica shows it; the plan is the primary's own). False on a
+    /// single node, on the primary itself, and on a replica whose primary does not send one yet
+    /// (an older build), where the node's own index is shown, as before.
+    pub from_primary: bool,
 }
 
 /// One member as this node sees it.

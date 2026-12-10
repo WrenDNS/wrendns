@@ -27,6 +27,61 @@ type RoundAnswer = (usize, String, Vec<u8>);
 
 /// The RPC every federated read uses; its body is a JSON [`Read`].
 const KIND: &str = "api.read";
+
+/// REQ: CLU-004 (ADR-1141) — the most calls of one read in flight to one peer at once. A time-series
+/// read is one call per window of its range ([`wrendns_api::federation::TIMESERIES_MAX_WINDOWS`]
+/// at most); sent all at once they would fill the peer's read lane (512 a stream), so the rest
+/// wait their turn inside the read's own deadline.
+const PEER_INFLIGHT: usize = 16;
+
+/// REQ: CLU-004 (ADR-1141) — runs `calls` (`(index, peer, body)`) with `call`, at most `per_peer`
+/// of them in flight to one peer, and all of them within `deadline` of now: a call that has not
+/// got a place by then fails as one that didn't answer. Each answer comes with its index.
+async fn run_bounded<F, Fut>(
+    calls: Vec<(usize, String, Vec<u8>)>,
+    per_peer: usize,
+    deadline: Duration,
+    call: F,
+) -> Vec<(usize, String, Result<Vec<u8>, String>)>
+where
+    F: Fn(String, Vec<u8>, Duration) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static,
+{
+    let end = tokio::time::Instant::now() + deadline;
+    let mut places: std::collections::HashMap<String, Arc<tokio::sync::Semaphore>> =
+        std::collections::HashMap::new();
+    let tasks: Vec<_> = calls
+        .into_iter()
+        .map(|(i, peer, body)| {
+            let place = Arc::clone(
+                places
+                    .entry(peer.clone())
+                    .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(per_peer.max(1)))),
+            );
+            let call = call.clone();
+            tokio::spawn(async move {
+                let permit = tokio::time::timeout_at(end, place.acquire_owned()).await;
+                let r = match permit {
+                    Ok(Ok(permit)) => {
+                        let left = end.saturating_duration_since(tokio::time::Instant::now());
+                        let r = call(peer.clone(), body, left).await;
+                        drop(permit);
+                        r
+                    }
+                    _ => Err(format!("{peer} didn't answer within {deadline:?}")),
+                };
+                (i, peer, r)
+            })
+        })
+        .collect();
+    let mut out = Vec::new();
+    for t in tasks {
+        if let Ok(r) = t.await {
+            out.push(r);
+        }
+    }
+    out
+}
 /// How long a read waits for peers (CLU-002: a dead node costs at most this).
 const DEADLINE: Duration = Duration::from_secs(2);
 /// REQ: OPS-905 (T51.3 stage 2, ADR-1132) - fetches the primary's router networks and router
@@ -1463,23 +1518,11 @@ impl Federated {
                     let cluster = Arc::clone(&self.cluster);
                     // REQ: CLU-004 — the calls run to completion off the runtime worker.
                     run_off_the_worker(&rt, async move {
-                        let tasks: Vec<_> = calls
-                            .into_iter()
-                            .map(|(i, peer, body)| {
-                                let c = Arc::clone(&cluster);
-                                tokio::spawn(async move {
-                                    let r = c.call(&peer, KIND, body, DEADLINE).await;
-                                    (i, peer, r)
-                                })
-                            })
-                            .collect();
-                        let mut out = Vec::new();
-                        for t in tasks {
-                            if let Ok(r) = t.await {
-                                out.push(r);
-                            }
-                        }
-                        out
+                        run_bounded(calls, PEER_INFLIGHT, DEADLINE, move |peer, body, left| {
+                            let c = Arc::clone(&cluster);
+                            async move { c.call(&peer, KIND, body, left).await }
+                        })
+                        .await
                     })
                     .unwrap_or_default()
                 }
@@ -4784,5 +4827,135 @@ mod peer_tail_share_tests {
         assert_eq!(share.rate, Some(100));
         assert_eq!(share.scope.as_deref(), Some("node:local"));
         assert_eq!(p.locate, Some(true), "the caller own params are unchanged");
+    }
+}
+
+#[cfg(test)]
+mod bounded_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    type Answer =
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send>>;
+
+    /// A call that records how many are in flight, and answers after a pause.
+    fn slow(
+        now: Arc<AtomicUsize>,
+        max: Arc<AtomicUsize>,
+        pause: Duration,
+    ) -> impl Fn(String, Vec<u8>, Duration) -> Answer + Clone + Send + Sync + 'static {
+        move |_peer, body, _left| {
+            let (now, max) = (Arc::clone(&now), Arc::clone(&max));
+            Box::pin(async move {
+                let n = now.fetch_add(1, Ordering::SeqCst) + 1;
+                max.fetch_max(n, Ordering::SeqCst);
+                tokio::time::sleep(pause).await;
+                now.fetch_sub(1, Ordering::SeqCst);
+                Ok(body)
+            })
+        }
+    }
+
+    // REQ: CLU-002, CLU-004 (ADR-1141) — a huge time-series request (seconds over 30 days, or from
+    // the epoch) is clamped to the most windows, and its calls to one peer never exceed the
+    // in-flight cap; every call is answered, and a second peer has its own places.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clu_004_a_huge_time_series_request_is_clamped_and_stays_under_the_in_flight_cap() {
+        for from in [1_900_000_000 - 30 * 86_400, 0] {
+            let windows = federation::timeseries_chunks(Step::Second, from, 1_900_000_000);
+            assert_eq!(windows.len(), federation::TIMESERIES_MAX_WINDOWS);
+            let calls: Vec<_> = ["node-a", "node-b"]
+                .iter()
+                .flat_map(|p| windows.iter().map(move |w| (*p, *w)))
+                .enumerate()
+                .map(|(i, (p, w))| (i, p.to_owned(), w.0.to_be_bytes().to_vec()))
+                .collect();
+            let total = calls.len();
+            let (now, max) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let answers = run_bounded(
+                calls,
+                PEER_INFLIGHT,
+                Duration::from_secs(30),
+                slow(Arc::clone(&now), Arc::clone(&max), Duration::from_millis(2)),
+            )
+            .await;
+            assert_eq!(answers.len(), total);
+            assert!(answers.iter().all(|(_, _, r)| r.is_ok()));
+            let peak = max.load(Ordering::SeqCst);
+            assert!(peak <= 2 * PEER_INFLIGHT, "{peak} in flight for two peers");
+            assert!(peak > PEER_INFLIGHT, "each peer had its own places: {peak}");
+        }
+    }
+
+    // REQ: CLU-004 (ADR-1141) — one peer never has more than the cap in flight, and the calls that
+    // find no place before the read's deadline fail as a node that didn't answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clu_004_calls_past_the_deadline_wait_no_longer() {
+        let calls: Vec<_> = (0..40)
+            .map(|i| (i, "node-a".to_owned(), Vec::new()))
+            .collect();
+        let (now, max) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let answers = run_bounded(
+            calls,
+            4,
+            Duration::from_millis(300),
+            slow(now, Arc::clone(&max), Duration::from_millis(100)),
+        )
+        .await;
+        assert_eq!(max.load(Ordering::SeqCst), 4);
+        let ok = answers.iter().filter(|(_, _, r)| r.is_ok()).count();
+        assert!((4..40).contains(&ok), "{ok} answered");
+        assert_eq!(answers.len(), 40, "the rest are answered with an error");
+    }
+
+    // REQ: CLU-002, CLU-004 (ADR-1141) — every request kind that changes state on its receiver is
+    // in the orders lane; the read kinds and the shipped telemetry are not.
+    #[test]
+    fn clu_004_the_state_changing_kinds_are_orders_and_the_reads_are_not() {
+        use wrendns_cluster::net::is_order_kind;
+        let orders = [
+            crate::forward::KIND,
+            crate::guarded::prod::KIND_FORWARD,
+            crate::guarded::prod::KIND_ENTRY,
+            crate::companions::KIND_WRITE,
+            crate::secrets::sync::KIND_ADOPT,
+            crate::secrets_api::KIND_PUT,
+            crate::secrets_api::KIND_DELETE,
+            crate::maintenance::KIND_SET,
+            crate::maintenance::KIND_CLEAR,
+            crate::node_removal::KIND,
+            crate::rollout::surface::KIND,
+            crate::drill::KIND,
+            crate::update_node::order::KIND_STEP,
+            crate::update_node::order::KIND_COMMIT,
+            crate::update_node::order::KIND_RESTORE,
+            crate::update_node::order::KIND_EXTEND,
+            crate::update_rollout::KIND,
+            wrendns_cluster::renew::KIND,
+            wrendns_cluster::wire::CLOUD_BINDING_PUSH,
+            wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED,
+            wrendns_cluster::wire::CLOUD_CERT_RELAY,
+            wrendns_cluster::wire::CLOUD_NEEDS_NEW_KEY,
+        ];
+        for k in orders {
+            assert!(is_order_kind(k), "{k} is not in ORDER_KINDS");
+        }
+        assert_eq!(orders.len(), wrendns_cluster::net::ORDER_KINDS.len());
+        for k in [
+            KIND,
+            crate::ship::KIND,
+            crate::ship::ROLLUP_KIND,
+            crate::devices::KIND,
+            crate::kubernetes::KIND,
+            crate::simulate::KIND,
+            crate::companion_keys::KIND_KEYS,
+            crate::secrets::sync::KIND_FETCH,
+            crate::cmdb::replication::KIND_FETCH,
+            wrendns_cluster::wire::CLOUD_BINDING_FETCH,
+            wrendns_cluster::wire::CLOUD_KEY_QUERY,
+        ] {
+            assert!(!is_order_kind(k), "{k} is a read");
+        }
     }
 }

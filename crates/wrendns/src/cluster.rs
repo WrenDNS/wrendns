@@ -734,9 +734,11 @@ fn versions_check(nodes: &[wrendns_api::model::ClusterNode]) -> wrendns_api::mod
     // REQ: CLU-005 (T21.6, ADR-948) — a local build's `<version>-dev` is the version it names, so it
     // counts as one version with that release: the key drops the `-dev` suffix, and the text shows
     // the first node's own string for each key.
+    // REQ: CLU-008 (ADR-1141; upstream bb4262c92) — a registry-only node (`link == "none"`, never
+    // heard from since this process started) has no known version yet, so it counts for none.
     let mut versions: Vec<(String, String)> = nodes
         .iter()
-        .filter(|n| n.maintenance.is_none())
+        .filter(|n| n.maintenance.is_none() && n.link != "none")
         .map(|n| {
             let release = n.version.strip_suffix("-dev").unwrap_or(&n.version);
             (
@@ -1932,6 +1934,20 @@ mod tests {
         let mut other = pod("home", "pi3", 30);
         other.version = "0.7.9".into();
         assert!(!versions_check(&[release, dev, other]).ok);
+    }
+
+    /// REQ: CLU-008 (ADR-1141; upstream bb4262c92) — a node the registry keeps but this one never
+    /// heard from (`link` "none", protocol 0) has no known version, so it doesn't make the versions
+    /// check report a mix.
+    #[test]
+    fn clu_008_a_registry_only_node_is_left_out_of_the_versions_check() {
+        let mut live = pod("home", "node-a", 50);
+        live.version = "1.1.0".into();
+        let mut gone = pod("home", "node-b", 0);
+        gone.link = "none".into();
+        gone.protocol = 0;
+        gone.version = String::new();
+        assert!(versions_check(&[live, gone]).ok);
     }
 
     /// REQ: OPS-010 — the Cluster page's checks leave nodes in maintenance out: down, behind,
