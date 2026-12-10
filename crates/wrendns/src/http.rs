@@ -484,6 +484,20 @@ fn git_metrics(src: &Sources, w: &mut PromWriter) {
     }
 }
 
+/// REQ: CLU-004, OBS-005 (ADR-1141) — `wrendns_cluster_rpc_busy_total{lane}`: the requests this
+/// node answered "busy" since it started, every lane (zeros included).
+fn rpc_busy_metrics(counts: &[(&str, u64)], w: &mut PromWriter) {
+    let name = "wrendns_cluster_rpc_busy_total";
+    w.family(
+        name,
+        "counter",
+        "Requests from cluster peers this node answered busy since it started, by lane: reads (reads, forwarded writes, shipped segments, drills; a peer's read lists this node as one that didn't answer), control (votes, lease renewals, handovers, certificate renewals), leave (a resolver pod leaving; the registry drops the pod after its time to live instead).",
+    );
+    for &(lane, n) in counts {
+        w.sample(name, &[("lane", lane)], n);
+    }
+}
+
 /// REQ: CLU-008 (T6.14) — where each peer runs, its load, cache, and restarts (per pod in
 /// Kubernetes: one series per member, which the expiry of gone pods bounds).
 fn peer_detail_metrics(peers: &[wrendns_cluster::net::Member], w: &mut PromWriter) {
@@ -845,6 +859,7 @@ fn cluster_metrics(src: &Sources, w: &mut PromWriter) {
         )
         .sample("wrendns_cluster_config_seq", &[], local.applied_seq);
         election_metrics(c, w);
+        rpc_busy_metrics(&c.rpc_busy(), w);
         rollout_metrics(src, w);
         git_metrics(src, w);
         w.family(

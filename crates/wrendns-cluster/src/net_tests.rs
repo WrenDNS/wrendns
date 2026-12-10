@@ -3244,8 +3244,8 @@ mod voters_linked {
         .unwrap();
         assert!(c.members().iter().all(|m| m.connected));
         let listed = |c: &Arc<Cluster>| {
-            let (l, rx, drx) = register_stream_lanes(c, Some("peer"));
-            (l.unwrap(), (rx, drx))
+            let (l, rx, crx, drx) = register_stream_lanes(c, Some("peer"));
+            (l.unwrap(), (rx, crx, drx))
         };
         let ((a, _ra), (b, _rb)) = (listed(&c), listed(&c));
         let mut ca = StreamCount::new(&c);
@@ -3955,4 +3955,263 @@ async fn clu_903_mesh_connects_manual_eligible_peers_when_dhcp_mesh_on() {
     assert_eq!(got, (aid, msg));
 
     let _ = stop_tx.send(true);
+}
+
+/// A cluster of one node for the tests of what a stream may ask: `peer` has a stream whose
+/// answers go to the returned receivers (the first channel and the election's).
+fn stream_from(
+    peer: &str,
+) -> (
+    Arc<Cluster>,
+    tempfile::TempDir,
+    Listed,
+    tokio::sync::mpsc::Receiver<Frame>,
+    tokio::sync::mpsc::Receiver<Frame>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(
+        dir.path(),
+        "node-a",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    let (listed, rx, crx, _drx) = register_stream_lanes(&c, Some(peer));
+    (c, dir, listed.unwrap(), rx, crx)
+}
+
+/// A request frame from a peer.
+fn request(id: u64, kind: &str) -> Frame {
+    Frame {
+        body: Some(Body::RpcRequest(RpcRequest {
+            id,
+            kind: kind.to_owned(),
+            body: Vec::new(),
+        })),
+    }
+}
+
+/// The answer in `f`: `(request ID, error)`.
+fn answered(f: Frame) -> (u64, String) {
+    match f.body {
+        Some(Body::RpcResponse(r)) => (r.id, r.error),
+        other => panic!("expected an RPC answer, got {other:?}"),
+    }
+}
+
+/// The next answer to request `id` on `rx`, as its error text.
+async fn answer_to(rx: &mut tokio::sync::mpsc::Receiver<Frame>, id: u64) -> String {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (got, error) = answered(rx.recv().await.expect("the stream is open"));
+            if got == id {
+                return error;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("request {id} wasn't answered"))
+}
+
+// REQ: CLU-002, CLU-004 (ADR-1141; upstream 07a779ce8) — a stream with a lot of requests in
+// flight is told the node is busy for the rest (and each refusal is counted), and a vote request
+// on the same stream is still answered, on the election's channel.
+#[tokio::test]
+async fn clu_004_a_stream_with_many_requests_in_flight_is_told_busy_and_votes_still_answer() {
+    let (c, _dir, _listed, mut rx, mut crx) = stream_from("peer");
+    let (open, gate) = watch::channel(false);
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&started);
+    c.set_rpc_handler(Arc::new(move |_peer, kind, _body| {
+        let (seen, mut gate) = (Arc::clone(&seen), gate.clone());
+        Box::pin(async move {
+            if kind == crate::failover::KIND {
+                return Ok(b"vote".to_vec());
+            }
+            seen.fetch_add(1, Ordering::SeqCst);
+            let _ = gate.wait_for(|open| *open).await;
+            Ok(b"read".to_vec())
+        })
+    }));
+    let mut peer = Some("peer".to_owned());
+    let echo = EchoSlot::default();
+    for id in 1..=2000 {
+        c.on_frame(&mut peer, request(id, "api.read"), "inbound", &echo)
+            .unwrap();
+    }
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        RPC_STREAM_READS,
+        "handlers started of 2000 requests"
+    );
+    let refused = u64::try_from(2000 - RPC_STREAM_READS).unwrap();
+    assert_eq!(c.rpc_busy()[0], ("reads", refused), "counted");
+    assert_eq!(c.rpc_busy()[1], ("control", 0));
+    // What fit on the stream's channel is the busy answer, which a caller can tell.
+    let (_, error) = answered(rx.try_recv().expect("a busy answer"));
+    assert!(is_rpc_busy(&error), "{error}");
+    // A vote request still goes through while the reads are held.
+    c.on_frame(
+        &mut peer,
+        request(9000, crate::failover::KIND),
+        "inbound",
+        &echo,
+    )
+    .unwrap();
+    assert_eq!(answer_to(&mut crx, 9000).await, "", "the vote was served");
+    // Once the reads end, their room is free again.
+    let _ = open.send(true);
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    while rx.try_recv().is_ok() {}
+    c.on_frame(&mut peer, request(9001, "api.read"), "inbound", &echo)
+        .unwrap();
+    assert_eq!(answer_to(&mut rx, 9001).await, "", "served after the others ended");
+}
+
+// REQ: CLU-002, CLU-004 (ADR-1141) — the node's own room is shared by every stream and the lanes
+// do not hold each other: with every read place taken a read is told busy and a vote is answered;
+// with every control place taken a vote is told busy and a read is answered; a leave has its own.
+#[tokio::test]
+async fn clu_004_the_nodes_room_is_shared_by_streams_and_the_lanes_do_not_hold_each_other() {
+    let (c, _dir, _listed, mut rx, mut crx) = stream_from("peer");
+    c.set_rpc_handler(Arc::new(|_peer, _kind, _body| {
+        Box::pin(async { Ok(b"ok".to_vec()) })
+    }));
+    let mut peer = Some("peer".to_owned());
+    let echo = EchoSlot::default();
+    let vote = crate::failover::KIND;
+    macro_rules! ask {
+        ($id:expr, $kind:expr) => {{
+            c.on_frame(&mut peer, request($id, $kind), "inbound", &echo)
+                .unwrap();
+            if $kind == vote {
+                answer_to(&mut crx, $id).await
+            } else {
+                answer_to(&mut rx, $id).await
+            }
+        }};
+    }
+    assert_eq!(ask!(1, "api.read"), "");
+    assert_eq!(ask!(2, vote), "");
+
+    let all_reads = u32::try_from(RPC_NODE_READS).unwrap();
+    let held = Arc::clone(&c.rpc_node.reads)
+        .try_acquire_many_owned(all_reads)
+        .unwrap();
+    assert!(is_rpc_busy(&ask!(3, "api.read")));
+    assert_eq!(ask!(5, vote), "", "a vote while every read place is taken");
+    drop(held);
+    assert_eq!(ask!(7, "api.read"), "");
+
+    let all_control = u32::try_from(RPC_NODE_CONTROL).unwrap();
+    let held = Arc::clone(&c.rpc_node.control)
+        .try_acquire_many_owned(all_control)
+        .unwrap();
+    assert!(is_rpc_busy(&ask!(8, vote)));
+    assert_eq!(ask!(10, "api.read"), "", "a read while the control places are taken");
+    drop(held);
+    assert_eq!(ask!(11, vote), "");
+    assert_eq!(c.rpc_busy()[1], ("control", 1));
+}
+
+// REQ: CLU-004 (ADR-1141) — the log line for refused requests is due for the first and then once
+// a minute for each lane, with the count since the last line; every refusal is counted.
+#[test]
+fn clu_004_busy_log_lines_are_due_once_a_minute_per_lane() {
+    let b = RpcBusy::default();
+    assert_eq!(b.record(RpcLane::Reads, 1_000), Some(1));
+    assert_eq!(b.record(RpcLane::Reads, 2_000), None);
+    assert_eq!(b.record(RpcLane::Reads, 30_000), None);
+    assert_eq!(b.record(RpcLane::Control, 30_000), Some(1), "another lane");
+    assert_eq!(b.record(RpcLane::Reads, 61_000), Some(3));
+    assert_eq!(b.counts()[0], ("reads", 4));
+    assert_eq!(b.counts()[1], ("control", 1));
+    assert_eq!(b.counts()[2], ("leave", 0));
+    assert_eq!(RpcLane::of(LEAVE), RpcLane::Leave);
+    assert_eq!(RpcLane::of(crate::renew::KIND), RpcLane::Control);
+    assert_eq!(RpcLane::of("api.read"), RpcLane::Reads);
+}
+
+// REQ: CLU-005 (ADR-1141; upstream 4c0073f70) — a vote request this node makes goes out on the
+// stream's election channel, not behind the first channel's frames.
+#[tokio::test]
+async fn clu_005_a_vote_request_goes_out_on_the_election_channel() {
+    let (c, _dir, _listed, mut rx, mut crx) = stream_from("peer");
+    let call = {
+        let c = Arc::clone(&c);
+        tokio::spawn(async move {
+            c.call(
+                "peer",
+                crate::failover::KIND,
+                Vec::new(),
+                Duration::from_millis(200),
+            )
+            .await
+        })
+    };
+    let f = tokio::time::timeout(Duration::from_secs(5), crx.recv())
+        .await
+        .unwrap()
+        .expect("the election channel is open");
+    assert!(matches!(f.body, Some(Body::RpcRequest(_))));
+    assert!(rx.try_recv().is_err(), "nothing on the first channel");
+    let _ = call.await;
+    // A read goes out on the first channel.
+    let call = {
+        let c = Arc::clone(&c);
+        tokio::spawn(async move {
+            c.call("peer", "api.read", Vec::new(), Duration::from_millis(200))
+                .await
+        })
+    };
+    let f = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .expect("the first channel is open");
+    assert!(matches!(f.body, Some(Body::RpcRequest(_))));
+    assert!(crx.try_recv().is_err());
+    let _ = call.await;
+}
+
+// REQ: CLU-009 (ADR-1141; upstream 07a779ce8) — host samples are kept for at most 256 nodes (the
+// one heard from longest ago goes first) and are dropped with the node they belong to.
+#[test]
+fn clu_009_host_samples_are_bounded_by_node_and_dropped_with_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(
+        dir.path(),
+        "node-a",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    let sample = |ts_ms| crate::wire::HostStats {
+        ts_ms,
+        ..crate::wire::HostStats::default()
+    };
+    for n in 0..HOST_HISTORY_NODES + 40 {
+        c.record_host(&format!("pod-{n}"), &sample(1));
+        // The clock has a resolution: make "heard" strictly increasing.
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let kept = |c: &Cluster| c.host_history.lock().unwrap().len();
+    assert_eq!(kept(&c), HOST_HISTORY_NODES);
+    assert!(c.host_history("pod-0").is_empty(), "the stalest went first");
+    assert_eq!(
+        c.host_history(&format!("pod-{}", HOST_HISTORY_NODES + 39)).len(),
+        1
+    );
+    // The same sample again isn't recorded twice.
+    c.record_host("pod-299", &sample(1));
+    assert_eq!(c.host_history("pod-299").len(), 1);
+    c.forget_host("pod-299");
+    assert!(c.host_history("pod-299").is_empty());
+    assert_eq!(kept(&c), HOST_HISTORY_NODES - 1);
 }
