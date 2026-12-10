@@ -169,6 +169,22 @@ impl wrendns_git::Transport for Https {
             self.send(req, body).await
         })
     }
+    // REQ: CLU-003 (ADR-253) — inflating and resolving a pack is CPU work: it runs on a thread
+    // for blocking work, so a large pack never holds up the tasks on a runtime worker.
+    fn read_pack(
+        &self,
+        pack: Vec<u8>,
+        budget: wrendns_git::pack::Budget,
+    ) -> wrendns_git::BoxFut<
+        '_,
+        Result<std::collections::HashMap<String, wrendns_git::pack::Object>, String>,
+    > {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || wrendns_git::pack::read_within(&pack, budget))
+                .await
+                .map_err(|e| format!("reading the pack failed: {e}"))?
+        })
+    }
 }
 
 /// `Authorization` from a credentials file: `user:password`, or a bare token (GitHub's

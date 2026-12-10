@@ -6191,19 +6191,22 @@ groups = ["kids"]
             (n("."), RData::DNSSEC(DNSSECRData::DNSKEY(dnskey))),
             (
                 owner.clone(),
-                RData::DNSSEC(DNSSECRData::NSEC3(NSEC3::new(
-                    Nsec3HashAlgorithm::SHA1,
-                    false,
-                    ITERATIONS,
-                    Vec::new(),
-                    vec![0xff; 20],
-                    [
-                        RecordType::NS,
-                        RecordType::SOA,
-                        RecordType::RRSIG,
-                        RecordType::DNSKEY,
-                    ],
-                ))),
+                RData::DNSSEC(DNSSECRData::NSEC3(
+                    NSEC3::try_new(
+                        Nsec3HashAlgorithm::SHA1,
+                        false,
+                        ITERATIONS,
+                        Vec::new(),
+                        vec![0xff; 20],
+                        [
+                            RecordType::NS,
+                            RecordType::SOA,
+                            RecordType::RRSIG,
+                            RecordType::DNSKEY,
+                        ],
+                    )
+                    .unwrap(),
+                )),
             ),
         ];
         let mut sets: std::collections::BTreeMap<(Name, RecordType), Vec<Record>> =

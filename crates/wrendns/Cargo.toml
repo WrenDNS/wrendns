@@ -143,7 +143,7 @@ tempfile = "3.27.0"
 blake2 = "0.11.0"
 # REQ: DNS-902 — the pipeline's offline signed-root fixture (NSEC3 iteration limit, `pipeline.rs`);
 # test builds only, the same crates and features `wrendns-upstream`'s own tests use.
-hickory-net = { version = "0.26.3", default-features = false, features = ["dnssec-ring", "tokio"] }
+hickory-net = { version = "0.26.4", default-features = false, features = ["dnssec-ring", "tokio"] }
 time = "0.3.55"
 tokio = { version = "1.53.1", features = ["io-util", "test-util"] }
 # REQ: OPS-006 (T10.6) — health endpoint tests call the router directly.

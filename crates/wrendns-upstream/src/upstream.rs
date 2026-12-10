@@ -1223,7 +1223,9 @@ impl Upstream {
         let d = self.health.ewma().map_or(Duration::from_millis(100), |e| {
             e * 3 + Duration::from_millis(10)
         });
-        d.clamp(Duration::from_millis(20), self.attempt_timeout())
+        // REQ: UPS-006 — the floor first, then the attempt timeout, which wins when it is lower
+        // (a `timeout_ms` under 20 ms). `clamp` panics when its minimum is above its maximum.
+        d.max(Duration::from_millis(20)).min(self.attempt_timeout())
     }
 
     /// Open pooled connections (TCP/DoT), for tests and metrics.
@@ -1367,7 +1369,17 @@ impl Upstream {
                 timed(tokio::time::timeout(timeout, doq.exchange(query)).await)?
             }
             Transport::H3(h3) => timed(tokio::time::timeout(timeout, h3.exchange(query)).await)?,
-            Transport::DnsCrypt(d) => d.exchange(query, timeout).await?,
+            // REQ: UPS-003 (T56.5, ADR-1144) — like the other transports, the whole exchange ends at
+            // a deadline, as a timeout. As over UDP, the adaptive timeout bounds the first round
+            // only; the certificate fetch (a set too large for UDP goes over TCP) and a truncated
+            // answer's TCP retry get the configured timeout (or the query's, when longer): the
+            // phases' bounds, added, are the bound of the whole (saturating: a very large
+            // timeout cannot overflow).
+            Transport::DnsCrypt(d) => {
+                let budget = self.timeout.max(timeout);
+                let bound = budget.saturating_mul(2).saturating_add(timeout);
+                timed(tokio::time::timeout(bound, d.exchange(query, timeout, budget)).await)?
+            }
             Transport::Recursive(r) => tokio::time::timeout(timeout, r.answer(query))
                 .await
                 .map_err(|_| ExchangeError::Timeout)?
@@ -1595,5 +1607,28 @@ mod tests {
             Some("this node has no IPv4 route")
         );
         assert_eq!(RouteState::Routed.reason(), None);
+    }
+
+    /// REQ: UPS-006 (upstream b9a3e793d) — a `timeout_ms` under the hedge delay's 20 ms floor
+    /// never panics: the hedge delay is the attempt timeout, with no data and with a measured
+    /// latency.
+    #[test]
+    fn ups_006_hedge_delay_short_timeout_no_panic() {
+        const MS: Duration = Duration::from_millis(1);
+        for ms in [1, 5, 19, 20, 21] {
+            // TEST-NET-1 (RFC 5737): nothing is sent to it.
+            let ep = Endpoint::parse("udp://192.0.2.1:53").unwrap();
+            let up = Upstream::new(1, "short", ep, ms * MS, 1).unwrap();
+            assert_eq!(up.attempt_timeout(), ms * MS);
+            assert_eq!(up.hedge_delay(), ms * MS, "timeout_ms = {ms}, no data");
+            // Measured at 1 ms: 3 x 1 + 10 = 13 ms, raised to 20 ms, then bounded by the attempt
+            // timeout.
+            up.health.record(true, MS, Instant::now());
+            assert_eq!(
+                up.hedge_delay(),
+                (20 * MS).min(ms * MS),
+                "timeout_ms = {ms}, measured"
+            );
+        }
     }
 }

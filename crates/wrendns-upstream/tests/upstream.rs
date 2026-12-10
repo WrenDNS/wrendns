@@ -563,6 +563,36 @@ async fn ups_006_failure_kinds_are_counted() {
     assert_eq!(dead.health.snapshot().failures, 1);
 }
 
+/// REQ: UPS-006 (upstream b9a3e793d) — members with a `timeout_ms` under the hedge delay's 20 ms
+/// floor answer the first lookup through them (no latency measured yet), in groups of one and two
+/// and with each kind of first launch.
+#[tokio::test]
+async fn ups_006_short_timeout_member_answers_a_first_miss() {
+    let addr = fake(HEALTHY).await;
+    let short = |id: u16| {
+        let ep = Endpoint::parse(&format!("udp://{addr}")).unwrap();
+        Arc::new(Upstream::new(id, format!("u{id}"), ep, Duration::from_millis(10), 1).unwrap())
+    };
+    for strategy in [
+        Strategy::Failover,
+        Strategy::Fastest,
+        Strategy::Parallel { fanout: 2 },
+    ] {
+        for n in [1, 2] {
+            let g = Group::new("short", (1..=n).map(short).collect(), strategy);
+            let ans = g
+                .resolve(question("x.example"), Duration::from_secs(2))
+                .await
+                .unwrap();
+            assert_eq!(
+                summarize(&ans.bytes).unwrap().rcode,
+                rcode::NOERROR,
+                "{strategy:?}, {n} members"
+            );
+        }
+    }
+}
+
 /// REQ: UPS-006 — a healthy upstream that answers SERVFAIL (a broken domain a browser keeps
 /// retrying) stays in service, with its real latency; a dead one is benched after three.
 #[tokio::test]
