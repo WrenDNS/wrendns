@@ -27,6 +27,10 @@ The fork's procedure, used for the 2026-11-17 merge:
 
 The merge goes through `feat/upstream-sync` so the owner sees the conflicts before the merge reaches the fork's branch.
 
+## Triage 2026-12-10
+
+Upstream `main` at `923d61d` (1,491 commits after `095b77f`) was triaged against the fork's `main` on 2026-12-10, the first triage since the watch was removed. Result: 1 CRITICAL (the validator's CNAME chain order, only with validation on), 9 HIGH, 15 MEDIUM and 7 LOW items in shared code; 5 already fixed in the fork (among them upstream issue 175 and the listeners following an `[access]` reload); 8 groups not applicable after fork redesigns; 6 that need a reproduction (upstream issues 113, 121 and 128 among them). The owner chose to port all four groups now (M56, T56.1 to T56.6) and to re-port upstream's DNSSEC validator whole (M57). Each port cites the upstream commits; the per-item record is in the tasks' ADRs (ADR-1140 to ADR-1146). The next triage starts from `923d61d`.
+
 ## Deviations
 
 Each deviation is an intentional difference from upstream. Each name is the key of a line in the machine-readable block below, except `milestone-renumbering`, which has no block line: the always-on `numbering` flag (spec/10, spec/11) covers those files. `shared-edits` lists the fork's edits to shared files, which no single ADR owns; the trial merge is the check there.
