@@ -146,13 +146,19 @@ fn answer_at(cluster: &Cluster, peer: &str, body: &[u8], now: u64) -> Result<Vec
         .election
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (reply, ballot) = if let Some(el) = guard.as_mut() {
+    // REQ: CLU-005 (ADR-1141; upstream a351bf722, issue 121) — whether this node's vote changed (a
+    // new epoch or candidate): a renewal only extends the lease the vote granted, and isn't
+    // another vote in the event log.
+    let vote_of = |b: &Ballot| (b.epoch, b.candidate.clone());
+    let (reply, ballot, voted) = if let Some(el) = guard.as_mut() {
+        let before = vote_of(&el.ballot);
         // Stored (or refused) before the vote leaves this node.
         let reply = answer_with_election(el, &ask, now, |b| cluster.identity.save_ballot(b))?;
+        let voted = vote_of(&el.ballot) != before;
         // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — an ask at a higher epoch steps down a
         // leader inside `on_ask`; refresh the snapshot under the election lock before returning.
         cluster.set_lease_snapshot(el.lease_snapshot(crate::clock::id()));
-        (reply, None)
+        (reply, None, voted)
     } else {
         let mut b = load_ballot(cluster, now);
         let before = b.clone();
@@ -163,14 +169,15 @@ fn answer_at(cluster: &Cluster, peer: &str, body: &[u8], now: u64) -> Result<Vec
                 .iter()
                 .any(|m| m.primary && m.node_id == ask.candidate && m.epoch == ask.epoch);
         let reply = decide_without_election(&mut b, &ask, now, renewal);
-        (reply, (b != before).then_some(b))
+        let voted = vote_of(&b) != vote_of(&before);
+        (reply, (b != before).then_some(b), voted)
     };
     if let Some(b) = ballot {
         // Durable before the vote leaves this node.
         cluster.identity.save_ballot(&b)?;
     }
     drop(guard);
-    if reply.granted && !ask.pre {
+    if reply.granted && !ask.pre && voted {
         cluster.note_vote(&ask.candidate, ask.epoch);
     }
     serde_json::to_vec(&reply).map_err(|e| e.to_string())

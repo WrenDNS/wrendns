@@ -469,3 +469,25 @@ fn clu_005_a_winner_that_cannot_store_its_role_steps_down_and_waits_before_stand
     assert_eq!(pc.election.lock().unwrap().as_ref().map(|e| e.leading()), Some(Some(5)));
     drop(dirs);
 }
+
+// REQ: CLU-005 (ADR-1141; upstream a351bf722, issue 121) — the event log has a vote when this
+// node's vote changes (a new epoch or candidate), not each time the primary renews the lease that
+// vote gave it: renewals come every 5 s, and any event in between used to make each one another
+// "voted" line.
+#[test]
+fn clu_005_a_renewal_is_not_recorded_as_another_vote() {
+    let (pd, vd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let primary = first_node(pd.path());
+    let p = primary.meta.node_id.clone();
+    let voter = Cluster::new(joined(&primary, vd.path(), Kind::Eligible, Some(&p)), "0.1.0");
+    voter.hear_primary(&p, 1);
+    let recorded = || voter.events().iter().filter(|e| e.kind == "voted").count();
+    assert!(granted(asks(&voter, &p, &p, 1, false, 1_000)));
+    assert_eq!(recorded(), 1);
+    // The primary renews three times, with other events in between: the same vote.
+    for i in 0..3_u64 {
+        voter.event("sync_failed", &p, "version 7: something in between");
+        assert!(granted(asks(&voter, &p, &p, 1, false, 6_000 + i * 5_000)));
+    }
+    assert_eq!(recorded(), 1, "a renewal isn't another vote");
+}
