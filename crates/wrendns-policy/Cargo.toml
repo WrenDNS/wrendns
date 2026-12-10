@@ -26,3 +26,7 @@ criterion = { version = "0.8.2", default-features = false }
 [[bench]]
 name = "identify"
 harness = false
+
+[[bench]]
+name = "ratelimit"
+harness = false

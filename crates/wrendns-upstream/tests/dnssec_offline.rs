@@ -259,19 +259,22 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
     for iterations in NSEC3_ITERATIONS {
         rrsets.push((
             nsec3_owner(iterations),
-            vec![RData::DNSSEC(DNSSECRData::NSEC3(NSEC3::new(
-                Nsec3HashAlgorithm::SHA1,
-                false,
-                iterations,
-                Vec::new(),
-                vec![0xff; 20],
-                [
-                    RecordType::NS,
-                    RecordType::SOA,
-                    RecordType::RRSIG,
-                    RecordType::DNSKEY,
-                ],
-            )))],
+            vec![RData::DNSSEC(DNSSECRData::NSEC3(
+                NSEC3::try_new(
+                    Nsec3HashAlgorithm::SHA1,
+                    false,
+                    iterations,
+                    Vec::new(),
+                    vec![0xff; 20],
+                    [
+                        RecordType::NS,
+                        RecordType::SOA,
+                        RecordType::RRSIG,
+                        RecordType::DNSKEY,
+                    ],
+                )
+                .unwrap(),
+            ))],
         ));
     }
     // REQ: DNS-907 (T40.6) — the secure child zone `z.`, signed with NSEC3 (hickory's NSEC3
@@ -356,14 +359,17 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
             let owner = hash_owner(h, "z.");
             rrsets.push((
                 owner.clone(),
-                vec![RData::DNSSEC(DNSSECRData::NSEC3(NSEC3::new(
-                    Nsec3HashAlgorithm::SHA1,
-                    cfg.opt_out,
-                    cfg.iterations,
-                    cfg.salt.clone(),
-                    next,
-                    types.iter().copied(),
-                )))],
+                vec![RData::DNSSEC(DNSSECRData::NSEC3(
+                    NSEC3::try_new(
+                        Nsec3HashAlgorithm::SHA1,
+                        cfg.opt_out,
+                        cfg.iterations,
+                        cfg.salt.clone(),
+                        next,
+                        types.iter().copied(),
+                    )
+                    .unwrap(),
+                ))],
             ));
             fix.chain.push((h.clone(), owner));
         }

@@ -16,6 +16,7 @@ pub mod legacy_env;
 pub mod neigh;
 pub mod peer_limit;
 pub mod proxy;
+mod quic_limits;
 pub mod relay;
 #[cfg(target_os = "linux")]
 pub mod stacks;
