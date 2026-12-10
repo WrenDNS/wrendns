@@ -15714,6 +15714,7 @@ export interface components {
              */
             publicUrl: string;
             unlistedProxy?: components["schemas"]["UnlistedProxy"] | null;
+            unreadableProxy?: components["schemas"]["UnlistedProxy"] | null;
         };
         /** @description One group to role rule of an OIDC provider. */
         OidcRoleRuleInfo: {

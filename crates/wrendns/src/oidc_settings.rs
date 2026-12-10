@@ -271,5 +271,6 @@ pub(crate) fn list(src: &Sources) -> OidcProviderList {
         items,
         public_url: o.public_url.to_string(),
         unlisted_proxy: None,
+        unreadable_proxy: None,
     }
 }

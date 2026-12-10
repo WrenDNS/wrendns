@@ -824,6 +824,7 @@ pub trait Backend: Send + Sync + 'static {
             items: Vec::new(),
             public_url: String::new(),
             unlisted_proxy: None,
+            unreadable_proxy: None,
         }
     }
     /// REQ: API-016 (T23.11) — the event sinks in the configuration (the files' and the ones made
@@ -1903,6 +1904,10 @@ pub struct ManagedWrite {
     /// `operator`, `admin`, or custom role slug) so the primary resolves custom-role create vs
     /// update permissions under `If-Match`. `None` from older nodes.
     pub role_name: Option<String>,
+    /// REQ: API-004 (T56.3, ADR-1142) — whether the caller was a signed-in session (not a token,
+    /// Basic or an agent). Set by the entry node from the principal, never from the body; `false`
+    /// from an older node that forwarded the write. A sign-in provider change is refused without it.
+    pub session: bool,
     /// REQ: API-014 — the agent token's name when an agent asks: agents never make the
     /// admin-only credential changes, whatever their scopes.
     pub agent: Option<String>,

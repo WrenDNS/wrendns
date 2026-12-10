@@ -2383,4 +2383,12 @@ async fn api_004_a_listed_proxy_with_an_unusable_entry_is_counted() {
         StatusCode::FOUND,
         "a usable entry counts on its own"
     );
+    // The proxy that sends addresses this node can't read is named for the notice.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    assert_eq!(
+        h.auth.unreadable_forwarded(now).map(|(p, _)| p),
+        Some(addr("127.0.0.1"))
+    );
 }

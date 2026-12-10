@@ -5404,11 +5404,17 @@ pub struct OidcProviderList {
     /// This node's `[auth.oidc] public_url` (node-local, set in its file); empty when unset, and
     /// then every provider is inactive here.
     pub public_url: String,
-    /// REQ: API-004 (T56.3, ADR-1142) — set when, in the last day, sign-in starts arrived through a
-    /// reverse proxy that is not in `[api] trusted_proxies`: everyone behind it counts as one client
-    /// for the limit of 20 sign-ins in progress. Filled by the API; absent otherwise.
+    /// REQ: API-004 (T56.3, ADR-1142) — set when, in the last day, proxy headers arrived with a
+    /// sign-in start from a peer that is not in `[api] trusted_proxies`. Add it only if it is your
+    /// reverse proxy (any client can send these headers itself); then everyone behind it counts as
+    /// one client for the limit of 20 sign-ins in progress. Filled by the API; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlisted_proxy: Option<UnlistedProxy>,
+    /// REQ: API-004 (T56.3, ADR-1142) — set when a listed proxy sent client addresses this node
+    /// can't read (`ip:port`, brackets, a word) in the last day: everyone behind it counts as one
+    /// client for the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable_proxy: Option<UnlistedProxy>,
 }
 
 /// REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed.

@@ -42171,7 +42171,18 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UnlistedProxy",
-                "description": "REQ: API-004 (T56.3, ADR-1142) — set when, in the last day, sign-in starts arrived through a\nreverse proxy that is not in `[api] trusted_proxies`: everyone behind it counts as one client\nfor the limit of 20 sign-ins in progress. Filled by the API; absent otherwise."
+                "description": "REQ: API-004 (T56.3, ADR-1142) — set when, in the last day, proxy headers arrived with a\nsign-in start from a peer that is not in `[api] trusted_proxies`. Add it only if it is your\nreverse proxy (any client can send these headers itself); then everyone behind it counts as\none client for the limit of 20 sign-ins in progress. Filled by the API; absent otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unreadableProxy": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UnlistedProxy",
+                "description": "REQ: API-004 (T56.3, ADR-1142) — set when a listed proxy sent client addresses this node\ncan't read (`ip:port`, brackets, a word) in the last day: everyone behind it counts as one\nclient for the limit."
               },
               {
                 "type": "null"

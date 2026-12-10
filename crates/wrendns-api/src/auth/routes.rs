@@ -95,7 +95,15 @@ pub fn remote(auth: &Auth, req_ext: &axum::http::Extensions, headers: &HeaderMap
     if !is_trusted_proxy(auth, peer) {
         return peer;
     }
-    forwarded_client(headers, peer, |ip| is_trusted_proxy(auth, ip))
+    // REQ: API-004 (T56.3, ADR-1142) - a listed proxy whose forwarded client can't be read is one
+    // shared client that is not on the LAN, not loopback and not the proxy: lockouts, the sign-in
+    // limit, the audit log and the LAN checks all see [`UNUSABLE_FORWARDED_CLIENT`], never the
+    // proxy's own (often loopback or LAN) address.
+    match forwarded_walk(headers, |ip| is_trusted_proxy(auth, ip)) {
+        Walk::Client(ip) => ip,
+        Walk::Unusable => UNUSABLE_FORWARDED_CLIENT,
+        Walk::Exhausted => peer,
+    }
 }
 
 /// REQ: API-004 (T56.3, ADR-1142; upstream b826d811e) — the client address from the
@@ -2480,21 +2488,30 @@ pub(crate) async fn oidc_start(
         .unwrap_or_default();
     // REQ: API-004 (T56.3, ADR-1142) — a client's own limit is answered as a rate limit with
     // `Retry-After`, not as a page for a browser.
-    let client = if forwarded_unusable(&auth, &req_ext, &headers) {
-        UNUSABLE_FORWARDED_CLIENT
-    } else {
-        remote(&auth, &req_ext, &headers)
-    };
+    let client = remote(&auth, &req_ext, &headers);
     // REQ: API-004 (T56.3, ADR-1142) — a proxy missing from `trusted_proxies` makes everyone
     // behind it one client for the sign-in limit: say so in the log and on Settings, Sign-in.
     if let Some(peer) = unlisted_proxy_peer(&auth, &req_ext, &headers)
         && auth.note_unlisted_proxy(peer, now())
     {
         tracing::warn!(
-            "sign-in starts arrive through {peer}, which sends proxy headers but is not in \
-             `[api] trusted_proxies`: everyone behind it counts as one client for the limit of 20 \
-             sign-ins in progress, and for sign-in lockouts; list it so each person counts on their \
-             own address (logged at most every 10 minutes)"
+            "proxy headers arrived from {peer}, which isn't in `[api] trusted_proxies`. Add it only if \
+             this address is your reverse proxy: any client can send these headers itself. If it is, \
+             everyone behind it counts as one client for the limit of 20 sign-ins in progress and for \
+             sign-in lockouts (logged at most every 10 minutes)"
+        );
+    }
+    // REQ: API-004 (T56.3, ADR-1142) - a listed proxy that sends client addresses this node can't
+    // read (`ip:port`, brackets, a word): everyone behind it counts as one client.
+    if forwarded_unusable(&auth, &req_ext, &headers)
+        && let Some(peer) = req_ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())
+        && auth.note_unreadable_forwarded(peer, now())
+    {
+        tracing::warn!(
+            "the listed proxy {peer} sends client addresses this node can't read (`X-Forwarded-For` \
+             entries must be bare IP addresses, without a port or brackets): everyone behind it counts \
+             as one client for the limit of 20 sign-ins in progress; fix the proxy's header (logged at \
+             most every 10 minutes)"
         );
     }
     match oidc
@@ -3523,7 +3540,10 @@ mod api_004_proxy_tests {
     use axum::http::{Extensions, HeaderMap, HeaderValue};
     use wrendns_store::state::State;
 
-    use super::{OnBehalfOf, break_glass_proxied, forwarded_unusable, remote, unlisted_proxy_peer};
+    use super::{
+        OnBehalfOf, break_glass_proxied, forwarded_unusable, remote, request_is_lan,
+        unlisted_proxy_peer,
+    };
     use crate::auth::{Auth, Settings};
 
     fn auth(s: Settings) -> Auth {
@@ -3605,12 +3625,13 @@ mod api_004_proxy_tests {
     }
 
     // REQ: API-004 (T56.3, ADR-1142; upstream b826d811e) - the walk from the right stops at the
-    // first entry that is not a bare address, and the client is then the peer; it never goes on
+    // first entry that is not a bare address, and the client is then the shared unusable-client
+    // address (upstream used the peer; a listed proxy's own address would be loopback or LAN); it never goes on
     // to an entry further left, which the client wrote.
     #[test]
     fn api_004_xff_unparsable_entry_is_not_skipped() {
         let a = proxies();
-        let peer = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
+        let peer = super::UNUSABLE_FORWARDED_CLIENT;
         let mut wrong = Vec::new();
         for (lines, what) in [
             (
@@ -3654,7 +3675,7 @@ mod api_004_proxy_tests {
         }
         assert!(
             wrong.is_empty(),
-            "the peer every time:\n{}",
+            "the unusable-client address every time (never the proxy):\n{}",
             wrong.join("\n")
         );
     }
@@ -3706,7 +3727,10 @@ mod api_004_proxy_tests {
         let a = loopback_default(vec![(IpAddr::V4(Ipv4Addr::LOCALHOST), 32)]);
         let e = ext([127, 0, 0, 1]);
         let bad = forwarded(&[b"203.0.113.9:4711"]);
-        assert_eq!(remote(&a, &e, &bad), IpAddr::V4(Ipv4Addr::LOCALHOST));
+        // The client is one shared address that is not the proxy's (not loopback, not the LAN).
+        assert_eq!(remote(&a, &e, &bad), super::UNUSABLE_FORWARDED_CLIENT);
+        assert!(!remote(&a, &e, &bad).to_canonical().is_loopback());
+        assert!(!request_is_lan(&a, &e, &bad));
         assert!(forwarded_unusable(&a, &e, &bad));
         assert!(break_glass_proxied(&a, &e, &bad));
         for fine in [

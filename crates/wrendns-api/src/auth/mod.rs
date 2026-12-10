@@ -570,6 +570,9 @@ pub struct Auth {
     /// REQ: API-004 (T56.3, ADR-1142) — the last peer seen sending proxy headers without being a
     /// listed proxy: (address, when seen, when logged), unix seconds.
     unlisted_proxy: Mutex<Option<(IpAddr, u64, u64)>>,
+    /// REQ: API-004 (T56.3, ADR-1142) — the same for a listed proxy whose `X-Forwarded-For` this
+    /// node can't read.
+    unreadable_forwarded: Mutex<Option<(IpAddr, u64, u64)>>,
     /// Verified Basic credentials: hash → (user ID, expiry), so scrapes don't pay Argon2.
     basic_cache: Mutex<HashMap<Vec<u8>, (i64, u64)>>,
     basic_salt: [u8; 16],
@@ -690,6 +693,7 @@ impl Auth {
             failures: Mutex::new(HashMap::new()),
             relayed_step_up: Mutex::new(HashMap::new()),
             unlisted_proxy: Mutex::new(None),
+            unreadable_forwarded: Mutex::new(None),
             basic_cache: Mutex::new(HashMap::new()),
             basic_salt: rand::random(),
             oidc: arc_swap::ArcSwapOption::empty(),
@@ -787,6 +791,30 @@ impl Auth {
         let log = seen.is_none() || now.saturating_sub(logged) >= 600;
         *seen = Some((peer, now, if log { now } else { logged }));
         log
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) — notes that the listed proxy `peer` sent an unreadable
+    /// `X-Forwarded-For`; true when this should be logged now (first time, then every 10 minutes).
+    pub fn note_unreadable_forwarded(&self, peer: IpAddr, now: u64) -> bool {
+        let mut seen = self
+            .unreadable_forwarded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let logged = seen.map_or(0, |(_, _, l)| l);
+        let log = seen.is_none() || now.saturating_sub(logged) >= 600;
+        *seen = Some((peer, now, if log { now } else { logged }));
+        log
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) — the last listed proxy whose client addresses could not be
+    /// read, while recent (the last day): `(peer, unix seconds last seen)`.
+    pub fn unreadable_forwarded(&self, now: u64) -> Option<(IpAddr, u64)> {
+        let seen = *self
+            .unreadable_forwarded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        seen.filter(|(_, at, _)| now.saturating_sub(*at) < 86_400)
+            .map(|(p, at, _)| (p, at))
     }
 
     /// REQ: API-004 (T56.3, ADR-1142) — the last unlisted proxy seen, while it is recent (the

@@ -56,5 +56,11 @@ pub(crate) async fn list_oidc_providers(
             address: peer.to_string(),
             last_seen_unix_seconds: at,
         });
+    list.unreadable_proxy =
+        auth.unreadable_forwarded(now)
+            .map(|(peer, at)| crate::model::UnlistedProxy {
+                address: peer.to_string(),
+                last_seen_unix_seconds: at,
+            });
     Ok(Json(list))
 }
