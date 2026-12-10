@@ -4959,6 +4959,7 @@ async fn write_inner(
         // would fail the same way, and a DELETE is never let through unjudged.
         let judged = backend
             .write_managed(ManagedWrite {
+                session: false,
                 kind: ManagedKind::Access,
                 name: name.clone(),
                 body: body.clone(),
@@ -5025,6 +5026,8 @@ async fn write_inner(
                 // REQ: API-014 (T23.2) — the backend holds credential changes to the role.
                 role: Some(p.role),
                 role_name: Some(p.role_name.clone()),
+                // REQ: API-004 (T56.3, ADR-1142) - the entry node's attestation, from the principal.
+                session: matches!(p.via, crate::auth::Via::Session { .. }) && p.agent.is_none(),
                 agent: p.agent.as_ref().map(|a| a.token_name.clone()),
                 origin: None,
                 node_view: None,

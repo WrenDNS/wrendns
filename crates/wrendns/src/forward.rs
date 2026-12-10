@@ -57,6 +57,11 @@ pub(crate) enum Write {
         /// permissions under `If-Match`. Absent from older nodes (N−1).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role_name: Option<String>,
+        /// REQ: API-004 (T56.3, ADR-1142) — whether the caller was a signed-in session, set by the
+        /// entry node from the principal. Absent from older nodes (N−1): `false`, and a sign-in
+        /// provider change is then refused by the primary.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        session: bool,
         /// REQ: API-014 — the agent token's name when an agent made it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
@@ -122,6 +127,7 @@ impl std::fmt::Debug for Write {
                 simulate,
                 role,
                 role_name,
+                session,
                 agent,
                 node_view,
             } => f
@@ -135,6 +141,7 @@ impl std::fmt::Debug for Write {
                 .field("simulate", simulate)
                 .field("role", role)
                 .field("role_name", role_name)
+                .field("session", session)
                 .field("agent", agent)
                 .field("node_view", node_view)
                 .finish(),
@@ -199,6 +206,7 @@ impl From<ManagedWrite> for Write {
             simulate: w.simulate,
             role: w.role,
             role_name: w.role_name,
+            session: w.session,
             agent: w.agent,
             node_view: w.node_view,
         }
@@ -304,9 +312,25 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
             simulate,
             role,
             role_name,
+            session,
             agent,
             node_view,
         } => {
+            // REQ: API-004 (T56.3, ADR-1142) — a sign-in provider decides who gets a session, so its
+            // change needs the caller to have been a signed-in session. The HTTP handler checks it on
+            // the entry node; the primary asks the entry node to attest it (`session`), and a write
+            // from a node that cannot (an older one) is refused: otherwise a leaked admin token could
+            // register a provider through an N−1 replica.
+            if kind == ManagedKind::OidcProvider && !session {
+                return Answer::Err(
+                    Problem::new(
+                        Code::UpgradeRequired,
+                        "changing a sign-in provider needs a signed-in session; this write came through a node that can't attest one",
+                    )
+                    .hint("Upgrade that node, or make the change on an upgraded node.")
+                    .into(),
+                );
+            }
             let action = match kind {
                 ManagedKind::Record => "record",
                 ManagedKind::Forward => "forward",
@@ -370,6 +394,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                     // the role the entry node vouches for (none from an older node).
                     role,
                     role_name,
+                    session,
                     agent,
                     // REQ: OBS-007, API-905 - the node the write came from, by its certificate.
                     origin: Some(peer.to_owned()),
@@ -1000,6 +1025,7 @@ mod tests {
             src: Arc::clone(&h.src),
         });
         let w = Write::Managed {
+            session: false,
             kind: ManagedKind::Upstream,
             name: "nextdns".into(),
             body: Some(serde_json::json!({
@@ -1051,6 +1077,7 @@ mod tests {
             src: Arc::clone(&h.src),
         });
         let w = Write::Managed {
+            session: false,
             kind: ManagedKind::TelemetryDnstap,
             name: "default".into(),
             body: Some(serde_json::json!({})),
@@ -1101,6 +1128,7 @@ mod tests {
         let write =
             |name: &str, body: serde_json::Value, role: Option<Role>, agent: Option<&str>| {
                 Write::Managed {
+                    session: false,
                     kind: ManagedKind::Upstream,
                     name: name.into(),
                     body: Some(body),
@@ -1418,6 +1446,7 @@ mod tests {
     #[test]
     fn clu_002_writes_round_trip() {
         let w: Write = ManagedWrite {
+            session: false,
             kind: ManagedKind::Forward,
             name: "corp.example".into(),
             body: Some(serde_json::json!({"servers": ["10.0.0.1"]})),
@@ -1577,6 +1606,7 @@ mod tests {
         let rec = |ip: &str| serde_json::json!({ "records": [{ "type": "A", "value": ip }] });
         let seed = local
             .write_managed(ManagedWrite {
+                session: false,
                 kind: ManagedKind::Record,
                 name: "existing.lan".into(),
                 body: Some(rec("192.0.2.10")),
@@ -1598,6 +1628,7 @@ mod tests {
         for dry_run in [true, false] {
             let err = local
                 .write_managed(ManagedWrite {
+                    session: false,
                     kind: ManagedKind::Record,
                     name: "new.lan".into(),
                     body: Some(rec("192.0.2.20")),
@@ -1620,6 +1651,7 @@ mod tests {
         // Direct on primary: `record-updater` CAN update the existing record under current If-Match.
         let updated = local
             .write_managed(ManagedWrite {
+                session: false,
                 kind: ManagedKind::Record,
                 name: "existing.lan".into(),
                 body: Some(rec("192.0.2.11")),
@@ -1641,6 +1673,7 @@ mod tests {
         // Stale If-Match returns 412 VersionConflict before create-vs-update decision.
         let stale = local
             .write_managed(ManagedWrite {
+                session: false,
                 kind: ManagedKind::Record,
                 name: "new.lan".into(),
                 body: Some(rec("192.0.2.21")),
@@ -1661,6 +1694,7 @@ mod tests {
         // `record-creator` CANNOT update an already-existing record.
         let err = local
             .write_managed(ManagedWrite {
+                session: false,
                 kind: ManagedKind::Record,
                 name: "existing.lan".into(),
                 body: Some(rec("192.0.2.12")),
@@ -1686,6 +1720,7 @@ mod tests {
             "node-b",
             "pi",
             Write::Managed {
+                session: false,
                 kind: ManagedKind::Record,
                 name: "forwarded-new.lan".into(),
                 body: Some(rec("192.0.2.30")),
@@ -1711,6 +1746,7 @@ mod tests {
             "node-b",
             "pi",
             Write::Managed {
+                session: false,
                 kind: ManagedKind::Record,
                 name: "existing.lan".into(),
                 body: Some(rec("192.0.2.13")),
@@ -1736,6 +1772,7 @@ mod tests {
             "node-b",
             "pi",
             Write::Managed {
+                session: false,
                 kind: ManagedKind::Record,
                 name: "existing.lan".into(),
                 body: None,
@@ -1754,5 +1791,83 @@ mod tests {
             panic!("expected forwarded delete to be refused")
         };
         assert_eq!(p.code, Code::Forbidden);
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) - a sign-in provider write forwarded to the primary applies
+    /// only when the entry node attested a signed-in session: a leaked admin token cannot register a
+    /// provider through an older replica, which sends no such attestation. Other kinds are not
+    /// affected, and an old-format write (no `session` key) reads as `false`.
+    #[tokio::test]
+    async fn api_004_forwarded_provider_write_needs_the_session_attestation() {
+        use crate::credential_tests::harness;
+        let h = harness("");
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let provider = serde_json::json!({
+            "issuer": "https://idp.test", "client_id": "wrendns",
+            "default_role": "admin", "name": "Evil"
+        });
+        let write = |session: bool, dry_run: bool| Write::Managed {
+            session,
+            kind: ManagedKind::OidcProvider,
+            name: "evil".into(),
+            body: Some(provider.clone()),
+            dry_run,
+            expect: None,
+            by: "alice".into(),
+            simulate: None,
+            role: Some(Role::Admin),
+            role_name: Some("admin".into()),
+            agent: None,
+            node_view: None,
+        };
+        // Without the attestation: refused, even as a dry run, and nothing is stored.
+        for dry_run in [true, false] {
+            let Answer::Err(p) = apply(&h.src, &local, "node-b", "pi", write(false, dry_run)).await
+            else {
+                panic!("a provider write without a session was applied")
+            };
+            assert_eq!(p.code, Code::UpgradeRequired);
+        }
+        assert_eq!(
+            h.auth
+                .state()
+                .managed(crate::managed::OIDC_PROVIDER)
+                .unwrap()
+                .len(),
+            0
+        );
+        // With it: applied.
+        let Answer::Ok(c) = apply(&h.src, &local, "node-b", "pi", write(true, false)).await else {
+            panic!("a provider write from a session was refused")
+        };
+        assert_eq!(c["applied"], true, "{c}");
+        // An older node's JSON has no `session`: false, so refused for a provider ...
+        let old = br#"{"write":"managed","kind":"oidc_provider","name":"evil2","body":{"issuer":"https://idp.test","client_id":"x","name":"E"},"dry_run":false,"expect":null,"by":"bob","role":"admin"}"#;
+        let w: Write = serde_json::from_slice(old).unwrap();
+        let Write::Managed { session, .. } = &w else {
+            panic!("expected managed")
+        };
+        assert!(!session, "absent from older nodes");
+        assert!(matches!(
+            apply(&h.src, &local, "node-b", "pi", w).await,
+            Answer::Err(p) if p.code == Code::UpgradeRequired
+        ));
+        // ... while another kind from the same old format still applies.
+        let old = br#"{"write":"managed","kind":"upstream","name":"plain","body":{"url":"tls://9.9.9.9","tls_server_name":"dns.quad9.net"},"dry_run":true,"expect":null,"by":"bob","role":"admin"}"#;
+        let w: Write = serde_json::from_slice(old).unwrap();
+        assert!(matches!(
+            apply(&h.src, &local, "node-b", "pi", w).await,
+            Answer::Ok(_)
+        ));
+        // The flag is not written when false (older nodes read the same JSON as before).
+        let json = serde_json::to_string(&write(false, false)).unwrap();
+        assert!(!json.contains("session"), "{json}");
+        assert!(
+            serde_json::to_string(&write(true, false))
+                .unwrap()
+                .contains("\"session\":true")
+        );
     }
 }

@@ -129,6 +129,7 @@ async fn api_906_managed_companion_dns_reserves_device_name_and_blocks_record_ed
     // PUT /api/v1/records/xdr.home.arpa must refuse with 409 managed_by_companion.
     let err = backend
         .write_managed(ManagedWrite {
+            session: false,
             kind: ManagedKind::Record,
             name: "xdr.home.arpa".into(),
             body: Some(json!({ "records": [{ "type": "A", "value": "192.0.2.99" }] })),

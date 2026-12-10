@@ -457,6 +457,7 @@ match = ["10.0.9.9"]
 
     fn write(name: &str, body: serde_json::Value) -> ManagedWrite {
         ManagedWrite {
+            session: false,
             kind: ManagedKind::GroupSources,
             name: name.into(),
             body: Some(body),
@@ -514,6 +515,7 @@ match = ["10.0.9.9"]
 
     fn group_write(name: &str, body: serde_json::Value) -> ManagedWrite {
         ManagedWrite {
+            session: false,
             kind: ManagedKind::Group,
             ..write(name, body)
         }
