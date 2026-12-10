@@ -2706,6 +2706,12 @@ DNS keeps answering:
    key and node ID.
 3. Every certificate is from the new CA, so the old one is retired and its key is deleted.
 
+Trust only moves forward. Each node remembers the version of the configuration it last took the
+trusted CAs from (the file `cluster/ca.version`, next to `ca.crt`), and ignores the CAs of an older
+one. So an old configuration that a former primary sends again after a failover can't make a node
+trust the retired CA again, or drop the CA a rotation is adding. A witness follows the rotation
+too, with no restart. A node that joins after step 2 gets a certificate from the new CA.
+
 A member that's away holds the rotation until it's back; the Cluster page shows the rotation
 and whom it waits for. Ephemeral members (resolver pods) don't hold it up. A node that's away
 for the whole rotation can't connect afterwards and must join again with a token. Join tokens
