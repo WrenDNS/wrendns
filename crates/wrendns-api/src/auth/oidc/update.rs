@@ -294,6 +294,7 @@ impl Oidc {
                 host_class: crate::auth::hosted::HostClass::Direct,
                 browser: Vec::new(),
                 started: Instant::now(),
+                client: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
                 update: Some((redirect.to_owned(), binding)),
             },
         );

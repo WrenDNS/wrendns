@@ -2328,6 +2328,16 @@
               }
             }
           },
+          "429": {
+            "description": "This client already has the most sign-ins in progress that one address may have: wait for Retry-After seconds, or finish one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Not available on this node right now.",
             "content": {

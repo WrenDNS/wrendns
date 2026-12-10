@@ -1301,9 +1301,24 @@ async fn api_910_a_begin_succeeds_with_the_sign_in_store_full() {
     let fx = fixture();
     let oidc = fx.oidc();
     for _ in 0..1000 {
-        oidc.start("corp", "/").await.unwrap();
+        oidc.start(
+            "corp",
+            "/",
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        )
+        .await
+        .unwrap();
     }
-    assert!(oidc.start("corp", "/").await.is_err(), "the store is full");
+    assert!(
+        oidc.start(
+            "corp",
+            "/",
+            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+        )
+        .await
+        .is_err(),
+        "the store is full"
+    );
     let b = begin(&fx, "ana", start_op(&fx)).await;
     let code = sign_in(&fx, &b, "sub-ana", Some(now_s()), ADMINS);
     let v = back(

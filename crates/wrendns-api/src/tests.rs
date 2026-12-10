@@ -3176,9 +3176,9 @@ async fn api_003_http_sign_in_csrf_tokens_and_roles() {
         (s, v["items"].as_array().map(Vec::len)),
         (StatusCode::OK, Some(2))
     );
-        // REQ: API-003 (T56.3, ADR-1142) — user changes come from the admin's signed-in session
+    // REQ: API-003 (T56.3, ADR-1142) — user changes come from the admin's signed-in session
     // (a token is refused: `api_003_user_management_requires_a_signed_in_session`).
-let (s, _, v) = send(
+    let (s, _, v) = send(
         &app,
         app.signed_in(
             "PATCH",
@@ -3408,9 +3408,8 @@ async fn api_003_user_management_and_backup_require_a_signed_in_session() {
     let bearer = |method: &str, uri: &str, body: serde_json::Value| {
         with_token(&app.bearer, method, uri, body)
     };
-    let agent_call = |method: &str, uri: &str, body: serde_json::Value| {
-        with_token(&agent, method, uri, body)
-    };
+    let agent_call =
+        |method: &str, uri: &str, body: serde_json::Value| with_token(&agent, method, uri, body);
     // HTTP Basic from a TLS terminator on this host: `basic:correct horse battery`.
     let basic = |method: &str, uri: &str, body: serde_json::Value| {
         let mut req = Request::builder()
@@ -3448,10 +3447,7 @@ async fn api_003_user_management_and_backup_require_a_signed_in_session() {
         ("DELETE", one, serde_json::Value::Null),
     ];
     let users_before = app.auth.state().users().unwrap().len();
-    for (who, make) in [
-        ("token", &bearer as Make),
-        ("basic", &basic as Make),
-    ] {
+    for (who, make) in [("token", &bearer as Make), ("basic", &basic as Make)] {
         for (method, uri, body) in &writes {
             let (s, _, v) = send(&app, make(method, uri, body.clone())).await;
             assert_eq!(s, StatusCode::FORBIDDEN, "{who} {method} {uri}: {v}");
@@ -3467,7 +3463,10 @@ async fn api_003_user_management_and_backup_require_a_signed_in_session() {
             "{who} backup: {v}"
         );
         assert!(
-            v["hint"].as_str().unwrap().contains("wrendns backup create"),
+            v["hint"]
+                .as_str()
+                .unwrap()
+                .contains("wrendns backup create"),
             "{who} backup: {v}"
         );
         let (s, _, v) = send(&app, make("POST", "/api/v1/backup", serde_json::json!({}))).await;

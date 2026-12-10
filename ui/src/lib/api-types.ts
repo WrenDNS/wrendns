@@ -20403,6 +20403,15 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
+            /** @description This client already has the most sign-ins in progress that one address may have: wait for Retry-After seconds, or finish one. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Not available on this node right now. */
             503: {
                 headers: {

@@ -1940,3 +1940,352 @@ async fn api_016_break_glass_admin_unaffected() {
             .is_ok()
     );
 }
+
+// ---- T56.3 (ADR-1142; upstream ADR-258): provider fetch pacing and the per-client sign-in limit
+
+/// A clock a test moves by hand.
+#[derive(Clone)]
+struct TestClock {
+    base: std::time::Instant,
+    offset: Arc<Mutex<std::time::Duration>>,
+}
+
+impl TestClock {
+    fn new() -> Self {
+        Self {
+            base: std::time::Instant::now(),
+            offset: Arc::default(),
+        }
+    }
+
+    fn advance(&self, by: std::time::Duration) {
+        *self.offset.lock().unwrap() += by;
+    }
+
+    fn clock(&self) -> super::Clock {
+        let c = self.clone();
+        Arc::new(move || c.base + *c.offset.lock().unwrap())
+    }
+}
+
+const SECS: fn(u64) -> std::time::Duration = std::time::Duration::from_secs;
+
+/// How the provider behaves for a test of the fetch pacing.
+#[derive(Clone, Default)]
+struct Behaviour {
+    /// Discovery requests made.
+    discoveries: Arc<AtomicUsize>,
+    /// When set, every request fails with a transport error that names an address and a URL.
+    down: Arc<AtomicBool>,
+    /// When set, a request waits for this to be notified, then fails.
+    hold: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
+    /// When set, a request never answers.
+    hang: Arc<AtomicBool>,
+    /// When set, a request panics.
+    boom: Arc<AtomicBool>,
+}
+
+/// The service for provider `fake` with `behaviour` wrapped round the fake provider and `clock`.
+fn paced(b: &Behaviour, clock: &TestClock) -> Oidc {
+    let fake = Idp::new(ISSUER, vec![Signer::rsa("k1", Alg::Rs256)], Some("s3cret"));
+    let mut routes = HashMap::new();
+    routes.insert("idp.test".to_owned(), router(fake));
+    let inner = fetch(routes);
+    let b = b.clone();
+    let wrapped: Fetch = Arc::new(move |req: Request<Vec<u8>>| {
+        let (inner, b) = (Arc::clone(&inner), b.clone());
+        Box::pin(async move {
+            if req.uri().path().ends_with("openid-configuration") {
+                b.discoveries.fetch_add(1, Ordering::SeqCst);
+            }
+            assert!(!b.boom.load(Ordering::SeqCst), "the fetch panics");
+            if b.hang.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            let hold = b.hold.lock().unwrap().clone();
+            if let Some(n) = hold {
+                n.notified().await;
+                return Err("held, then refused".to_owned());
+            }
+            if b.down.load(Ordering::SeqCst) {
+                return Err(
+                    "error sending request for url (https://idp.test/.well-known/openid-configuration): \
+                     tcp connect error: 192.0.2.44:443 refused"
+                        .to_owned(),
+                );
+            }
+            inner(req).await
+        })
+    });
+    Oidc::with_clock(
+        oidc_settings(vec![provider("fake", "Fake IdP", ISSUER, Some("s3cret"))]),
+        wrapped,
+        Arc::default(),
+        clock.clock(),
+    )
+}
+
+fn addr(s: &str) -> std::net::IpAddr {
+    s.parse().unwrap()
+}
+
+/// REQ: API-004 (T56.3, ADR-1142; upstream ADR-258) - one client may have 20 sign-ins in progress;
+/// the next is a 429 with `Retry-After` (the wait for its oldest to expire), other clients are
+/// not affected, an IPv6 client counts by its /64, and a sign-in that has expired no longer counts.
+#[tokio::test]
+async fn api_004_a_client_has_a_bounded_number_of_sign_ins_in_progress() {
+    let clock = TestClock::new();
+    let oidc = paced(&Behaviour::default(), &clock);
+    for _ in 0..20 {
+        oidc.start("fake", "/", addr("192.0.2.7")).await.unwrap();
+    }
+    clock.advance(SECS(100));
+    let refused = oidc
+        .start("fake", "/", addr("192.0.2.7"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status, 429, "{refused:?}");
+    assert_eq!(refused.retry_after, Some(500), "the oldest has 500 s left");
+    // Others are not touched.
+    oidc.start("fake", "/", addr("192.0.2.8")).await.unwrap();
+    // IPv6: one /64 is one client.
+    for i in 0..20 {
+        oidc.start("fake", "/", addr(&format!("2001:db8:0:5::{}", i + 1)))
+            .await
+            .unwrap();
+    }
+    assert!(
+        oidc.start("fake", "/", addr("2001:db8:0:5:ffff::9"))
+            .await
+            .is_err()
+    );
+    oidc.start("fake", "/", addr("2001:db8:0:6::1"))
+        .await
+        .unwrap();
+    // An IPv4-mapped address is the IPv4 client.
+    assert!(
+        oidc.start("fake", "/", addr("::ffff:192.0.2.7"))
+            .await
+            .is_err(),
+        "the mapped form is the same client"
+    );
+    // After the sign-ins' time is up the client starts again.
+    clock.advance(SECS(501));
+    oidc.start("fake", "/", addr("192.0.2.7")).await.unwrap();
+}
+
+/// REQ: API-004 (T56.3, ADR-1142; ADR-944) - a start from a loopback or unspecified address is
+/// not counted for the per-client limit (it is a proxy on this host that is not listed in
+/// `[api] trusted_proxies`, the node's own break-glass sign-in, or no address), so one proxy
+/// can't lock everyone out; the table's own bound of 1,000 still holds.
+#[tokio::test]
+async fn api_004_a_loopback_start_is_not_counted_for_the_client_limit() {
+    let oidc = paced(&Behaviour::default(), &TestClock::new());
+    for who in ["127.0.0.1", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::"] {
+        for _ in 0..25 {
+            oidc.start("fake", "/", addr(who)).await.unwrap();
+        }
+    }
+    // 125 so far; the table fills at 1,000 and then refuses, whoever asks.
+    for _ in 0..875 {
+        oidc.start("fake", "/", addr("127.0.0.1")).await.unwrap();
+    }
+    let full = oidc
+        .start("fake", "/", addr("127.0.0.1"))
+        .await
+        .unwrap_err();
+    assert_eq!((full.status, full.retry_after), (429, None), "{full:?}");
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) - over HTTP the 21st start from one client is a 429 problem with
+/// a `Retry-After` header, not a page for the browser; the address is the one the API uses for its
+/// other limits.
+#[tokio::test]
+async fn api_004_the_start_route_answers_429_with_retry_after() {
+    let h = harness(Settings::default());
+    let start = |peer: [u8; 4]| {
+        let mut req = Request::get("/api/v1/auth/oidc/fake/start")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                peer, 40_000,
+            ))));
+        req
+    };
+    for _ in 0..20 {
+        let r = h.app.clone().oneshot(start([192, 0, 2, 9])).await.unwrap();
+        assert_eq!(r.status(), StatusCode::FOUND);
+    }
+    let r = h.app.clone().oneshot(start([192, 0, 2, 9])).await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(r.headers().contains_key("retry-after"), "{:?}", r.headers());
+    // A browser following the button lands on the sign-in page with the reason.
+    let mut page = start([192, 0, 2, 9]);
+    page.headers_mut()
+        .insert("accept", "text/html,application/xhtml+xml".parse().unwrap());
+    let r = h.app.clone().oneshot(page).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FOUND);
+    assert!(
+        refused_at(&r).contains("loginError=you%20have%20too%20many%20sign-ins"),
+        "{}",
+        refused_at(&r)
+    );
+    let r = h.app.clone().oneshot(start([192, 0, 2, 10])).await.unwrap();
+    assert_eq!(
+        r.status(),
+        StatusCode::FOUND,
+        "another client is unaffected"
+    );
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) - with nothing held, a failed discovery is not asked again for
+/// 10 s, whoever asks; the person is told a short class, with no address or URL, and when the next
+/// try is; after 10 s it is asked again.
+#[tokio::test]
+async fn api_004_a_failed_discovery_with_nothing_held_waits_ten_seconds() {
+    let clock = TestClock::new();
+    let b = Behaviour::default();
+    b.down.store(true, Ordering::SeqCst);
+    let oidc = paced(&b, &clock);
+    let e = oidc
+        .start("fake", "/", addr("192.0.2.7"))
+        .await
+        .unwrap_err();
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 1);
+    assert!(e.detail.contains("did not answer"), "{}", e.detail);
+    for leak in ["192.0.2", "idp.test", "https://", "tcp connect"] {
+        assert!(!e.detail.contains(leak), "{leak} in {}", e.detail);
+    }
+    clock.advance(SECS(5));
+    let e = oidc
+        .start("fake", "/", addr("192.0.2.8"))
+        .await
+        .unwrap_err();
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 1, "inside the window");
+    assert!(e.detail.contains("trying again in 5 s"), "{}", e.detail);
+    clock.advance(SECS(6));
+    oidc.start("fake", "/", addr("192.0.2.8"))
+        .await
+        .unwrap_err();
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 2, "after the window");
+    // The provider comes back: the next try after the window works, and nothing waits any more.
+    b.down.store(false, Ordering::SeqCst);
+    clock.advance(SECS(11));
+    oidc.start("fake", "/", addr("192.0.2.8")).await.unwrap();
+    oidc.start("fake", "/", addr("192.0.2.8")).await.unwrap();
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 3);
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) - with a document held, a provider that is down is asked once a
+/// minute and the held document serves a day past its hour, and not after that.
+#[tokio::test]
+async fn api_004_a_held_document_serves_a_day_past_its_hour() {
+    let clock = TestClock::new();
+    let b = Behaviour::default();
+    let oidc = paced(&b, &clock);
+    oidc.start("fake", "/", addr("192.0.2.7")).await.unwrap();
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 1);
+    b.down.store(true, Ordering::SeqCst);
+    clock.advance(SECS(3601));
+    oidc.start("fake", "/", addr("192.0.2.7"))
+        .await
+        .expect("served from what is held");
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 2, "asked once");
+    clock.advance(SECS(30));
+    oidc.start("fake", "/", addr("192.0.2.7")).await.unwrap();
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 2, "inside the minute");
+    clock.advance(SECS(31));
+    oidc.start("fake", "/", addr("192.0.2.7")).await.unwrap();
+    assert_eq!(b.discoveries.load(Ordering::SeqCst), 3, "a minute later");
+    // Just inside, then past, the hour and the day (the document is from t = 0).
+    clock.advance(SECS(90_000 - 3662 - 100));
+    oidc.start("fake", "/", addr("192.0.2.7"))
+        .await
+        .expect("still held, a day past its hour less 100 s");
+    clock.advance(SECS(200));
+    let e = oidc
+        .start("fake", "/", addr("192.0.2.7"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.status, 503, "{e:?}");
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) - the discovery runs in a task of its own: a caller that goes
+/// away during it (its connection closed) does not leave the provider without a window, and the
+/// next caller is answered from the window, not by another fetch.
+#[tokio::test]
+async fn api_004_a_dropped_request_still_records_the_window() {
+    let clock = TestClock::new();
+    let b = Behaviour::default();
+    let release = Arc::new(tokio::sync::Notify::new());
+    *b.hold.lock().unwrap() = Some(Arc::clone(&release));
+    let oidc = Arc::new(paced(&b, &clock));
+    let gone = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        oidc.start("fake", "/", addr("192.0.2.7")),
+    )
+    .await;
+    assert!(gone.is_err(), "the caller gave up while the fetch was out");
+    release.notify_one();
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        if oidc.start("fake", "/", addr("192.0.2.8")).await.is_err() {
+            break;
+        }
+    }
+    *b.hold.lock().unwrap() = None;
+    let seen = b.discoveries.load(Ordering::SeqCst);
+    let e = oidc
+        .start("fake", "/", addr("192.0.2.9"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        b.discoveries.load(Ordering::SeqCst),
+        seen,
+        "no fetch inside the window"
+    );
+    assert!(e.detail.contains("trying again"), "{}", e.detail);
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) - a fetch that never answers ends at its limit and counts as a
+/// failed one, so the gate is never held longer; one that panics leaves its window too.
+#[tokio::test]
+async fn api_004_a_fetch_that_hangs_or_panics_leaves_a_window_and_frees_the_gate() {
+    let clock = TestClock::new();
+    let b = Behaviour::default();
+    b.hang.store(true, Ordering::SeqCst);
+    let oidc = paced(&b, &clock).with_fetch_limit(std::time::Duration::from_millis(80));
+    let e = oidc
+        .start("fake", "/", addr("192.0.2.7"))
+        .await
+        .unwrap_err();
+    assert!(e.detail.contains("did not answer in time"), "{}", e.detail);
+    let e = oidc
+        .start("fake", "/", addr("192.0.2.7"))
+        .await
+        .unwrap_err();
+    assert!(e.detail.contains("trying again"), "{}", e.detail);
+    assert_eq!(
+        b.discoveries.load(Ordering::SeqCst),
+        1,
+        "the gate was free, and the window held"
+    );
+
+    let b = Behaviour::default();
+    b.boom.store(true, Ordering::SeqCst);
+    let oidc = paced(&b, &clock);
+    oidc.start("fake", "/", addr("192.0.2.7"))
+        .await
+        .unwrap_err();
+    let e = oidc
+        .start("fake", "/", addr("192.0.2.7"))
+        .await
+        .unwrap_err();
+    assert!(e.detail.contains("trying again"), "{}", e.detail);
+    assert_eq!(
+        b.discoveries.load(Ordering::SeqCst),
+        1,
+        "a panic leaves its window"
+    );
+}

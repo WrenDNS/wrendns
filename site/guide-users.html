@@ -180,6 +180,7 @@ role = "viewer"</code></pre></li>
     <li class="step"><b>Restart WrenDNS</b> once, for <code>public_url</code> (it is read at start). Providers themselves apply without a restart: after that, add them in <b>Settings → Sign-in</b> (below), or reload the file with <code>SIGHUP</code>.</li>
   </ol>
   <p><b>Or add providers in the UI.</b> Admins add, change and remove providers in <b>Settings → Sign-in</b>, with no file edit and no restart, on every node of a cluster within seconds. The client secret is typed into a write-only field and stored encrypted by name (never shown again), and replicated to the cluster's nodes. A provider the config file defines is read-only there (<b>Set by file</b>). Each node keeps its own <code>public_url</code> in its file: a node without it shows the providers as <b>Inactive on this node</b> and says why. Removing a provider ends the sessions it opened; the break-glass admin and password sign-in are never touched.</p>
+  <p>Limits: one client address (an IPv6 client by its /64) may have 20 sign-ins in progress; the next start waits (<code>429</code> with <code>Retry-After</code>, or the sign-in page with the reason). A start from a loopback address is not counted, so list a proxy on this host in <code>[api] trusted_proxies</code> to have each person counted on their own address. A provider that is down is asked again after 10 s (60 s when its keys are held), and held keys keep serving sign-ins up to a day past their hour.</p>
   <p>What a sign-in accepts: the provider's ID token must be signed with an RSA key of at least 2048 bits, an EC key on P-256 or P-384, or an Ed25519 key, and must be for this client alone. An HTTPS issuer needs HTTPS endpoints. A client without a client secret is a public client (PKCE), and the key set is refetched at most once a minute when a token's key is unknown. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md">The details are in the running guide</a>.</p>
   <div class="tabs">
     <div role="tablist" aria-label="Identity provider">
@@ -291,7 +292,7 @@ totp_required_roles = ["admin"]
 session_ttl_hours = 168
 session_idle_hours = 24
 allow_insecure_basic = false</code></pre>
-  <div class="callout warn"><p><b>Behind a reverse proxy or ingress,</b> list the proxies, or everyone looks like the proxy and one person's failed sign-ins lock out everyone. The same list lets HTTP Basic work and marks the cookie <code>Secure</code> behind a TLS-terminating proxy. A proxy on the same host (<code>127.0.0.1</code>) always counts.</p></div>
+  <div class="callout warn"><p><b>Behind a reverse proxy or ingress,</b> list the proxies, or everyone looks like the proxy and one person's failed sign-ins lock out everyone. The same list lets HTTP Basic work and marks the cookie <code>Secure</code> behind a TLS-terminating proxy. A proxy on the same host (<code>127.0.0.1</code>) always counts. The client is the rightmost <code>X-Forwarded-For</code> entry that isn't a listed proxy; an entry that isn't a bare address (with a port, in brackets, <code>unknown</code>, empty, or not text) stops the search at the proxy's own address, so make the proxy write bare addresses.</p></div>
 <pre><code>[api]
 trusted_proxies = ["10.0.0.0/8"]   # e.g. the Kubernetes pod network your ingress runs in</code></pre>
 </section>
