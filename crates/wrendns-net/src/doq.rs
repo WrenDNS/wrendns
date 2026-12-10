@@ -49,6 +49,8 @@ pub struct DoqConfig {
     pub max_pending_handshakes: usize,
     /// A handshake that is not done after this long is given up.
     pub handshake_timeout: Duration,
+    /// Pending places one validated client address (an IPv6 /64) may hold at once; 0 = no limit.
+    pub max_pending_per_address: usize,
     /// REQ: DNS-901 (T36.2) — every query needs a known client ID (the listener is public).
     pub require_client_id: bool,
 }
@@ -64,6 +66,7 @@ impl DoqConfig {
             max_connections_per_address: crate::peer_limit::DEFAULT_PER_ADDRESS,
             max_pending_handshakes: crate::quic_limits::MAX_PENDING_HANDSHAKES,
             handshake_timeout: crate::quic_limits::HANDSHAKE_TIMEOUT,
+            max_pending_per_address: crate::quic_limits::MAX_PENDING_PER_ADDRESS,
             require_client_id: false,
         }
     }
@@ -170,6 +173,7 @@ async fn accept_loop<H: QueryHandler>(
     let pending_capacity = cfg.max_pending_handshakes.max(1);
     let pending = Arc::new(Semaphore::new(pending_capacity));
     let per_address = crate::peer_limit::PeerLimit::new(cfg.max_connections_per_address);
+    let pending_per_address = crate::peer_limit::PeerLimit::new(cfg.max_pending_per_address);
     loop {
         let incoming = tokio::select! {
             _ = stop.changed() => return,
@@ -190,6 +194,12 @@ async fn accept_loop<H: QueryHandler>(
             quic_limits::admit(incoming, pending_capacity, pending.available_permits())
         else {
             stats.retries.fetch_add(1, Ordering::Relaxed);
+            continue;
+        };
+        // REQ: DNS-004 (ADR-1144) — a validated address has a share of the pending places.
+        let Ok(address_place) = quic_limits::address_place(&pending_per_address, &incoming) else {
+            stats.rejected.fetch_add(1, Ordering::Relaxed);
+            incoming.refuse();
             continue;
         };
         let Ok(pending_place) = Arc::clone(&pending).try_acquire_owned() else {
@@ -213,7 +223,7 @@ async fn accept_loop<H: QueryHandler>(
                     return;
                 }
             };
-            drop(pending_place);
+            drop((pending_place, address_place));
             let Ok(permit) = slots.try_acquire_owned() else {
                 stats.rejected.fetch_add(1, Ordering::Relaxed);
                 conn.close(

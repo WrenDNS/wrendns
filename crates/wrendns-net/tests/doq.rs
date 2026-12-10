@@ -52,6 +52,11 @@ fn client() -> quinn::Endpoint {
 
 /// A client whose QUIC transport settings `tweak` changes.
 fn client_with(tweak: impl FnOnce(&mut quinn::TransportConfig)) -> quinn::Endpoint {
+    client_on("127.0.0.1:0", tweak)
+}
+
+/// [`client_with`] from the local address `bind`.
+fn client_on(bind: &str, tweak: impl FnOnce(&mut quinn::TransportConfig)) -> quinn::Endpoint {
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from_pem_file(fixture("ca.crt")).unwrap())
@@ -64,7 +69,7 @@ fn client_with(tweak: impl FnOnce(&mut quinn::TransportConfig)) -> quinn::Endpoi
     .with_root_certificates(roots)
     .with_no_client_auth();
     tls.alpn_protocols = vec![b"doq".to_vec()];
-    let mut ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    let mut ep = quinn::Endpoint::client(bind.parse().unwrap()).unwrap();
     let mut cc = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls).unwrap()));
     let mut transport = quinn::TransportConfig::default();
     tweak(&mut transport);
@@ -491,5 +496,43 @@ async fn dns_004_doq_a_listener_that_is_not_busy_does_not_ask_for_a_retry() {
     assert!(ask(&conn, 0).await.is_ok());
     assert_eq!(stats.retries.load(Relaxed), 0);
     stuck.abort();
+    s.shutdown().await;
+}
+
+/// REQ: DNS-004 (ADR-1144) — one validated client address can hold only its share of the pending
+/// places: a host that answers the Retry and then stalls is refused past the share, and a client
+/// at another address still gets a place and is served.
+#[tokio::test]
+async fn dns_004_doq_one_address_cannot_fill_the_pending_places() {
+    let (s, addr) = server_with(|c| {
+        c.max_pending_handshakes = 8;
+        c.max_pending_per_address = 2;
+    });
+    let stats = s.stats_handle();
+    let relay = support::stalling_relay(addr).await;
+    let mut stuck = Vec::new();
+    // 8 places, busy from 4 in use: the first four take a place on arrival (not counted per
+    // address, which is not proved yet); the next two answer a Retry and are counted.
+    for _ in 0..6 {
+        stuck.push(stalled(relay));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(stats.rejected.load(Relaxed), 0);
+    // A seventh from the same address is over its share of 2.
+    stuck.push(stalled(relay));
+    until("the seventh handshake to be refused", || {
+        stats.rejected.load(Relaxed) == 1
+    })
+    .await;
+    // Another address (127.0.0.2) is not affected.
+    let conn = client_on("127.0.0.2:0", |_| {})
+        .connect(addr, "kids.dns.test")
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(ask(&conn, 0).await.is_ok());
+    for t in stuck {
+        t.abort();
+    }
     s.shutdown().await;
 }

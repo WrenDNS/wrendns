@@ -565,6 +565,9 @@ struct Watch {
     /// Answers waiting for room for their next part, by the tick they started waiting in,
     /// modulo `SLOTS`.
     waiting: [AtomicUsize; SLOTS],
+    /// Wakes the watch when a request opens on a connection that had none (it sleeps until its
+    /// idle deadline meanwhile, so an idle connection costs no wakeup per tick).
+    wake: tokio::sync::Notify,
 }
 
 impl Default for Watch {
@@ -574,6 +577,7 @@ impl Default for Watch {
             open: AtomicUsize::new(0),
             last_seen: AtomicU64::new(0),
             waiting: [const { AtomicUsize::new(0) }; SLOTS],
+            wake: tokio::sync::Notify::new(),
         }
     }
 }
@@ -590,8 +594,11 @@ impl Watch {
 
     /// A request opens; it is open until the returned guard is dropped.
     fn open(self: &Arc<Self>) -> Open {
-        self.open.fetch_add(1, Ordering::Relaxed);
+        let before = self.open.fetch_add(1, Ordering::Relaxed);
         self.last_seen.store(self.now(), Ordering::Relaxed);
+        if before == 0 {
+            self.wake.notify_one();
+        }
         Open(Arc::clone(self))
     }
 
@@ -606,25 +613,40 @@ impl Watch {
         self.waiting[slot].fetch_sub(1, Ordering::Relaxed);
     }
 
-    /// Looks every tick until an answer has waited the deadline for room for its next part, or
+    /// Looks every tick while a request is open, until an answer has waited the deadline for room
+    /// for its next part; with no request open it sleeps until the idle limit (or until a request
+    /// opens), so an idle connection costs one wakeup per idle limit, not one per tick. Ends when
     /// the connection has had no open request for the idle limit (`LIMITS`).
     async fn ended(&self) -> Ended {
         let every = LIMITS.tick;
-        let mut every = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            every.tick().await;
+            if self.open.load(Ordering::Relaxed) == 0 {
+                let since = self
+                    .now()
+                    .saturating_sub(self.last_seen.load(Ordering::Relaxed));
+                if since >= IDLE_TICKS {
+                    return Ended::Idle;
+                }
+                let began = tokio::time::Instant::now();
+                let left =
+                    every.saturating_mul(u32::try_from(IDLE_TICKS - since).unwrap_or(u32::MAX));
+                tokio::select! {
+                    () = tokio::time::sleep(left) => {}
+                    () = self.wake.notified() => {}
+                }
+                // The ticks that passed while asleep (nothing was open, nothing was waiting).
+                let slept = began.elapsed().as_millis() / every.as_millis().max(1);
+                self.tick
+                    .fetch_add(u64::try_from(slept).unwrap_or(u64::MAX), Ordering::Relaxed);
+                continue;
+            }
+            tokio::time::sleep(every).await;
             let tick = self.tick.fetch_add(1, Ordering::Relaxed) + 1;
             // Answers in this counter started waiting `DEADLINE_TICKS + 1` ticks ago, so they
             // have waited at least the deadline. Older ones were looked at on earlier ticks, and
             // this counter is the next to be used again.
             if self.waiting[Self::slot(tick + 1)].load(Ordering::Relaxed) > 0 {
                 return Ended::Stalled;
-            }
-            if self.open.load(Ordering::Relaxed) == 0
-                && tick.saturating_sub(self.last_seen.load(Ordering::Relaxed)) >= IDLE_TICKS
-            {
-                return Ended::Idle;
             }
         }
     }

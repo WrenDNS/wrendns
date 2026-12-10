@@ -398,7 +398,7 @@ async fn dns_004_doh3_unfinished_handshakes_are_bounded_and_given_up() {
     let (st, _) = request(&mut send, "GET", &get_path(), None, None).await;
     assert_eq!(st, 200, "the established connection still answers");
     until("the first handshake to be given up", || {
-        stats.tls_failed.load(Relaxed) == 1
+        stats.handshake_timeouts.load(Relaxed) == 1
     })
     .await;
     // Its place is free again: another connection is taken up.

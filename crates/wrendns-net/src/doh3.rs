@@ -58,6 +58,8 @@ pub struct Doh3Config {
     pub max_pending_handshakes: usize,
     /// A handshake that is not done after this long is given up.
     pub handshake_timeout: Duration,
+    /// Pending places one validated client address (an IPv6 /64) may hold at once; 0 = no limit.
+    pub max_pending_per_address: usize,
     /// The time a request has for its headers, for the rest of its body, and for each part of
     /// its answer to be taken by the client: the `doh` listener's deadline (ADR-1144).
     pub request_deadline: Duration,
@@ -76,6 +78,7 @@ impl Doh3Config {
             max_connections_per_address: crate::peer_limit::DEFAULT_PER_ADDRESS,
             max_pending_handshakes: crate::quic_limits::MAX_PENDING_HANDSHAKES,
             handshake_timeout: crate::quic_limits::HANDSHAKE_TIMEOUT,
+            max_pending_per_address: crate::quic_limits::MAX_PENDING_PER_ADDRESS,
             request_deadline: crate::tcp::IDLE_TIMEOUT,
             require_client_id: false,
         }
@@ -158,6 +161,7 @@ async fn accept_loop<H: QueryHandler>(
     let pending_capacity = cfg.max_pending_handshakes.max(1);
     let pending = Arc::new(tokio::sync::Semaphore::new(pending_capacity));
     let per_address = crate::peer_limit::PeerLimit::new(cfg.max_connections_per_address);
+    let pending_per_address = crate::peer_limit::PeerLimit::new(cfg.max_pending_per_address);
     loop {
         let incoming = tokio::select! {
             _ = stop.changed() => return,
@@ -180,6 +184,12 @@ async fn accept_loop<H: QueryHandler>(
             stats.retries.fetch_add(1, Ordering::Relaxed);
             continue;
         };
+        // REQ: DNS-004 (ADR-1144) — a validated address has a share of the pending places.
+        let Ok(address_place) = quic_limits::address_place(&pending_per_address, &incoming) else {
+            stats.rejected.fetch_add(1, Ordering::Relaxed);
+            incoming.refuse();
+            continue;
+        };
         let Ok(pending_place) = Arc::clone(&pending).try_acquire_owned() else {
             stats.rejected.fetch_add(1, Ordering::Relaxed);
             incoming.refuse();
@@ -197,13 +207,14 @@ async fn accept_loop<H: QueryHandler>(
                     return;
                 }
                 Handshake::TimedOut => {
-                    stats.tls_failed.fetch_add(1, Ordering::Relaxed);
+                    // Counted in `handshake_timeouts` only, as on the DoQ listener (not in
+                    // `tls_failed`, which is for handshakes that failed).
                     stats.handshake_timeouts.fetch_add(1, Ordering::Relaxed);
                     debug!(%peer, "doh3 handshake given up");
                     return;
                 }
             };
-            drop(pending_place);
+            drop((pending_place, address_place));
             let Ok(permit) = slots.try_acquire_owned() else {
                 stats.rejected.fetch_add(1, Ordering::Relaxed);
                 conn.close(EXCESSIVE_LOAD, b"too many connections");

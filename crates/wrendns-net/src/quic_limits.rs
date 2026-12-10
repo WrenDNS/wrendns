@@ -34,6 +34,11 @@ use tokio::time::timeout;
 /// Connections whose handshake is unfinished, at most, on one listener.
 pub(crate) const MAX_PENDING_HANDSHAKES: usize = 128;
 
+/// Pending places one validated client address (an IPv4 address, an IPv6 /64) may hold at once.
+/// An address that answered a Retry is real, so it can be counted: without this one host could
+/// fill every pending place for `HANDSHAKE_TIMEOUT` each by answering the Retry and stalling.
+pub(crate) const MAX_PENDING_PER_ADDRESS: usize = 8;
+
 /// The pending places are "busy" when at least `1 / RETRY_SHARE_DENOMINATOR` of them are in use
 /// (2: half); from then on a connection from an unvalidated address is asked for a Retry.
 pub(crate) const RETRY_SHARE_DENOMINATOR: usize = 2;
@@ -77,6 +82,22 @@ pub(crate) fn admit(
         Ok(()) => None,
         Err(e) => Some(e.into_incoming()),
     }
+}
+
+/// REQ: DNS-004 (ADR-1144) — the pending place of one validated client address. `Ok(None)`: the
+/// address is not validated (it may be spoofed, so it is not counted: ADR-099); `Err`: it already
+/// holds its share of the pending places and the connection is to be refused.
+pub(crate) fn address_place(
+    limit: &std::sync::Arc<crate::peer_limit::PeerLimit>,
+    incoming: &quinn::Incoming,
+) -> Result<Option<crate::peer_limit::PeerSlot>, ()> {
+    if !incoming.remote_address_validated() {
+        return Ok(None);
+    }
+    limit
+        .acquire(incoming.remote_address().ip())
+        .map(Some)
+        .ok_or(())
 }
 
 /// Runs a connection's handshake for at most `limit`. A handshake that is given up is dropped
