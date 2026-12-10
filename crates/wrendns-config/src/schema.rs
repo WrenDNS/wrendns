@@ -443,7 +443,7 @@ pub struct GitSourceConfig {
     /// Accept a commit that doesn't descend from the one in use (a force-push or rewind).
     #[serde(default)]
     pub allow_rewind: bool,
-    /// Largest file accepted.
+    /// Largest file accepted, at most 64 MiB. A fetch reads at most 16 times this in all.
     #[serde(default = "default_git_max")]
     pub max_bytes: ByteSize,
     /// A file with the secret for `POST /api/v1/hooks/git` (GitHub's `X-Hub-Signature-256`),

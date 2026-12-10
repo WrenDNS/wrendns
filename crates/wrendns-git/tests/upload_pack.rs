@@ -190,6 +190,45 @@ async fn clu_003_git_source_reads_the_file_and_notices_changes() {
     }
 }
 
+// REQ: CLU-003 (ADR-253) — the file is a regular file (`100644` or `100755`): a link or a
+// directory in its place is refused, and so is a file where a directory is expected.
+#[cfg(unix)]
+#[tokio::test]
+async fn clu_003_only_a_regular_file_is_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_tmp, dir) = repo();
+    commit(&dir, "x = 1\n", "file");
+    let t = Local {
+        dir: dir.clone(),
+        no_filter: false,
+    };
+    // An executable file is still a file.
+    let mut perm = std::fs::metadata(dir.join("wrendns/shared.toml"))
+        .unwrap()
+        .permissions();
+    perm.set_mode(0o755);
+    std::fs::set_permissions(dir.join("wrendns/shared.toml"), perm).unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "exec"]);
+    let f = changed(fetch_file(&t, &req(None)).await.unwrap());
+    assert_eq!(f.content, b"x = 1\n");
+    // A symbolic link in its place is refused.
+    std::fs::remove_file(dir.join("wrendns/shared.toml")).unwrap();
+    std::os::unix::fs::symlink("../elsewhere", dir.join("wrendns/shared.toml")).unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "link"]);
+    let e = fetch_file(&t, &req(None)).await.unwrap_err();
+    assert!(e.refused && e.message.contains("regular file"), "{e:?}");
+    // A file where the path needs a directory is refused.
+    let mut r = req(None);
+    r.path = "wrendns/shared.toml/inner.toml".into();
+    let e = fetch_file(&t, &r).await.unwrap_err();
+    assert!(
+        e.refused && e.message.contains("isn't a directory"),
+        "{e:?}"
+    );
+}
+
 // REQ: CLU-003 (review 05-08) — more commits since the one in use than the check reads (50
 // without partial clone) is said as such, not blamed on a force-push alone.
 #[tokio::test]
