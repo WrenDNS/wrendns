@@ -94,8 +94,11 @@ WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH='$argon2id$v=19$...'   # from: echo 'a lon
       </ol>
     </div>
     <div class="panel" id="people-api"><h3>API / CLI</h3>
-      <p>Admins manage users at <code>/api/v1/users</code> (here with an <code>admin</code>-scope token). <code>role</code> is <code>viewer</code>, <code>operator</code>, <code>admin</code>, or the slug of a custom role:</p>
-<pre><code>curl -s -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+      <p>Admins manage users at <code>/api/v1/users</code>, from a signed-in session: sign in, then send the session cookie and its CSRF token with each change (an API token can read the list but gets <code>403</code> on a change). <code>role</code> is <code>viewer</code>, <code>operator</code>, <code>admin</code>, or the slug of a custom role:</p>
+<pre><code>CSRF=$(curl -s -c jar -H 'content-type: application/json' \
+  -d '{"username":"admin","password":"your passphrase"}' \
+  http://dns.example.com:8053/api/v1/auth/login | jq -r .csrfToken)
+curl -s -b jar -H "X-CSRF-Token: $CSRF" -H 'content-type: application/json' \
   -d '{"username":"ana","password":"a long passphrase","role":"operator"}' \
   http://dns.example.com:8053/api/v1/users</code></pre>
       <p class="muted">Deleting a user also deletes their sessions and tokens.</p>

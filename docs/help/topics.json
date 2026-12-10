@@ -753,10 +753,10 @@
       "id": "token-scope",
       "title": "What a token may do",
       "term": "Token scope",
-      "summary": "read can look, write can also change settings like device names, admin can manage users; never more than its owner's role.",
+      "summary": "read can look, write can also change settings like device names, admin can change anything a token may; never more than its owner's role.",
       "when": "Creating a token.",
       "example": "Dashboards need read; a script that names devices needs write.",
-      "caution": "An admin token can create users: keep those rare and short-lived.",
+      "caution": "A token can read the user list but never add, change or remove a user or download a backup: those need you signed in. Keep admin tokens rare and short-lived.",
       "docs": "api"
     },
     {

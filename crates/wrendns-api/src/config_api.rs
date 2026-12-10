@@ -729,11 +729,14 @@ pub(crate) async fn cluster_promote(
 /// `wrendns backup restore FILE` on the new machine.
 ///
 /// The file holds password hashes: keep it private. Admin only; audited as `backup.create`.
+/// Needs a signed-in session: API tokens and Basic credentials get 403 (for scripts and cron, run
+/// `wrendns backup create` on the node).
 #[utoipa::path(get, path = "/api/v1/backup", tag = "system",
     responses(
         (status = 200, content_type = "application/octet-stream", body = Vec<u8>,
             headers(("X-Wrendns-Backup-Secrets" = String, description = "`omitted; count=N`: how many stored secrets were left out.")),
             description = "The backup, as an attachment named `wrendns-<node>-<time>.ttbk`."),
+        (status = 403, body = Problem, description = "Not signed in with a session (an API token, Basic or an agent token), or not an admin."),
         (status = 503, body = Problem, description = "Backups aren't available on this node."),
     ))]
 pub(crate) async fn backup_download(
@@ -753,6 +756,12 @@ pub(crate) async fn backup_download(
         )
         .hint("Sign in to the node's own web UI on your local network.")
         .into_response();
+    }
+    // REQ: API-003, API-007 (T56.3, ADR-1142; upstream ADR-256) — a backup holds the user database,
+    // so it is downloaded from a signed-in session, like the account changes (an agent token is
+    // never a session).
+    if let Err(e) = Auth::require_session_for_backup(&p) {
+        return e.into_response();
     }
     let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
     backup_response(backend, &auth, &actor, false, None).await
@@ -789,7 +798,8 @@ pub struct BackupRequest {
 /// Admin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node
 /// itself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in
 /// within the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to
-/// run `wrendns backup create` on the node. One key derivation runs at a time: a second request
+/// run `wrendns backup create` on the node. Without one it needs a signed-in session too (an API
+/// token or Basic gets 403 `forbidden`). One key derivation runs at a time: a second request
 /// gets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which
 /// holds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and
 /// a backup with secrets raises the alert event `secrets_exported`. It takes no
@@ -804,7 +814,7 @@ pub struct BackupRequest {
             ),
             description = "The backup, as an attachment named `wrendns-<node>-<time>.ttbk`."),
         (status = 400, body = Problem, description = "The body isn't valid, or the passphrase is under 12 characters, or the query log is too big for the API."),
-        (status = 403, body = Problem, description = "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`)."),
+        (status = 403, body = Problem, description = "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`), or no signed-in session at all (a token or Basic)."),
         (status = 409, body = Problem, description = "A backup with a passphrase on a cluster replica: make it on the primary."),
         (status = 429, body = Problem, description = "Another backup with a passphrase is deriving its key: wait for Retry-After seconds."),
         (status = 503, body = Problem, description = "Backups aren't available on this node, or its secrets key can't be read (`secrets_locked`)."),
@@ -890,6 +900,11 @@ pub(crate) async fn backup_create(
         if let Err(e) = ok {
             return no_store(e.into_response());
         }
+    }
+    // REQ: API-003, API-007 (T56.3, ADR-1142) — without a passphrase the archive still holds the
+    // user database, so it too comes from a signed-in session (`GET` does the same).
+    if let Err(e) = Auth::require_session_for_backup(&p) {
+        return no_store(e.into_response());
     }
     backup_response(
         backend,

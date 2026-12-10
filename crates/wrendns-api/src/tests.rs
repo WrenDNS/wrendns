@@ -3176,9 +3176,11 @@ async fn api_003_http_sign_in_csrf_tokens_and_roles() {
         (s, v["items"].as_array().map(Vec::len)),
         (StatusCode::OK, Some(2))
     );
-    let (s, _, v) = send(
+        // REQ: API-003 (T56.3, ADR-1142) — user changes come from the admin's signed-in session
+    // (a token is refused: `api_003_user_management_requires_a_signed_in_session`).
+let (s, _, v) = send(
         &app,
-        admin(
+        app.signed_in(
             "PATCH",
             "/api/v1/users/1",
             serde_json::json!({"role": "viewer"}),
@@ -3189,14 +3191,14 @@ async fn api_003_http_sign_in_csrf_tokens_and_roles() {
         (s, v["code"].as_str()),
         (StatusCode::CONFLICT, Some("conflict"))
     );
-    let (s, _, v) = send(&app, admin("POST", "/api/v1/users", serde_json::json!({"username": "ana", "password": "another long password", "role": "viewer"}))).await;
+    let (s, _, v) = send(&app, app.signed_in("POST", "/api/v1/users", serde_json::json!({"username": "ana", "password": "another long password", "role": "viewer"}))).await;
     assert_eq!(
         (s, v["code"].as_str()),
         (StatusCode::CONFLICT, Some("conflict"))
     );
     let (s, _, v) = send(
         &app,
-        admin(
+        app.signed_in(
             "POST",
             "/api/v1/users",
             serde_json::json!({"username": "bob"}),
@@ -3211,7 +3213,7 @@ async fn api_003_http_sign_in_csrf_tokens_and_roles() {
     // Disabling ana ends her session.
     let (s, _, _) = send(
         &app,
-        admin(
+        app.signed_in(
             "PATCH",
             "/api/v1/users/2",
             serde_json::json!({"disabled": true}),
@@ -3353,33 +3355,222 @@ async fn obs_008_live_tail_streams_server_sent_events() {
     );
 }
 
+// REQ: API-003 (T56.3, ADR-1142; upstream ADR-254, ADR-256) — adding, changing and removing a
+// user, and downloading a backup, need a signed-in session, like the other account changes: an
+// API token (even an admin's), an agent token and HTTP Basic get a 403 that names the session,
+// nothing changes, and reading the user list stays open to an admin token.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one story: token, agent, Basic, session
+async fn api_003_user_management_and_backup_require_a_signed_in_session() {
+    type Make<'a> = &'a dyn Fn(&str, &str, serde_json::Value) -> Request<Body>;
+    let (app, _) = app();
+    let ana = app
+        .auth
+        .create_user(
+            "ana",
+            "another long password",
+            auth::Role::Viewer,
+            false,
+            NOW,
+        )
+        .unwrap();
+    app.auth
+        .create_user(
+            "basic",
+            "correct horse battery",
+            auth::Role::Admin,
+            true,
+            NOW,
+        )
+        .unwrap();
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({"name": "helper", "kind": "agent",
+                "scopes": ["analytics:read", "config:write:clients"], "ratePerMinute": 600}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let agent = v["token"].as_str().unwrap().to_owned();
+    let with_token = |token: &str, method: &str, uri: &str, body: serde_json::Value| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .header("x-wrendns-reason", "test")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let bearer = |method: &str, uri: &str, body: serde_json::Value| {
+        with_token(&app.bearer, method, uri, body)
+    };
+    let agent_call = |method: &str, uri: &str, body: serde_json::Value| {
+        with_token(&agent, method, uri, body)
+    };
+    // HTTP Basic from a TLS terminator on this host: `basic:correct horse battery`.
+    let basic = |method: &str, uri: &str, body: serde_json::Value| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(
+                "authorization",
+                "Basic YmFzaWM6Y29ycmVjdCBob3JzZSBiYXR0ZXJ5",
+            )
+            .header("x-forwarded-proto", "https")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        req.extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                40_000,
+            ))));
+        req
+    };
+    let one = format!("/api/v1/users/{}", ana.id);
+    let writes = [
+        (
+            "POST",
+            "/api/v1/users".to_owned(),
+            serde_json::json!({"username": "eve", "password": "another long password",
+                "role": "admin"}),
+        ),
+        (
+            "PATCH",
+            one.clone(),
+            serde_json::json!({"role": "admin", "password": "a brand new password",
+                "resetTotp": true}),
+        ),
+        ("DELETE", one, serde_json::Value::Null),
+    ];
+    let users_before = app.auth.state().users().unwrap().len();
+    for (who, make) in [
+        ("token", &bearer as Make),
+        ("basic", &basic as Make),
+    ] {
+        for (method, uri, body) in &writes {
+            let (s, _, v) = send(&app, make(method, uri, body.clone())).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{who} {method} {uri}: {v}");
+            assert!(
+                v["detail"].as_str().unwrap().contains("signed-in session"),
+                "{who} {method} {uri}: {v}"
+            );
+        }
+        let (s, _, v) = send(&app, make("GET", "/api/v1/backup", serde_json::Value::Null)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who} backup: {v}");
+        assert!(
+            v["detail"].as_str().unwrap().contains("signed-in session"),
+            "{who} backup: {v}"
+        );
+        assert!(
+            v["hint"].as_str().unwrap().contains("wrendns backup create"),
+            "{who} backup: {v}"
+        );
+        let (s, _, v) = send(&app, make("POST", "/api/v1/backup", serde_json::json!({}))).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{who} POST backup: {v}");
+    }
+    // An agent token is refused by its allow-list, whatever its scopes.
+    for (method, uri, body) in &writes {
+        let (s, _, v) = send(&app, agent_call(method, uri, body.clone())).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "agent {method} {uri}: {v}");
+    }
+    let (s, _, v) = send(
+        &app,
+        agent_call("GET", "/api/v1/backup", serde_json::Value::Null),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "agent backup: {v}");
+    // Nothing changed.
+    assert_eq!(
+        app.auth.state().users().unwrap().len(),
+        users_before,
+        "no user was added or removed"
+    );
+    let after = app.auth.state().user(ana.id).unwrap().unwrap();
+    assert_eq!(
+        (after.role.as_str(), after.password_hash.as_str()),
+        ("viewer", ana.password_hash.as_str())
+    );
+
+    // Reading the list is still open to an admin token.
+    let (s, _, v) = send(
+        &app,
+        bearer("GET", "/api/v1/users", serde_json::Value::Null),
+    )
+    .await;
+    assert_eq!(
+        (s, v["items"].as_array().map(Vec::len)),
+        (StatusCode::OK, Some(users_before)),
+        "{v}"
+    );
+
+    // The signed-in session passes the session check on a backup (the test backend has none to
+    // give, so what it answers is not a 403).
+    let (s, _, v) = send(
+        &app,
+        app.signed_in("GET", "/api/v1/backup", serde_json::Value::Null),
+    )
+    .await;
+    assert_ne!(s, StatusCode::FORBIDDEN, "{v}");
+
+    // The signed-in session can add, change and remove.
+    let (s, _, v) = send(
+        &app,
+        app.signed_in("POST", "/api/v1/users", writes[0].2.clone()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let eve = v["id"].as_i64().unwrap();
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "PATCH",
+            &format!("/api/v1/users/{eve}"),
+            serde_json::json!({"role": "operator"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        (s, v["role"].as_str()),
+        (StatusCode::OK, Some("operator")),
+        "{v}"
+    );
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "DELETE",
+            &format!("/api/v1/users/{eve}"),
+            serde_json::Value::Null,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+}
+
 /// API-006, AGT-005: changes are audited with who (token and owner), from where, why, and
 /// what changed; the chain verifies; only admins read it.
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // one story: changes, reading, verifying, paging, access
 async fn api_006_changes_are_audited_and_the_chain_verifies() {
     let (app, _) = app();
-    let req = |method: &str, uri: &str, body: serde_json::Value, reason: Option<&str>| {
-        let mut b = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("authorization", format!("Bearer {}", app.bearer))
-            .header("content-type", "application/json");
-        if let Some(r) = reason {
-            b = b.header("x-wrendns-reason", r);
-        }
-        b.body(Body::from(body.to_string())).unwrap()
-    };
-    let (s, _, v) = send(&app, req("POST", "/api/v1/users", serde_json::json!({"username": "ana", "password": "another long password", "role": "viewer"}), Some("new family member"))).await;
+    // REQ: API-003 (T56.3, ADR-1142) — user changes come from the admin's signed-in session.
+    let mut create = app.signed_in("POST", "/api/v1/users", serde_json::json!({"username": "ana", "password": "another long password", "role": "viewer"}));
+    create
+        .headers_mut()
+        .insert("x-wrendns-reason", "new family member".parse().unwrap());
+    let (s, _, v) = send(&app, create).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
     let id = v["id"].as_i64().unwrap();
     let (s, _, _) = send(
         &app,
-        req(
+        app.signed_in(
             "PATCH",
             &format!("/api/v1/users/{id}"),
             serde_json::json!({"role": "operator", "password": "a different password"}),
-            None,
         ),
     )
     .await;
@@ -3418,10 +3609,10 @@ async fn api_006_changes_are_audited_and_the_chain_verifies() {
         ["token.revoke", "token.create", "user.update", "user.create"]
     );
     let create = &items[3];
-    assert_eq!(create["actor"], "token:tests (owner: root)");
+    assert_eq!(create["actor"], "root");
     assert_eq!(
         (create["actorKind"].as_str(), create["target"].as_str()),
-        (Some("token"), Some("ana"))
+        (Some("session"), Some("ana"))
     );
     assert_eq!(create["reason"], "new family member");
     assert_eq!(create["detail"]["role"], "viewer");

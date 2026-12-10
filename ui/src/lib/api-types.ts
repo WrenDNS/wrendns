@@ -1078,6 +1078,8 @@ export interface paths {
          *     `wrendns backup restore FILE` on the new machine.
          *
          *     The file holds password hashes: keep it private. Admin only; audited as `backup.create`.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403 (for scripts and cron, run
+         *     `wrendns backup create` on the node).
          */
         get: operations["backup_download"];
         put?: never;
@@ -1097,7 +1099,8 @@ export interface paths {
          *     Admin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node
          *     itself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in
          *     within the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to
-         *     run `wrendns backup create` on the node. One key derivation runs at a time: a second request
+         *     run `wrendns backup create` on the node. Without one it needs a signed-in session too (an API
+         *     token or Basic gets 403 `forbidden`). One key derivation runs at a time: a second request
          *     gets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which
          *     holds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and
          *     a backup with secrets raises the alert event `secrets_exported`. It takes no
@@ -7010,6 +7013,7 @@ export interface paths {
         /**
          * Add a user (admin).
          * @description `role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         post: operations["create_user"];
         delete?: never;
@@ -7031,6 +7035,7 @@ export interface paths {
         /**
          * Delete a user (admin).
          * @description Also deletes their sessions and tokens. The last enabled admin can't be deleted.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         delete: operations["delete_user"];
         options?: never;
@@ -7039,6 +7044,7 @@ export interface paths {
          * Change a user (admin).
          * @description Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.
          *     The last enabled admin can't be demoted or disabled.
+         *     Needs a signed-in session: API tokens and Basic credentials get 403.
          */
         patch: operations["update_user"];
         trace?: never;
@@ -20614,6 +20620,15 @@ export interface operations {
                     "application/octet-stream": number[];
                 };
             };
+            /** @description Not signed in with a session (an API token, Basic or an agent token), or not an admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Backups aren't available on this node. */
             503: {
                 headers: {
@@ -20661,7 +20676,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`). */
+            /** @description Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`), or no signed-in session at all (a token or Basic). */
             403: {
                 headers: {
                     [name: string]: unknown;

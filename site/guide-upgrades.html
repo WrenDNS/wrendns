@@ -120,7 +120,7 @@ sudo wrendns self-update --channel edge --restart  # builds from main</code></pr
   <p>A backup is one file. Make one before a big change, and whenever you'd hate to set things up again.</p>
   <ul>
     <li><b>In the web UI:</b> an admin opens <b>Settings → System → Backup</b> and clicks <b>Download a backup</b>.</li>
-    <li><b>Through the API:</b> <code>GET /api/v1/backup</code>, or <code>POST /api/v1/backup</code> with <code>{"includeQlog": true, "passphrase": "..."}</code>.</li>
+    <li><b>Through the API:</b> <code>GET /api/v1/backup</code>, or <code>POST /api/v1/backup</code> with <code>{"includeQlog": true, "passphrase": "..."}</code>, from a signed-in session (an API token gets <code>403</code>; scripts and cron run the command below on the server).</li>
     <li><b>On the server</b>, safe while WrenDNS runs:</li>
   </ul>
 <pre><code>wrendns backup create -o pi.ttbk                 # settings, users, history

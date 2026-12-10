@@ -1622,6 +1622,20 @@ impl Auth {
         )
     }
 
+    /// REQ: API-003, API-007 (T56.3, ADR-1142; upstream ADR-256) — downloading a backup comes only
+    /// from a signed-in session: a backup holds the user database, so it is handled like the
+    /// account changes ([`Self::require_session`]). The answer is the same `403`, with a text that
+    /// says what to do for a backup (sign in, or run `wrendns backup create` on the node).
+    pub fn require_session_for_backup(p: &Principal) -> Result<(), Problem> {
+        if matches!(p.via, Via::Session { .. }) {
+            return Ok(());
+        }
+        Err(
+            Problem::new(Code::Forbidden, "downloading a backup needs a signed-in session")
+                .hint("Sign in (the web UI, or POST /api/v1/auth/login) and download with the session cookie; for scripts and cron, run `wrendns backup create` on the node."),
+        )
+    }
+
     /// REQ: API-003 (T10.7) — checks the account's own password for a self-service change,
     /// under the same bound on concurrent checks and the same lockout as sign-in: a stolen
     /// session can't be used to guess the password. Blocking (Argon2).

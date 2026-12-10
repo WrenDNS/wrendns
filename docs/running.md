@@ -446,7 +446,7 @@ wrendns backup show pi.ttbk                     # check it and list what's in it
 wrendns backup restore pi.ttbk                  # on the new machine, WrenDNS stopped
 wrendns backup restore --secrets-passphrase-file pass.txt pi.ttbk  # a backup that holds secrets
 ```
-Admins can also make one in the web UI (**Settings → System → Backup**) or with `GET` / `POST /api/v1/backup`. Each one is recorded in the audit log as `backup.create`. `GET` leaves out the query log and the stored secrets; `POST` takes `{"includeQlog": true, "passphrase": "..."}` (see [Stored secrets in a backup](#stored-secrets-in-a-backup)). The query log is included from the web UI only when it is under 256 MiB; the command has no limit.
+Admins can also make one in the web UI (**Settings → System → Backup**) or with `GET` / `POST /api/v1/backup` from a signed-in session (a backup holds the user database, so an API token, HTTP Basic or an agent token gets `403`; for scripts and cron run `wrendns backup create` on the node). Each one is recorded in the audit log as `backup.create`. `GET` leaves out the query log and the stored secrets; `POST` takes `{"includeQlog": true, "passphrase": "..."}` (see [Stored secrets in a backup](#stored-secrets-in-a-backup)). The query log is included from the web UI only when it is under 256 MiB; the command has no limit.
 
 **In a backup:**
 - the config files the node was started with;
@@ -4350,7 +4350,7 @@ WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH='$argon2id$v=19$...'   # from: echo 'a lon
 printf '%s\n' "$NEW_PASSWORD" | wrendns auth reset-password alice -c /etc/wrendns/wrendns.toml
 ```
 
-**Roles.** `viewer` sees dashboards and the query log; `operator` can also pause, flush the cache, and manage lists, clients, and groups; `admin` can do everything, including users. Admins manage users at `/api/v1/users`. The last admin can't be removed or demoted. To stop a leaked token without disabling its owner, an admin opens **Settings → Users → Tokens** for that user and revokes it (`GET /api/v1/users/{id}/tokens`, `DELETE /api/v1/users/{id}/tokens/{tokenId}`, audited as `token.revoke`).
+**Roles.** `viewer` sees dashboards and the query log; `operator` can also pause, flush the cache, and manage lists, clients, and groups; `admin` can do everything, including users. Admins manage users at `/api/v1/users`: reading the list works with an admin token, but adding, changing, and deleting a user need a signed-in session (the web UI, or `POST /api/v1/auth/login` and its cookie and CSRF token), like the other changes to an account; a token, HTTP Basic or an agent token gets `403`. The last admin can't be removed or demoted. To stop a leaked token without disabling its owner, an admin opens **Settings → Users → Tokens** for that user and revokes it (`GET /api/v1/users/{id}/tokens`, `DELETE /api/v1/users/{id}/tokens/{tokenId}`, audited as `token.revoke`).
 
 ### Custom roles
 
@@ -4364,7 +4364,7 @@ Admins can define up to 64 custom RBAC roles under **Settings → Users → Role
 
 **Ways to sign in:**
 - **Web UI / browser:** `POST /api/v1/auth/login` sets an `HttpOnly; SameSite=Strict` session cookie (`Secure` when the request came over HTTPS) and returns a CSRF token, which must be sent as `X-CSRF-Token` on every change. Sessions end after 7 days, or after a day unused.
-- **API tokens** for scripts, dashboards, and agents: `POST /api/v1/tokens` with `{"name": "grafana", "scope": "read"}` returns `tt_<id>_<secret>` once; send it as `Authorization: Bearer ...`. Scope `read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role. Only a hash is stored. Tokens are created and revoked from a signed-in session (the web UI, or `POST /api/v1/auth/login` and its cookie and CSRF token), and so are password and two-factor changes: a token, or HTTP Basic, can use the account but not change it.
+- **API tokens** for scripts, dashboards, and agents: `POST /api/v1/tokens` with `{"name": "grafana", "scope": "read"}` returns `tt_<id>_<secret>` once; send it as `Authorization: Bearer ...`. Scope `read` acts as viewer, `write` as operator, `admin` as admin, never above the owner's role. Only a hash is stored. Tokens are created and revoked from a signed-in session (the web UI, or `POST /api/v1/auth/login` and its cookie and CSRF token), and so are password and two-factor changes and adding, changing, or deleting a user: a token, or HTTP Basic, can use the account but not change it.
 - **HTTP Basic**, for scrapers and widgets that can't send a token: off per user until an admin sets `allowBasicApi`, and refused over plain HTTP unless `[auth] allow_insecure_basic = true`. Verified credentials are cached for a minute.
 
 **Two-factor sign-in (TOTP):** `POST /api/v1/auth/totp/setup` returns a secret and an `otpauth://` URL for an authenticator app, and `POST /api/v1/auth/totp/enable` with a current code turns it on and returns ten single-use recovery codes. To require it for a role:

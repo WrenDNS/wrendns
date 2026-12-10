@@ -2565,7 +2565,7 @@
           "system"
         ],
         "summary": "Download a backup of this node.",
-        "description": "One `.ttbk` file (ADR-063) with the configuration files, users and API tokens, devices and\nnames made through the API, the audit log, statistics history, and anomaly baselines.\nSign-in sessions, lists, and the cluster identity aren't included, and neither is the\nquery log (use `POST /api/v1/backup` with `includeQlog`, or `wrendns backup create\n--include-qlog`, for that). **The stored secrets are left out** (they are encrypted with this\nnode's key, which no backup holds): `X-Wrendns-Backup-Secrets: omitted; count=N` says how\nmany. `POST /api/v1/backup` with a passphrase carries them. Restore it with\n`wrendns backup restore FILE` on the new machine.\n\nThe file holds password hashes: keep it private. Admin only; audited as `backup.create`.",
+        "description": "One `.ttbk` file (ADR-063) with the configuration files, users and API tokens, devices and\nnames made through the API, the audit log, statistics history, and anomaly baselines.\nSign-in sessions, lists, and the cluster identity aren't included, and neither is the\nquery log (use `POST /api/v1/backup` with `includeQlog`, or `wrendns backup create\n--include-qlog`, for that). **The stored secrets are left out** (they are encrypted with this\nnode's key, which no backup holds): `X-Wrendns-Backup-Secrets: omitted; count=N` says how\nmany. `POST /api/v1/backup` with a passphrase carries them. Restore it with\n`wrendns backup restore FILE` on the new machine.\n\nThe file holds password hashes: keep it private. Admin only; audited as `backup.create`.\nNeeds a signed-in session: API tokens and Basic credentials get 403 (for scripts and cron, run\n`wrendns backup create` on the node).",
         "operationId": "backup_download",
         "responses": {
           "200": {
@@ -2591,6 +2591,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not signed in with a session (an API token, Basic or an agent token), or not an admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Backups aren't available on this node.",
             "content": {
@@ -2608,7 +2618,7 @@
           "system"
         ],
         "summary": "Make a backup, optionally with the stored secrets.",
-        "description": "Like `GET /api/v1/backup` (one `.ttbk`; ADR-063), and with a body it can carry more:\n- `includeQlog`: the query log too;\n- `passphrase` (at least 12 characters): the node's stored secrets, encrypted under a key made\n  from it (Argon2id m = 19 MiB, t = 2, p = 1; ChaCha20-Poly1305), as `data/secrets.enc`.\n  The archive is then format 2, which builds before this one refuse. Restore needs the\n  passphrase (`wrendns backup restore --secrets-passphrase-file`) or `--skip-secrets`.\n\n`X-Wrendns-Backup-Secrets` says `included; count=N` or `omitted; count=N` (how many were left\nout), and `X-Wrendns-Backup-Warnings` lists what to know (credentials held inline in the\nconfiguration are copied as they are).\n\nAdmin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node\nitself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in\nwithin the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to\nrun `wrendns backup create` on the node. One key derivation runs at a time: a second request\ngets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which\nholds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and\na backup with secrets raises the alert event `secrets_exported`. It takes no\n`Idempotency-Key`: it changes no state.",
+        "description": "Like `GET /api/v1/backup` (one `.ttbk`; ADR-063), and with a body it can carry more:\n- `includeQlog`: the query log too;\n- `passphrase` (at least 12 characters): the node's stored secrets, encrypted under a key made\n  from it (Argon2id m = 19 MiB, t = 2, p = 1; ChaCha20-Poly1305), as `data/secrets.enc`.\n  The archive is then format 2, which builds before this one refuse. Restore needs the\n  passphrase (`wrendns backup restore --secrets-passphrase-file`) or `--skip-secrets`.\n\n`X-Wrendns-Backup-Secrets` says `included; count=N` or `omitted; count=N` (how many were left\nout), and `X-Wrendns-Backup-Warnings` lists what to know (credentials held inline in the\nconfiguration are copied as they are).\n\nAdmin only, never an agent token (403 `agent_not_allowed`), only over HTTPS or from the node\nitself (403 `insecure_transport`). With a passphrase it needs an interactive session signed in\nwithin the last 10 minutes: tokens and Basic sign-in get 403 `reauth_required`, with a hint to\nrun `wrendns backup create` on the node. Without one it needs a signed-in session too (an API\ntoken or Basic gets 403 `forbidden`). One key derivation runs at a time: a second request\ngets 429. On a cluster replica a passphrase is refused (409): make it on the primary, which\nholds the same secrets and raises the alert. Audited as `backup.create` (`secretsIncluded`, `count`; never the passphrase), and\na backup with secrets raises the alert event `secrets_exported`. It takes no\n`Idempotency-Key`: it changes no state.",
         "operationId": "backup_create",
         "requestBody": {
           "description": "Optional: `includeQlog`, `passphrase`.",
@@ -2662,7 +2672,7 @@
             }
           },
           "403": {
-            "description": "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`).",
+            "description": "Not an admin, an agent token (`agent_not_allowed`), plain HTTP from another host (`insecure_transport`), or a passphrase without a recent sign-in (`reauth_required`), or no signed-in session at all (a token or Basic).",
             "content": {
               "application/json": {
                 "schema": {
@@ -21400,7 +21410,7 @@
           "auth"
         ],
         "summary": "Add a user (admin).",
-        "description": "`role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.",
+        "description": "`role` is `viewer`, `operator`, `admin`, or an existing custom role name. The password needs at least 10 characters.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "create_user",
         "requestBody": {
           "content": {
@@ -21442,7 +21452,7 @@
           "auth"
         ],
         "summary": "Delete a user (admin).",
-        "description": "Also deletes their sessions and tokens. The last enabled admin can't be deleted.",
+        "description": "Also deletes their sessions and tokens. The last enabled admin can't be deleted.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "delete_user",
         "parameters": [
           {
@@ -21487,7 +21497,7 @@
           "auth"
         ],
         "summary": "Change a user (admin).",
-        "description": "Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.\nThe last enabled admin can't be demoted or disabled.",
+        "description": "Role, disabled, HTTP Basic opt-in, a new password (ends their sessions), or a TOTP reset.\nThe last enabled admin can't be demoted or disabled.\nNeeds a signed-in session: API tokens and Basic credentials get 403.",
         "operationId": "update_user",
         "parameters": [
           {
