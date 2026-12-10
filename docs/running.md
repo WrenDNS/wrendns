@@ -2797,11 +2797,14 @@ wrendns cluster set-failover auto
   vote) and the `failover` check. Metrics: `wrendns_cluster_primary`, `wrendns_cluster_epoch`,
   `wrendns_cluster_failover_auto`, `wrendns_cluster_lease_held`.
 - **A node that is asked too much says "busy".** A node answers a bounded number of requests
-  from its peers at once, per peer and over all peers, with separate room for the election's own
-  messages and for a resolver pod leaving. A request over the bound is answered "busy" and the
+  from its peers at once, per peer and over all peers, with separate room for state-changing orders, the election's own
+  messages and a resolver pod leaving. A request over the bound is answered "busy" and the
   peer tries again later (a federated read then lists the node as one that didn't answer, a
   vote is asked again in the next round). `wrendns_cluster_rpc_busy_total{lane}` counts them
-  (`reads`, `control`, `leave`) and the log says so once a minute per lane. On a healthy cluster
+  (`reads`, `orders`, `control`, `leave`) and the log says so once a minute per lane. An order
+  (a forwarded change, an update step) answered busy is sent again a few times by the sender
+  and then fails like any other failed call, so a change made through a busy replica can answer
+  an error once. On a healthy cluster
   it stays at 0; a rising `reads` count means a peer is asking for more than its share.
 - **Automatic failover before the first version.** A cluster that turns automatic failover on
   right after nodes joined, before they applied a first configuration version, elects its
