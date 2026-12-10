@@ -128,6 +128,21 @@ fn ops_004_check_interval_default_by_channel() {
     assert!(v.get("check_interval_secs").is_none());
 }
 
+// REQ: OPS-004 (ADR-1125 point 31) — whatever is stored, the interval in effect is within the range.
+#[test]
+fn ops_004_check_interval_in_effect_is_clamped() {
+    let with = |n: u32| wrendns_config::UpdatesConfig {
+        check_interval_secs: Some(n),
+        ..Default::default()
+    };
+    assert_eq!(with(0).effective_check_interval_secs("edge"), 900);
+    assert_eq!(with(1).effective_check_interval_secs("stable"), 900);
+    assert_eq!(
+        with(u32::MAX).effective_check_interval_secs("stable"),
+        604_800
+    );
+}
+
 // REQ: OPS-004 (ADR-1125 point 31) — 900 to 604800 seconds; anything else is refused by name.
 #[test]
 fn ops_004_check_interval_range_rejected() {

@@ -135,7 +135,7 @@ fn pick_available(
             commit: l.commit,
             channel: l.channel,
             date: l.date,
-            notes_url: (!l.notes_url.is_empty()).then_some(l.notes_url),
+            notes_url: Some(ur::https_only(&l.notes_url)).filter(|u| !u.is_empty()),
             checked_unix_seconds: (l.checked_s > 0).then_some(l.checked_s),
             state: None,
             from_primary: true,
@@ -243,21 +243,36 @@ pub(crate) async fn check_on_primary(
         .await
         .ok()
         .flatten()?;
-    let (latest, error) = ur::forward_check(Arc::clone(&src), c, &primary)
-        .await
-        .ok()?;
-    let mut st = src
+    let answer = ur::forward_check(Arc::clone(&src), c, &primary).await;
+    let st = src
         .update
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
-    if let Some(l) = latest {
-        st.state = crate::updates::compare(crate::build_info::VERSION, &l.version).into();
-        st.latest = Some(l.version);
-        st.latest_commit = Some(l.commit);
-        st.latest_date = Some(l.date);
-        st.notes_url = (!l.notes_url.is_empty()).then_some(l.notes_url);
-        st.checked_unix_seconds = (l.checked_s > 0).then_some(l.checked_s);
+    status_from_primary(answer, st)
+}
+
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the status a replica shows after asking its primary to
+/// check: `None` when the primary refused or did not answer (an older build does not know the
+/// operation), so the caller checks for itself; else this node's status with the primary's release,
+/// its check time and its error. With no summary and an error (the primary's checks are off, or its
+/// check failed) the state is `unknown` and the error says why.
+fn status_from_primary(
+    answer: Result<(Option<ur::LatestView>, Option<String>), ur::Refused>,
+    mut st: wrendns_api::model::UpdateStatus,
+) -> Option<wrendns_api::model::UpdateStatus> {
+    let (latest, error) = answer.ok()?;
+    match latest {
+        Some(l) => {
+            st.state = crate::updates::compare(crate::build_info::VERSION, &l.version).into();
+            st.latest = Some(l.version);
+            st.latest_commit = Some(l.commit);
+            st.latest_date = Some(l.date);
+            st.notes_url = (!l.notes_url.is_empty()).then_some(l.notes_url);
+            st.checked_unix_seconds = (l.checked_s > 0).then_some(l.checked_s);
+        }
+        None if error.is_some() => st.state = "unknown".into(),
+        None => {}
     }
     st.error = error;
     Some(st)
@@ -734,5 +749,71 @@ mod clu_902_primary_source_tests {
             "1.4.0-edge.276"
         );
         assert!(newer_summary(None, None).is_none());
+    }
+}
+
+#[cfg(test)]
+mod clu_902_review_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn status() -> wrendns_api::model::UpdateStatus {
+        crate::updates::initial(true)
+    }
+
+    /// REQ: CLU-902 (ADR-1125 point 31) - a primary that refuses `check` (an older build) or does not
+    /// answer leaves "check now" to this node: no status comes back from it.
+    #[test]
+    fn clu_902_check_falls_back_to_a_local_check_when_the_primary_refuses() {
+        let refused = Refused::new(400, "bad_request", None, "the request does not parse");
+        assert!(status_from_primary(Err(refused), status()).is_none());
+        let gone = Refused::new(503, "primary_unreachable", None, "no route");
+        assert!(status_from_primary(Err(gone), status()).is_none());
+    }
+
+    /// REQ: OPS-004 (ADR-1125 point 31) - a primary with checks off says so: the state is unknown and
+    /// the error names why; a primary's release replaces this node's.
+    #[test]
+    fn ops_004_primary_with_checks_off_is_said() {
+        let off = status_from_primary(
+            Ok((None, Some("update checks are off on the primary".into()))),
+            status(),
+        )
+        .unwrap();
+        assert_eq!(off.state, "unknown");
+        assert_eq!(
+            off.error.as_deref(),
+            Some("update checks are off on the primary")
+        );
+        let l = ur::LatestView {
+            version: "9.9.9".into(),
+            commit: "c".into(),
+            channel: "stable".into(),
+            date: "d".into(),
+            notes_url: "https://example.com/n".into(),
+            checked_s: 77,
+        };
+        let on = status_from_primary(Ok((Some(l), None)), status()).unwrap();
+        assert_eq!(on.latest.as_deref(), Some("9.9.9"));
+        assert_eq!(on.checked_unix_seconds, Some(77));
+        assert_eq!(on.error, None);
+    }
+
+    /// REQ: CLU-902 (ADR-1125 point 31) - asking for a plan makes this node read the index first
+    /// (the primary or a single node), and a notes address that is not https is dropped.
+    #[tokio::test]
+    async fn clu_902_plan_calls_the_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = Arc::new(crate::http::tests::sources_in(dir.path()));
+        let before = ur::REFRESH_CALLS.load(Ordering::SeqCst);
+        let _ = plan(Arc::clone(&src), "alice".into()).await;
+        assert!(ur::REFRESH_CALLS.load(Ordering::SeqCst) > before);
+        let l = ur::LatestView {
+            version: "9.9.9".into(),
+            notes_url: "javascript:alert(1)".into(),
+            ..ur::LatestView::default()
+        };
+        let t = pick_available(None, Some(l), "1.0.0").unwrap();
+        assert_eq!(t.notes_url, None);
     }
 }

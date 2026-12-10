@@ -122,3 +122,13 @@ async fn clu_902_plan_refreshes_stale_index() {
     .await;
     assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
 }
+
+/// REQ: CLU-902 (ADR-1125 point 31) — a refresh that never answers is given up on at the bound, so
+/// a plan goes on from the index already held; one that answers in time is waited for.
+#[tokio::test(start_paused = true)]
+async fn clu_902_a_stalled_refresh_is_bounded() {
+    let gave_up = !bounded(PLAN_REFRESH_TIMEOUT, std::future::pending::<()>()).await;
+    assert!(gave_up);
+    assert!(bounded(PLAN_REFRESH_TIMEOUT, async {}).await);
+    assert!(PLAN_REFRESH_TIMEOUT < CHECK_TIMEOUT);
+}

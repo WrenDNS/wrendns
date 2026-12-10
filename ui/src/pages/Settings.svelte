@@ -493,7 +493,7 @@
       state: t.state ?? info.update.state,
       latest: t.version,
       latestDate: t.date,
-      notesUrl: t.notesUrl,
+      notesUrl: t.notesUrl?.startsWith('https://') ? t.notesUrl : undefined,
       checkedUnixSeconds: t.checkedUnixSeconds ?? info.update.checkedUnixSeconds,
       fromPrimary: t.fromPrimary === true,
     };
@@ -1063,7 +1063,7 @@
           <dd>
             {#if shown!.state === 'available'}
               <span class="badge warn">Update available</span> {shown!.latest}{shown!.latestDate ? ` (${shown!.latestDate})` : ''}
-              {#if shown!.notesUrl}<a href={shown!.notesUrl} target="_blank" rel="noreferrer">What's new</a>{/if}
+              {#if shown!.notesUrl?.startsWith('https://')}<a href={shown!.notesUrl} target="_blank" rel="noreferrer">What's new</a>{/if}
             {:else if shown!.state === 'up_to_date'}
               Up to date
             {:else if shown!.state === 'newer'}

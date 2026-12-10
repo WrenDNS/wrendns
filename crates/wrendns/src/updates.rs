@@ -165,6 +165,29 @@ async fn fetch(client: &wrendns_filter::fetch::Client, url: &str) -> Result<Vec<
 
 /// One check: the index and its signature, verified, compared.
 async fn check_once(override_url: Option<&str>) -> Result<Index, String> {
+    // REQ: OPS-004 (ADR-1125 point 31) — the fetch client bounds only the connect: a stalled server
+    // would otherwise hold the loop, a plan and a "check now" for ever.
+    tokio::time::timeout(CHECK_TIMEOUT, Box::pin(check_once_unbounded(override_url)))
+        .await
+        .map_err(|_| format!("reading the release index took longer than {CHECK_TIMEOUT:?}"))?
+}
+
+/// The longest a whole check (the index and its signature) may take.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The longest a plan waits for the index to be read again; after it the plan is made from the
+/// index already held.
+pub(crate) const PLAN_REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// REQ: CLU-902 (ADR-1125 point 31) — waits for `refresh` at most `bound`; false when it ran out.
+pub(crate) async fn bounded(
+    bound: Duration,
+    refresh: impl std::future::Future<Output = ()>,
+) -> bool {
+    tokio::time::timeout(bound, refresh).await.is_ok()
+}
+
+async fn check_once_unbounded(override_url: Option<&str>) -> Result<Index, String> {
     let client = wrendns_filter::fetch::Client::new(crate::node_resolver::shared(), &[])?;
     let url = index_url(override_url);
     let index = fetch(&client, &url).await?;

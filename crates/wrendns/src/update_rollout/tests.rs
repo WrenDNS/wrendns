@@ -2663,3 +2663,58 @@ fn clu_902_latest_view_round_trips_and_is_kept_per_primary() {
     assert_eq!(forwarded_latest("pi-1"), Some(v));
     assert_eq!(forwarded_latest("pi-2"), None);
 }
+
+// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the fallback's premise: a primary built before `check`
+// refuses it as a request that does not parse. `OldOp` and `OldRequest` are the operation list and
+// request as at the commit before `check` (every variant refuses unknown fields).
+#[test]
+fn clu_902_an_older_primary_refuses_the_check_op() {
+    #[allow(dead_code)]
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+    enum OldOp {
+        Start { plan_id: String },
+        Retry { node: String },
+        Skip { node: String },
+        Cancel,
+        Plan,
+    }
+    #[allow(dead_code)]
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OldRequest {
+        op: OldOp,
+        by: String,
+        #[serde(default)]
+        proof: Option<Proof>,
+    }
+    let wire = serde_json::to_vec(&Request {
+        op: Op::Check,
+        by: "check".into(),
+        proof: None,
+    })
+    .unwrap();
+    assert!(serde_json::from_slice::<OldRequest>(&wire).is_err());
+    let plan = serde_json::to_vec(&Request {
+        op: Op::Plan,
+        by: "a".into(),
+        proof: None,
+    })
+    .unwrap();
+    assert!(serde_json::from_slice::<OldRequest>(&plan).is_ok());
+}
+
+// REQ: CLU-902 (ADR-1125 point 31) — only an https release-notes address from a peer is kept.
+#[test]
+fn clu_902_notes_addresses_are_https_only() {
+    assert_eq!(https_only("https://example.com/n"), "https://example.com/n");
+    for bad in [
+        "javascript:alert(1)",
+        "http://example.com",
+        "data:text/html,x",
+        "https://a b",
+        "",
+    ] {
+        assert_eq!(https_only(bad), "", "{bad}");
+    }
+}

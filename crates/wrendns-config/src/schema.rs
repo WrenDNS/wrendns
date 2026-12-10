@@ -2832,8 +2832,14 @@ impl UpdatesConfig {
     /// `channel`: the setting, else 3600 on `edge` and 86400 on anything else.
     #[must_use]
     pub fn effective_check_interval_secs(&self, channel: &str) -> u32 {
+        // Clamped whatever is stored, so no value (a row another node wrote, a file that predates
+        // the range) can make the loop fetch every second.
         self.check_interval_secs
             .unwrap_or(if channel == "edge" { 3_600 } else { 86_400 })
+            .clamp(
+                UPDATE_CHECK_INTERVAL_MIN_SECS,
+                UPDATE_CHECK_INTERVAL_MAX_SECS,
+            )
     }
 }
 

@@ -1411,9 +1411,19 @@ impl LatestView {
             commit: m.commit.clone(),
             channel: m.channel.clone(),
             date: m.date.clone(),
-            notes_url: m.notes_url.clone(),
+            notes_url: https_only(&m.notes_url),
             checked_s: m.checked_s,
         }
+    }
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — a release-notes address from a peer is shown as a link, so
+/// only an `https://` one is kept (a peer's heartbeat is not signed); anything else is empty.
+pub(crate) fn https_only(url: &str) -> String {
+    if url.starts_with("https://") && !url.chars().any(|c| c.is_control() || c == ' ') {
+        url.to_owned()
+    } else {
+        String::new()
     }
 }
 
@@ -1449,8 +1459,24 @@ pub(crate) async fn refresh_index(src: &crate::http::Sources) {
             c.updates.index_url.as_ref().map(ToString::to_string),
         )
     };
-    crate::updates::ensure_fresh(Arc::clone(&src.update), check, url).await;
+    #[cfg(test)]
+    REFRESH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Bounded: a stalled index server must not hold the plan (or, on a replica, outlast the
+    // forward's 30 s). After the bound the plan is made from the index already held.
+    if !crate::updates::bounded(
+        crate::updates::PLAN_REFRESH_TIMEOUT,
+        crate::updates::ensure_fresh(Arc::clone(&src.update), check, url),
+    )
+    .await
+    {
+        warn!("the release index did not answer in time: planning from the index already held");
+    }
 }
+
+/// Counts the pre-plan refreshes (tests).
+#[cfg(test)]
+pub(crate) static REFRESH_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// A node that is not the primary carries no record in its heartbeat.
 fn stop_carrying(c: &Cluster) {
@@ -1489,6 +1515,15 @@ async fn answer_check(src: &Arc<crate::http::Sources>, req: &Request) -> Result<
             c.updates.index_url.as_ref().map(ToString::to_string),
         )
     };
+    // REQ: OPS-004 (ADR-1125 point 31) — with checks off here the replica is told so (it shows
+    // it), rather than getting no summary and no reason.
+    if !check {
+        return Ok(json!({
+            "ok": true,
+            "latest": null,
+            "error": "update checks are off on the primary ([updates] check = false)",
+        }));
+    }
     let status = crate::updates::check_now(Arc::clone(&src.update), check, url).await;
     let latest = crate::updates::latest_summary().map(|m| LatestView::of_msg(&m));
     Ok(json!({"ok": true, "latest": latest, "error": status.error}))
@@ -1675,10 +1710,14 @@ pub(crate) async fn forward_check(
         .get("latest")
         .filter(|l| !l.is_null())
         .map(|l| {
-            serde_json::from_value(l.clone())
+            serde_json::from_value::<LatestView>(l.clone())
                 .map_err(|_| bad("the primary's answer does not parse"))
         })
-        .transpose()?;
+        .transpose()?
+        .map(|mut l| {
+            l.notes_url = https_only(&l.notes_url);
+            l
+        });
     if let Some(l) = &latest {
         remember_latest(primary, l.clone());
     }

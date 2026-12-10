@@ -631,6 +631,12 @@ fn bounded_latest(mut l: crate::wire::UpdateLatestMsg) -> crate::wire::UpdateLat
     cut(&mut l.channel, 32);
     cut(&mut l.date, 64);
     cut(&mut l.notes_url, 512);
+    // Shown as a link and carried unsigned: only an https address is kept.
+    if !l.notes_url.starts_with("https://")
+        || l.notes_url.chars().any(|c| c.is_control() || c == ' ')
+    {
+        l.notes_url.clear();
+    }
     l
 }
 
@@ -4785,6 +4791,37 @@ pub async fn follow<F, Fut>(
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod latest_tests {
+    use super::bounded_latest;
+    use crate::wire::UpdateLatestMsg;
+
+    /// REQ: CLU-902 (ADR-1125 point 31) - a peer's release-notes address is kept only as an https
+    /// address; the other texts are cut to a sane length.
+    #[test]
+    fn clu_902_a_peers_notes_address_must_be_https() {
+        let with = |u: &str| UpdateLatestMsg {
+            notes_url: u.into(),
+            version: "v".repeat(500),
+            ..UpdateLatestMsg::default()
+        };
+        assert_eq!(
+            bounded_latest(with("https://example.com/n")).notes_url,
+            "https://example.com/n"
+        );
+        for bad in [
+            "javascript:alert(1)",
+            "http://example.com",
+            "//x",
+            "https://a b",
+            "",
+        ] {
+            assert_eq!(bounded_latest(with(bad)).notes_url, "", "{bad}");
+        }
+        assert_eq!(bounded_latest(with("")).version.len(), 64);
     }
 }
 
