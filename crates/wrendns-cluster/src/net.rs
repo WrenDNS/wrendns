@@ -4025,7 +4025,8 @@ async fn write_frames(
     // REQ: CLU-013 — the canary head reaches only its peers (`head_for`).
     let mut canaries = cluster.canary.subscribe();
     let mut changed = cluster.local_changed.subscribe();
-    let (_listed, mut outbox, mut control, mut dhcp_rx) = register_stream_lanes(&cluster, peer.as_deref());
+    let (_listed, mut outbox, mut control, mut dhcp_rx) =
+        register_stream_lanes(&cluster, peer.as_deref());
     let mut tick = tokio::time::interval(HEARTBEAT);
     tick.tick().await;
     // A heartbeat right away, so the peer can echo it and both sides know the round-trip

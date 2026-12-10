@@ -1120,11 +1120,19 @@ mod tests {
                 lease_until_ms: now + LEASE_MS,
             };
             a.seen_ms = now;
-            assert_eq!(a.role_not_stored(epoch + 1), None, "another epoch: no change");
+            assert_eq!(
+                a.role_not_stored(epoch + 1),
+                None,
+                "another epoch: no change"
+            );
             assert!(a.leading().is_some());
             waits.push(a.role_not_stored(epoch).expect("it led that epoch"));
             assert_eq!(a.phase, Phase::Follower);
-            assert_eq!(a.role_not_stored(epoch), None, "it doesn't lead it any more");
+            assert_eq!(
+                a.role_not_stored(epoch),
+                None,
+                "it doesn't lead it any more"
+            );
             // Nothing is asked of anyone before the wait is over.
             let wait = *waits.last().unwrap();
             assert!(a.tick(now + wait - 1, 0).is_empty(), "{wait}");
@@ -1134,7 +1142,9 @@ mod tests {
         }
         assert_eq!(
             waits,
-            [30_000, 60_000, 120_000, 240_000, 480_000, 480_000, 480_000, 480_000]
+            [
+                30_000, 60_000, 120_000, 240_000, 480_000, 480_000, 480_000, 480_000
+            ]
         );
         a.role_stored();
         a.phase = Phase::Leader {

@@ -1062,7 +1062,14 @@ mod tests {
         assert!(!text(&p).contains("joined_via"), "{}", text(&p));
         assert_eq!(p.meta.joined_via, None);
         // A file from before the field (the key absent) loads with none.
-        assert!(Identity::load(a.path()).unwrap().unwrap().meta.joined_via.is_none());
+        assert!(
+            Identity::load(a.path())
+                .unwrap()
+                .unwrap()
+                .meta
+                .joined_via
+                .is_none()
+        );
     }
 
     // REQ: CLU-001 (ADR-1141; upstream 18999a0fa) — an `issuer` in a join answer is never read, and
@@ -1092,7 +1099,8 @@ mod tests {
         // A hostile answer that carries one anyway: ignored where it is parsed.
         let mut hostile: serde_json::Value = serde_json::from_str(&wire).unwrap();
         hostile["issuer"] = "someone-elses-id".into();
-        let parsed: JoinResponse = serde_json::from_slice(&serde_json::to_vec(&hostile).unwrap()).unwrap();
+        let parsed: JoinResponse =
+            serde_json::from_slice(&serde_json::to_vec(&hostile).unwrap()).unwrap();
         assert_eq!(parsed.issuer, "", "an issuer in an answer is not read");
         assert_eq!(parsed.node_id, resp.node_id, "the rest of the answer is");
     }

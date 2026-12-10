@@ -143,7 +143,10 @@ fn clu_005_the_rule_names_one_node_and_only_for_a_node_that_votes() {
     assert!(ask(false, true, Some("p"), "p"));
     assert!(!ask(false, true, Some("p"), "q"));
     assert!(!ask(false, true, None, "p"), "joined with an older build");
-    assert!(!ask(false, false, Some("p"), "p"), "a node that doesn't vote");
+    assert!(
+        !ask(false, false, Some("p"), "p"),
+        "a node that doesn't vote"
+    );
     assert!(ask(false, false, None, "a"), "the list still applies");
 }
 
@@ -167,7 +170,10 @@ fn clu_005_a_node_that_has_applied_no_version_grants_the_node_it_joined_through(
     // follows its renewals (ADR-960), which is what the first lease is.
     voter.hear_primary(&p, 1);
 
-    assert!(granted(asks(&voter, &p, &p, 1, true, 1_000)), "the pre-vote");
+    assert!(
+        granted(asks(&voter, &p, &p, 1, true, 1_000)),
+        "the pre-vote"
+    );
     assert_eq!(voted_for(&voter), no_vote(), "a pre-vote changes nothing");
     assert!(granted(asks(&voter, &p, &p, 1, false, 1_000)), "the lease");
     assert_eq!(voted_for(&voter), (1, p.clone()));
@@ -251,7 +257,10 @@ fn after(edit: impl Fn(&Identity, &str)) -> (bool, Result<Reply, String>) {
 #[test]
 fn clu_005_the_node_it_joined_through_counts_only_while_the_node_has_no_registry() {
     let (has, r) = after(|_, _| {});
-    assert!(!has && granted(r), "no member list: the node it joined through");
+    assert!(
+        !has && granted(r),
+        "no member list: the node it joined through"
+    );
 
     let (has, r) = after(|id, _| {
         id.save_registry(&[record(&id.meta.node_id, true, false)])
@@ -260,16 +269,25 @@ fn clu_005_the_node_it_joined_through_counts_only_while_the_node_has_no_registry
     assert!(has);
     refusal(r, "a list that omits the primary");
     let (has, r) = after(|id, p| {
-        id.save_registry(&[record(p, false, false), record(&id.meta.node_id, true, false)])
-            .unwrap();
+        id.save_registry(&[
+            record(p, false, false),
+            record(&id.meta.node_id, true, false),
+        ])
+        .unwrap();
     });
     assert!(has);
     refusal(r, "a list with the primary as a plain member");
     let (has, r) = after(|id, p| {
-        id.save_registry(&[record(p, true, false), record(&id.meta.node_id, true, false)])
-            .unwrap();
+        id.save_registry(&[
+            record(p, true, false),
+            record(&id.meta.node_id, true, false),
+        ])
+        .unwrap();
     });
-    assert!(has && granted(r), "a list that names the primary: by the list");
+    assert!(
+        has && granted(r),
+        "a list that names the primary: by the list"
+    );
 
     let (has, r) = after(|id, _| std::fs::write(id.dir.join("nodes.json"), b"{ not json").unwrap());
     assert!(has, "a file that doesn't parse counts as a member list");
@@ -359,7 +377,10 @@ fn clu_005_voters_that_joined_before_the_first_version_elect_the_primary() {
     witness.hear_primary(&via, 1);
     primary.save_failover("auto").unwrap();
     let pc = Cluster::new(primary.reload(), "0.1.0");
-    assert!(!pc.may_publish(), "ADR-056: nothing is published without a lease");
+    assert!(
+        !pc.may_publish(),
+        "ADR-056: nothing is published without a lease"
+    );
     let run = run_election(&pc, &[&eligible, &witness], 1_000, 41_000);
     assert!(
         run.won_at.is_some(),
@@ -369,7 +390,11 @@ fn clu_005_voters_that_joined_before_the_first_version_elect_the_primary() {
     assert_eq!(pc.role().0, Role::Primary);
     assert!(pc.may_publish(), "it publishes once it holds the lease");
     for v in [&eligible, &witness] {
-        assert_eq!(voted_for(v), (pc.role().1, via.clone()), "a voter's ballot on disk");
+        assert_eq!(
+            voted_for(v),
+            (pc.role().1, via.clone()),
+            "a voter's ballot on disk"
+        );
     }
 
     // A second candidate is refused, inside the lease and after it.
@@ -382,7 +407,10 @@ fn clu_005_voters_that_joined_before_the_first_version_elect_the_primary() {
     for at in [won + 1_000, won + 60_000] {
         for voter in [&eligible, &witness] {
             for pre in [true, false] {
-                refusal(asks(voter, &second, &second, epoch, pre, at), "a second candidate");
+                refusal(
+                    asks(voter, &second, &second, epoch, pre, at),
+                    "a second candidate",
+                );
             }
         }
     }
@@ -395,8 +423,14 @@ fn clu_005_voters_that_joined_before_the_first_version_elect_the_primary() {
 fn clu_005_voters_that_joined_with_an_older_build_still_wait_for_a_version() {
     let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
     let primary = first_node(dirs[0].path());
-    let eligible = Cluster::new(joined(&primary, dirs[1].path(), Kind::Eligible, None), "0.1.0");
-    let witness = Cluster::new(joined(&primary, dirs[2].path(), Kind::Witness, None), "0.1.0");
+    let eligible = Cluster::new(
+        joined(&primary, dirs[1].path(), Kind::Eligible, None),
+        "0.1.0",
+    );
+    let witness = Cluster::new(
+        joined(&primary, dirs[2].path(), Kind::Witness, None),
+        "0.1.0",
+    );
     primary.save_failover("auto").unwrap();
     let pc = Cluster::new(primary.reload(), "0.1.0");
     let run = run_election(&pc, &[&eligible, &witness], 1_000, 21_000);
@@ -441,21 +475,36 @@ fn clu_005_a_winner_that_cannot_store_its_role_steps_down_and_waits_before_stand
         };
         el.tick(now, 0);
     };
-    let leading = || pc.election.lock().unwrap().as_ref().and_then(Elector::leading);
+    let leading = || {
+        pc.election
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(Elector::leading)
+    };
     for (i, wait_ms) in [30_000_u64, 60_000].into_iter().enumerate() {
         let now = 2_000 + i as u64 * 100_000;
         lead(5, now);
         assert_eq!(leading(), Some(5));
         elected(&pc, &id, 5);
-        assert_eq!(leading(), None, "the elector still leads a role it couldn't store");
+        assert_eq!(
+            leading(),
+            None,
+            "the elector still leads a role it couldn't store"
+        );
         assert_eq!(pc.role(), before, "no won epoch was stored");
-        assert!(pc.failover_view().leading.is_none(), "the page shows no lease");
+        assert!(
+            pc.failover_view().leading.is_none(),
+            "the page shows no lease"
+        );
         assert_eq!(pc.lease_snapshot(), crate::election::LeaseSnapshot::CLEARED);
         // It asks nobody until the wait is over.
         let mut g = pc.election.lock().unwrap();
         let el = g.as_mut().unwrap();
         assert!(
-            el.tick(now + wait_ms - 1_000, 0).iter().all(|o| !matches!(o, Out::Send { .. })),
+            el.tick(now + wait_ms - 1_000, 0)
+                .iter()
+                .all(|o| !matches!(o, Out::Send { .. })),
             "wait {wait_ms}"
         );
     }
@@ -466,7 +515,10 @@ fn clu_005_a_winner_that_cannot_store_its_role_steps_down_and_waits_before_stand
     lead(5, 300_000);
     elected(&pc, &id, 5);
     assert_eq!(pc.role().1, 5, "the epoch it won is stored");
-    assert_eq!(pc.election.lock().unwrap().as_ref().map(|e| e.leading()), Some(Some(5)));
+    assert_eq!(
+        pc.election.lock().unwrap().as_ref().map(|e| e.leading()),
+        Some(Some(5))
+    );
     drop(dirs);
 }
 
@@ -479,7 +531,10 @@ fn clu_005_a_renewal_is_not_recorded_as_another_vote() {
     let (pd, vd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let primary = first_node(pd.path());
     let p = primary.meta.node_id.clone();
-    let voter = Cluster::new(joined(&primary, vd.path(), Kind::Eligible, Some(&p)), "0.1.0");
+    let voter = Cluster::new(
+        joined(&primary, vd.path(), Kind::Eligible, Some(&p)),
+        "0.1.0",
+    );
     voter.hear_primary(&p, 1);
     let recorded = || voter.events().iter().filter(|e| e.kind == "voted").count();
     assert!(granted(asks(&voter, &p, &p, 1, false, 1_000)));

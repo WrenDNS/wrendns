@@ -4071,7 +4071,11 @@ async fn clu_004_a_stream_with_many_requests_in_flight_is_told_busy_and_votes_st
     while rx.try_recv().is_ok() {}
     c.on_frame(&mut peer, request(9001, "api.read"), "inbound", &echo)
         .unwrap();
-    assert_eq!(answer_to(&mut rx, 9001).await, "", "served after the others ended");
+    assert_eq!(
+        answer_to(&mut rx, 9001).await,
+        "",
+        "served after the others ended"
+    );
 }
 
 // REQ: CLU-002, CLU-004 (ADR-1141) — the node's own room is shared by every stream and the lanes
@@ -4114,7 +4118,11 @@ async fn clu_004_the_nodes_room_is_shared_by_streams_and_the_lanes_do_not_hold_e
         .try_acquire_many_owned(all_control)
         .unwrap();
     assert!(is_rpc_busy(&ask!(8, vote)));
-    assert_eq!(ask!(10, "api.read"), "", "a read while the control places are taken");
+    assert_eq!(
+        ask!(10, "api.read"),
+        "",
+        "a read while the control places are taken"
+    );
     drop(held);
     assert_eq!(ask!(11, vote), "");
     assert_eq!(c.rpc_busy()[1], ("control", 1));
@@ -4205,7 +4213,8 @@ fn clu_009_host_samples_are_bounded_by_node_and_dropped_with_the_node() {
     assert_eq!(kept(&c), HOST_HISTORY_NODES);
     assert!(c.host_history("pod-0").is_empty(), "the stalest went first");
     assert_eq!(
-        c.host_history(&format!("pod-{}", HOST_HISTORY_NODES + 39)).len(),
+        c.host_history(&format!("pod-{}", HOST_HISTORY_NODES + 39))
+            .len(),
         1
     );
     // The same sample again isn't recorded twice.
