@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use wrendns_api::model::{ClusterInfo, ClusterPeer};
 use wrendns_api::time::format_us;
 use wrendns_cluster::net::{self, Cluster};
@@ -1733,7 +1733,6 @@ pub(crate) fn witness(cfg: &wrendns_config::Config) -> ExitCode {
         tokio::spawn(wrendns_cluster::renew::run(Arc::clone(&cluster), stop.clone()));
         // The registry and failover mode come with the primary's signed manifests.
         let mut incoming = cluster.incoming();
-        let ca = cluster.identity.ca_pem.clone();
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
@@ -1741,13 +1740,8 @@ pub(crate) fn witness(cfg: &wrendns_config::Config) -> ExitCode {
                 r = incoming.changed() => {
                     if r.is_err() { break; }
                     let signed = incoming.borrow_and_update().clone();
-                    if let Some(m) = signed.and_then(|s| s.verify(&ca).ok()) {
-                        if !m.nodes.is_empty() {
-                            let _ = cluster.identity.save_registry(&m.nodes);
-                        }
-                        if !m.failover.is_empty() {
-                            let _ = cluster.identity.save_failover(&m.failover);
-                        }
+                    if let Some(s) = signed {
+                        witness_keep(&cluster, &s);
                     }
                 }
             }
@@ -1755,6 +1749,36 @@ pub(crate) fn witness(cfg: &wrendns_config::Config) -> ExitCode {
         let _ = stop_tx.send(true);
     });
     ExitCode::SUCCESS
+}
+
+/// What a witness keeps from the primary's signed manifest: the member registry and the
+/// failover mode (ADR-056). Returns whether the manifest verified.
+///
+/// REQ: CLU-005, CLU-001 (T5.4c, ADR-1143; upstream d895e106d) — checked against the CAs the
+/// witness trusts now, as the replica's follower checks them (`net::verify_now`): a rotation
+/// retires the CA it started with, and checking against that one stopped the witness from
+/// following until it restarted.
+fn witness_keep(cluster: &Cluster, signed: &wrendns_cluster::sync::Signed) -> bool {
+    let m = match net::verify_now(cluster, signed) {
+        Ok(m) => m,
+        Err(e) => {
+            // `follow_trust` says so at `warn` for the same manifest.
+            debug!("witness: ignoring a cluster manifest: {e}");
+            return false;
+        }
+    };
+    debug!(
+        epoch = m.epoch,
+        seq = m.seq,
+        "witness: the registry and failover mode from the primary's manifest"
+    );
+    if !m.nodes.is_empty() {
+        let _ = cluster.identity.save_registry(&m.nodes);
+    }
+    if !m.failover.is_empty() {
+        let _ = cluster.identity.save_failover(&m.failover);
+    }
+    true
 }
 
 /// REQ: CLU-009 (T24.33) — keeps a witness's process start and uptime in its heartbeats.
@@ -1821,6 +1845,69 @@ pub(crate) fn parse_ttl(s: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REQ: CLU-005 (ADR-056), CLU-001 (T5.4c, ADR-1143) — a witness keeps taking the registry and
+    /// the failover mode from the primary's manifests after a CA rotation: it checks them against
+    /// the CAs it trusts now, not the ones it started with (which the rotation retired).
+    #[test]
+    fn clu_005_a_witness_keeps_following_after_a_ca_rotation() {
+        use wrendns_cluster::node::NodeRecord;
+        use wrendns_cluster::sync::{ClusterManifest, Signed};
+        let dir = tempfile::tempdir().unwrap();
+        let id =
+            Identity::init(dir.path(), "home", vec!["https://127.0.0.1:1".into()], "w").unwrap();
+        let witness = Cluster::new(id, "0.1.0");
+        let cdir = dir.path().join("cluster");
+        let old_key = std::fs::read_to_string(cdir.join("ca.key")).unwrap();
+        let new = pki::new_ca_labeled("home", "next").unwrap();
+        let manifest = |seq: u64, failover: &str| ClusterManifest {
+            cluster_id: witness.identity.meta.cluster_id.clone(),
+            epoch: 1,
+            seq,
+            primary: "p".into(),
+            nodes: vec![NodeRecord {
+                node_id: format!("node-{seq}"),
+                site: "lab".into(),
+                eligible: true,
+                advertise: vec![],
+                joined: 0,
+                witness: false,
+                ephemeral: false,
+            }],
+            failover: failover.into(),
+            ..ClusterManifest::default()
+        };
+        let has = |node: &str| {
+            witness
+                .identity
+                .reload()
+                .registry()
+                .iter()
+                .any(|n| n.node_id == node)
+        };
+        // Before the rotation: signed by the CA it started with.
+        assert!(witness_keep(
+            &witness,
+            &Signed::sign(&manifest(1, "manual"), &old_key).unwrap()
+        ));
+        assert!(has("node-1"));
+        // The rotation has ended on disk (`follow_trust` adopted each step): only the new CA.
+        std::fs::write(cdir.join("ca.crt"), &new.cert_pem).unwrap();
+        let after = Signed::sign(&manifest(9, "auto"), &new.key_pem).unwrap();
+        assert!(
+            witness_keep(&witness, &after),
+            "a manifest signed by the CA the witness trusts now was refused"
+        );
+        assert!(has("node-9"), "the registry wasn't kept");
+        assert_eq!(witness.identity.reload().meta.failover, "auto");
+        // One signed by the retired CA isn't taken any more.
+        assert!(!witness_keep(
+            &witness,
+            &Signed::sign(&manifest(10, "manual"), &old_key).unwrap()
+        ));
+        assert!(!has("node-10"));
+        assert_eq!(witness.identity.reload().meta.failover, "auto");
+    }
 
     /// REQ: CLU-005 (T24.38, ADR-1018) — the `voter_links` check names a voter whose link comes
     /// and goes, and passes when every link is steady.

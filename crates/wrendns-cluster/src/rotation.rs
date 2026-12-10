@@ -16,6 +16,7 @@
 //! they rejoin with the bootstrap secret.
 
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 
 use serde::{Deserialize, Serialize};
 
@@ -56,18 +57,11 @@ fn save(id: &Identity, r: &Rotation) -> Result<(), String> {
     write(&path(id), &b, false)
 }
 
+/// REQ: CLU-001 (ADR-066, ADR-1143; upstream 3680da312) — the cluster directory's one way to write
+/// a file: atomically, through a temporary file of its own (`ca.key` and `ca.crt` used to share
+/// `ca.tmp`), and a secret is owner-only from its first byte, not after it is written.
 fn write(p: &Path, data: &[u8], secret: bool) -> Result<(), String> {
-    let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    if secret {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    let _ = secret;
-    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+    crate::node::write(p, data, secret).map_err(|e| e.to_string())
 }
 
 fn now_ms() -> u64 {
@@ -129,6 +123,11 @@ fn required(id: &Identity) -> Vec<String> {
 /// Advances the rotation if every member is ready (on the primary; call every few seconds).
 /// Returns what happened, for the log and the event list.
 pub fn step(cluster: &Cluster) -> Option<String> {
+    // REQ: CLU-001, CLU-005 (ADR-1143; upstream 031a30eb5) — the key files change under their
+    // lock, as on a replica (see `key_files_lock`): a key share must not see the switch half
+    // done. The identity is read under it.
+    let lock = crate::node::key_files_lock(&cluster.identity.dir);
+    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let id = cluster.identity.reload();
     if !id.is_primary() {
         return None;
@@ -223,6 +222,20 @@ mod tests {
         (dir, id)
     }
 
+    /// The version of the rotation's manifest number `seq` in `id`'s cluster (epoch 1).
+    fn at(id: &Identity, seq: u64) -> crate::node::TrustVersion {
+        crate::node::TrustVersion {
+            cluster_id: id.meta.cluster_id.clone(),
+            epoch: 1,
+            seq,
+        }
+    }
+
+    /// Takes `bundle` as from manifest `seq`; whether trust changed.
+    fn adopt(id: &Identity, bundle: &str, seq: u64) -> bool {
+        id.adopt_trust(bundle, &at(id, seq)).unwrap() == crate::node::TrustStep::Changed
+    }
+
     // REQ: CLU-001 (T5.4c) — a rotation starts once, on the primary, with both CAs trusted and
     // the old one still signing.
     #[test]
@@ -251,7 +264,7 @@ mod tests {
         let (_d, id) = primary();
         let stranger = pki::new_ca("evil").unwrap();
         assert!(
-            id.adopt_trust(&stranger.cert_pem).is_err(),
+            id.adopt_trust(&stranger.cert_pem, &at(&id, 1)).is_err(),
             "an unrelated CA can't replace trust"
         );
         let next = pki::new_ca_labeled("home", "next").unwrap();
@@ -261,7 +274,7 @@ mod tests {
         assert!(!replica.store_ca_key(&next.key_pem).unwrap());
         assert!(replica.dir.join("ca-pending.key").exists());
         let bundle = format!("{}{}", replica.ca_pem, next.cert_pem);
-        assert!(replica.adopt_trust(&bundle).unwrap());
+        assert!(adopt(&replica, &bundle, 1));
         assert!(
             replica.dir.join("ca-next.key").exists(),
             "held key promoted"
@@ -269,12 +282,88 @@ mod tests {
         assert!(!replica.dir.join("ca-pending.key").exists());
         // The switch: the new CA first; its key becomes ca.key.
         let flipped = format!("{}{}", next.cert_pem, replica.ca_pem);
-        assert!(replica.adopt_trust(&flipped).unwrap());
+        assert!(adopt(&replica, &flipped, 2));
         assert!(replica.reload().signs_now());
         assert!(replica.dir.join("ca-old.key").exists());
         // The end: only the new CA; the old key goes.
-        assert!(replica.adopt_trust(&next.cert_pem).unwrap());
+        assert!(adopt(&replica, &next.cert_pem, 3));
         assert!(!replica.dir.join("ca-old.key").exists());
         assert_eq!(pki::certs_of(&replica.reload().ca_pem).len(), 1);
+    }
+
+    // REQ: CLU-001, CLU-005 (ADR-1143; upstream 031a30eb5) — the primary's rotation step takes
+    // the key-file lock for its whole run, the one a key share and a trust change take: a share
+    // arriving inside the switch waits for it.
+    #[test]
+    fn clu_001_the_rotation_step_waits_for_the_key_file_lock() {
+        let (_d, id) = primary();
+        start(&id, "test").unwrap();
+        let cluster = Cluster::new(id.reload(), "0.1.0");
+        let msg = crate::node::waits_for_key_files_lock(&id.dir, move || step(&cluster));
+        assert!(msg.unwrap_or_default().contains("now signs"));
+        assert!(id.reload().signs_now());
+        assert!(!id.dir.join("ca-next.key").exists());
+    }
+
+    // REQ: CLU-001 (ADR-066, ADR-1143; upstream 3680da312) — each file a rotation writes has a
+    // temporary file of its own: `ca.key` and `ca.crt` written at the same moment never trade
+    // contents, and neither write fails because the other renamed its temporary file away.
+    #[test]
+    fn clu_001_rotation_writes_never_share_a_temporary_file() {
+        use std::sync::{Arc, Barrier};
+        let dir = tempfile::tempdir().unwrap();
+        let (key, crt) = (dir.path().join("ca.key"), dir.path().join("ca.crt"));
+        let rounds = 500;
+        let mut clashes = 0;
+        for round in 0..rounds {
+            let barrier = Arc::new(Barrier::new(2));
+            let t = {
+                let (key, barrier) = (key.clone(), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    write(&key, format!("key {round}").as_bytes(), true)
+                })
+            };
+            barrier.wait();
+            let wrote_crt = write(&crt, format!("crt {round}").as_bytes(), false);
+            let wrote_key = t.join().unwrap();
+            let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+            if wrote_key.is_err()
+                || wrote_crt.is_err()
+                || read(&key) != format!("key {round}")
+                || read(&crt) != format!("crt {round}")
+            {
+                clashes += 1;
+            }
+        }
+        assert_eq!(clashes, 0, "{clashes} of {rounds} rounds clashed");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.contains("tmp"))
+            .collect();
+        assert!(left.is_empty(), "temporary files left: {left:?}");
+    }
+
+    // REQ: CLU-001 (ADR-066, ADR-1143) — the CA keys a rotation writes are owner-only: the
+    // rotation's `ca-next.key`, and the key the switch moves into place.
+    #[cfg(unix)]
+    #[test]
+    fn clu_001_rotation_keys_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, id) = primary();
+        start(&id, "test").unwrap();
+        let mode = |f: &str| {
+            std::fs::metadata(id.dir.join(f))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        assert_eq!(mode("ca-next.key"), 0o600);
+        let cluster = Cluster::new(id.reload(), "0.1.0");
+        assert!(step(&cluster).is_some());
+        assert_eq!(mode("ca.key"), 0o600);
+        assert_eq!(mode("ca-old.key"), 0o600);
     }
 }
