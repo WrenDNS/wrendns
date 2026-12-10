@@ -2292,6 +2292,26 @@ impl Cluster {
             .and_then(|v| v.iter().rev().find(|tx| !tx.is_closed()).cloned())
     }
 
+    /// REQ: CLU-005 (ADR-1141) — for the vote tests: this node hears a Hello from `node_id`, the
+    /// primary of `epoch` (what a live stream from it tells a voter).
+    #[cfg(test)]
+    pub(crate) fn hear_primary(self: &Arc<Self>, node_id: &str, epoch: u64) {
+        let mut peer = None;
+        let hello = Hello {
+            protocol: PROTOCOL,
+            cluster_id: self.identity.meta.cluster_id.clone(),
+            node_id: node_id.to_owned(),
+            primary: true,
+            eligible: true,
+            epoch,
+            ..Hello::default()
+        };
+        let frame = Frame {
+            body: Some(Body::Hello(hello)),
+        };
+        let _ = self.on_frame(&mut peer, frame, "inbound", &EchoSlot::default());
+    }
+
     /// REQ: CLU-005 (ADR-1141) — [`Self::rpc_sender`], or for the election's kinds (`control`) the
     /// newest stream's control channel, which its writer takes ahead of a read's answers.
     fn rpc_lane_sender(
@@ -4479,6 +4499,14 @@ async fn join_one(
     req: &JoinRequest,
 ) -> Result<JoinResponse, String> {
     let tls = tls_connect(url, cfg).await?;
+    // REQ: CLU-005 (ADR-1141; upstream 58b346a32) — the node ID in the certificate that answered:
+    // `PinnedCa` has checked that certificate against the CA the token pins.
+    let server_id = tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|c| c.first())
+        .and_then(peer_node_id);
     let (mut send, conn) =
         hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
             .await
@@ -4502,7 +4530,17 @@ async fn join_one(
     if !status.is_success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&bytes)));
     }
-    serde_json::from_slice(&bytes).map_err(|e| format!("{url}: bad join response: {e}"))
+    let resp: JoinResponse =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{url}: bad join response: {e}"))?;
+    Ok(with_issuer(resp, server_id))
+}
+
+/// REQ: CLU-005 (ADR-1141) — `resp` with its `issuer` set to `server_id`, the node ID in the
+/// certificate that answered (empty when that names no node): what the certificate says, never
+/// what the answer itself carries.
+fn with_issuer(mut resp: JoinResponse, server_id: Option<String>) -> JoinResponse {
+    resp.issuer = server_id.unwrap_or_default();
+    resp
 }
 
 /// REQ: CLU-005, CLU-903 (ADR-056, T51.6 rule 6) — whether this node should dial `n` in [`mesh`]:
