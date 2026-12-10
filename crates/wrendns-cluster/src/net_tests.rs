@@ -4422,3 +4422,51 @@ async fn clu_004_a_busy_order_is_sent_again_and_a_busy_read_is_not() {
     assert!(is_rpc_busy(&call.await.unwrap().unwrap_err()));
     assert!(rx.try_recv().is_err(), "a read is not sent again");
 }
+
+// REQ: CLU-001, CLU-009 (T5.4c, ADR-1143; upstream 3cdda4a9d) — a join accepted after a CA
+// rotation's switch is signed by the CA now in use: the certificate verifies against the new CA
+// (the first of the bundle) and the answer's bundle is `ca.crt` as it is now. The listener's
+// identity was loaded at start, when the old CA still came first.
+#[tokio::test(flavor = "multi_thread")]
+async fn clu_009_a_join_after_a_ca_switch_is_signed_by_the_ca_now_in_use() {
+    let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (addr_l, addr) = bound_port().await;
+    let url = format!("https://{addr}");
+    let id = Identity::init(pdir.path(), "home", vec![url.clone()], "lab").unwrap();
+    let token = id.create_token(600, None).unwrap();
+    let primary = Cluster::new(id, "0.1.0");
+    let (stop_tx, stop) = watch::channel(false);
+    tokio::spawn(serve_on(Arc::clone(&primary), addr_l, stop.clone()));
+    listening(addr).await;
+    crate::rotation::start(&primary.identity, "next").unwrap();
+    let said = crate::rotation::step(&primary).unwrap_or_default();
+    assert!(said.contains("now signs"), "{said}");
+    let now = primary.identity.reload().ca_pem;
+    let cas = pki::certs_of(&now);
+    assert_eq!(cas.len(), 2, "the new CA and the old one");
+
+    let key = pki::new_node_key().unwrap();
+    let req = JoinRequest {
+        witness: false,
+        ephemeral: false,
+        secret: token.secret.clone(),
+        csr_pem: key.csr_pem.clone(),
+        advertise: vec![],
+        site: "lab".into(),
+        eligible: false,
+        version: "0.1.0".into(),
+    };
+    let resp = join(&token, &req).await.unwrap();
+    assert_eq!(
+        pki::certs_of(&resp.ca_pem),
+        cas,
+        "the answer's bundle is ca.crt now"
+    );
+    assert!(
+        pki::verify_issued(&resp.cert_pem, &cas[0]).is_ok(),
+        "not signed by the new CA"
+    );
+    assert!(pki::verify_issued(&resp.cert_pem, &resp.ca_pem).is_ok());
+    drop(rdir);
+    let _ = stop_tx.send(true);
+}

@@ -2715,6 +2715,29 @@ DNS keeps answering:
    key and node ID.
 3. Every certificate is from the new CA, so the old one is retired and its key is deleted.
 
+Trust only moves forward. Each node remembers the version of the configuration it last took the
+trusted CAs from (the file `cluster/ca.version`, next to `ca.crt`), and ignores the CAs of an older
+one. So an old configuration that a former primary sends again after a failover can't make a node
+trust the retired CA again, or drop the CA a rotation is adding. A witness follows the rotation
+too, with no restart. A node that joins after step 2 gets a certificate from the new CA.
+
+Files in the node's `cluster/` directory that belong to this: `ca.version` (the mark), `ca.retired`
+(the CAs that signed here and were replaced: they never sign or get trusted again; written before
+`ca.crt` changes, and trust doesn't move while it can't be read), `rotation.lock` (the rotation lock,
+below) and `ca.reset` (a short-lived flag from the reset below). Don't edit them by hand.
+
+If a node refuses the primary's CA steps or configuration because the version it holds is wrong
+(for example after a forged manifest raised it), run `wrendns cluster rotate-ca --reset-trust-mark`
+on that node. It resets the mark, so the node's next configuration from the primary is taken. On a
+replica it also resets the version of the configuration it holds (`applied.json` goes back to
+version 0; the configuration stays until the primary's next version replaces it), and the running
+node picks the reset up without a restart. Use it only for that; it is not part of a normal
+rotation. During a rotation, `--status` lists members on an older build (they take any CA bundle
+that verifies, so upgrade them first). One `rotate-ca` run starts a rotation at a time: a second
+waits on the rotation lock (an OS file lock on `rotation.lock`), and the primary's steps wait one
+tick while it is held. A step the node can't run because it can't open that file is logged once a
+minute.
+
 A member that's away holds the rotation until it's back; the Cluster page shows the rotation
 and whom it waits for. Ephemeral members (resolver pods) don't hold it up. A node that's away
 for the whole rotation can't connect afterwards and must join again with a token. Join tokens

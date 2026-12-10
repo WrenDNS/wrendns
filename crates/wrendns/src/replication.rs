@@ -55,6 +55,23 @@ pub(crate) fn last_applied(cfg: &Config) -> Option<ClusterManifest> {
     serde_json::from_slice(&std::fs::read(dir.join(APPLIED)).ok()?).ok()
 }
 
+/// REQ: CLU-001 (ADR-1143) - the recovery of `wrendns cluster rotate-ca --reset-trust-mark` on a
+/// replica: the version of the last applied manifest (`applied.json`) goes back to 0, so the next
+/// manifest from the primary counts as newer and is applied (a forged high version had raised it).
+/// The configuration itself stays as it is until then. Returns whether a record was lowered.
+pub(crate) fn reset_applied_version(cfg: &Config) -> Result<bool, String> {
+    let Some(mut m) = last_applied(cfg) else {
+        return Ok(false);
+    };
+    if (m.epoch, m.seq) == (0, 0) {
+        return Ok(false);
+    }
+    (m.epoch, m.seq) = (0, 0);
+    let json = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
+    write_atomic(&node::dir_of(data_dir(cfg)).join(APPLIED), &json).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// REQ: DSC-908 (ADR-1104 point 5) - whether this node is a cluster's primary by its identity
 /// (a standalone node has none): the nodes whose locations wait for the members at start-up.
 pub(crate) fn is_clustered_primary(cfg: &Config) -> bool {
@@ -1495,7 +1512,9 @@ impl Primary {
         }
         // REQ: CLU-001 (T5.4c) — the trusted CAs travel with every version; a CA rotation
         // step is a new version.
-        let id_now = self.cluster.identity.reload();
+        // REQ: CLU-001 (ADR-1143) - the bundle and the signing key are read together (under the
+        // key-file lock), so a manifest names the CA that signed it first.
+        let (id_now, key_now) = self.cluster.identity.reload_with_key();
         let ca_bundle = id_now.ca_pem.clone();
         // REQ: OBS-003 (review 04-05) — the cluster's level-1 hash key (an emergency primary
         // passes on the one it inherited).
@@ -1614,7 +1633,7 @@ impl Primary {
                 b => (b, h),
             }
         };
-        let key = id_now.ca_key_pem().unwrap_or_else(|_| self.key.clone());
+        let key = key_now.unwrap_or_else(|_| self.key.clone());
         Gather::Ready(Box::new(Gathered {
             shared,
             filter,

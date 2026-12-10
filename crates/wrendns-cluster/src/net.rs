@@ -35,7 +35,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{debug, info, warn};
 
-use crate::node::{Identity, JoinRequest, JoinResponse, Role};
+use crate::node::{Identity, JoinRequest, JoinResponse, Role, TrustStep, TrustVersion};
 use crate::pki::{CLUSTER_NAME, CLUSTER_NAME_NEXT};
 use crate::sync::{BlobRef, BlobStore, ClusterManifest, Signed};
 use crate::token::Token;
@@ -1224,6 +1224,13 @@ pub struct Cluster {
     joins: Mutex<std::collections::VecDeque<u64>>,
     /// The newest manifest received from a peer (verified by whoever applies it).
     incoming: watch::Sender<Option<Arc<Signed>>>,
+    /// REQ: CLU-001, CLU-005 (ADR-1143) - the `(epoch, seq)` of the configuration this node runs
+    /// (set by [`follow`]): the floor for the CAs of a manifest when the node has no trust mark.
+    applied_floor: Mutex<(u64, u64)>,
+    /// REQ: CLU-001, CLU-005 (ADR-1143) - the latest manifest a peer sent before this node knew it
+    /// as the primary (a promotion with no epoch change, a Hello not yet heard), with its sender:
+    /// let in on the sender's next frame once the member list says it is the primary.
+    dropped_manifest: Mutex<Option<(String, Arc<Signed>)>>,
     /// This node's own stream to the primary (or to the node it fell back to), while it's up.
     /// Blobs are fetched over it only while it's to the primary ([`Cluster::fetch_urls`]).
     connected: Mutex<Option<MainLink>>,
@@ -1532,6 +1539,8 @@ impl Cluster {
             canary: watch::Sender::new(None),
             served: Mutex::new(HashMap::new()),
             incoming: watch::Sender::new(None),
+            applied_floor: Mutex::new((0, 0)),
+            dropped_manifest: Mutex::new(None),
             connected: Mutex::new(None),
             main_up_ms: std::sync::atomic::AtomicU64::new(0),
             sync: Mutex::new(SyncStatus::default()),
@@ -1737,8 +1746,9 @@ impl Cluster {
         if !eligible {
             return None;
         }
-        let id = self.identity.reload();
-        let key = id.ca_key_pem().ok()?;
+        // REQ: CLU-001 (ADR-1143) - the key and the bundle's state are read together.
+        let (id, key) = self.identity.reload_with_key();
+        let key = key.ok()?;
         Some(Frame {
             body: Some(Body::KeyShare(KeyShare {
                 ca_key_pem: key,
@@ -2981,6 +2991,15 @@ impl Cluster {
         )
     }
 
+    /// REQ: CLU-001, CLU-005 (ADR-1143) - records the `(epoch, seq)` of the configuration this node
+    /// runs: the floor for the CAs of a manifest when the node has no trust mark.
+    fn set_applied_floor(&self, v: (u64, u64)) {
+        *self
+            .applied_floor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = v;
+    }
+
     /// Replication state.
     pub fn sync_status(&self) -> SyncStatus {
         self.sync
@@ -3535,6 +3554,23 @@ impl Cluster {
             return Err("this node was removed from the cluster".into());
         }
         let mut members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
+        // REQ: CLU-001, CLU-005 (ADR-1143) - a manifest held for want of knowing its sender as the
+        // primary is looked at again on the sender's next frame (its heartbeat carries the
+        // `primary` flag).
+        if let Some(id) = peer.as_deref() {
+            let mut held = self
+                .dropped_manifest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if held.as_ref().is_some_and(|(from, _)| from == id)
+                && members
+                    .get(id)
+                    .is_some_and(|p| p.primary && p.epoch >= self.role().1)
+                && let Some((_, signed)) = held.take()
+            {
+                self.incoming.send_replace(Some(signed));
+            }
+        }
         match f.body {
             Some(Body::Hello(h)) => {
                 // REQ: CLU-010 — N and N-1 interoperate.
@@ -3872,7 +3908,30 @@ impl Cluster {
                 return Ok(());
             }
             Some(Body::Manifest(m)) => {
-                peer.as_ref().ok_or("manifest before Hello")?;
+                let id = peer.as_ref().ok_or("manifest before Hello")?;
+                // REQ: CLU-001, CLU-005 (ADR-1143) - a manifest is taken only from the node this
+                // one believes is the primary (as a key share is): a replay from any other
+                // authenticated peer, or from a former primary, goes no further.
+                let from_primary = members
+                    .get(id)
+                    .is_some_and(|p| p.primary && p.epoch >= self.role().1);
+                if !from_primary {
+                    let from = id.clone();
+                    drop(members);
+                    debug!(%from, "cluster: holding a manifest from a node that isn't the primary (yet)");
+                    *self
+                        .dropped_manifest
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some((
+                        from,
+                        Arc::new(Signed {
+                            json: m.json,
+                            sig: m.sig,
+                        }),
+                    ));
+                    return Ok(());
+                }
+                drop(members);
                 self.incoming.send_replace(Some(Arc::new(Signed {
                     json: m.json,
                     sig: m.sig,
@@ -4337,6 +4396,23 @@ async fn serve_ca(cluster: &Cluster, req: Request<Incoming>) -> Response<HttpBod
     )
 }
 
+/// REQ: CLU-001, CLU-009 (ADR-1143; upstream 3cdda4a9d) — accepts a join through the identity as
+/// it is on disk now, as a renewal does (`renew::answer`): after a CA rotation's switch the new CA
+/// signs (its key is `ca.key`, it comes first in `ca.crt`) and the answer carries the bundle as it
+/// is now, not as it was when the listener started. The key-file lock is held while the identity
+/// is read and used, so a switch half done is never seen. Synchronous: the guard never crosses an
+/// `await`.
+fn accept_join_now(cluster: &Cluster, jr: &JoinRequest) -> Result<JoinResponse, String> {
+    let lock = crate::node::key_files_lock(&cluster.identity.dir);
+    let _held = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cluster
+        .identity
+        .reload()
+        .accept_join(jr, cluster.bootstrap_secret().as_deref())
+}
+
 async fn handle(
     cluster: Arc<Cluster>,
     peer: Option<String>,
@@ -4364,10 +4440,8 @@ async fn handle(
                     "too many nodes are joining; try again in a minute".into(),
                 );
             }
-            match cluster
-                .identity
-                .accept_join(&jr, cluster.bootstrap_secret().as_deref())
-            {
+            let joined = accept_join_now(&cluster, &jr);
+            match joined {
                 Ok(resp) => {
                     info!(node = %resp.node_id, site = %jr.site, "a node joined the cluster");
                     cluster.event(
@@ -5132,14 +5206,111 @@ async fn futures_join_all<F: std::future::Future>(
 /// How long a failed fetch or apply waits before trying the same manifest again.
 const SYNC_RETRY: Duration = Duration::from_secs(2);
 
+/// REQ: CLU-001, CLU-005 (ADR-1143) - how far above the highest epoch this node knows of (its own
+/// role's, and the believed primary's announced one) a manifest's epoch may be and still move
+/// trust. A real primary's epoch is one every connected peer has already heard in its Hello and
+/// heartbeats, so a real manifest is at most one election ahead; a forged one that jumps far
+/// ahead would pin the trust mark ([`Identity::trust_mark`]) above every real manifest.
+const EPOCH_JUMP_MARGIN: u64 = 4;
+
+/// REQ: CLU-001, CLU-005 (ADR-1143) - whether `signed` was signed by a CA that may move this
+/// node's trust now: the CA that signs in this node's own bundle (the first), or, while a switch
+/// reaches it, the CA its manifest's bundle puts first when this node already trusts that CA. A
+/// retiring or retired CA's key never moves trust after the switch (forging with it needs a key
+/// the rotation's last steps delete).
+fn signed_by_signing_ca(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
+    let mine = cluster.identity.reload().ca_pem;
+    let mine = crate::pki::certs_of(&mine);
+    let by = |ca: &str| crate::sync::verify_bytes(&signed.json, &signed.sig, ca);
+    if mine.first().is_some_and(|c| by(c)) {
+        return true;
+    }
+    // An unreadable list refuses (it is not an empty one): nothing moves trust until it reads.
+    let Ok(retired) = cluster.identity.retired_cas() else {
+        warn!("cluster: ca.retired can't be read; not taking CAs from a manifest");
+        return false;
+    };
+    let theirs = crate::pki::certs_of(&m.ca_bundle);
+    theirs.first().is_some_and(|first| {
+        let fp = crate::pki::fingerprint(first).ok();
+        // Not a CA that signed here and was replaced: its key would only demote the CA that
+        // signs now.
+        let replaced = fp.is_some_and(|f| retired.contains(&crate::pki::hex(&f)));
+        !replaced
+            && fp.is_some()
+            && mine.iter().any(|c| crate::pki::fingerprint(c).ok() == fp)
+            && by(first)
+    })
+}
+
+/// REQ: CLU-001, CLU-005 (ADR-1143) - checks a manifest's signature against the CAs this node
+/// trusts now (`ca.crt` on disk, which a CA rotation changes while the node runs), not the ones
+/// it started with. Every reader of the primary's manifests uses it: the replica's [`follow`],
+/// [`follow_trust`], and the witness (`wrendns::cluster::witness_keep`).
+pub fn verify_now(cluster: &Cluster, signed: &Signed) -> Result<ClusterManifest, String> {
+    signed.verify(&cluster.identity.reload().ca_pem)
+}
+
 /// REQ: CLU-001 (T5.4c) — adopts the CAs a verified manifest says to trust (step by step,
 /// never dropping every CA this node trusts) and rebuilds TLS for new connections.
-pub fn adopt_manifest_trust(cluster: &Cluster, m: &ClusterManifest) {
+///
+/// REQ: CLU-001, CLU-005 (ADR-1143; upstream 402a41be4) — in order only, and only from a manifest
+/// that may move trust: nothing from one of an older epoch than this node knows, nor older than
+/// the manifest it last took its CAs from (or, with no mark, than the configuration it runs), nor
+/// one whose epoch jumps more than [`EPOCH_JUMP_MARGIN`] past every epoch it knows of, nor one not
+/// signed by the CA that signs now ([`signed_by_signing_ca`]). Returns `false` for such a
+/// manifest: it is not taken, so it isn't applied or kept either.
+pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
     if m.ca_bundle.is_empty() {
-        return;
+        return true;
     }
-    match cluster.identity.adopt_trust(&m.ca_bundle) {
-        Ok(true) => {
+    let known = cluster
+        .members()
+        .iter()
+        .filter(|p| p.primary)
+        .map(|p| p.epoch)
+        .fold(cluster.role().1, u64::max);
+    let step = if m.epoch < cluster.role().1 {
+        Ok(TrustStep::Older)
+    } else if m.epoch > known.saturating_add(EPOCH_JUMP_MARGIN) {
+        warn!(
+            epoch = m.epoch,
+            known,
+            "cluster: not taking the CAs of a manifest whose epoch is far ahead of any known"
+        );
+        return false;
+    } else if !signed_by_signing_ca(cluster, signed, m) {
+        warn!(
+            epoch = m.epoch,
+            seq = m.seq,
+            "cluster: not taking the CAs of a manifest the signing CA didn't sign"
+        );
+        return false;
+    } else {
+        let at = TrustVersion {
+            cluster_id: m.cluster_id.clone(),
+            epoch: m.epoch,
+            seq: m.seq,
+        };
+        let floor = *cluster
+            .applied_floor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cluster
+            .identity
+            .adopt_trust(&m.ca_bundle, &at, (floor != (0, 0)).then_some(floor))
+    };
+    match step {
+        Ok(TrustStep::Older) => {
+            // One line, at debug: a replay can repeat it as often as it likes.
+            debug!(
+                epoch = m.epoch,
+                seq = m.seq,
+                "cluster: not taking the CAs of an older manifest"
+            );
+            return false;
+        }
+        Ok(TrustStep::Changed) => {
             cluster.bump_cert_generation();
             let n = crate::pki::certs_of(&m.ca_bundle).len();
             info!(cas = n, "cluster: trusted CAs updated from the primary");
@@ -5149,9 +5320,10 @@ pub fn adopt_manifest_trust(cluster: &Cluster, m: &ClusterManifest) {
                 format!("{n} CA(s) trusted"),
             );
         }
-        Ok(false) => {}
+        Ok(TrustStep::Unchanged) => {}
         Err(e) => warn!("cluster: the primary's CA bundle was refused: {e}"),
     }
+    true
 }
 
 /// For nodes that don't apply configuration (witnesses): follows the primary's manifests only
@@ -5167,9 +5339,9 @@ pub async fn follow_trust(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>
         let Some(signed) = incoming.borrow_and_update().clone() else {
             continue;
         };
-        match signed.verify(&cluster.identity.reload().ca_pem) {
+        match verify_now(&cluster, &signed) {
             Ok(m) if m.cluster_id == cluster.identity.meta.cluster_id => {
-                adopt_manifest_trust(&cluster, &m);
+                adopt_manifest_trust(&cluster, &signed, &m);
             }
             Ok(_) => {}
             Err(e) => warn!("ignoring a cluster manifest: {e}"),
@@ -5181,6 +5353,7 @@ pub async fn follow_trust(cluster: Arc<Cluster>, mut stop: watch::Receiver<bool>
 /// `(epoch, seq)` (what's already applied). For each newer manifest whose signature verifies,
 /// fetches the missing blobs into `store` and calls `apply`; on success the new version is
 /// reported in heartbeats. A newer manifest arriving mid-sync supersedes the one in progress.
+#[allow(clippy::too_many_lines)] // one loop: verify, trust, fetch, apply, report
 pub async fn follow<F, Fut>(
     cluster: Arc<Cluster>,
     store: BlobStore,
@@ -5192,6 +5365,7 @@ pub async fn follow<F, Fut>(
     Fut: std::future::Future<Output = Result<(), String>>,
 {
     let (mut epoch, mut seq) = applied;
+    cluster.set_applied_floor(applied);
     cluster.set_local(|l| l.applied_seq = seq);
     let mut incoming = cluster.incoming();
     // A manifest that arrived before this follower started counts too: without this, a
@@ -5207,7 +5381,7 @@ pub async fn follow<F, Fut>(
                 break;
             };
             // T5.4c — the trusted CAs change during a rotation: read them fresh.
-            let m = match signed.verify(&cluster.identity.reload().ca_pem) {
+            let m = match verify_now(&cluster, &signed) {
                 Ok(m) if m.cluster_id == cluster.identity.meta.cluster_id => m,
                 Ok(_) => {
                     warn!("ignoring a manifest from another cluster");
@@ -5220,8 +5394,16 @@ pub async fn follow<F, Fut>(
                     break;
                 }
             };
-            adopt_manifest_trust(&cluster, &m);
-            if !m.newer_than(epoch, seq) || m.epoch < cluster.role().1 {
+            // REQ: CLU-001 (ADR-1143) - the operator asked to forget the version held (a forged
+            // manifest raised it): start again from nothing, so the primary's next one applies.
+            if cluster.identity.take_reset() {
+                (epoch, seq) = (0, 0);
+                cluster.set_applied_floor((0, 0));
+                warn!("cluster: the configuration version held was reset by the operator");
+            }
+            // REQ: CLU-001 (ADR-1143) — the CAs first, in order; one out of order isn't applied.
+            let in_order = adopt_manifest_trust(&cluster, &signed, &m);
+            if !in_order || !m.newer_than(epoch, seq) || m.epoch < cluster.role().1 {
                 break;
             }
             let t = tokio::time::Instant::now();
@@ -5238,6 +5420,7 @@ pub async fn follow<F, Fut>(
             match result {
                 Ok(fetched) => {
                     (epoch, seq) = (m.epoch, m.seq);
+                    cluster.set_applied_floor((epoch, seq));
                     // REQ: CLU-013 — a canary version says which stable one it would replace.
                     let canary_of = m.rollout.as_ref().map_or(0, |r| r.of.1);
                     cluster.set_local(|l| {
@@ -5331,3 +5514,7 @@ mod latest_tests {
 #[cfg(test)]
 #[path = "net_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "net_trust_tests.rs"]
+mod trust_tests;
