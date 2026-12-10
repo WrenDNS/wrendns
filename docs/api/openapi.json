@@ -20115,8 +20115,8 @@
         "tags": [
           "config"
         ],
-        "summary": "REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4) — `[updates] check` and `from_ui` for one\nnode. Admins only.",
-        "description": "`check`: the node checks for a newer build once a day (or not), from its next start. `from_ui`\n(*Allow updates from the web UI*, on by default): off hides the Update button for the node and\nmakes it refuse the cluster's update order, at once; it is not a lock (the root update helper\ndoes not read it: `[updates] from_ui = false` in the files, or `sudo wrendns update-helper\ndisable`, is). Turning it back on needs a sign-in from the last 10 minutes. The files' values win.",
+        "summary": "REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4), OPS-004 (ADR-1125 point 31) — `[updates] check`,\n`from_ui` and `check_interval_secs` for one node. Admins only.",
+        "description": "`check`: the node checks for a newer build (or not), from its next start.\n`check_interval_secs` (900 to 604800; leave it out for the channel's default, an hour on edge and\na day on stable): how often, applied at once; in a cluster the primary's value decides how fresh\nthe release every node shows is. `from_ui`\n(*Allow updates from the web UI*, on by default): off hides the Update button for the node and\nmakes it refuse the cluster's update order, at once; it is not a lock (the root update helper\ndoes not read it: `[updates] from_ui = false` in the files, or `sudo wrendns update-helper\ndisable`, is). Turning it back on needs a sign-in from the last 10 minutes. The files' values win.",
         "operationId": "put_updates_settings",
         "parameters": [
           {
@@ -47924,11 +47924,21 @@
           "version",
           "commit",
           "channel",
-          "date"
+          "date",
+          "fromPrimary"
         ],
         "properties": {
           "channel": {
             "type": "string"
+          },
+          "checkedUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "REQ: CLU-902, OPS-004 (ADR-1125 point 31) — when the node that holds this index read it\n(Unix seconds): the primary, in a cluster.",
+            "minimum": 0
           },
           "commit": {
             "type": "string"
@@ -47937,12 +47947,23 @@
             "type": "string",
             "description": "The index's date."
           },
+          "fromPrimary": {
+            "type": "boolean",
+            "description": "The index is the primary's (a replica shows it; the plan is the primary's own). False on a\nsingle node, on the primary itself, and on a replica whose primary does not send one yet\n(an older build), where the node's own index is shown, as before."
+          },
           "notesUrl": {
             "type": [
               "string",
               "null"
             ],
             "description": "The release notes."
+          },
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This node's own build against this release: `available`, `up_to_date` or `newer`."
           },
           "version": {
             "type": "string"

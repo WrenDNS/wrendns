@@ -476,12 +476,32 @@
     checkError = null;
     try {
       info.update = await api.checkUpdates();
+      // REQ: CLU-902 (ADR-1125 point 31) — in a cluster the primary read the index: show its release.
+      await refreshUpdates();
     } catch (e) {
       checkError = e;
     } finally {
       checking = false;
     }
   }
+
+  // REQ: CLU-902, OPS-004 (ADR-1125 point 31, issue #323) — the release shown is the primary's in a
+  // cluster (the overview names it, with the time the primary checked), so every node's page says the
+  // same; on a single node, the primary, or a replica whose primary sends none, it is this node's own.
+  const shown = $derived.by(() => {
+    if (!info) return null;
+    const t = updates.overview?.available;
+    if (!t || info.update.state === 'off') return { ...info.update, fromPrimary: false };
+    return {
+      ...info.update,
+      state: t.state ?? info.update.state,
+      latest: t.version,
+      latestDate: t.date,
+      notesUrl: t.notesUrl?.startsWith('https://') ? t.notesUrl : undefined,
+      checkedUnixSeconds: t.checkedUnixSeconds ?? info.update.checkedUnixSeconds,
+      fromPrimary: t.fromPrimary === true,
+    };
+  });
 
   const thisUpdNode = $derived(updates.overview?.nodes.find((n) => n.thisNode) ?? null);
   const updRollout = $derived(activeRollout(updates.overview));
@@ -1058,21 +1078,21 @@
           <dt>Built</dt><dd>{info.build.date} · {info.build.target} · {info.build.install} install</dd>
           <dt>Status</dt>
           <dd>
-            {#if info.update.state === 'available'}
-              <span class="badge warn">Update available</span> {info.update.latest}{info.update.latestDate ? ` (${info.update.latestDate})` : ''}
-              {#if info.update.notesUrl}<a href={info.update.notesUrl} target="_blank" rel="noreferrer">What's new</a>{/if}
-            {:else if info.update.state === 'up_to_date'}
+            {#if shown!.state === 'available'}
+              <span class="badge warn">Update available</span> {shown!.latest}{shown!.latestDate ? ` (${shown!.latestDate})` : ''}
+              {#if shown!.notesUrl?.startsWith('https://')}<a href={shown!.notesUrl} target="_blank" rel="noreferrer">What's new</a>{/if}
+            {:else if shown!.state === 'up_to_date'}
               Up to date
-            {:else if info.update.state === 'newer'}
-              Newer than the published {info.build.channel} build{info.update.latest ? ` (${info.update.latest})` : ''}
-            {:else if info.update.state === 'off'}
+            {:else if shown!.state === 'newer'}
+              Newer than the published {info.build.channel} build{shown!.latest ? ` (${shown!.latest})` : ''}
+            {:else if shown!.state === 'off'}
               Not checked (<code>[updates] check = false</code>)
             {:else}
-              Not known yet{info.update.error ? `: ${info.update.error}` : ''}
+              Not known yet{shown!.error ? `: ${shown!.error}` : ''}
             {/if}
             <div class="muted small">
-              {#if info.update.checkedUnixSeconds}Checked {ago(info.update.checkedUnixSeconds)}{/if}
-              {#if can('admin') && info.update.state !== 'off'}
+              {#if shown!.checkedUnixSeconds}Checked {ago(shown!.checkedUnixSeconds)}{shown!.fromPrimary ? ' by the primary' : ''}{/if}
+              {#if can('admin') && shown!.state !== 'off'}
                 <button class="link small" disabled={checking} onclick={checkNow} data-testid="check-updates"
                   >{checking ? 'Checking…' : 'Check now'}</button
                 >
@@ -1134,7 +1154,15 @@
         </dl>
         <p class="small" data-testid="update-how">{info.update.how}</p>
         {#if thisUpdNode}
-          <CopyBox cmd={howFor(thisUpdNode).cmd} testid="update-how-cmd" />
+          {#if thisUpdNode.installType === 'native' && thisUpdNode.helper === 'present'}
+            <!-- REQ: OPS-903, API-910 (ADR-1125 point 31, issue #323) — with the helper present the button is the way: the command waits under a closed heading. -->
+            <details data-testid="update-how-details">
+              <summary>Update by hand instead</summary>
+              <CopyBox cmd={howFor(thisUpdNode).cmd} testid="update-how-cmd" />
+            </details>
+          {:else}
+            <CopyBox cmd={howFor(thisUpdNode).cmd} testid="update-how-cmd" />
+          {/if}
         {/if}
       </section>
     {/if}

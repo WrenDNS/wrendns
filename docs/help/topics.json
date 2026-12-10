@@ -2466,10 +2466,10 @@
       "id": "update-check",
       "title": "Checking for new builds",
       "term": "Update check",
-      "summary": "Once a day this node reads the signed release index of its channel to see whether a newer build exists. Nothing else leaves the node.",
-      "when": "You want to hear about a new build without checking yourself, or you want no outside request at all.",
-      "example": "With the check off, the status says off and no request is made to the release index.",
-      "caution": "Applies after a restart of this node.",
+      "summary": "This node reads the signed release index of its channel to see whether a newer build exists: every hour on the edge channel and every 24 hours on stable, unless you choose another interval (15 minutes to 7 days). Nothing else leaves the node. In a cluster every node shows the primary's release, so the primary's interval decides how fresh it is.",
+      "when": "You want to hear about a new build without checking yourself, or you want no outside request at all, or you follow the edge channel and want a quicker or slower check.",
+      "example": "With the check off, the status says off and no request is made to the release index. With 15 minutes chosen, the status is never more than about 15 minutes old.",
+      "caution": "Turning the check on or off applies after a restart of this node. The interval applies at once. Check now and opening the update plan read the index again whatever the interval says, at most once a minute.",
       "docs": "versions-and-updates"
     },
     {

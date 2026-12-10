@@ -5591,17 +5591,25 @@ impl Backend for ApiBackend {
         })
     }
 
-    // REQ: OPS-004 (ADR-046) — "Check now" in Settings.
+    // REQ: OPS-004 (ADR-046) — "Check now" in Settings. REQ: CLU-902 (ADR-1125 point 31) — on a
+    // replica the primary reads the index and this node shows what it verified (the primary is the
+    // source); an older primary, or none reachable, leaves the check to this node, as before.
     fn check_updates(
         &self,
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::model::UpdateStatus, Problem>> {
         let cfg = self.src.config.load();
-        let fut = crate::updates::check_now(
-            Arc::clone(&self.src.update),
-            cfg.updates.check,
-            cfg.updates.index_url.as_ref().map(ToString::to_string),
-        );
-        Box::pin(async move { Ok(fut.await) })
+        let check = cfg.updates.check;
+        let url = cfg.updates.index_url.as_ref().map(ToString::to_string);
+        let status = Arc::clone(&self.src.update);
+        #[cfg(unix)]
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            #[cfg(unix)]
+            if let Some(s) = crate::update_api::check_on_primary(src, check).await {
+                return Ok(s);
+            }
+            Ok(crate::updates::check_now(status, check, url).await)
+        })
     }
 
     // REQ: API-910 (T43.6) — every member's build and update helper, and the rollout.

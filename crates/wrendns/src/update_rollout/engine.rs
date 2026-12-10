@@ -357,6 +357,12 @@ fn apply_answers(rec: &mut UpdateRolloutMsg, w: &World, mem: &mut Memory) {
                     node = %st.node_id,
                     "update rollout: no answer to the order: {e}"
                 );
+                // REQ: CLU-004 (ADR-1141) — a node that answered "busy" didn't handle the order:
+                // it is sent again at the next tick, not left marked as sent until the step's
+                // own limit ends it.
+                if wrendns_cluster::net::is_rpc_busy(&e) {
+                    mem.sent.remove(&(st.number, a.kind));
+                }
                 continue;
             }
         };

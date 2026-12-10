@@ -3549,10 +3549,13 @@ pub(crate) async fn delete_support_settings(
     .await
 }
 
-/// REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4) — `[updates] check` and `from_ui` for one
-/// node. Admins only.
+/// REQ: OPS-012 (T27.11, ADR-1006), API-910 (T43.4), OPS-004 (ADR-1125 point 31) — `[updates] check`,
+/// `from_ui` and `check_interval_secs` for one node. Admins only.
 ///
-/// `check`: the node checks for a newer build once a day (or not), from its next start. `from_ui`
+/// `check`: the node checks for a newer build (or not), from its next start.
+/// `check_interval_secs` (900 to 604800; leave it out for the channel's default, an hour on edge and
+/// a day on stable): how often, applied at once; in a cluster the primary's value decides how fresh
+/// the release every node shows is. `from_ui`
 /// (*Allow updates from the web UI*, on by default): off hides the Update button for the node and
 /// makes it refuse the cluster's update order, at once; it is not a lock (the root update helper
 /// does not read it: `[updates] from_ui = false` in the files, or `sudo wrendns update-helper

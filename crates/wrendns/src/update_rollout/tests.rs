@@ -1556,6 +1556,39 @@ fn clu_902_the_steps_window_belongs_to_the_rollout() {
     assert!(src.maintenance.current(now).is_some());
 }
 
+// REQ: CLU-902, CLU-004 (ADR-1141) — a step order the node answered "busy" was not handled: it is
+// sent again at the next tick, and the step is not failed or left marked as sent. Any other failed
+// call keeps its entry (the heartbeats tell what came of it).
+#[test]
+fn clu_004_a_busy_step_order_is_sent_again() {
+    let mut s = Sim::start(three(), 60);
+    let first = s.tick();
+    assert_eq!(kinds(&first, KIND_STEP), 1, "ordered once");
+    // No other answer comes: the order is marked as sent, so the next tick sends nothing.
+    s.mem.answers.push(Answer {
+        rollout: s.rec.id.clone(),
+        step: 1,
+        kind: KIND_STEP,
+        result: Err("no stream to pi-b".into()),
+    });
+    assert_eq!(
+        kinds(&s.tick(), KIND_STEP),
+        0,
+        "a lost call is not sent again by itself"
+    );
+    // Busy: sent again.
+    s.mem.answers.push(Answer {
+        rollout: s.rec.id.clone(),
+        step: 1,
+        kind: KIND_STEP,
+        result: Err(wrendns_cluster::net::RPC_BUSY.into()),
+    });
+    let acts = s.tick();
+    assert_eq!(kinds(&acts, KIND_STEP), 1, "sent again");
+    assert_eq!(s.step("pi-b").state, ss::ORDERED);
+    assert_eq!(s.rec.state, rs::RUNNING);
+}
+
 // REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21a) — a start, a resume, a Retry or a Continue
 // puts the record in `running` in the tick that orders the step; a node that judges the order by the
 // heartbeat's older record answers `rollout_not_running`, which the record's propagation explains:
@@ -2603,5 +2636,118 @@ fn api_910_update_metrics_in_metrics() {
     }
     for l in text.lines().filter(|l| l.starts_with("wrendns_update_")) {
         assert!(!l.contains("node="), "{l}");
+    }
+}
+
+// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — "check now" from a replica is the `check` operation:
+// it parses as the wire carries it, is never performed as a rollout step, and an older primary,
+// whose operation list stops at `plan`, refuses it as a request that does not parse (so the replica
+// falls back to checking for itself).
+#[test]
+fn clu_902_check_op_wire_and_never_performed() {
+    let ask = Request {
+        op: Op::Check,
+        by: "check".into(),
+        proof: None,
+    };
+    let parsed: Request =
+        serde_json::from_value(json!({"op": {"name": "check"}, "by": "check"})).unwrap();
+    assert_eq!(parsed, ask);
+    assert_eq!(Op::Check.name(), "check");
+    // Never performed as a step of a rollout.
+    let dir = tempfile::tempdir().unwrap();
+    let src = crate::http::tests::sources_in(dir.path());
+    let hub = Hub::new(dir.path().join(record::FILE));
+    let ok = |_: &crate::http::Sources, _: &Entry, _: &Request| Ok("password".to_owned());
+    let e = perform(
+        &hub,
+        &src,
+        &three(),
+        Some(&target()),
+        &Entry::forwarded("pi-b"),
+        &ask,
+        ok,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "bad_request");
+}
+
+// REQ: CLU-902 (ADR-1125 point 31) — the summary the primary answers a forwarded check with, and a
+// replica keeps for its screen: it round-trips, and is kept per primary.
+#[test]
+fn clu_902_latest_view_round_trips_and_is_kept_per_primary() {
+    let v = LatestView {
+        version: NEW.into(),
+        commit: "abc".into(),
+        channel: "edge".into(),
+        date: "2026-12-10".into(),
+        notes_url: String::new(),
+        checked_s: 42,
+    };
+    let back: LatestView = serde_json::from_value(serde_json::to_value(&v).unwrap()).unwrap();
+    assert_eq!(back, v);
+    // An answer without the optional fields still reads.
+    let min: LatestView = serde_json::from_value(
+        json!({"version": "1.0.0", "commit": "c", "channel": "stable", "date": "d"}),
+    )
+    .unwrap();
+    assert_eq!(min.checked_s, 0);
+    remember_latest("node-a", v.clone());
+    assert_eq!(forwarded_latest("node-a"), Some(v));
+    assert_eq!(forwarded_latest("node-b"), None);
+}
+
+// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the fallback's premise: a primary built before `check`
+// refuses it as a request that does not parse. `OldOp` and `OldRequest` are the operation list and
+// request as at the commit before `check` (every variant refuses unknown fields).
+#[test]
+fn clu_902_an_older_primary_refuses_the_check_op() {
+    #[allow(dead_code)]
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+    enum OldOp {
+        Start { plan_id: String },
+        Retry { node: String },
+        Skip { node: String },
+        Cancel,
+        Plan,
+    }
+    #[allow(dead_code)]
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OldRequest {
+        op: OldOp,
+        by: String,
+        #[serde(default)]
+        proof: Option<Proof>,
+    }
+    let wire = serde_json::to_vec(&Request {
+        op: Op::Check,
+        by: "check".into(),
+        proof: None,
+    })
+    .unwrap();
+    assert!(serde_json::from_slice::<OldRequest>(&wire).is_err());
+    let plan = serde_json::to_vec(&Request {
+        op: Op::Plan,
+        by: "a".into(),
+        proof: None,
+    })
+    .unwrap();
+    assert!(serde_json::from_slice::<OldRequest>(&plan).is_ok());
+}
+
+// REQ: CLU-902 (ADR-1125 point 31) — only an https release-notes address from a peer is kept.
+#[test]
+fn clu_902_notes_addresses_are_https_only() {
+    assert_eq!(https_only("https://example.com/n"), "https://example.com/n");
+    for bad in [
+        "javascript:alert(1)",
+        "http://example.com",
+        "data:text/html,x",
+        "https://a b",
+        "",
+    ] {
+        assert_eq!(https_only(bad), "", "{bad}");
     }
 }
