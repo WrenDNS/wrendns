@@ -17,6 +17,12 @@ use crate::model::{
 /// chunk stays well under the cluster channel's 1 MiB answer.
 pub const TIMESERIES_CHUNK: u64 = 240;
 
+/// REQ: CLU-002, CLU-004 (ADR-1141) — the most windows one federated time-series read asks of a
+/// peer: 256 windows of [`TIMESERIES_CHUNK`] buckets. A longer range is cut to its newest
+/// windows (the oldest are not asked for), so a request such as `step=second` over 30 days is
+/// 256 calls, not ten thousand. The longest range any documented step asks for is 88 windows.
+pub const TIMESERIES_MAX_WINDOWS: usize = 256;
+
 /// REQ: CLU-002 (regression 2026-11-16) — `[from_s, to_s)` split into consecutive windows of
 /// at most [`TIMESERIES_CHUNK`] buckets of `step`, each asked of a peer on its own: a busy
 /// node's 24 hours of minutes is over the cluster channel's 1 MiB frame, and a peer whose
@@ -33,11 +39,22 @@ pub fn timeseries_chunks(step: crate::model::Step, from_s: u64, to_s: u64) -> Ve
     };
     let span = width * TIMESERIES_CHUNK;
     let mut out = Vec::new();
-    let mut at = from_s;
+    // REQ: CLU-004 (ADR-1141) — only the newest windows are asked for, and the older ones are not
+    // even walked: the start moves up to where the last `TIMESERIES_MAX_WINDOWS` begin.
+    let newest = u64::try_from(TIMESERIES_MAX_WINDOWS).unwrap_or(u64::MAX);
+    let covered = span.saturating_mul(newest);
+    let windows_from = from_s.max(to_s.saturating_sub(covered));
+    // Keep the windows aligned to the original start, so a clamped read's windows are the same
+    // ones an unclamped read would have made.
+    let skipped = windows_from.saturating_sub(from_s) / span;
+    let mut at = from_s.saturating_add(skipped.saturating_mul(span));
     while at < to_s {
         let end = to_s.min(at.saturating_add(span));
         out.push((at, end));
         at = end;
+    }
+    if out.len() > TIMESERIES_MAX_WINDOWS {
+        out.drain(..out.len() - TIMESERIES_MAX_WINDOWS);
     }
     out
 }
@@ -416,6 +433,18 @@ mod tests {
             40
         );
         assert_eq!(timeseries_chunks(Step::Second, from, from), []);
+        // REQ: CLU-004 (ADR-1141) — a huge range (seconds over 30 days, or from the epoch) is cut
+        // to its newest windows, which still end at the range's end and don't overlap.
+        let to = 1_900_000_000;
+        for from in [to - 30 * 86_400, 0] {
+            let w = timeseries_chunks(Step::Second, from, to);
+            assert_eq!(w.len(), TIMESERIES_MAX_WINDOWS, "from {from}");
+            assert_eq!(w.last().map(|x| x.1), Some(to));
+            assert!(w.windows(2).all(|p| p[0].1 == p[1].0));
+        }
+        // A range of up to 256 windows is not cut.
+        let w = timeseries_chunks(Step::Minute, to - 86_400, to);
+        assert_eq!(w.first().map(|x| x.0), Some(to - 86_400));
     }
 
     // REQ: OBS-018 — two nodes' shadow counts add up by list, top names by name, the earliest

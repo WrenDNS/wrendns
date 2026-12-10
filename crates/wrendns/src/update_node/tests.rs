@@ -727,7 +727,12 @@ fn ops_903_how_words_the_step_by_the_helper() {
         Probe::Answered,
         true,
     );
-    assert!(how("native", "stable", Some(&present)).contains("update helper is installed"));
+    let t = how("native", "stable", Some(&present));
+    assert!(t.contains("update helper is installed"));
+    // REQ: OPS-903 (ADR-1125 point 31) - with the helper present the button is the way: the sentence
+    // names it, and the command is not part of it.
+    assert!(t.contains("Update cluster"), "{t}");
+    assert!(!t.contains("self-update"), "{t}");
     assert_eq!(
         how("container", "edge", Some(&absent)),
         crate::updates::how("container", "edge")

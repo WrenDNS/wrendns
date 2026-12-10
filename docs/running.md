@@ -343,8 +343,9 @@ wrendns 0.1.0-edge.64 (commit 3f46fd4, built 2026-10-05T12:00:00Z, channel edge,
 The same build identity, and how the node was installed (`native`, `container`, or `helm`), shows in the web UI's sidebar (with the node's name and, in a cluster, whether it's the **primary** or a **replica**: changes saved on a replica's UI go to the primary) and **Settings → System → Version and updates**, in `GET /api/v1/system/info` (`build`, `update`), in `wrendns_build_info{version,commit,channel,target}`, and on the Cluster page for every node.
 
 **Update checks:**
-- **How:** once a day, a node reads its channel's `releases.json` (published with every release, signed with the release key) and compares versions: `up_to_date`, `available`, `newer` (a dev build), or `unknown` (not checked yet, or failing). An index whose signature doesn't verify is ignored.
-- **When:** a minute after the node starts, then every 24 hours (an hour after a failed check). To look now, an admin clicks **Check now** under **Settings → System → Version and updates** (`POST /api/v1/system/update-check`). It's handy on the edge channel, which publishes several builds a day. Clicks less than a minute apart show the last result without fetching again. Nothing is installed.
+- **How:** at an interval (below), a node reads its channel's `releases.json` (published with every release, signed with the release key) and compares versions: `up_to_date`, `available`, `newer` (a dev build), or `unknown` (not checked yet, or failing). An index whose signature doesn't verify is ignored.
+- **When:** a minute after the node starts, then every hour on the edge channel and every 24 hours on stable, or at `[updates] check_interval_secs` (900 to 604800 seconds; set it under **Settings → System → This node's logs and updates → How often to look for a new build**, 15 minutes to 7 days). A failed check is tried again after the interval or an hour, whichever is shorter. The interval applies on reload, with no restart. To look now, an admin clicks **Check now** under **Settings → System → Version and updates** (`POST /api/v1/system/update-check`). It's handy on the edge channel, which publishes several builds a day. Clicks less than a minute apart show the last result without fetching again. Nothing is installed.
+- **In a cluster the primary is the source** (issue #323, ADR-1125 point 31): every node shows the newest release the primary verified, with the time the primary checked it, so every node's page says the same and the Update cluster button shows on all of them together. The primary publishes it in its heartbeat. **Check now** on a replica makes the primary read the index (within the one-minute limit, shared by every caller), and opening the update plan, or asking for one, makes the primary read it first when its last check is a minute old or more; the plan is always the primary's own, made from an index it verified itself. A replica never installs or trusts anything because of what it shows. The primary's `check_interval_secs` decides how fresh the shown release is. During a rolling upgrade a node whose primary is from an older build (which sends no release) shows its own index, as before. On a single node nothing changes except the interval setting.
 - **Where it shows:** an **update** pill next to the version in the sidebar, the Version and updates panel (with the step for your install), the Cluster page (each node's version), and `wrendns_update_available` (1 when an update exists).
 - **Air-gapped:** `[updates] check = false` means nothing leaves the node; `[updates] index_url` points at a mirror (still verified with the built-in key).
 
@@ -359,14 +360,14 @@ The same build identity, and how the node was installed (`native`, `container`, 
 - **What's inside:** each binary carries its dependency list (`cargo audit bin wrendns` reads it), and every release has a CycloneDX SBOM per binary (`wrendns-<arch>-linux.cdx.json`, listed in the signed `SHA256SUMS`).
 - **Rebuilding:** a release builds the same bytes from the same commit. The build date in `--version` is the commit's time. To compare, build the Dockerfile's `bin` stage with the build arguments `--version` shows (`WRENDNS_BUILD_VERSION`, `WRENDNS_BUILD_COMMIT`, `WRENDNS_BUILD_DATE`, `WRENDNS_BUILD_CHANNEL`) and `SOURCE_DATE_EPOCH` set to the commit's Unix time, then compare checksums. A nightly job builds every commit twice from scratch and fails if the two differ. The Dockerfile compiles the crates.io dependencies in their own layer, which depends only on the manifests, `Cargo.lock` and the toolchain pin, so a change to the workspace's own sources reuses it. That layer carries its own timestamp, `DEPS_DATE_EPOCH`: the commit time of the last change to those inputs, which `deploy/image/deps-epoch.sh` prints from a clone with full history (a shallow clone gets the commit's own time). The image workflow passes it, so the layer's cache key holds from one commit to the next. To rebuild a published image's binary byte for byte, pass the same `DEPS_DATE_EPOCH` as well; left out, it defaults to `SOURCE_DATE_EPOCH`, which is what the nightly check does, and the same commit still gives the same bytes either way. The image workflow also keeps each architecture's build cache in the GitHub Actions cache (scope `image-<arch>`), written only by runs on main, on tags and by hand, never by a pull request; it only speeds a build up, and a build without it gives the same bytes.
 
-WrenDNS never updates itself from the UI. The panel shows the step for your install:
+On a native node whose update helper is installed, the panel's **Update cluster** (or **Update this node**) button is the way; the command waits under *Update by hand instead*. For the other installs the panel shows the step:
 - **Native:** `sudo wrendns self-update --restart` (`--channel edge` for edge nodes; a node on an older build defaults to stable, so it needs the flag).
 - **Container:** `docker compose pull && docker compose up -d`.
 - **Helm:** `helm upgrade`, or bump the chart version in your GitOps values.
 
 In a cluster, upgrade replicas first.
 
-**The check** (T27.11): Settings → System has *Check for new builds once a day* (`[updates] check`) for this node. Admins change it; it applies after a restart of the node. API: `PUT` and `DELETE /api/v1/updates-settings/{node}`, and `GET /api/v1/node-settings` for the state of this node.
+**The check** (T27.11): Settings → System has *Check for new builds* (`[updates] check`) for this node, and *How often to look for a new build* (`[updates] check_interval_secs`: the default, 15 minutes, 1 hour, 6 hours, 24 hours or 7 days). Admins change them; turning the check on or off applies after a restart of the node, the interval at once. Both belong to the node; in a cluster set the interval on the primary. API: `PUT` and `DELETE /api/v1/updates-settings/{node}`, and `GET /api/v1/node-settings` for the state of this node.
 
 ## Upgrading to WrenDNS
 
@@ -2800,6 +2801,22 @@ wrendns cluster set-failover auto
 - **Seeing it:** the Cluster page's **Failover** line (voters reachable, the lease, the latest
   vote) and the `failover` check. Metrics: `wrendns_cluster_primary`, `wrendns_cluster_epoch`,
   `wrendns_cluster_failover_auto`, `wrendns_cluster_lease_held`.
+- **A node that is asked too much says "busy".** A node answers a bounded number of requests
+  from its peers at once, per peer and over all peers, with separate room for state-changing orders, the election's own
+  messages and a resolver pod leaving. A request over the bound is answered "busy" and the
+  peer tries again later (a federated read then lists the node as one that didn't answer, a
+  vote is asked again in the next round). `wrendns_cluster_rpc_busy_total{lane}` counts them
+  (`reads`, `orders`, `control`, `leave`) and the log says so once a minute per lane. An order
+  (a forwarded change, an update step) answered busy is sent again a few times by the sender
+  and then fails like any other failed call, so a change made through a busy replica can answer
+  an error once. On a healthy cluster
+  it stays at 0; a rising `reads` count means a peer is asking for more than its share.
+- **Automatic failover before the first version.** A cluster that turns automatic failover on
+  right after nodes joined, before they applied a first configuration version, elects its
+  primary: a voter that holds no member list yet answers the node it joined through. Once it
+  has a member list, the list decides.
+- **A node that wins but can't save its role** (a failing disk) steps down and waits 30 seconds
+  before it stands again, then 60, doubling up to 8 minutes, so a healthy node can be elected.
 - **Manual promotion is refused while automatic failover runs**; `wrendns cluster
   set-failover manual` on the primary switches back. With fewer than three voters, `auto` acts
   as `manual`, and the Cluster page says so.

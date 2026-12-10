@@ -170,7 +170,8 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
         ManagedKind::Cache => CACHE_KEYS,
         ManagedKind::Support => &["persist_logs"],
         // REQ: API-910 (T43.4) - `from_ui`: the node's own switch for updates from the web UI.
-        ManagedKind::Updates => &["check", "from_ui"],
+        // REQ: OPS-004 (ADR-1125 point 31) - `check_interval_secs`: this node's check interval.
+        ManagedKind::Updates => &["check", "from_ui", "check_interval_secs"],
         ManagedKind::Dnssec => &["mode", "negative_trust_anchors", "aggressive_nsec"],
         // REQ: FLT-004 (T27.11), FLT-901 (T24.29) - the list refresh settings and the two fields
         // that bound the category selection.
@@ -543,6 +544,21 @@ pub(crate) fn prepare(
                 "`buffer`: at most {DNSTAP_BUFFER_MAX}"
             )));
         }
+    }
+    // REQ: OPS-004 (ADR-1125 point 31) - the check interval the API or the UI sets is 900 to 604800
+    // seconds. The merge checks it too, but a row written for another node is applied by that node
+    // without it, so it is refused here, at the write. A file's own value sent back as read is no
+    // new setting.
+    if kind == ManagedKind::Updates
+        && let Some(n) = obj.get("check_interval_secs").and_then(Value::as_i64)
+        && !(i64::from(wrendns_config::UPDATE_CHECK_INTERVAL_MIN_SECS)
+            ..=i64::from(wrendns_config::UPDATE_CHECK_INTERVAL_MAX_SECS))
+            .contains(&n)
+        && file.get("check_interval_secs").and_then(Value::as_i64) != Some(n)
+    {
+        return Err(Problem::invalid(
+            "`check_interval_secs`: between 900 (15 minutes) and 604800 (7 days)",
+        ));
     }
     // REQ: OBS-007, API-905 (T40.13) - a socket the API or the UI sets is an absolute path.
     if kind == ManagedKind::TelemetryDnstap
@@ -1045,6 +1061,46 @@ mod tests {
 
     fn cfg(toml: &str, path: &str) -> Config {
         Loader::new().toml_str(path, toml).load().unwrap().config
+    }
+
+    /// REQ: OPS-004 (ADR-1125 point 31) - a check interval outside 900 to 604800 is refused where it
+    /// is written (a row for another node is applied by that node without the merge's check).
+    #[test]
+    fn ops_004_check_interval_is_refused_at_the_write() {
+        let own = Config::default();
+        let body =
+            |n: i64| serde_json::json!({"check": true, "from_ui": true, "check_interval_secs": n});
+        for bad in [-5, 0, 1, 899, 604_801] {
+            assert!(
+                prepare(
+                    ManagedKind::Updates,
+                    &body(bad),
+                    &serde_json::json!({}),
+                    &own
+                )
+                .is_err(),
+                "{bad}"
+            );
+        }
+        for ok in [900, 3_600, 604_800] {
+            let v = prepare(
+                ManagedKind::Updates,
+                &body(ok),
+                &serde_json::json!({}),
+                &own,
+            )
+            .unwrap();
+            assert_eq!(v["check_interval_secs"], ok);
+        }
+        assert!(
+            prepare(
+                ManagedKind::Updates,
+                &serde_json::json!({"check": true, "from_ui": true}),
+                &serde_json::json!({}),
+                &own
+            )
+            .is_ok()
+        );
     }
 
     /// REQ: FLT-901 (T24.29), FLT-004 (T27.11) - `[filter]` carries the category budget and the ad block

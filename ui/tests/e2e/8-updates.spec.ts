@@ -822,6 +822,84 @@ test('api_910 the update dialog is a lazy chunk and passes the WCAG checks', asy
   await page.context().close();
 });
 
+// ---- Issue #323: the primary is the source, the by-hand command waits, the check interval is a setting.
+
+test('ops_903 with the helper present the by-hand command waits under Update by hand instead', async ({ browser }) => {
+  // REQ: OPS-903, API-910 (ADR-1125 point 31) — the button is the way: the command is not always on show.
+  const { page, problems } = await open(browser, 'admin');
+  await page.goto('/#/settings?tab=system');
+  await expect(page.getByTestId('update-open')).toBeVisible({ timeout: 30_000 });
+  const details = page.getByTestId('update-how-details');
+  await expect(details).toBeVisible();
+  await expect(details.getByText('Update by hand instead')).toBeVisible();
+  await expect(page.getByTestId('update-how-cmd')).toBeHidden();
+  await details.getByText('Update by hand instead').click();
+  await expect(page.getByTestId('update-how-cmd')).toBeVisible();
+  await expect(page.getByTestId('update-how-cmd')).toContainText('sudo wrendns self-update --restart');
+  expect(problems).toEqual([]);
+  await page.context().close();
+});
+
+test('clu_902 a node shows the primary\'s release and when the primary checked', async ({ browser }) => {
+  // REQ: CLU-902, OPS-004 (ADR-1125 point 31) — Settings says what the primary's index says.
+  const checked = Math.floor(Date.now() / 1000) - 120;
+  const overview = cluster4();
+  overview.available = { ...AVAILABLE, version: '1.4.1', state: 'available', checkedUnixSeconds: checked, fromPrimary: true };
+  const { page, problems } = await open(browser, 'admin', { overview });
+  await page.goto('/#/settings?tab=system');
+  const status = page.getByTestId('updates');
+  await expect(status).toContainText('Update available', { timeout: 30_000 });
+  await expect(status).toContainText('1.4.1');
+  await expect(status).toContainText('by the primary');
+  expect(problems).toEqual([]);
+  await page.context().close();
+});
+
+test('ops_004 the check interval is a setting that saves', async ({ browser }) => {
+  // REQ: OPS-004 (ADR-1125 point 31) — Settings → System: "How often to look for a new build", the
+  // default first, saved with the other update fields kept, and applied at once.
+  const { page, problems } = await open(browser, 'admin');
+  const sent: { dryRun: boolean; body: Json }[] = [];
+  await page.route('**/api/v1/node-settings', (route) =>
+    route.fulfill({
+      json: {
+        node: 'pi-a',
+        sections: [{ section: 'updates', fields: { check: true, from_ui: true }, setByFile: [], pendingRestart: false, restartOnly: false, stored: false }],
+      },
+    }),
+  );
+  await page.route('**/api/v1/updates-settings/*', (route) => {
+    const req = route.request();
+    if (req.method() !== 'PUT') return route.fallback();
+    const dryRun = new URL(req.url()).searchParams.get('dryRun') === 'true';
+    sent.push({ dryRun, body: req.postDataJSON() });
+    return route.fulfill({ json: { applied: !dryRun, configVersion: 1, impact: 'Applies at once on `pi-a`: its next release check follows the new interval.', warnings: [] } });
+  });
+  await page.goto('/#/settings?tab=system');
+  const card = page.getByTestId('node-switches');
+  const select = card.getByTestId('updates-interval');
+  await expect(select).toBeVisible({ timeout: 30_000 });
+  await expect(select).toHaveValue('');
+  await expect(select.locator('option').first()).toHaveText('Default (1 hour on edge, 24 hours on stable)');
+  await expect(select.locator('option')).toHaveText([
+    'Default (1 hour on edge, 24 hours on stable)',
+    'Every 15 minutes',
+    'Every hour',
+    'Every 6 hours',
+    'Every 24 hours',
+    'Every 7 days',
+  ]);
+  await select.selectOption('3600');
+  const preview = page.getByTestId('node-switches-preview');
+  await expect(preview).toContainText('Applies at once');
+  await preview.getByRole('button', { name: 'Apply' }).click();
+  await expect(card).toContainText('Saved. It applies at once.');
+  expect(sent.map((x) => x.dryRun)).toEqual([true, false]);
+  expect(sent[1].body).toEqual({ check: true, from_ui: true, check_interval_secs: 3600 });
+  expect(problems).toEqual([]);
+  await page.context().close();
+});
+
 test('api_910 the main bundle and dist stay under 520 KiB gzipped, the update chunk apart', () => {
   const dist = resolve(process.cwd(), 'dist');
   const files: { rel: string; size: number }[] = [];

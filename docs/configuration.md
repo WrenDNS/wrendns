@@ -92,5 +92,6 @@ A credential that can be read from a file can instead name a secret stored (encr
 | `[upstream_check]` | second opinions: one forwarded question in `sample_every` asked again of another upstream and compared (off by default) | `spec/04` §9, OBS-019 |
 | `[probe]` | synthetic probes of every listener and extra targets: interval, timeout, certificate warning days | `spec/06` §9, OBS-020 |
 | `[slo]` | service-level objectives: availability and latency targets, the latency threshold, the error budget's window | `spec/06` §8.2, OBS-016 |
+| `[updates]` | the signed release index: `check` (default on; off means nothing leaves the node), `index_url` (a mirror), `from_ui` (default on; off hides the Update button for this node and makes it refuse the cluster's update order; not a lock), `check_interval_secs` (900 to 604800; unset is 3600 on the edge channel and 86400 on stable; applies on reload; per node, and in a cluster the primary's value decides how fresh the release every node shows is) | `spec/01` OPS-004, `spec/11` ADR-1125 point 31 |
 | `[api]` | REST API listener (also serves `/metrics` and health probes) | `spec/07`, ADR-028 |
 | `[auth]` | session lifetimes, HTTP Basic over plain HTTP, roles that must use two-factor sign-in; `[auth.oidc]` sign-in providers (Keycloak, Authentik, ...) with group-to-role rules and break-glass | `docs/running.md`, ADR-029 |
