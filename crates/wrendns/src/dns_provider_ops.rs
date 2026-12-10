@@ -498,6 +498,7 @@ pub(crate) async fn end_dry_run(
         };
         let done = backend
             .write_managed(ManagedWrite {
+                session: false,
                 kind: ManagedKind::DnsProvider,
                 name: cfg.name.to_string(),
                 body: Some(body.clone()),

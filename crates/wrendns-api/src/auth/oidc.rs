@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -50,6 +50,12 @@ pub type Fetch = Arc<
 /// How long a started sign-in may take, and how many may be in flight.
 const FLOW_TTL: Duration = Duration::from_secs(600);
 const MAX_FLOWS: usize = 1000;
+/// REQ: API-004 (T56.3, ADR-1142; upstream ADR-258) — how many sign-ins one client may have in
+/// flight. A person has one or two (a second tab, a retry); 20 leaves room for several people
+/// behind one address (an office NAT, a proxy that isn't listed in `[api] trusted_proxies`); it
+/// takes 50 clients to fill the table. A loopback or unspecified address is not counted (see
+/// [`Oidc::start_for_host`]).
+const MAX_FLOWS_PER_CLIENT: usize = 20;
 /// Discovery (the endpoints and the key set) is refreshed this often.
 const DISCOVERY_TTL: Duration = Duration::from_secs(3600);
 /// A key set is refetched when a token's key isn't in it or its signature fails, at most once
@@ -57,6 +63,19 @@ const DISCOVERY_TTL: Duration = Duration::from_secs(3600);
 const JWKS_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// After a failed discovery reload, the cached copy is served this long before trying again.
 const RELOAD_BACKOFF: Duration = Duration::from_secs(60);
+/// REQ: API-004 (T56.3, ADR-1142) — the wait after a discovery that failed when nothing is held (a
+/// cold start with the provider down, or one that came up after this node): shorter than
+/// [`RELOAD_BACKOFF`], since no sign-in works until it answers.
+const RELOAD_BACKOFF_EMPTY: Duration = Duration::from_secs(10);
+/// REQ: API-004 (T56.3, ADR-1142) — the longest one discovery (the document and the key set
+/// together) may take. It runs in a task that holds the provider's gate; this is what lets it go.
+const FETCH_LIMIT: Duration = Duration::from_secs(60);
+/// REQ: API-004 (T56.3, ADR-1142) — how long past [`DISCOVERY_TTL`] a held document is still
+/// served when the provider can't be asked. After that the caller gets the error, as with nothing
+/// held.
+const STALE_GRACE: Duration = Duration::from_hours(24);
+/// A refused sign-in start is logged at most this often.
+const REFUSAL_NOTE_EVERY: Duration = Duration::from_secs(60);
 /// The largest discovery document or key set read from a provider.
 const MAX_RESPONSE: usize = 1 << 20;
 pub const FLOW_COOKIE: &str = "wrendns_oidc";
@@ -126,6 +145,9 @@ struct Flow {
     host_class: super::hosted::HostClass,
     browser: Vec<u8>,
     started: Instant,
+    /// Who started it ([`client_key`]); the unspecified address for an update proof flow, which
+    /// the per-client limit never counts.
+    client: IpAddr,
     /// REQ: API-910 (T43.6, ADR-1124 point 18) — an update proof flow: the redirect URI its
     /// authorization request named (the entry node's callback) and what it is bound to. `None`
     /// for a sign-in, which never completes an update flow and is never completed by one.
@@ -135,13 +157,73 @@ struct Flow {
 impl Flow {
     /// A sign-in lasts [`FLOW_TTL`], an update proof flow [`UPDATE_FLOW_TTL`].
     fn alive(&self) -> bool {
+        self.alive_at(Instant::now())
+    }
+
+    /// The same at `now` (the service's own clock, which a test moves by hand).
+    fn alive_at(&self, now: Instant) -> bool {
         let ttl = if self.update.is_some() {
             UPDATE_FLOW_TTL
         } else {
             FLOW_TTL
         };
-        self.started.elapsed() < ttl
+        now.saturating_duration_since(self.started) < ttl
     }
+}
+
+/// The time source (a test moves it by hand).
+pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// What counts as one client in the flow table: an address, and for IPv6 its /64 (one host has
+/// many addresses in it).
+fn client_key(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V4(_) => ip,
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return IpAddr::V4(v4);
+            }
+            let mut prefix = [0_u8; 16];
+            prefix[..8].copy_from_slice(&v6.octets()[..8]);
+            IpAddr::V6(Ipv6Addr::from(prefix))
+        }
+    }
+}
+
+/// Why a discovery failed. `class` is what a person is told: short, fixed, no address, no URL,
+/// none of the provider's own text (the sign-in page shows it to whoever opens the page). `cause`
+/// is the whole text, for the log and the settings page only.
+#[derive(Debug, Clone)]
+struct FetchFailure {
+    class: std::borrow::Cow<'static, str>,
+    cause: String,
+}
+
+const CLASS_NO_ANSWER: &str = "the provider did not answer";
+const CLASS_TOO_SLOW: &str = "the provider did not answer in time";
+const CLASS_NOT_UNDERSTOOD: &str = "the provider's answer was not understood";
+const CLASS_UNFINISHED: &str = "the fetch did not finish";
+
+impl FetchFailure {
+    fn new(class: impl Into<std::borrow::Cow<'static, str>>, cause: impl Into<String>) -> Self {
+        Self {
+            class: class.into(),
+            cause: cause.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for FetchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.cause)
+    }
+}
+
+/// How the last discovery of a provider went, when it failed (held under the provider's own async
+/// lock, which is what lets one discovery run at a time). A success clears it.
+#[derive(Debug, Default)]
+struct Reload {
+    failed: Option<(Instant, FetchFailure)>,
 }
 
 /// What outlives a rebuild of [`Oidc`] (REQ: API-016, T23.10, ADR-903 §7): the sign-ins in
@@ -210,8 +292,14 @@ pub struct Oidc {
     /// Per provider: when its key set was last fetched. Held across a fetch, so concurrent
     /// refetches for one provider collapse into one.
     jwks_gate: HashMap<String, tokio::sync::Mutex<Option<Instant>>>,
-    /// One discovery reload at a time per provider; holds the time of the last failed reload.
-    reload_gate: HashMap<String, tokio::sync::Mutex<Option<Instant>>>,
+    /// One discovery reload at a time per provider; holds the last failed reload. The reload runs
+    /// in a task that owns the guard (`discover`).
+    reload_gate: HashMap<String, Arc<tokio::sync::Mutex<Reload>>>,
+    /// When a refused start was last logged ([`REFUSAL_NOTE_EVERY`]).
+    refusal_noted: Mutex<Option<Instant>>,
+    /// The longest one discovery of a provider may take ([`FETCH_LIMIT`]; a test shortens it).
+    fetch_limit: Duration,
+    now: Clock,
 }
 
 impl std::fmt::Debug for Oidc {
@@ -269,19 +357,24 @@ async fn send(
 }
 
 /// The key set at `uri`, the keys this server can use (`Key::from_jwk`).
-async fn fetch_keys(fetch: &Fetch, uri: &str) -> Result<Vec<jose::Key>, String> {
+async fn fetch_keys(fetch: &Fetch, uri: &str) -> Result<Vec<jose::Key>, FetchFailure> {
+    let unread = |e: String| FetchFailure::new(CLASS_NO_ANSWER, e);
+    let not_understood = |e: String| FetchFailure::new(CLASS_NOT_UNDERSTOOD, e);
     let req = axum::http::Request::get(uri)
         .body(Vec::new())
-        .map_err(|e| e.to_string())?;
-    let (status, body) = send(fetch, req).await?;
+        .map_err(|e| not_understood(e.to_string()))?;
+    let (status, body) = send(fetch, req).await.map_err(unread)?;
     if !status.is_success() {
-        return Err(format!("the key set returned HTTP {}", status.as_u16()));
+        return Err(not_understood(format!(
+            "the key set returned HTTP {}",
+            status.as_u16()
+        )));
     }
-    let set: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let set: Value = serde_json::from_slice(&body).map_err(|e| not_understood(e.to_string()))?;
     let keys = set
         .get("keys")
         .and_then(Value::as_array)
-        .ok_or("the key set has no keys list")?;
+        .ok_or_else(|| not_understood("the key set has no keys list".to_owned()))?;
     Ok(keys.iter().filter_map(jose::Key::from_jwk).collect())
 }
 
@@ -346,25 +439,91 @@ fn unix_now() -> u64 {
 }
 
 /// Reads the discovery document and the key set of the provider at `issuer`.
-async fn load_discovery(fetch: &Fetch, issuer: &str) -> Result<Discovered, String> {
+async fn load_discovery(fetch: &Fetch, issuer: &str) -> Result<Discovered, FetchFailure> {
+    let unread = |e: String| FetchFailure::new(CLASS_NO_ANSWER, e);
+    let not_understood = |e: String| FetchFailure::new(CLASS_NOT_UNDERSTOOD, e);
     let req = axum::http::Request::get(metadata::url_of(issuer))
         .body(Vec::new())
-        .map_err(|e| e.to_string())?;
-    let (status, body) = send(fetch, req).await?;
+        .map_err(|e| not_understood(e.to_string()))?;
+    let (status, body) = send(fetch, req).await.map_err(unread)?;
     if !status.is_success() {
-        return Err(format!(
+        return Err(not_understood(format!(
             "the discovery document returned HTTP {}",
             status.as_u16()
-        ));
+        )));
     }
-    let doc: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-    let meta = metadata::parse(&doc, issuer)?;
+    let doc: Value = serde_json::from_slice(&body).map_err(|e| not_understood(e.to_string()))?;
+    // The refusals of `metadata::parse` are fixed texts that name a field and no provider text, so
+    // they are what the person is told (an HTTP endpoint for an HTTPS issuer is theirs to fix).
+    let meta = metadata::parse(&doc, issuer).map_err(|e| FetchFailure::new(e.clone(), e))?;
     let keys = fetch_keys(fetch, &meta.jwks_uri).await?;
     Ok(Discovered {
         meta,
         keys,
         at: Instant::now(),
     })
+}
+
+/// REQ: API-004 (T56.3, ADR-1142) — one discovery of a provider, in a task of its own (see
+/// [`Oidc::discover`]): records the start in the gate it holds, asks the provider for at most
+/// `limit`, and records the outcome. The gate goes when this returns, on any path (a panic
+/// included), and a start that was recorded stays recorded, so a caller that went away during the
+/// fetch still leaves the provider its window.
+async fn run_discovery(
+    mut gate: tokio::sync::OwnedMutexGuard<Reload>,
+    fetch: Fetch,
+    now: Clock,
+    shared: Arc<Shared>,
+    (id, issuer): (String, String),
+    limit: Duration,
+    wait_after_failure: Duration,
+) -> Result<Arc<Discovered>, FetchFailure> {
+    // The window starts now; the outcome replaces it when the fetch ends.
+    gate.failed = Some((
+        now(),
+        FetchFailure::new(CLASS_UNFINISHED, "the fetch did not finish"),
+    ));
+    let outcome = match tokio::time::timeout(limit, load_discovery(&fetch, &issuer)).await {
+        Ok(done) => done,
+        Err(_) => Err(FetchFailure::new(
+            CLASS_TOO_SLOW,
+            format!("timed out after {limit:?}"),
+        )),
+    };
+    match outcome {
+        Ok(mut d) => {
+            d.at = now();
+            let d = Arc::new(d);
+            shared.store(&id, &issuer, Arc::clone(&d));
+            gate.failed = None;
+            Ok(d)
+        }
+        Err(f) => {
+            tracing::warn!(
+                provider = %id,
+                "couldn't fetch the discovery document and keys of the sign-in provider ({}): {}; \
+                 it is asked again in {} s at the earliest",
+                f.class,
+                f.cause,
+                wait_after_failure.as_secs()
+            );
+            gate.failed = Some((now(), f.clone()));
+            Err(f)
+        }
+    }
+}
+
+/// What a person is told when the provider can't be asked: the class of the failure, when the last
+/// try was and when the next is (the cause is in the log).
+fn provider_unreachable(id: &str, class: &str, age: Duration, window: Duration) -> Problem {
+    provider_down(
+        id,
+        format!(
+            "{class} (last tried {} s ago); trying again in {} s",
+            age.as_secs(),
+            window.saturating_sub(age).as_secs().max(1)
+        ),
+    )
 }
 
 impl Oidc {
@@ -374,6 +533,16 @@ impl Oidc {
 
     /// A service that continues the sign-ins and discovery in `shared`.
     pub fn with_shared(settings: OidcSettings, fetch: Fetch, shared: Arc<Shared>) -> Self {
+        Self::with_clock(settings, fetch, shared, Arc::new(Instant::now))
+    }
+
+    /// The same with another time source for the discovery windows and the sign-in limits (a test).
+    pub(crate) fn with_clock(
+        settings: OidcSettings,
+        fetch: Fetch,
+        shared: Arc<Shared>,
+        now: Clock,
+    ) -> Self {
         let jwks_gate = settings
             .providers
             .iter()
@@ -382,7 +551,7 @@ impl Oidc {
         let reload_gate = settings
             .providers
             .iter()
-            .map(|p| (p.id.clone(), tokio::sync::Mutex::new(None)))
+            .map(|p| (p.id.clone(), Arc::default()))
             .collect();
         Self {
             settings,
@@ -390,7 +559,17 @@ impl Oidc {
             shared,
             jwks_gate,
             reload_gate,
+            refusal_noted: Mutex::new(None),
+            fetch_limit: FETCH_LIMIT,
+            now,
         }
+    }
+
+    /// The same service with another limit for one discovery of a provider (a test).
+    #[cfg(test)]
+    pub(crate) fn with_fetch_limit(mut self, limit: Duration) -> Self {
+        self.fetch_limit = limit;
+        self
     }
 
     /// `(id, name)` of each provider, for sign-in buttons.
@@ -445,51 +624,75 @@ impl Oidc {
         self.shared.store(&p.id, &p.issuer, d);
     }
 
-    /// Reads the discovery document and the key set of `p`.
-    async fn load(&self, p: &ProviderSettings) -> Result<Discovered, String> {
-        load_discovery(&self.fetch, &p.issuer).await
-    }
-
-    /// The discovery of `p`, from the cache while it's fresh.
+    /// REQ: API-004 (T56.3, ADR-1142) — the discovery of `p`, from the cache while it's fresh.
+    ///
+    /// A reload goes through one gate per provider: one at a time, in a task of its own that
+    /// records its start and its outcome in the gate, so a caller that goes away (its connection
+    /// closed) doesn't leave the provider without a window, and that ends at [`FETCH_LIMIT`]. After a
+    /// failed reload the provider is not asked again for [`RELOAD_BACKOFF`] with a document held,
+    /// or [`RELOAD_BACKOFF_EMPTY`] with none. Inside the window the caller gets what is held, up to
+    /// [`STALE_GRACE`] past its hour, or, with nothing usable held, the class of the last failure.
     async fn discover(&self, p: &ProviderSettings) -> Result<Arc<Discovered>, Problem> {
-        if let Some(d) = self.cached(p).filter(|d| d.at.elapsed() < DISCOVERY_TTL) {
+        let age_of = |d: &Discovered| (self.now)().saturating_duration_since(d.at);
+        if let Some(d) = self.cached(p).filter(|d| age_of(d) < DISCOVERY_TTL) {
             return Ok(d);
         }
         let Some(gate) = self.reload_gate.get(&p.id) else {
-            let d = Arc::new(self.load(p).await.map_err(|e| provider_down(&p.id, e))?);
+            let d = self
+                .load(p)
+                .await
+                .map_err(|e| provider_down(&p.id, e.class))?;
+            let d = Arc::new(d);
             self.store(p, Arc::clone(&d));
             return Ok(d);
         };
         // One reload at a time per provider; a request that waited uses what the first stored.
-        let mut failed_at = gate.lock().await;
-        let stale = self.cached(p);
-        if let Some(d) = stale.as_ref().filter(|d| d.at.elapsed() < DISCOVERY_TTL) {
-            return Ok(Arc::clone(d));
+        let gate = Arc::clone(gate).lock_owned().await;
+        if let Some(d) = self.cached(p).filter(|d| age_of(d) < DISCOVERY_TTL) {
+            return Ok(d);
         }
-        // After a failed reload the stale entry is served for `RELOAD_BACKOFF`.
-        if let Some(d) = &stale
-            && failed_at.is_some_and(|at: Instant| at.elapsed() < RELOAD_BACKOFF)
-        {
-            return Ok(Arc::clone(d));
-        }
-        match self.load(p).await {
-            Ok(d) => {
-                let d = Arc::new(d);
-                self.store(p, Arc::clone(&d));
-                *failed_at = None;
-                Ok(d)
-            }
-            Err(e) => {
-                *failed_at = Some(Instant::now());
-                match stale {
-                    Some(d) => {
-                        tracing::warn!(provider = %p.id, error = %e, "OIDC discovery reload failed; serving the cached copy");
-                        Ok(d)
-                    }
-                    None => Err(provider_down(&p.id, e)),
-                }
+        // What is held and may still be served: past its hour and `STALE_GRACE` it is not.
+        let stale = self
+            .cached(p)
+            .filter(|d| age_of(d) < DISCOVERY_TTL + STALE_GRACE);
+        let window = if stale.is_some() {
+            RELOAD_BACKOFF
+        } else {
+            RELOAD_BACKOFF_EMPTY
+        };
+        if let Some((at, failure)) = &gate.failed {
+            let age = (self.now)().saturating_duration_since(*at);
+            if age < window {
+                return match stale {
+                    Some(d) => Ok(d),
+                    None => Err(provider_unreachable(&p.id, &failure.class, age, window)),
+                };
             }
         }
+        let task = tokio::spawn(run_discovery(
+            gate,
+            Arc::clone(&self.fetch),
+            Arc::clone(&self.now),
+            Arc::clone(&self.shared),
+            (p.id.clone(), p.issuer.clone()),
+            self.fetch_limit,
+            window,
+        ));
+        let failed = match task.await {
+            Ok(Ok(d)) => return Ok(d),
+            Ok(Err(f)) => f.class,
+            Err(_) => CLASS_UNFINISHED.into(),
+        };
+        match stale {
+            Some(d) => Ok(d),
+            None => Err(provider_unreachable(&p.id, &failed, Duration::ZERO, window)),
+        }
+    }
+
+    /// Reads the discovery document and the key set of `p`, without the gate (the gate-less
+    /// fallback of [`Self::discover`]).
+    async fn load(&self, p: &ProviderSettings) -> Result<Discovered, FetchFailure> {
+        load_discovery(&self.fetch, &p.issuer).await
     }
 
     /// The keys to try after `seen` failed to verify a token: the key set is refetched once
@@ -542,8 +745,12 @@ impl Oidc {
     }
 
     /// Begins a sign-in with provider `id`; afterwards the browser returns to `return_to`.
-    pub async fn start(&self, id: &str, return_to: &str) -> Result<Started, Problem> {
-        self.start_for_host(id, return_to, None, &[]).await
+    ///
+    /// REQ: API-004 (T56.3, ADR-1142) — `who` (the address the API uses for sign-in limits) may have
+    /// [`MAX_FLOWS_PER_CLIENT`] sign-ins in progress; beyond that it waits (`Retry-After`) for the
+    /// oldest of its own to finish or expire. Other clients' sign-ins are never given up for it.
+    pub async fn start(&self, id: &str, return_to: &str, who: IpAddr) -> Result<Started, Problem> {
+        self.start_for_host(id, return_to, None, &[], who).await
     }
 
     /// REQ: API-004, CLD-902 (T36.6 AC 7) — begins a sign-in with provider `id`, choosing among
@@ -555,6 +762,7 @@ impl Oidc {
         return_to: &str,
         raw_host: Option<&str>,
         verified_custom: &[String],
+        who: IpAddr,
     ) -> Result<Started, Problem> {
         let p = self.provider(id)?;
         let d = self.discover(p).await?;
@@ -604,8 +812,11 @@ impl Oidc {
             .flows
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        flows.retain(|_, f| f.alive());
+        let now = (self.now)();
+        flows.retain(|_, f| f.alive_at(now));
         let issuer = self.provider(id)?.issuer.clone();
+        self.admit_client(&flows, who, now)?;
+        let who = client_key(who);
         if flows.len() >= MAX_FLOWS {
             return Err(Problem::new(
                 Code::RateLimited,
@@ -624,7 +835,8 @@ impl Oidc {
                 canonical_host,
                 host_class,
                 browser: crypto::secret_hash(&browser),
-                started: Instant::now(),
+                started: now,
+                client: who,
                 update: None,
             },
         );
@@ -632,6 +844,65 @@ impl Oidc {
             redirect: url,
             browser,
         })
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) — refuses a start from `who` that already has
+    /// [`MAX_FLOWS_PER_CLIENT`] sign-ins in progress (429 with the wait for its oldest to expire).
+    fn admit_client(
+        &self,
+        flows: &HashMap<String, Flow>,
+        who: IpAddr,
+        now: Instant,
+    ) -> Result<(), Problem> {
+        // A loopback or unspecified address is a proxy on this host that isn't listed in
+        // `[api] trusted_proxies` (or no address at all), and the node's own break-glass sign-in:
+        // everyone would share it, so the limit for one client would be the limit for the site.
+        // The table's own bound still applies.
+        let canonical = who.to_canonical();
+        if canonical.is_loopback() || canonical.is_unspecified() {
+            return Ok(());
+        }
+        let who = client_key(who);
+        let (mine, oldest) = flows
+            .values()
+            .filter(|f| f.update.is_none() && f.client == who)
+            .fold((0_usize, now), |(n, oldest), f| {
+                (n + 1, oldest.min(f.started))
+            });
+        if mine < MAX_FLOWS_PER_CLIENT {
+            return Ok(());
+        }
+        if self.refusal_due(now) {
+            tracing::info!(
+                "{who} has {MAX_FLOWS_PER_CLIENT} sign-ins in progress, so a further start from it is \
+                 refused for now; if this server is behind a reverse proxy, list the proxy in \
+                 `[api] trusted_proxies` so each person counts on their own address (see the Users \
+                 and sign-in guide, docs/running/users-and-sign-in.md; logged at most once a minute)"
+            );
+        }
+        let wait = FLOW_TTL
+            .saturating_sub(now.saturating_duration_since(oldest))
+            .as_secs()
+            .max(1);
+        Err(Problem::new(
+            Code::RateLimited,
+            "you have too many sign-ins in progress; finish one or try again shortly",
+        )
+        .retry_after(wait))
+    }
+
+    /// Whether a refused start should be logged now (once in [`REFUSAL_NOTE_EVERY`]); says yes and
+    /// starts the wait when it does.
+    fn refusal_due(&self, now: Instant) -> bool {
+        let mut last = self
+            .refusal_noted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if last.is_some_and(|t| now.saturating_duration_since(t) < REFUSAL_NOTE_EVERY) {
+            return false;
+        }
+        *last = Some(now);
+        true
     }
 
     /// The token request (RFC 6749 §4.1.3) with the PKCE verifier and the client

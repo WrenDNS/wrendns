@@ -118,7 +118,8 @@
   <h2>Backup<HelpButton id="backup" /></h2>
   <p>
     One file with your settings, users and API tokens, the devices and names you added here, the audit log, and
-    statistics history. Restore it on a new machine with <code>wrendns backup restore FILE</code>.
+    statistics history. Restore it on a new machine with <code>wrendns backup restore FILE</code>. Downloading needs
+    you signed in: an API token can't; for scripts and cron run <code>wrendns backup create</code> on the node.
   </p>
   <DhcpRestoreNote linkToDhcp testid="backup-dhcp-restore-pointer" />
 

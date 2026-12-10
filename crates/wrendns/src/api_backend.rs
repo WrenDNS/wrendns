@@ -5967,6 +5967,18 @@ impl Backend for ApiBackend {
     }
 
     fn write_managed(&self, w: ManagedWrite) -> BoxFuture<Result<ConfigChange, Problem>> {
+        // REQ: API-004 (T56.3, ADR-1142) - defence in depth: a sign-in provider change is made by a
+        // signed-in session (the HTTP handler checks it; a forwarded write carries the entry node's
+        // attestation), whatever path brought it here.
+        if w.kind == ManagedKind::OidcProvider && !w.session {
+            return Box::pin(async {
+                Err(Problem::new(
+                    Code::UpgradeRequired,
+                    "changing a sign-in provider needs a signed-in session",
+                )
+                .hint("Sign in to the web UI as an admin."))
+            });
+        }
         // REQ: API-014, CLU-003 (ADR-048 amended 2026-12-02) - one exception to the Git refusal:
         // removing a stored sink or OTLP export this node left out at load.
         if let Some(p) = self.replica_read_only()
@@ -6909,6 +6921,7 @@ pub(crate) fn spawn_rule_sweep(
                 .filter(|r| r.source == "api" && r.expires_in_seconds == Some(0));
             for r in expired {
                 let w = ManagedWrite {
+                    session: false,
                     kind: ManagedKind::Rule,
                     name: r.id.clone(),
                     body: None,
@@ -12212,6 +12225,7 @@ mod group_content_marker_tests {
         let cat = wrendns_config::categories::catalog();
         let heavy = cat.sources.iter().find(|s| cat.is_heavy(s)).unwrap();
         let write = |agent: Option<&str>| ManagedWrite {
+            session: false,
             kind: ManagedKind::List,
             name: "mine".into(),
             body: Some(serde_json::json!({"name": "mine", "url": heavy.url})),

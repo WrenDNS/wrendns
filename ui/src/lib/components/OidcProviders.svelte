@@ -16,6 +16,8 @@
 
   let items = $state<Entry[]>([]);
   let publicUrl = $state('');
+  let unlistedProxy = $state<{ address: string; lastSeenUnixSeconds: number } | null>(null);
+  let unreadableProxy = $state<{ address: string; lastSeenUnixSeconds: number } | null>(null);
   let loaded = $state(false);
   let error = $state<unknown>(null);
   let notice = $state('');
@@ -32,6 +34,8 @@
       const r = await api.oidcProviders();
       items = r.items;
       publicUrl = r.publicUrl;
+      unlistedProxy = r.unlistedProxy ?? null;
+      unreadableProxy = r.unreadableProxy ?? null;
       loaded = true;
       error = null;
     } catch (e) {
@@ -210,6 +214,21 @@
   </p>
   <ErrorNote {error} />
   {#if notice}<p class="notice" role="status" data-testid="oidc-notice">{notice}</p>{/if}
+  {#if unlistedProxy}
+    <p class="notice warn" role="status" data-testid="oidc-unlisted-proxy">
+      Proxy headers arrived from <code>{unlistedProxy.address}</code>, which isn't in <code>[api] trusted_proxies</code>. Add it
+      only if this address is your reverse proxy: any client can send these headers itself. If it is your proxy, everyone behind it
+      counts as one person for the limit of 20 sign-ins in progress, so a few attempts can block sign-in for all of them. List it in
+      <b>Settings, System, Web UI and API</b> (or <code>[api] trusted_proxies</code>).
+    </p>
+  {/if}
+  {#if unreadableProxy}
+    <p class="notice warn" role="status" data-testid="oidc-unreadable-proxy">
+      The listed proxy <code>{unreadableProxy.address}</code> sends client addresses this node can't read (an
+      <code>X-Forwarded-For</code> entry with a port, in brackets, or a word instead of a bare IP address). Everyone behind it counts as one
+      person for the limit of 20 sign-ins in progress, and for sign-in lockouts. Make the proxy write bare addresses.
+    </p>
+  {/if}
   {#if loaded && !publicUrl}
     <p class="notice warn" role="status" data-testid="oidc-no-public-url">
       This node has no <code>public_url</code> in its <code>[auth.oidc]</code> section, so every provider is inactive here. Set it in this node's configuration file

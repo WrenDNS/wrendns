@@ -46,6 +46,11 @@ async fn plant(h: &Harness) {
 
 /// A request from the admin's signed-in session, whose sign-in was `age` seconds ago.
 fn from_session(h: &Harness, age: u64, uri_body: Option<Value>) -> Request<Body> {
+    session_request(h, "POST", age, uri_body)
+}
+
+/// The same with any method (`GET` is the plain download).
+fn session_request(h: &Harness, method: &str, age: u64, uri_body: Option<Value>) -> Request<Body> {
     let user = h.auth.state().user(h.admin_id).unwrap().unwrap();
     let now = crate::pipeline::unix_now().saturating_sub(age);
     let s = h
@@ -59,7 +64,7 @@ fn from_session(h: &Harness, age: u64, uri_body: Option<Value>) -> Request<Body>
         .touch_session(&id_hash, crate::pipeline::unix_now())
         .unwrap();
     Request::builder()
-        .method("POST")
+        .method(method)
         .uri("/api/v1/backup")
         .header("cookie", format!("{}={}", auth::routes::COOKIE, s.cookie))
         .header("x-csrf-token", &s.csrf)
@@ -107,14 +112,21 @@ fn audit_backups(h: &Harness) -> String {
         .concat()
 }
 
-// REQ: API-007 (AC1) — GET, and POST without a passphrase, leave the stored secrets out and say
-// how many (`X-Wrendns-Backup-Secrets`); an admin token is enough for those.
+// REQ: API-007 (AC1), API-003 (T56.3, ADR-1142) — GET, and POST without a passphrase, leave the
+// stored secrets out and say how many (`X-Wrendns-Backup-Secrets`); they need a signed-in session
+// (an admin token gets 403, whatever the method).
 #[tokio::test]
 async fn api_007_backup_without_passphrase_omits_secrets() {
     let h = harness("");
     plant(&h).await;
     for (method, body) in [("GET", None), ("POST", Some(json!({}))), ("POST", None)] {
-        let (s, hd, bytes) = send(&h, h.request(method, "/api/v1/backup", body.as_ref())).await;
+        let (s, _, bytes) = send(&h, h.request(method, "/api/v1/backup", body.as_ref())).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} with a token");
+        assert!(
+            String::from_utf8_lossy(&bytes).contains("signed-in session"),
+            "{method}"
+        );
+        let (s, hd, bytes) = send(&h, session_request(&h, method, 0, body.clone())).await;
         assert_eq!(s, StatusCode::OK, "{method}");
         assert_eq!(hd["x-wrendns-backup-secrets"], "omitted; count=2");
         assert_eq!(hd["cache-control"], "no-store");
@@ -287,7 +299,7 @@ async fn api_007_concurrent_backup_kdf_429() {
         String::from_utf8_lossy(&b)
     );
     assert!(hd.contains_key("retry-after"));
-    let (s, _, _) = send(&h, h.request("POST", "/api/v1/backup", Some(&json!({})))).await;
+    let (s, _, _) = send(&h, from_session(&h, 0, Some(json!({})))).await;
     assert_eq!(s, StatusCode::OK);
     drop(slot);
     let (s, _, _) = send(&h, from_session(&h, 0, Some(json!({"passphrase": PASS})))).await;
@@ -428,7 +440,7 @@ async fn api_007_secrets_exported_alert() {
     let h = harness("");
     plant(&h).await;
     let now = crate::pipeline::unix_now();
-    let (s, _, _) = send(&h, h.request("POST", "/api/v1/backup", Some(&json!({})))).await;
+    let (s, _, _) = send(&h, from_session(&h, 0, Some(json!({})))).await;
     assert_eq!(s, StatusCode::OK);
     assert!(crate::alerts::recent_exports(&h.src, now).is_empty());
     let (s, _, _) = send(&h, from_session(&h, 0, Some(json!({"passphrase": PASS})))).await;
@@ -481,7 +493,7 @@ async fn api_007_replica_refuses_passphrase_backup() {
     assert!(text.contains("primary"), "{text}");
     assert!(!text.contains(PASS), "{text}");
     assert_eq!(audit_backups(&h), "", "nothing was made, nothing audited");
-    let (s, hd, _) = send(&h, h.request("POST", "/api/v1/backup", Some(&json!({})))).await;
+    let (s, hd, _) = send(&h, from_session(&h, 0, Some(json!({})))).await;
     assert_eq!(s, StatusCode::OK);
     assert!(
         hd["x-wrendns-backup-secrets"]

@@ -81,6 +81,11 @@ pub enum Scope {
     Admin,
 }
 
+/// REQ: API-003, API-007 (T56.3, ADR-1142) — the opt-in token scope that lets an admin's user token
+/// download a backup (`GET` and `POST /api/v1/backup`). Never in a default or a preset, never for an
+/// agent or a companion; only a signed-in admin session can grant it.
+pub const BACKUP_READ_SCOPE: &str = "backup:read";
+
 impl Scope {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
@@ -96,6 +101,16 @@ impl Scope {
             Self::Write => "write",
             Self::Admin => "admin",
         }
+    }
+    /// REQ: API-003, API-007 (T56.3, ADR-1142) — a stored token scope: the base scope, and whether
+    /// the extra word [`BACKUP_READ_SCOPE`] follows it (`admin backup:read`). A build that does not
+    /// know the extra word reads the whole text as unknown and falls back to `read`, which fails
+    /// closed.
+    pub fn parse_stored(s: &str) -> (Option<Self>, bool) {
+        let mut words = s.split_whitespace();
+        let base = words.next().and_then(Self::parse);
+        let backup = words.any(|w| w == BACKUP_READ_SCOPE);
+        (base, backup)
     }
     const fn role(self) -> Role {
         match self {
@@ -552,6 +567,12 @@ pub struct Auth {
     /// REQ: CLD-901 (`spec/14` §12.2; T36.4 AC 10) — per-account relayed step-up lockout
     /// (independent of per-IP limits).
     relayed_step_up: Mutex<HashMap<String, RelayedStepUp>>,
+    /// REQ: API-004 (T56.3, ADR-1142) — the last peer seen sending proxy headers without being a
+    /// listed proxy: (address, when seen, when logged), unix seconds.
+    unlisted_proxy: Mutex<Option<(IpAddr, u64, u64)>>,
+    /// REQ: API-004 (T56.3, ADR-1142) — the same for a listed proxy whose `X-Forwarded-For` this
+    /// node can't read.
+    unreadable_forwarded: Mutex<Option<(IpAddr, u64, u64)>>,
     /// Verified Basic credentials: hash → (user ID, expiry), so scrapes don't pay Argon2.
     basic_cache: Mutex<HashMap<Vec<u8>, (i64, u64)>>,
     basic_salt: [u8; 16],
@@ -671,6 +692,8 @@ impl Auth {
             setup_token: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
             relayed_step_up: Mutex::new(HashMap::new()),
+            unlisted_proxy: Mutex::new(None),
+            unreadable_forwarded: Mutex::new(None),
             basic_cache: Mutex::new(HashMap::new()),
             basic_salt: rand::random(),
             oidc: arc_swap::ArcSwapOption::empty(),
@@ -755,6 +778,54 @@ impl Auth {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) — notes that `peer` sent proxy headers without being a listed
+    /// proxy; true when this should be logged now (the first time, then every 10 minutes).
+    pub fn note_unlisted_proxy(&self, peer: IpAddr, now: u64) -> bool {
+        let mut seen = self
+            .unlisted_proxy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let logged = seen.map_or(0, |(_, _, l)| l);
+        let log = seen.is_none() || now.saturating_sub(logged) >= 600;
+        *seen = Some((peer, now, if log { now } else { logged }));
+        log
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) — notes that the listed proxy `peer` sent an unreadable
+    /// `X-Forwarded-For`; true when this should be logged now (first time, then every 10 minutes).
+    pub fn note_unreadable_forwarded(&self, peer: IpAddr, now: u64) -> bool {
+        let mut seen = self
+            .unreadable_forwarded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let logged = seen.map_or(0, |(_, _, l)| l);
+        let log = seen.is_none() || now.saturating_sub(logged) >= 600;
+        *seen = Some((peer, now, if log { now } else { logged }));
+        log
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) — the last listed proxy whose client addresses could not be
+    /// read, while recent (the last day): `(peer, unix seconds last seen)`.
+    pub fn unreadable_forwarded(&self, now: u64) -> Option<(IpAddr, u64)> {
+        let seen = *self
+            .unreadable_forwarded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        seen.filter(|(_, at, _)| now.saturating_sub(*at) < 86_400)
+            .map(|(p, at, _)| (p, at))
+    }
+
+    /// REQ: API-004 (T56.3, ADR-1142) — the last unlisted proxy seen, while it is recent (the
+    /// last day), for the notice on Settings, Sign-in: `(peer, unix seconds last seen)`.
+    pub fn unlisted_proxy(&self, now: u64) -> Option<(IpAddr, u64)> {
+        let seen = *self
+            .unlisted_proxy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        seen.filter(|(_, at, _)| now.saturating_sub(*at) < 86_400)
+            .map(|(p, at, _)| (p, at))
     }
 
     /// REQ: API-902 (T27.14f) — the proxies whose `X-Forwarded-For` names the client, as in force now.
@@ -1620,6 +1691,39 @@ impl Auth {
             Problem::new(Code::Forbidden, "account changes need a signed-in session")
                 .hint("Sign in (the web UI, or POST /api/v1/auth/login) and send the session cookie and X-CSRF-Token; API tokens and Basic credentials can't change the account."),
         )
+    }
+
+    /// REQ: API-003, API-007 (T56.3, ADR-1142; upstream ADR-256) — downloading a backup comes only
+    /// from a signed-in session: a backup holds the user database, so it is handled like the
+    /// account changes ([`Self::require_session`]). The answer is the same `403`, with a text that
+    /// says what to do for a backup (sign in, or run `wrendns backup create` on the node).
+    pub fn require_backup_access(&self, p: &Principal) -> Result<(), Problem> {
+        if matches!(p.via, Via::Session { .. }) {
+            return Ok(());
+        }
+        if self.token_may_download_backup(p) {
+            return Ok(());
+        }
+        Err(
+            Problem::new(Code::Forbidden, "downloading a backup needs a signed-in session")
+                .hint("Sign in (the web UI, or POST /api/v1/auth/login) and download with the session cookie; for scripts and cron, run `wrendns backup create` on the node, or have an admin grant a user token the opt-in `backup:read` scope."),
+        )
+    }
+
+    /// REQ: API-003, API-007 (T56.3, ADR-1142) — a user token whose stored scope carries
+    /// [`BACKUP_READ_SCOPE`]. Never an agent, a companion or a display token, whatever it stores.
+    pub fn token_may_download_backup(&self, p: &Principal) -> bool {
+        let Via::Token { id } = &p.via else {
+            return false;
+        };
+        if p.agent.is_some() || p.companion.is_some() || p.display.is_some() {
+            return false;
+        }
+        self.state
+            .token(id)
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.agent_scopes.is_none() && Scope::parse_stored(&t.scope).1)
     }
 
     /// REQ: API-003 (T10.7) — checks the account's own password for a self-service change,
@@ -2648,7 +2752,7 @@ impl Auth {
                     (Role::Viewer, resolved.name, perms, true, Some(grant))
                 }
             } else {
-                let scope = Scope::parse(&token.scope).unwrap_or(Scope::Read);
+                let scope = Scope::parse_stored(&token.scope).0.unwrap_or(Scope::Read);
                 if let Some(user_role) = resolved.preset {
                     let eff = user_role.min(scope.role());
                     (

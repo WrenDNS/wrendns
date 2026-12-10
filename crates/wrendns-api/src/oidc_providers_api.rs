@@ -13,10 +13,13 @@ use crate::model::OidcProviderList;
 use crate::problem::{Code, Problem};
 
 /// The read route (admins only, by the handler; agents never, by the default of their scopes).
-pub(crate) fn read_routes(backend: Shared) -> axum::Router {
+pub(crate) fn read_routes(
+    backend: Shared,
+    auth: std::sync::Arc<crate::auth::Auth>,
+) -> axum::Router {
     axum::Router::new()
         .route("/api/v1/oidc-providers", get(list_oidc_providers))
-        .with_state(backend)
+        .with_state((backend, auth))
 }
 
 /// The OIDC sign-in providers in the configuration, with their status on this node.
@@ -31,7 +34,7 @@ pub(crate) fn read_routes(backend: Shared) -> axum::Router {
         (status = 403, body = Problem, description = "Only an admin can read the sign-in providers."),
     ))]
 pub(crate) async fn list_oidc_providers(
-    State(b): State<Shared>,
+    State((b, auth)): State<(Shared, std::sync::Arc<crate::auth::Auth>)>,
     ext: axum::http::Extensions,
 ) -> Result<Json<OidcProviderList>, Problem> {
     let p = principal(&ext)?;
@@ -41,5 +44,23 @@ pub(crate) async fn list_oidc_providers(
             "only an admin can read the sign-in providers",
         ));
     }
-    Ok(Json(b.oidc_provider_entries()))
+    let mut list = b.oidc_provider_entries();
+    // REQ: API-004 (T56.3, ADR-1142) — a proxy missing from `trusted_proxies` shares the sign-in
+    // limit among everyone behind it.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    list.unlisted_proxy = auth
+        .unlisted_proxy(now)
+        .map(|(peer, at)| crate::model::UnlistedProxy {
+            address: peer.to_string(),
+            last_seen_unix_seconds: at,
+        });
+    list.unreadable_proxy =
+        auth.unreadable_forwarded(now)
+            .map(|(peer, at)| crate::model::UnlistedProxy {
+                address: peer.to_string(),
+                last_seen_unix_seconds: at,
+            });
+    Ok(Json(list))
 }
