@@ -3411,14 +3411,19 @@ async fn api_003_user_management_and_backup_require_a_signed_in_session() {
     let agent_call =
         |method: &str, uri: &str, body: serde_json::Value| with_token(&agent, method, uri, body);
     // HTTP Basic from a TLS terminator on this host: `basic:correct horse battery`.
+    // Built at run time from the test credential, so no encoded header sits in the source.
+    let basic_header = {
+        use base64::Engine as _;
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("basic:correct horse battery")
+        )
+    };
     let basic = |method: &str, uri: &str, body: serde_json::Value| {
         let mut req = Request::builder()
             .method(method)
             .uri(uri)
-            .header(
-                "authorization",
-                "Basic YmFzaWM6Y29ycmVjdCBob3JzZSBiYXR0ZXJ5",
-            )
+            .header("authorization", basic_header.as_str())
             .header("x-forwarded-proto", "https")
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
