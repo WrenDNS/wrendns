@@ -883,6 +883,73 @@ pub(crate) const RPC_NODE_CONTROL: usize = 128;
 /// `cluster.ephemeral_ttl_secs` without a stream, as it does when the primary can't be reached.
 pub(crate) const RPC_STREAM_LEAVE: usize = 8;
 pub(crate) const RPC_NODE_LEAVE: usize = 64;
+/// REQ: CLU-002, CLU-004 (ADR-1141) — the lane of the state-changing orders ([`ORDER_KINDS`]): a
+/// forwarded write, a guarded change, an update step, a maintenance order, a node's removal, a
+/// certificate renewal. A person or the rollout engine sends one at a time, each waiting for its
+/// answer, so a stream has a few at once: 32 is well over that, and 128 over all streams is four
+/// such streams. They have a lane of their own so a full read lane (a dashboard's time series)
+/// never answers an order "busy", and an order flood never fills the election's lane.
+pub(crate) const RPC_STREAM_ORDERS: usize = 32;
+pub(crate) const RPC_NODE_ORDERS: usize = 128;
+/// REQ: CLU-004 (ADR-1141) — how many times [`Cluster::call`] sends an order again when the
+/// answer is "busy" (the request was not handled), and the wait before the first of them (it
+/// doubles), all inside the call's own timeout.
+const ORDER_BUSY_RETRIES: u32 = 3;
+const ORDER_BUSY_BACKOFF: Duration = Duration::from_millis(100);
+/// REQ: CLU-004 (ADR-1141) — how long a handler may run before its places are given back and the
+/// peer is answered with an error: a handler that hangs holds no place forever. Callers wait
+/// seconds, so this is far past any healthy answer; the kinds in [`handler_limit`] that may run
+/// long (an update step installs a build, a guarded change probes listeners) get the longer one.
+const HANDLER_LIMIT: Duration = Duration::from_secs(120);
+const HANDLER_LIMIT_LONG: Duration = Duration::from_mins(15);
+
+/// The longest `kind`'s handler may run (see [`HANDLER_LIMIT`]).
+fn handler_limit(kind: &str) -> Duration {
+    if kind.starts_with("update.")
+        || kind.starts_with("guarded")
+        || kind == "rollout.call"
+        || kind == "sim.run"
+        || kind == "api.read"
+    {
+        HANDLER_LIMIT_LONG
+    } else {
+        HANDLER_LIMIT
+    }
+}
+
+/// REQ: CLU-002, CLU-004 (ADR-1141) — the kinds of the orders lane: every request that changes
+/// state on the node that answers it, listed by name (a read, shipped telemetry and the election
+/// are not here). A test in the binary crate checks each kind constant it has for these against
+/// this list.
+pub const ORDER_KINDS: &[&str] = &[
+    "api.write",
+    "guarded.forward",
+    "guarded.entry",
+    "companions.write",
+    "secrets.adopt",
+    "secret.put",
+    "secret.delete",
+    "maint.set",
+    "maint.clear",
+    "cluster.remove",
+    "rollout.call",
+    "drill",
+    "update.step",
+    "update.commit",
+    "update.restore",
+    "update.extend",
+    "update.rollout",
+    "cert.renew",
+    "cloud.binding.push",
+    "cloud.binding.slug_moved",
+    "cloud.cert.relay",
+    "cloud.needs_new_key",
+];
+
+/// Whether `kind` is one of the [`ORDER_KINDS`].
+pub fn is_order_kind(kind: &str) -> bool {
+    ORDER_KINDS.contains(&kind)
+}
 /// Frames the control channel of a stream holds: the answers to the election's requests and the
 /// requests this node makes for it.
 const RPC_CONTROL_OUTBOX: usize = 32;
@@ -900,12 +967,11 @@ pub fn is_rpc_busy(error: &str) -> bool {
     error == RPC_BUSY
 }
 
-/// REQ: CLU-002, CLU-005 (ADR-1141) — whether `kind` is the election's and certificate upkeep:
-/// its own lane at admission and its own channel on a stream.
+/// REQ: CLU-002, CLU-005 (ADR-1141) — whether `kind` is the election's (a vote or lease request, a
+/// handover): its own lane at admission and its own channel on a stream. A certificate renewal is
+/// an order, not the election's: a burst of them takes places of the orders lane, never a vote's.
 fn is_control_kind(kind: &str) -> bool {
-    kind == crate::failover::KIND
-        || kind == crate::failover::HANDOVER_KIND
-        || kind == crate::renew::KIND
+    kind == crate::failover::KIND || kind == crate::failover::HANDOVER_KIND
 }
 
 /// REQ: CLU-002, CLU-004 (ADR-1141) — the lanes a request is admitted in, each with places of its
@@ -914,15 +980,17 @@ fn is_control_kind(kind: &str) -> bool {
 pub enum RpcLane {
     /// Everything but the two below: reads, forwarded writes, shipped segments, drills.
     Reads,
-    /// Votes, lease renewals, handovers and certificate renewals.
+    /// Votes, lease renewals and handovers.
     Control,
     /// A pod leaving.
     Leave,
+    /// State-changing orders ([`ORDER_KINDS`]).
+    Orders,
 }
 
 impl RpcLane {
     /// Every lane, in the order of [`Cluster::rpc_busy`].
-    pub const ALL: [Self; 3] = [Self::Reads, Self::Control, Self::Leave];
+    pub const ALL: [Self; 4] = [Self::Reads, Self::Control, Self::Leave, Self::Orders];
 
     /// The lane's name in the metric `wrendns_cluster_rpc_busy_total{lane}` and the log.
     pub const fn label(self) -> &'static str {
@@ -930,6 +998,7 @@ impl RpcLane {
             Self::Reads => "reads",
             Self::Control => "control",
             Self::Leave => "leave",
+            Self::Orders => "orders",
         }
     }
 
@@ -938,6 +1007,7 @@ impl RpcLane {
             Self::Reads => 0,
             Self::Control => 1,
             Self::Leave => 2,
+            Self::Orders => 3,
         }
     }
 
@@ -947,6 +1017,8 @@ impl RpcLane {
             Self::Leave
         } else if is_control_kind(kind) {
             Self::Control
+        } else if is_order_kind(kind) {
+            Self::Orders
         } else {
             Self::Reads
         }
@@ -958,10 +1030,10 @@ impl RpcLane {
 /// Atomics only, taken on the refusing path.
 #[derive(Debug, Default)]
 struct RpcBusy {
-    total: [AtomicU64; 3],
-    unlogged: [AtomicU64; 3],
+    total: [AtomicU64; 4],
+    unlogged: [AtomicU64; 4],
     /// When each lane's line was last due (Unix ms; 0: never).
-    last_line: [AtomicU64; 3],
+    last_line: [AtomicU64; 4],
 }
 
 impl RpcBusy {
@@ -979,7 +1051,7 @@ impl RpcBusy {
         .then(|| self.unlogged[i].swap(0, Ordering::Relaxed))
     }
 
-    fn counts(&self) -> [(&'static str, u64); 3] {
+    fn counts(&self) -> [(&'static str, u64); 4] {
         RpcLane::ALL.map(|l| (l.label(), self.total[l.index()].load(Ordering::Relaxed)))
     }
 }
@@ -991,14 +1063,16 @@ struct RpcLanes {
     reads: Arc<Semaphore>,
     control: Arc<Semaphore>,
     leave: Arc<Semaphore>,
+    orders: Arc<Semaphore>,
 }
 
 impl RpcLanes {
-    fn new(reads: usize, control: usize, leave: usize) -> Self {
+    fn new(reads: usize, control: usize, leave: usize, orders: usize) -> Self {
         Self {
             reads: Arc::new(Semaphore::new(reads)),
             control: Arc::new(Semaphore::new(control)),
             leave: Arc::new(Semaphore::new(leave)),
+            orders: Arc::new(Semaphore::new(orders)),
         }
     }
 
@@ -1007,6 +1081,7 @@ impl RpcLanes {
             RpcLane::Reads => &self.reads,
             RpcLane::Control => &self.control,
             RpcLane::Leave => &self.leave,
+            RpcLane::Orders => &self.orders,
         }
     }
 }
@@ -1014,7 +1089,12 @@ impl RpcLanes {
 impl Default for RpcLanes {
     /// One stream's room.
     fn default() -> Self {
-        Self::new(RPC_STREAM_READS, RPC_STREAM_CONTROL, RPC_STREAM_LEAVE)
+        Self::new(
+            RPC_STREAM_READS,
+            RPC_STREAM_CONTROL,
+            RPC_STREAM_LEAVE,
+            RPC_STREAM_ORDERS,
+        )
     }
 }
 
@@ -1152,6 +1232,8 @@ pub struct Cluster {
     /// REQ: CLU-004, OBS-005 (ADR-1141) — the requests answered "busy", by lane
     /// (`wrendns_cluster_rpc_busy_total`).
     rpc_busy: RpcBusy,
+    /// A test's shorter handler bound, in ms (0: [`handler_limit`]).
+    handler_limit_ms: AtomicU64,
     /// REQ: CLU-903 (T51.6) — bounded inbox delivering fenced [`InboundDhcp`] events to the DHCP
     /// thread without blocking stream readers.
     dhcp_inbox: Mutex<Option<tokio::sync::mpsc::Sender<InboundDhcp>>>,
@@ -1434,8 +1516,14 @@ impl Cluster {
             outbox: Mutex::new(HashMap::new()),
             dhcp_outbox: Mutex::new(HashMap::new()),
             control_outbox: Mutex::new(HashMap::new()),
-            rpc_node: RpcLanes::new(RPC_NODE_READS, RPC_NODE_CONTROL, RPC_NODE_LEAVE),
+            rpc_node: RpcLanes::new(
+                RPC_NODE_READS,
+                RPC_NODE_CONTROL,
+                RPC_NODE_LEAVE,
+                RPC_NODE_ORDERS,
+            ),
             rpc_busy: RpcBusy::default(),
+            handler_limit_ms: AtomicU64::new(0),
             dhcp_inbox: Mutex::new(None),
             dhcp_outbox_dropped: AtomicU64::new(0),
             dhcp_inbox_dropped: AtomicU64::new(0),
@@ -2335,7 +2423,52 @@ impl Cluster {
 
     /// Calls `kind` on `peer` over its stream; fails fast when no stream is open, and after
     /// `timeout` when the peer doesn't answer (CLU-002: a dead node never hangs a read).
+    ///
+    /// REQ: CLU-004 (ADR-1141) — an order ([`ORDER_KINDS`]) the peer answers "busy" was not
+    /// handled, so it is sent again, at most [`ORDER_BUSY_RETRIES`] times with a doubling wait,
+    /// inside `timeout`; what the caller then gets is the busy error ([`is_rpc_busy`]), which every
+    /// order caller treats as any other failed call (an API write answers 503, the rollout engine
+    /// sends its step again at the next tick). A read answered "busy" is not retried: its node is
+    /// listed as one that did not answer.
     pub async fn call(
+        &self,
+        peer: &str,
+        kind: &str,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, String> {
+        if !is_order_kind(kind) {
+            return self.call_once(peer, kind, body, timeout).await;
+        }
+        let end = tokio::time::Instant::now() + timeout;
+        let mut wait = ORDER_BUSY_BACKOFF;
+        let mut tries = 0;
+        loop {
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            let r = self.call_once(peer, kind, body.clone(), left).await;
+            match r {
+                Err(e)
+                    if is_rpc_busy(&e)
+                        && tries < ORDER_BUSY_RETRIES
+                        && end.saturating_duration_since(tokio::time::Instant::now()) > wait =>
+                {
+                    tries += 1;
+                    tokio::time::sleep(wait).await;
+                    wait *= 2;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    /// REQ: CLU-004 (ADR-1141) — for the handler-bound test: handlers are cut off after `ms`.
+    #[cfg(test)]
+    pub(crate) fn set_handler_limit_ms(&self, ms: u64) {
+        self.handler_limit_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// One send of [`Self::call`].
+    async fn call_once(
         &self,
         peer: &str,
         kind: &str,
@@ -2395,7 +2528,7 @@ impl Cluster {
 
     /// REQ: CLU-004, OBS-005 (ADR-1141) — the requests this node answered "busy" since it
     /// started, by lane (`(label, count)`, every lane), for `wrendns_cluster_rpc_busy_total`.
-    pub fn rpc_busy(&self) -> [(&'static str, u64); 3] {
+    pub fn rpc_busy(&self) -> [(&'static str, u64); 4] {
         self.rpc_busy.counts()
     }
 
@@ -2445,12 +2578,23 @@ impl Cluster {
         let peer = peer.to_owned();
         let me = Arc::clone(self);
         tokio::spawn(async move {
+            let limit = match me.handler_limit_ms.load(Ordering::Relaxed) {
+                0 => handler_limit(&req.kind),
+                ms => Duration::from_millis(ms),
+            };
+            let kind = req.kind.clone();
             let result = if req.kind == LEAVE {
                 // The peer's ID comes from its certificate: a member can only remove itself.
                 me.remove_ephemeral(&peer).map(|()| Vec::new())
             } else {
                 match handler {
-                    Some(h) => h(peer, req.kind, req.body).await,
+                    // REQ: CLU-004 (ADR-1141) — a handler that hangs gives its places back.
+                    Some(h) => tokio::time::timeout(limit, h(peer, req.kind, req.body))
+                        .await
+                        .unwrap_or_else(|_| {
+                            warn!(kind, "cluster: a request's handler ran past {limit:?}; its places are given back");
+                            Err(format!("the handler of {kind} took longer than {limit:?}"))
+                        }),
                     None => Err("this node doesn't answer federated reads".into()),
                 }
             };

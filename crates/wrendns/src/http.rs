@@ -491,7 +491,7 @@ fn rpc_busy_metrics(counts: &[(&str, u64)], w: &mut PromWriter) {
     w.family(
         name,
         "counter",
-        "Requests from cluster peers this node answered busy since it started, by lane: reads (reads, forwarded writes, shipped segments, drills; a peer's read lists this node as one that didn't answer), control (votes, lease renewals, handovers, certificate renewals), leave (a resolver pod leaving; the registry drops the pod after its time to live instead).",
+        "Requests from cluster peers this node answered busy since it started, by lane: reads (reads and shipped segments; a peer's read lists this node as one that didn't answer), orders (forwarded writes, guarded changes, update steps, maintenance, removals, certificate renewals; the sender tries again), control (votes, lease renewals, handovers), leave (a resolver pod leaving; the registry drops the pod after its time to live instead).",
     );
     for &(lane, n) in counts {
         w.sample(name, &[("lane", lane)], n);

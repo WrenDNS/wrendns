@@ -1556,6 +1556,39 @@ fn clu_902_the_steps_window_belongs_to_the_rollout() {
     assert!(src.maintenance.current(now).is_some());
 }
 
+// REQ: CLU-902, CLU-004 (ADR-1141) — a step order the node answered "busy" was not handled: it is
+// sent again at the next tick, and the step is not failed or left marked as sent. Any other failed
+// call keeps its entry (the heartbeats tell what came of it).
+#[test]
+fn clu_004_a_busy_step_order_is_sent_again() {
+    let mut s = Sim::start(three(), 60);
+    let first = s.tick();
+    assert_eq!(kinds(&first, KIND_STEP), 1, "ordered once");
+    // No other answer comes: the order is marked as sent, so the next tick sends nothing.
+    s.mem.answers.push(Answer {
+        rollout: s.rec.id.clone(),
+        step: 1,
+        kind: KIND_STEP,
+        result: Err("no stream to pi-b".into()),
+    });
+    assert_eq!(
+        kinds(&s.tick(), KIND_STEP),
+        0,
+        "a lost call is not sent again by itself"
+    );
+    // Busy: sent again.
+    s.mem.answers.push(Answer {
+        rollout: s.rec.id.clone(),
+        step: 1,
+        kind: KIND_STEP,
+        result: Err(wrendns_cluster::net::RPC_BUSY.into()),
+    });
+    let acts = s.tick();
+    assert_eq!(kinds(&acts, KIND_STEP), 1, "sent again");
+    assert_eq!(s.step("pi-b").state, ss::ORDERED);
+    assert_eq!(s.rec.state, rs::RUNNING);
+}
+
 // REQ: CLU-902 (ADR-1124 point 11, ADR-1125 point 21a) — a start, a resume, a Retry or a Continue
 // puts the record in `running` in the tick that orders the step; a node that judges the order by the
 // heartbeat's older record answers `rollout_not_running`, which the record's propagation explains:
