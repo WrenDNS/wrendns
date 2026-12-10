@@ -1626,13 +1626,20 @@ pub(crate) fn rotate_ca(
     };
     // REQ: CLU-001 (ADR-1143) - the operator's recovery if a trust mark is ever wrong.
     if reset_trust_mark {
+        // A replica also forgets the version it holds as applied (a forged one may have raised
+        // it); the running node is told through a flag file.
+        if !id.is_primary()
+            && let Err(e) = crate::replication::reset_applied_version(cfg)
+        {
+            return fail(&e);
+        }
         return match id.reset_trust_mark() {
             Ok(had) => {
                 let _ = writeln!(
                     out,
                     "{}",
                     if had {
-                        "The trust mark is removed: the next configuration from the primary is taken, and starts a new one."
+                        "The trust mark is reset (and, on a replica, the configuration version it holds): the next configuration from the primary is taken, and starts a new mark."
                     } else {
                         "This node has no trust mark."
                     }

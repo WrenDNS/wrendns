@@ -170,6 +170,52 @@ fn required(id: &Identity) -> Vec<String> {
         .collect()
 }
 
+/// REQ: CLU-001 (ADR-1143) - a lock file the node can't open stops every step: say so (at most
+/// once a minute; a step is tried every few seconds).
+fn log_lock_error(e: &str) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = now_ms();
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) >= 60_000 {
+        LAST.store(now, Ordering::Relaxed);
+        tracing::warn!("CA rotation: can't take the rotation lock, so no step runs: {e}");
+    }
+}
+
+/// REQ: CLU-001 (ADR-1143) - the key half of the switch, which can be repeated after a crash: it
+/// looks at where the keys are, and does what is left. The CA being replaced is recorded in
+/// `ca.retired` first. An `Err` is the message for the log.
+fn switch_keys(id: &Identity, old: &str, new: &str) -> Result<(), String> {
+    let held = |f: &str| {
+        std::fs::read_to_string(id.dir.join(f))
+            .ok()
+            .and_then(|k| crate::sync::public_of(&k).ok())
+    };
+    let (old_pub, new_pub) = (
+        crate::sync::ca_public_key(old).ok(),
+        crate::sync::ca_public_key(new).ok(),
+    );
+    let signs_new = held("ca.key").is_some() && held("ca.key") == new_pub;
+    if !signs_new && !id.dir.join("ca-next.key").exists() {
+        return Err("CA rotation: the new CA's key is missing; not switching".into());
+    }
+    id.retire_ca(old)
+        .map_err(|e| format!("CA rotation: can't record the retired CA: {e}"))?;
+    if !signs_new {
+        let (cur, saved) = (id.dir.join("ca.key"), id.dir.join("ca-old.key"));
+        // The first rename may have happened already (ca.key is gone).
+        let moved = if held("ca.key").is_some() && held("ca.key") == old_pub {
+            std::fs::rename(&cur, &saved)
+        } else {
+            Ok(())
+        };
+        moved
+            .and_then(|()| std::fs::rename(id.dir.join("ca-next.key"), &cur))
+            .map_err(|e| format!("CA rotation: can't switch keys: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Advances the rotation if every member is ready (on the primary; call every few seconds).
 /// Returns what happened, for the log and the event list.
 pub fn step(cluster: &Cluster) -> Option<String> {
@@ -180,8 +226,13 @@ pub fn step(cluster: &Cluster) -> Option<String> {
     let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
     // A `rotate-ca` run in another process is starting a rotation: this step waits for the next
     // tick (the lock is held for moments).
-    let Ok(Some(_os)) = os_lock(&cluster.identity.dir, false) else {
-        return None;
+    let _os = match os_lock(&cluster.identity.dir, false) {
+        Ok(Some(f)) => f,
+        Ok(None) => return None,
+        Err(e) => {
+            log_lock_error(&e);
+            return None;
+        }
     };
     let id = cluster.identity.reload();
     if !id.is_primary() {
@@ -229,14 +280,8 @@ pub fn step(cluster: &Cluster) -> Option<String> {
             let (Some(old), Some(new)) = (cas.first(), cas.get(1)) else {
                 return Some("CA rotation: the bundle lost a CA; not switching".into());
             };
-            let next = id.dir.join("ca-next.key");
-            if !next.exists() {
-                return Some("CA rotation: the new CA's key is missing; not switching".into());
-            }
-            if let Err(e) = std::fs::rename(id.dir.join("ca.key"), id.dir.join("ca-old.key"))
-                .and_then(|()| std::fs::rename(&next, id.dir.join("ca.key")))
-            {
-                return Some(format!("CA rotation: can't switch keys: {e}"));
+            if let Err(e) = switch_keys(&id, old, new) {
+                return Some(e);
             }
             if let Err(e) = write(
                 &id.dir.join("ca.crt"),
@@ -508,5 +553,48 @@ mod tests {
             crate::renew::answer(&cluster, "node-x", b"csr")
         });
         assert!(r.is_err());
+    }
+
+    // REQ: CLU-001 (ADR-1143) - the primary's switch records the CA it replaces in `ca.retired`
+    // (a primary demoted after it must not take the old CA back), and fails, changing nothing, if
+    // it can't.
+    #[test]
+    fn clu_001_the_switch_records_the_retired_ca_and_fails_without_it() {
+        let (_d, id) = primary();
+        start(&id, "test").unwrap();
+        let old_fp = pki::hex(&pki::fingerprint(&pki::certs_of(&id.ca_pem)[0]).unwrap());
+        let cluster = Cluster::new(id.reload(), "0.1.0");
+        std::fs::create_dir(id.dir.join("ca.retired")).unwrap();
+        let said = step(&cluster).unwrap();
+        assert!(said.contains("can't record the retired CA"), "{said}");
+        assert_eq!(current(&id).unwrap().phase, "trust");
+        assert_eq!(pki::certs_of(&id.reload().ca_pem).len(), 2);
+        assert!(id.reload().signs_now() && id.dir.join("ca-next.key").exists());
+        std::fs::remove_dir(id.dir.join("ca.retired")).unwrap();
+        assert!(step(&cluster).unwrap().contains("now signs"));
+        assert_eq!(id.retired_cas().unwrap(), vec![old_fp]);
+    }
+
+    // REQ: CLU-001 (ADR-1143) - a crash inside the switch (between its two renames, or after both
+    // and before the bundle is written) is finished by the next step, not reported as a missing key
+    // for good.
+    #[test]
+    fn clu_001_a_switch_cut_short_is_finished_by_the_next_step() {
+        for cut in ["after_first_rename", "after_both_renames"] {
+            let (_d, id) = primary();
+            start(&id, "test").unwrap();
+            let cluster = Cluster::new(id.reload(), "0.1.0");
+            let dir = &id.dir;
+            std::fs::rename(dir.join("ca.key"), dir.join("ca-old.key")).unwrap();
+            if cut == "after_both_renames" {
+                std::fs::rename(dir.join("ca-next.key"), dir.join("ca.key")).unwrap();
+            }
+            let said = step(&cluster).unwrap();
+            assert!(said.contains("now signs"), "{cut}: {said}");
+            let now = id.reload();
+            assert!(now.signs_now(), "{cut}");
+            assert!(dir.join("ca-old.key").exists() && !dir.join("ca-next.key").exists());
+            assert_eq!(current(&id).unwrap().phase, "switch");
+        }
     }
 }

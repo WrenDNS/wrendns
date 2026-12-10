@@ -1198,6 +1198,10 @@ pub struct Cluster {
     /// REQ: CLU-001, CLU-005 (ADR-1143) - the `(epoch, seq)` of the configuration this node runs
     /// (set by [`follow`]): the floor for the CAs of a manifest when the node has no trust mark.
     applied_floor: Mutex<(u64, u64)>,
+    /// REQ: CLU-001, CLU-005 (ADR-1143) - the latest manifest a peer sent before this node knew it
+    /// as the primary (a promotion with no epoch change, a Hello not yet heard), with its sender:
+    /// let in on the sender's next frame once the member list says it is the primary.
+    dropped_manifest: Mutex<Option<(String, Arc<Signed>)>>,
     /// This node's own stream to the primary (or to the node it fell back to), while it's up.
     /// Blobs are fetched over it only while it's to the primary ([`Cluster::fetch_urls`]).
     connected: Mutex<Option<MainLink>>,
@@ -1507,6 +1511,7 @@ impl Cluster {
             served: Mutex::new(HashMap::new()),
             incoming: watch::Sender::new(None),
             applied_floor: Mutex::new((0, 0)),
+            dropped_manifest: Mutex::new(None),
             connected: Mutex::new(None),
             main_up_ms: std::sync::atomic::AtomicU64::new(0),
             sync: Mutex::new(SyncStatus::default()),
@@ -3519,6 +3524,23 @@ impl Cluster {
             return Err("this node was removed from the cluster".into());
         }
         let mut members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
+        // REQ: CLU-001, CLU-005 (ADR-1143) - a manifest held for want of knowing its sender as the
+        // primary is looked at again on the sender's next frame (its heartbeat carries the
+        // `primary` flag).
+        if let Some(id) = peer.as_deref() {
+            let mut held = self
+                .dropped_manifest
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if held.as_ref().is_some_and(|(from, _)| from == id)
+                && members
+                    .get(id)
+                    .is_some_and(|p| p.primary && p.epoch >= self.role().1)
+                && let Some((_, signed)) = held.take()
+            {
+                self.incoming.send_replace(Some(signed));
+            }
+        }
         match f.body {
             Some(Body::Hello(h)) => {
                 // REQ: CLU-010 — N and N-1 interoperate.
@@ -3863,8 +3885,19 @@ impl Cluster {
                     .get(id)
                     .is_some_and(|p| p.primary && p.epoch >= self.role().1);
                 if !from_primary {
+                    let from = id.clone();
                     drop(members);
-                    debug!(from = %id, "cluster: ignoring a manifest from a node that isn't the primary");
+                    debug!(%from, "cluster: holding a manifest from a node that isn't the primary (yet)");
+                    *self
+                        .dropped_manifest
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some((
+                        from,
+                        Arc::new(Signed {
+                            json: m.json,
+                            sig: m.sig,
+                        }),
+                    ));
                     return Ok(());
                 }
                 drop(members);
@@ -5161,7 +5194,11 @@ fn signed_by_signing_ca(cluster: &Cluster, signed: &Signed, m: &ClusterManifest)
     if mine.first().is_some_and(|c| by(c)) {
         return true;
     }
-    let retired = cluster.identity.retired_cas();
+    // An unreadable list refuses (it is not an empty one): nothing moves trust until it reads.
+    let Ok(retired) = cluster.identity.retired_cas() else {
+        warn!("cluster: ca.retired can't be read; not taking CAs from a manifest");
+        return false;
+    };
     let theirs = crate::pki::certs_of(&m.ca_bundle);
     theirs.first().is_some_and(|first| {
         let fp = crate::pki::fingerprint(first).ok();
@@ -5326,6 +5363,13 @@ pub async fn follow<F, Fut>(
                     break;
                 }
             };
+            // REQ: CLU-001 (ADR-1143) - the operator asked to forget the version held (a forged
+            // manifest raised it): start again from nothing, so the primary's next one applies.
+            if cluster.identity.take_reset() {
+                (epoch, seq) = (0, 0);
+                cluster.set_applied_floor((0, 0));
+                warn!("cluster: the configuration version held was reset by the operator");
+            }
             // REQ: CLU-001 (ADR-1143) — the CAs first, in order; one out of order isn't applied.
             let in_order = adopt_manifest_trust(&cluster, &signed, &m);
             if !in_order || !m.newer_than(epoch, seq) || m.epoch < cluster.role().1 {

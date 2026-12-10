@@ -508,3 +508,104 @@ fn clu_001_a_forged_manifest_cant_pin_trust_or_the_mark() {
     assert!(r.adopt(&r.manifest(1, 4, &r.retired())));
     assert_eq!(r.trust(), ["new"]);
 }
+
+// REQ: CLU-001, CLU-005 (ADR-1143) - the operator's recovery, end to end on a replica: a forged
+// manifest at a huge version (signed by a CA key the node trusts, with no CA bundle, so it passes
+// the trust checks) is applied and raises the version the follower holds; every real manifest is
+// then "not newer". `reset_trust_mark` (the CLI's recovery, with the applied record lowered by the
+// binary) makes the running follower forget it, and the primary's next manifest is applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clu_001_resetting_the_trust_mark_recovers_a_replica_that_took_a_forged_version() {
+    let r = Rotating::new();
+    let store = BlobStore::open(r.data.path()).unwrap();
+    store
+        .put(&crate::sync::blob_ref("config.json", b"{}"), b"{}")
+        .unwrap();
+    let applied = Arc::new(AtomicU64::new(0));
+    let (stop_tx, stop) = watch::channel(false);
+    let a = Arc::clone(&applied);
+    let follower = tokio::spawn(follow(
+        Arc::clone(&r.node),
+        store,
+        (1, 2),
+        move |_| {
+            let a = Arc::clone(&a);
+            async move {
+                a.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+        stop,
+    ));
+    let send = |epoch: u64, seq: u64| {
+        let mut m = r.manifest(epoch, seq, "");
+        m.ca_bundle.clear();
+        r.node
+            .incoming
+            .send_replace(Some(Arc::new(Signed::sign(&m, &r.old.key_pem).unwrap())));
+    };
+    let applied_is = |n: u64| {
+        let applied = Arc::clone(&applied);
+        async move {
+            for _ in 0..400 {
+                if applied.load(Ordering::SeqCst) == n {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+    };
+    send(900, 1);
+    assert!(applied_is(1).await, "the forged version wasn't applied");
+    send(1, 5);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(applied.load(Ordering::SeqCst), 1, "a real manifest passed");
+    r.node.identity.reset_trust_mark().unwrap();
+    send(1, 6);
+    assert!(
+        applied_is(2).await,
+        "the real manifest wasn't applied after the reset"
+    );
+    let _ = stop_tx.send(true);
+    follower.await.unwrap();
+}
+
+// REQ: CLU-001, CLU-005 (ADR-1143) - a manifest that arrived before this node knew its sender as
+// the primary (a promotion with no epoch change: the Hello said `false`) is held, and let in on
+// the sender's next frame once its heartbeat says `primary`.
+#[test]
+fn clu_005_a_manifest_held_for_an_unknown_primary_is_let_in_after_its_heartbeat() {
+    use crate::wire::Heartbeat;
+    let r = Rotating::new();
+    let echo = EchoSlot::default();
+    let mut incoming = r.node.incoming();
+    let mut peer = Some("node-a".to_owned());
+    r.node
+        .on_frame(&mut peer, hello(&r, "node-a", false, 1), "inbound", &echo)
+        .unwrap();
+    let signed = r.signed(&r.manifest(1, 1, &r.before()));
+    r.node
+        .on_frame(&mut peer, manifest_frame(&signed), "inbound", &echo)
+        .unwrap();
+    assert!(incoming.borrow_and_update().is_none());
+    let beat = |primary: Option<bool>| Frame {
+        body: Some(Body::Heartbeat(Heartbeat {
+            ts_ms: 1,
+            epoch: 1,
+            primary,
+            ..Heartbeat::default()
+        })),
+    };
+    // The heartbeat that says it is the primary now, then the next frame lets the manifest in.
+    r.node
+        .on_frame(&mut peer, beat(Some(true)), "inbound", &echo)
+        .unwrap();
+    r.node
+        .on_frame(&mut peer, beat(None), "inbound", &echo)
+        .unwrap();
+    assert!(
+        incoming.borrow_and_update().is_some(),
+        "the held manifest was never looked at again"
+    );
+}

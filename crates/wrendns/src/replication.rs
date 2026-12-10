@@ -55,6 +55,23 @@ pub(crate) fn last_applied(cfg: &Config) -> Option<ClusterManifest> {
     serde_json::from_slice(&std::fs::read(dir.join(APPLIED)).ok()?).ok()
 }
 
+/// REQ: CLU-001 (ADR-1143) - the recovery of `wrendns cluster rotate-ca --reset-trust-mark` on a
+/// replica: the version of the last applied manifest (`applied.json`) goes back to 0, so the next
+/// manifest from the primary counts as newer and is applied (a forged high version had raised it).
+/// The configuration itself stays as it is until then. Returns whether a record was lowered.
+pub(crate) fn reset_applied_version(cfg: &Config) -> Result<bool, String> {
+    let Some(mut m) = last_applied(cfg) else {
+        return Ok(false);
+    };
+    if (m.epoch, m.seq) == (0, 0) {
+        return Ok(false);
+    }
+    (m.epoch, m.seq) = (0, 0);
+    let json = serde_json::to_vec_pretty(&m).map_err(|e| e.to_string())?;
+    write_atomic(&node::dir_of(data_dir(cfg)).join(APPLIED), &json).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// REQ: DSC-908 (ADR-1104 point 5) - whether this node is a cluster's primary by its identity
 /// (a standalone node has none): the nodes whose locations wait for the members at start-up.
 pub(crate) fn is_clustered_primary(cfg: &Config) -> bool {
