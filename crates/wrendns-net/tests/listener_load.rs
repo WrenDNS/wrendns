@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! DNS-003, DNS-004 (ADR-1144) — a small loopback load test of the DoH (HTTP/2) and DoQ
 //! listeners with cache-hit answers: N clients, each on its own connection, ask one query after
 //! another for a fixed time, and the test prints queries per second and the p50 and p99 latency.

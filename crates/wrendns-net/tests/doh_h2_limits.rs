@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! DNS-003 (ADR-1144): the DoH listener's HTTP/2 limits are its own, end to end against a real
 //! listener with a test CA. A raw HTTP/2 client (frames written by hand) reads what the listener
 //! advertises and finds each reset bound exactly where the listener sets it; hyper's client
