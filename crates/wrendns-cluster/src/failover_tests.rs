@@ -516,7 +516,7 @@ fn clu_005_a_winner_that_cannot_store_its_role_steps_down_and_waits_before_stand
     elected(&pc, &id, 5);
     assert_eq!(pc.role().1, 5, "the epoch it won is stored");
     assert_eq!(
-        pc.election.lock().unwrap().as_ref().map(|e| e.leading()),
+        pc.election.lock().unwrap().as_ref().map(Elector::leading),
         Some(Some(5))
     );
     drop(dirs);

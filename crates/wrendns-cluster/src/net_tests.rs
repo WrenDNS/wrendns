@@ -4221,6 +4221,6 @@ fn clu_009_host_samples_are_bounded_by_node_and_dropped_with_the_node() {
     c.record_host("pod-299", &sample(1));
     assert_eq!(c.host_history("pod-299").len(), 1);
     c.forget_host("pod-299");
-    assert!(c.host_history("pod-299").is_empty());
+    assert_eq!(c.host_history("pod-299").len(), 0);
     assert_eq!(kept(&c), HOST_HISTORY_NODES - 1);
 }
