@@ -1103,6 +1103,7 @@ mod portal_exchange_tests {
             config_authority: "api".into(),
             witness: false,
             failover: "manual".into(),
+            joined_via: None,
         }
     }
 

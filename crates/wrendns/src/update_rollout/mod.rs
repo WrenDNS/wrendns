@@ -140,6 +140,12 @@ pub(crate) enum Op {
     /// holds, so a replica shows the primary's plan and starts with its ID. No proof; it changes
     /// nothing.
     Plan,
+    /// REQ: CLU-902, OPS-004 (ADR-1125 point 31, issue #323) — "Check now" entered on a replica: the
+    /// primary reads the release index itself (within the one-minute limit every caller shares) and
+    /// answers with the newest release it verified, which every node then shows. No proof; it
+    /// changes nothing. A primary from before this operation refuses it as a request that does not
+    /// parse, and the replica checks for itself, as it did.
+    Check,
     /// REQ: API-910 (T43.6, ADR-1124 point 18, design 8.1 steps 1 and 2) — an OIDC administrator's
     /// proof flow, begun on an entry node for `operation` (a start, Retry or Continue): the
     /// session's provider and its issuer there, the entry node's own callback, and the hash of the
@@ -180,6 +186,7 @@ impl Op {
             Self::Skip { .. } => "skip",
             Self::Cancel => "cancel",
             Self::Plan => "plan",
+            Self::Check => "check",
             Self::OidcBegin { .. } => "oidc_begin",
             Self::OidcReturn { .. } => "oidc_return",
             Self::OidcCode { .. } => "oidc_code",
@@ -817,7 +824,7 @@ pub(crate) fn perform_kind(
     verify: Verify,
 ) -> Result<(UpdateRolloutMsg, String), Refused> {
     check_by(&req.by)?;
-    if matches!(req.op, Op::Plan) || req.op.is_oidc() {
+    if matches!(req.op, Op::Plan | Op::Check) || req.op.is_oidc() {
         // A plan changes nothing: it is answered by `answer_plan`, never performed; an OIDC proof
         // flow's begin, return or code is answered by `update_oidc`, which performs the operation
         // bound to it once the proof is checked.
@@ -1035,7 +1042,11 @@ pub(crate) fn perform_kind(
                 )
             })?;
         }
-        Op::Plan | Op::OidcBegin { .. } | Op::OidcReturn { .. } | Op::OidcCode { .. } => {
+        Op::Plan
+        | Op::Check
+        | Op::OidcBegin { .. }
+        | Op::OidcReturn { .. }
+        | Op::OidcCode { .. } => {
             return Err(Refused::new(
                 400,
                 "bad_request",
@@ -1341,6 +1352,7 @@ fn tick_blocking(
     hub: &Hub,
     src: &crate::http::Sources,
 ) -> Option<(Vec<Action>, UpdateRolloutMsg, String)> {
+    publish_latest(src);
     let w = world_now(src);
     if w.clustered && !w.leading {
         if let Some(c) = &src.cluster {
@@ -1365,11 +1377,156 @@ fn tick_blocking(
     Some((actions, rec, w.me))
 }
 
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the newest verified release, carried in this node's
+/// heartbeat (set only when it differs: a change sends a heartbeat at once). Every node carries its
+/// own; a replica reads only the primary's.
+fn publish_latest(src: &crate::http::Sources) {
+    if let Some(c) = &src.cluster {
+        let latest = crate::updates::latest_summary();
+        if c.local_state().update.latest != latest {
+            c.set_update(|u| u.latest = latest);
+        }
+    }
+}
+
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the newest release the primary verified, as the
+/// primary answers a forwarded "check now", and as a replica keeps it for a while (the primary's
+/// heartbeat brings the same a moment later).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LatestView {
+    pub(crate) version: String,
+    pub(crate) commit: String,
+    pub(crate) channel: String,
+    pub(crate) date: String,
+    #[serde(default)]
+    pub(crate) notes_url: String,
+    #[serde(default)]
+    pub(crate) checked_s: u64,
+}
+
+impl LatestView {
+    pub(crate) fn of_msg(m: &wrendns_cluster::wire::UpdateLatestMsg) -> Self {
+        Self {
+            version: m.version.clone(),
+            commit: m.commit.clone(),
+            channel: m.channel.clone(),
+            date: m.date.clone(),
+            notes_url: https_only(&m.notes_url),
+            checked_s: m.checked_s,
+        }
+    }
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — a release-notes address from a peer is shown as a link, so
+/// only an `https://` one is kept (a peer's heartbeat is not signed); anything else is empty.
+pub(crate) fn https_only(url: &str) -> String {
+    if url.starts_with("https://") && !url.chars().any(|c| c.is_control() || c == ' ') {
+        url.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// What a replica last learned from its primary's answer to "check now": the primary's name and its
+/// summary, so the screen does not show the old release until the next heartbeat.
+static FORWARDED_LATEST: Mutex<Option<(String, LatestView)>> = Mutex::new(None);
+
+/// Keeps the primary's answer for [`forwarded_latest`].
+pub(crate) fn remember_latest(primary: &str, v: LatestView) {
+    *FORWARDED_LATEST
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((primary.to_owned(), v));
+}
+
+/// The summary a replica kept from `primary`'s last answer to "check now".
+pub(crate) fn forwarded_latest(primary: &str) -> Option<LatestView> {
+    FORWARDED_LATEST
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|(p, _)| p == primary)
+        .map(|(_, v)| v.clone())
+}
+
+/// REQ: CLU-902 (ADR-1125 point 31) — on the primary (or a single node), before a plan: the release
+/// index is read again when the last successful check is a minute old or more, so the plan names
+/// what the index says now. A failing check leaves the plan on the index already held.
+pub(crate) async fn refresh_index(src: &crate::http::Sources) {
+    let (check, url) = {
+        let c = src.config.load();
+        (
+            c.updates.check,
+            c.updates.index_url.as_ref().map(ToString::to_string),
+        )
+    };
+    #[cfg(test)]
+    REFRESH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // Bounded: a stalled index server must not hold the plan (or, on a replica, outlast the
+    // forward's 30 s). After the bound the plan is made from the index already held.
+    if !crate::updates::bounded(
+        crate::updates::PLAN_REFRESH_TIMEOUT,
+        crate::updates::ensure_fresh(Arc::clone(&src.update), check, url),
+    )
+    .await
+    {
+        warn!("the release index did not answer in time: planning from the index already held");
+    }
+}
+
+/// Counts the pre-plan refreshes (tests).
+#[cfg(test)]
+pub(crate) static REFRESH_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// A node that is not the primary carries no record in its heartbeat.
 fn stop_carrying(c: &Cluster) {
     if c.local_state().update.rollout.is_some() {
         c.set_update(|u| u.rollout = None);
     }
+}
+
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the primary's answer to a forwarded "check now".
+async fn answer_check(src: &Arc<crate::http::Sources>, req: &Request) -> Result<Value, Refused> {
+    check_by(&req.by)?;
+    if req.proof.is_some() {
+        return Err(Refused::new(
+            400,
+            "bad_request",
+            None,
+            "a check request carries no proof",
+        ));
+    }
+    let primary_here = src
+        .cluster
+        .as_ref()
+        .is_some_and(|c| matches!(c.role().0, Role::Primary));
+    if !primary_here {
+        return Err(Refused::new(
+            503,
+            "primary_unreachable",
+            None,
+            "this node is not the primary",
+        ));
+    }
+    let (check, url) = {
+        let c = src.config.load();
+        (
+            c.updates.check,
+            c.updates.index_url.as_ref().map(ToString::to_string),
+        )
+    };
+    // REQ: OPS-004 (ADR-1125 point 31) — with checks off here the replica is told so (it shows
+    // it), rather than getting no summary and no reason.
+    if !check {
+        return Ok(json!({
+            "ok": true,
+            "latest": null,
+            "error": "update checks are off on the primary ([updates] check = false)",
+        }));
+    }
+    let status = crate::updates::check_now(Arc::clone(&src.update), check, url).await;
+    let latest = crate::updates::latest_summary().map(|m| LatestView::of_msg(&m));
+    Ok(json!({"ok": true, "latest": latest, "error": status.error}))
 }
 
 /// REQ: CLU-902, API-910 (ADR-1124 point 11) — a request forwarded from another node: performed on
@@ -1402,7 +1559,22 @@ pub(crate) async fn handle(
             Ok(req) if req.op.is_oidc() => {
                 crate::update_oidc::answer(Arc::clone(&src), Entry::forwarded(&peer), req).await
             }
+            // REQ: CLU-902, OPS-004 (ADR-1125 point 31) — "check now" from a replica: this primary
+            // reads the index itself, within the limit every caller shares, and answers with what
+            // it verified. Only the primary holding its lease answers (a replica's index is not
+            // the cluster's).
+            Ok(req) if matches!(req.op, Op::Check) => answer_check(&src, &req).await,
             Ok(req) => {
+                // REQ: CLU-902 (ADR-1125 point 31) — a plan is made from an index read within the
+                // last minute (the primary reads it first when it is older).
+                if matches!(req.op, Op::Plan)
+                    && src
+                        .cluster
+                        .as_ref()
+                        .is_some_and(|c| matches!(c.role().0, Role::Primary))
+                {
+                    refresh_index(&src).await;
+                }
                 let s = Arc::clone(&src);
                 tokio::task::spawn_blocking(move || {
                     let entry = Entry::forwarded(&peer);
@@ -1508,6 +1680,49 @@ pub(crate) async fn forward_plan(
         proof: None,
     };
     plan_answer(&forward(src, cluster, &req).await?)
+}
+
+/// REQ: CLU-902, OPS-004 (ADR-1125 point 31) — on a replica: "check now" sent to the primary, which
+/// reads the index itself. The summary it answers (none when it holds no verified index) and the
+/// error of a failed check; a refusal (an older primary does not know the operation) is the
+/// caller's cue to check for itself.
+pub(crate) async fn forward_check(
+    src: Arc<crate::http::Sources>,
+    cluster: Arc<Cluster>,
+    primary: &str,
+) -> Result<(Option<LatestView>, Option<String>), Refused> {
+    let req = Request {
+        op: Op::Check,
+        by: "check".to_owned(),
+        proof: None,
+    };
+    let v = forward(src, cluster, &req).await?;
+    let bad = |e: &str| Refused::new(503, "primary_unreachable", None, e);
+    if v.get("ok").and_then(Value::as_bool) != Some(true) {
+        let r = v
+            .get("refused")
+            .cloned()
+            .and_then(|r| serde_json::from_value::<Refused>(r).ok())
+            .ok_or_else(|| bad("the primary's answer does not parse"))?;
+        return Err(r);
+    }
+    let latest: Option<LatestView> = v
+        .get("latest")
+        .filter(|l| !l.is_null())
+        .map(|l| {
+            serde_json::from_value::<LatestView>(l.clone())
+                .map_err(|_| bad("the primary's answer does not parse"))
+        })
+        .transpose()?
+        .map(|mut l| {
+            l.notes_url = https_only(&l.notes_url);
+            l
+        });
+    if let Some(l) = &latest {
+        remember_latest(primary, l.clone());
+    }
+    let error = v.get("error").and_then(Value::as_str).map(str::to_owned);
+    Ok((latest, error))
 }
 
 /// The primary's answer to a forwarded plan: the plan, or its refusal.

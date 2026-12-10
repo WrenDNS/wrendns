@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DNS-014 (ADR-250) — the per-client rate limit on the query path: a handful of clients (the
 //! normal case: a home, a small site) and very many distinct addresses (a full table, with every
 //! entry in use, and with entries that are full again). Only the public API is used, so the same

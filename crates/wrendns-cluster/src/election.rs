@@ -34,6 +34,13 @@ pub const RENEW_MS: u64 = 5_000;
 pub const MARGIN_MS: u64 = 2_000;
 /// How long a (pre-)election round may take before it's abandoned.
 pub const ROUND_MS: u64 = 2_000;
+/// REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — how long a node that won an election but couldn't
+/// store its role doesn't stand again: twice the lease, so the other voters can elect a node that
+/// can. It doubles with each failure in a row, up to [`ROLE_BACKOFF_MAX_MS`], and starts over once
+/// a role is stored.
+pub const ROLE_BACKOFF_MS: u64 = 2 * LEASE_MS;
+/// The longest a node waits to stand again after failing to store its role: eight minutes.
+pub const ROLE_BACKOFF_MAX_MS: u64 = 16 * ROLE_BACKOFF_MS;
 /// REQ: CLU-005 (ADR-1130, `docs/design/election-fallback.md` 3d) — D: how long a replica that is not
 /// the fallback waits, after it could first grant the fallback, before a try of its own. It lets a
 /// live fallback finish one round with this node first: the reply, the fallback's stored self-vote
@@ -434,6 +441,10 @@ pub struct Elector {
     next_round: u64,
     /// No new election before this (backoff with jitter).
     next_try_ms: u64,
+    /// The newest time any call was given (the caller's clock), for what happens between calls.
+    seen_ms: u64,
+    /// REQ: CLU-005 (ADR-1141) — wins in a row whose role couldn't be stored.
+    role_failures: u32,
     /// REQ: CLU-005 (ADR-960) — whether this node has seen a lease from a primary. A server's
     /// node stands only once it has ([`Elector::stand_only_after_a_lease`], which turns
     /// `lease_gate` on); the protocol alone (the simulator, a first election from nothing)
@@ -466,6 +477,33 @@ impl Elector {
         self.next_try_ms = self.next_try_ms.max(until_ms);
     }
 
+    /// REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — this node won `epoch` and couldn't store the
+    /// role it won, so it can't act as the primary: it stops leading (renewing a lease it can't use
+    /// would keep every other node from being elected) and doesn't stand again before a wait that
+    /// doubles with each failure in a row ([`ROLE_BACKOFF_MS`] up to [`ROLE_BACKOFF_MAX_MS`]), so a
+    /// node whose disk keeps failing doesn't win the cluster back every few seconds. Returns the
+    /// wait (ms), or `None` when this node doesn't lead `epoch` any more (nothing changed).
+    pub fn role_not_stored(&mut self, epoch: u64) -> Option<u64> {
+        if self.leading() != Some(epoch) {
+            return None;
+        }
+        self.phase = Phase::Follower;
+        // No fallback window of this node's own opens on the lease of the epoch it just dropped.
+        self.fallback_until_ms = 0;
+        let wait = ROLE_BACKOFF_MS
+            .saturating_mul(1_u64 << self.role_failures.min(16))
+            .min(ROLE_BACKOFF_MAX_MS);
+        self.role_failures = self.role_failures.saturating_add(1);
+        self.next_try_ms = self.next_try_ms.max(self.seen_ms.saturating_add(wait));
+        Some(wait)
+    }
+
+    /// REQ: CLU-005 (ADR-1141) — the role this node won was stored: the next failure waits the
+    /// first wait again.
+    pub fn role_stored(&mut self) {
+        self.role_failures = 0;
+    }
+
     pub fn new(id: &str, voters: Vec<String>, eligible: bool, ballot: Ballot) -> Self {
         Self {
             id: id.to_owned(),
@@ -479,6 +517,8 @@ impl Elector {
             stepping_down: false,
             next_round: 1,
             next_try_ms: 0,
+            seen_ms: 0,
+            role_failures: 0,
             lease_seen: false,
             lease_gate: false,
             renew_now: false,
@@ -758,6 +798,7 @@ impl Elector {
 
     /// Advances timers. `jitter_ms` is random in `0..LEASE_MS / 2` (spreads candidates).
     pub fn tick(&mut self, now_ms: u64, jitter_ms: u64) -> Vec<Out> {
+        self.seen_ms = self.seen_ms.max(now_ms);
         let mut out = Vec::new();
         match self.phase.clone() {
             Phase::Leader {
@@ -968,6 +1009,7 @@ impl Elector {
 
     /// Handles a voter's reply.
     pub fn on_reply(&mut self, from: &str, r: &Reply, now_ms: u64) -> Vec<Out> {
+        self.seen_ms = self.seen_ms.max(now_ms);
         let mut out = Vec::new();
         if !r.granted {
             self.observe_epoch(r.epoch, now_ms, &mut out);
@@ -1060,6 +1102,61 @@ impl Elector {
 
 #[cfg(test)]
 mod tests {
+    // REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — a winner that couldn't store its role stops
+    // leading, and the wait before it stands again doubles with each failure in a row up to the
+    // cap, and starts over once a role is stored. It asks for nothing and renews nothing meanwhile.
+    #[test]
+    fn clu_005_the_wait_after_a_role_that_could_not_be_stored_doubles_up_to_a_cap() {
+        let ids: Vec<String> = ["a", "b", "w"].map(String::from).to_vec();
+        let mut a = Elector::new("a", ids, true, Ballot::default());
+        let mut now = 0;
+        let mut waits = Vec::new();
+        for epoch in 1..=8 {
+            a.phase = Phase::Leader {
+                epoch,
+                round: 1,
+                round_started_ms: now,
+                grants: BTreeSet::new(),
+                lease_until_ms: now + LEASE_MS,
+            };
+            a.seen_ms = now;
+            assert_eq!(
+                a.role_not_stored(epoch + 1),
+                None,
+                "another epoch: no change"
+            );
+            assert!(a.leading().is_some());
+            waits.push(a.role_not_stored(epoch).expect("it led that epoch"));
+            assert_eq!(a.phase, Phase::Follower);
+            assert_eq!(
+                a.role_not_stored(epoch),
+                None,
+                "it doesn't lead it any more"
+            );
+            // Nothing is asked of anyone before the wait is over.
+            let wait = *waits.last().unwrap();
+            assert!(a.tick(now + wait - 1, 0).is_empty(), "{wait}");
+            assert_eq!(a.phase, Phase::Follower);
+            now += wait;
+            a.next_try_ms = a.next_try_ms.max(now);
+        }
+        assert_eq!(
+            waits,
+            [
+                30_000, 60_000, 120_000, 240_000, 480_000, 480_000, 480_000, 480_000
+            ]
+        );
+        a.role_stored();
+        a.phase = Phase::Leader {
+            epoch: 9,
+            round: 1,
+            round_started_ms: now,
+            grants: BTreeSet::new(),
+            lease_until_ms: now + LEASE_MS,
+        };
+        assert_eq!(a.role_not_stored(9), Some(ROLE_BACKOFF_MS), "starts over");
+    }
+
     // REQ: CLU-005 (T24.26, ADR-990) — a renewal of a lease already granted (same epoch, same
     // candidate) is answered without storing the ballot. Before the fix every renewal changed
     // `lease_until_ms`, so every voter fsynced `ballot.json` each 5 s round, and one slow fsync

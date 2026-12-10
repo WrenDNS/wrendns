@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DNS-014 (ADR-250, spec/02 §3) — the rate limit is on the query path: a client it already
 //! knows, a new client that takes the place of one that is full again, and a new client a full
 //! table has no room for all allocate nothing. Its own test binary: the allocation counter replaces
