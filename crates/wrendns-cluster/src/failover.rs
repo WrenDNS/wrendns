@@ -655,6 +655,14 @@ fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
     };
     match cluster.set_role(role, epoch) {
         Ok(()) => {
+            if let Some(el) = cluster
+                .election
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+            {
+                el.role_stored();
+            }
             info!(epoch, ?role, "cluster: elected primary");
             cluster.event(
                 "elected",
@@ -662,7 +670,34 @@ fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
                 format!("epoch {epoch} by vote"),
             );
         }
-        Err(e) => warn!("cluster: elected but can't store the new role: {e}"),
+        Err(e) => {
+            // REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — a node whose role can't be stored isn't
+            // the primary: it stops leading and waits before it stands again. Left leading, it
+            // renewed a lease that kept every other node from being elected, with nobody
+            // publishing.
+            let wait = cluster
+                .election
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+                .and_then(|el| el.role_not_stored(epoch));
+            cluster.set_lease_ok(false);
+            // Not the elector's snapshot only: the page and the DHCP thread read these too.
+            cluster.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+            let mut view = cluster.failover_view();
+            view.leading = None;
+            view.lease_ms_left = 0;
+            cluster.set_failover_view(view);
+            if let Some(ms) = wait {
+                warn!(
+                    epoch,
+                    "cluster: elected but can't store the new role ({e}): stepping down, and not standing again for {} s",
+                    ms / 1000
+                );
+            } else {
+                warn!("cluster: elected but can't store the new role: {e}");
+            }
+        }
     }
 }
 

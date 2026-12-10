@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use super::*;
+use crate::election::{LEASE_MS, Phase};
 use crate::node::{JoinRequest, TokenGrants};
 use crate::pki;
 
@@ -402,4 +403,69 @@ fn clu_005_voters_that_joined_with_an_older_build_still_wait_for_a_version() {
     assert!(run.won_at.is_none());
     assert_eq!(voted_for(&eligible), no_vote());
     assert_eq!(voted_for(&witness), no_vote());
+}
+
+// REQ: CLU-005 (ADR-1141; upstream 0c620ee03) — a node that wins an election but can't store the
+// role it won (its `cluster.json` can't be written: here the file is a directory, which no write
+// gets past) steps down instead of renewing a lease it can't use, the Cluster page stops showing
+// it, and the wait before it stands again doubles with each failure in a row. When the disk
+// heals, taking up a win stores the role and starts the wait over.
+#[test]
+fn clu_005_a_winner_that_cannot_store_its_role_steps_down_and_waits_before_standing_again() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let primary = first_node(dirs[0].path());
+    let via = primary.meta.node_id.clone();
+    let _eligible = joined(&primary, dirs[1].path(), Kind::Eligible, Some(&via));
+    let _witness = joined(&primary, dirs[2].path(), Kind::Witness, Some(&via));
+    primary.save_failover("auto").unwrap();
+    let pc = Cluster::new(primary.reload(), "0.1.0");
+    let id = pc.identity.reload();
+    // The elector exists once a step has run.
+    let mut state = PrimaryState::default();
+    step(&pc, &id, None, 1_000, &mut state);
+    let before = pc.role();
+    let role_file = pc.identity.dir.join("cluster.json");
+    let backup = std::fs::read(&role_file).unwrap();
+    std::fs::remove_file(&role_file).unwrap();
+    std::fs::create_dir(&role_file).unwrap();
+
+    let lead = |epoch: u64, now: u64| {
+        let mut g = pc.election.lock().unwrap();
+        let el = g.as_mut().unwrap();
+        el.phase = Phase::Leader {
+            epoch,
+            round: 1,
+            round_started_ms: now,
+            grants: std::collections::BTreeSet::new(),
+            lease_until_ms: now + LEASE_MS,
+        };
+        el.tick(now, 0);
+    };
+    let leading = || pc.election.lock().unwrap().as_ref().and_then(Elector::leading);
+    for (i, wait_ms) in [30_000_u64, 60_000].into_iter().enumerate() {
+        let now = 2_000 + i as u64 * 100_000;
+        lead(5, now);
+        assert_eq!(leading(), Some(5));
+        elected(&pc, &id, 5);
+        assert_eq!(leading(), None, "the elector still leads a role it couldn't store");
+        assert_eq!(pc.role(), before, "no won epoch was stored");
+        assert!(pc.failover_view().leading.is_none(), "the page shows no lease");
+        assert_eq!(pc.lease_snapshot(), crate::election::LeaseSnapshot::CLEARED);
+        // It asks nobody until the wait is over.
+        let mut g = pc.election.lock().unwrap();
+        let el = g.as_mut().unwrap();
+        assert!(
+            el.tick(now + wait_ms - 1_000, 0).iter().all(|o| !matches!(o, Out::Send { .. })),
+            "wait {wait_ms}"
+        );
+    }
+
+    // The disk heals: a won election is stored, and the wait starts over.
+    std::fs::remove_dir(&role_file).unwrap();
+    std::fs::write(&role_file, backup).unwrap();
+    lead(5, 300_000);
+    elected(&pc, &id, 5);
+    assert_eq!(pc.role().1, 5, "the epoch it won is stored");
+    assert_eq!(pc.election.lock().unwrap().as_ref().map(|e| e.leading()), Some(Some(5)));
+    drop(dirs);
 }
