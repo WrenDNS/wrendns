@@ -99,7 +99,7 @@ A custom, append-only columnar segment format optimized for "filter by time, cli
 | `wrendns_client_queries_total` | counter | `node, client` **opt-in**, top-N capped (default off; N=100) |
 | `wrendns_telemetry_dropped_total`, `wrendns_qlog_write_seconds`, `wrendns_qlog_bytes` | | `node` |
 | `wrendns_cluster_snapshot_lag`, `wrendns_cluster_peer_up`, `wrendns_cluster_role` | gauge | `node, peer` |
-| `wrendns_ratelimited_total`, `wrendns_dnssec_validation_total{result}` | counter | |
+| `wrendns_ratelimited_total`, `wrendns_ratelimit_overflow_total`, `wrendns_ratelimit_overflow_refused_total`, `wrendns_dnssec_validation_total{result}` | counter | the overflow pair counts the queries that drew on a full rate-limit shard's shared bucket, and the refusals (ADR-1140) |
 | `wrendns_recursor_queries_total{outcome}`, `wrendns_recursor_case_mismatch_total`, `wrendns_recursor_unwanted_replies_total` (DNS-904) | counter | `outcome`: answer, referral, nodata, nxdomain, lame, timeout, error; never a server |
 | `wrendns_recursor_zone_cuts_cached` (DNS-904) | gauge | |
 

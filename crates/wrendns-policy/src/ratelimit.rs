@@ -12,6 +12,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasher;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use parking_lot::Mutex;
@@ -19,8 +20,10 @@ use wrendns_config::{Cidr, RateLimitConfig};
 
 const SHARDS: usize = 32;
 /// REQ: DNS-014 (ADR-250) — max tracked buckets per shard: a hard bound, not a prune threshold. A
-/// power of two, so that a shard's map stays at half its slots at the cap and a bucket that leaves
-/// while another arrives never makes it rehash under the lock.
+/// power of two, so the cap is a whole number of the map's slots. Removals leave tombstones in the
+/// map, so under long churn its table can rehash in place once, to 4,096 slots (about 200 KB a
+/// shard), and then stays there; the maps are not pre-sized, so a small node pays for that only
+/// once a shard has churned. The rehash runs under the shard's lock.
 const MAX_PER_SHARD: usize = 1024;
 /// REQ: DNS-014 (ADR-250) — the most buckets the whole table holds: 32 shards of [`MAX_PER_SHARD`],
 /// 32,768 addresses.
@@ -64,6 +67,10 @@ pub struct RateLimiter {
     v6_prefix: u8,
     /// Mixed into the choice of shard (see [`RateLimiter::shard`]).
     seed: u64,
+    /// Queries that drew on a shard's overflow bucket (DNS-014, operators' view of a flood).
+    overflow_draws: AtomicU64,
+    /// Of those, the queries the overflow bucket refused.
+    overflow_refused: AtomicU64,
 }
 
 /// The seed of a limiter's shard choice. `RandomState` is what every `HashMap` of the process is
@@ -93,6 +100,8 @@ impl RateLimiter {
             v4_prefix: cfg.ipv4_prefix.min(32),
             v6_prefix: cfg.ipv6_prefix.min(128),
             seed,
+            overflow_draws: AtomicU64::new(0),
+            overflow_refused: AtomicU64::new(0),
         })
     }
 
@@ -138,7 +147,13 @@ impl RateLimiter {
                 tokens: self.capacity * OVERFLOW_SHARE,
                 last: now,
             });
-            return self.draw(shared, OVERFLOW_SHARE, now);
+            // REQ: DNS-014 — one relaxed add on this path only; no lock, no allocation.
+            let allowed = self.draw(shared, OVERFLOW_SHARE, now);
+            self.overflow_draws.fetch_add(1, Ordering::Relaxed);
+            if !allowed {
+                self.overflow_refused.fetch_add(1, Ordering::Relaxed);
+            }
+            return allowed;
         }
         part.map.insert(
             key,
@@ -200,6 +215,15 @@ impl RateLimiter {
             }
         }
         false
+    }
+
+    /// Queries that drew on a shard's overflow bucket since the limiter was built, and how many
+    /// of them it refused (for metrics). Counters only: they never change a decision.
+    pub fn overflow_counts(&self) -> (u64, u64) {
+        (
+            self.overflow_draws.load(Ordering::Relaxed),
+            self.overflow_refused.load(Ordering::Relaxed),
+        )
     }
 
     /// Tracked clients (for metrics).
@@ -398,6 +422,32 @@ mod tests {
     }
 
     /// REQ: DNS-014 — a few clients, far from the cap, count exactly as a token bucket does.
+    /// REQ: DNS-014 — the overflow path counts its draws and its refusals, and nothing else.
+    #[test]
+    fn dns_014_overflow_draws_and_refusals_are_counted() {
+        let rl = limiter(2, 3600);
+        let t = Instant::now();
+        let mut ips = same_shard(&rl, anchor());
+        let held: Vec<IpAddr> = ips.by_ref().take(MAX_PER_SHARD).collect();
+        for ip in &held {
+            assert!(rl.check(*ip, t));
+        }
+        assert_eq!(
+            rl.overflow_counts(),
+            (0, 0),
+            "room left before the shard is full"
+        );
+        let allowed = ips.by_ref().take(500).filter(|ip| rl.check(*ip, t)).count();
+        assert_eq!(allowed, 20);
+        assert_eq!(rl.overflow_counts(), (500, 480));
+        // A known client, and a client that takes a freed slot, draw nothing from the overflow.
+        assert!(
+            rl.check(held[0], t) && !rl.check(held[0], t),
+            "its own bucket, over its limit"
+        );
+        assert_eq!(rl.overflow_counts(), (500, 480));
+    }
+
     #[test]
     fn dns_014_a_few_clients_are_counted_exactly() {
         let rl = limiter(3, 30); // 3 burst, 0.1 a second
