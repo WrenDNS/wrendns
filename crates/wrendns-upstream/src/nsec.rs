@@ -7,7 +7,10 @@
 //! - **NXDOMAIN** when the name is covered and so is the wildcard at its closest encloser
 //!   (RFC 4035 §5.4); both NSEC records go into the answer.
 //! - **NODATA** when an NSEC owned by the name lacks the type and CNAME (and isn't a
-//!   delegation, unless the question is DS).
+//!   delegation, unless the question is DS; a DS question is answered only from the parent's
+//!   side, never from the NSEC at a zone's own apex, ADR-1145).
+//!
+//! Not answered here, so the question goes upstream: a name with names below it (it exists).
 //!
 //! NSEC3-signed zones have their own table ([`crate::nsec3`], DNS-907, ADR-1105): its ranges
 //! are hashed, so each lookup hashes with the zone's parameters. Only records the validator
@@ -110,8 +113,16 @@ impl Range {
 
     /// Whether `q` (greater than `owner`) is strictly between `owner` and `next`. The last NSEC
     /// of a zone points back at the apex: it covers everything after its owner.
+    ///
+    /// REQ: DNS-011 (ADR-1145; upstream 07054cce2) — a name with names below it is not covered:
+    /// the chain has no NSEC for a name that only has names below it (an empty non-terminal),
+    /// and such a name exists. It sorts before the first name below it, which is where the
+    /// range ends.
     fn covers(&self, owner: &Name, q: &Name) -> bool {
-        q > owner && (*q < self.next || self.next == self.zone) && self.zone.zone_of(q)
+        q > owner
+            && (*q < self.next || self.next == self.zone)
+            && self.zone.zone_of(q)
+            && (self.next == self.zone || !q.zone_of(&self.next))
     }
 }
 
@@ -174,7 +185,10 @@ impl Ranges {
             if r.proof != Proof::Secure || !zone.zone_of(&r.name) {
                 continue;
             }
-            let sigs = rrsigs(m, &r.name, RecordType::NSEC);
+            // REQ: DNS-011 (ADR-1145; upstream 07054cce2) — only signatures the validator proved
+            // secure are kept with a range.
+            let mut sigs = rrsigs(m, &r.name, RecordType::NSEC);
+            sigs.retain(|s| s.proof == Proof::Secure);
             if signer(&sigs).as_ref() != Some(&zone) {
                 continue;
             }
@@ -242,9 +256,14 @@ impl Ranges {
         let denial = if owner == q {
             // NODATA (RFC 4035 §3.1.3.1).
             let delegation = range.delegation() && *owner != range.zone;
+            // REQ: DNS-011 (ADR-1145; upstream 07054cce2) — whether a name has a DS is the
+            // parent's to say (the NSEC at the delegation, in the parent's zone). The NSEC at a
+            // zone's own apex (the zone's name, or a bitmap with SOA) lists what the child has.
+            let child_side = *owner == range.zone || range.types.contains(&RecordType::SOA);
             if range.types.contains(&qtype)
                 || range.types.contains(&RecordType::CNAME)
                 || (delegation && qtype != RecordType::DS)
+                || (qtype == RecordType::DS && child_side)
             {
                 return None;
             }
@@ -512,6 +531,232 @@ mod tests {
         insecure.proof = Proof::Insecure;
         m.add_authority(insecure);
         m.add_authority(sig("c.example.", RecordType::NSEC, "example."));
+        r.learn(&m, t0);
+        assert_eq!(r.len(), 0);
+    }
+
+    const NSEC_APEX_TYPES: [RecordType; 5] = [
+        RecordType::SOA,
+        RecordType::NS,
+        RecordType::DNSKEY,
+        RecordType::RRSIG,
+        RecordType::NSEC,
+    ];
+
+    /// REQ: DNS-011 (upstream 07054cce2, ADR-1145) — the NSEC at a zone's own apex says what that zone has,
+    /// not what its parent has at the delegation: a DS question is not answered from it, while
+    /// every other type still is.
+    #[test]
+    fn dns_011_a_ds_question_is_not_answered_from_the_childs_apex_nsec() {
+        let t0 = Instant::now();
+        let mut r = Ranges::default();
+        r.learn(
+            &denial(
+                "sub.example.",
+                ResponseCode::NoError,
+                &[nsec(
+                    "sub.example.",
+                    "www.sub.example.",
+                    &NSEC_APEX_TYPES,
+                    600,
+                )],
+            ),
+            t0,
+        );
+        assert!(
+            r.synthesize(&n("sub.example."), RecordType::DS, t0)
+                .is_none(),
+            "a DS question goes to the parent's side"
+        );
+        let s = r
+            .synthesize(&n("sub.example."), RecordType::TXT, t0)
+            .expect("the apex lacks TXT");
+        assert_eq!(s.denial, Denial::NoData);
+    }
+
+    /// REQ: DNS-011 (upstream 07054cce2, ADR-1145) — a DS question is answered from the parent's NSEC at the
+    /// delegation when its bitmap has no DS, and not when it lists one. The parent's entry for a
+    /// name that the child's apex NSEC replaced (the same owner) is a miss, not a wrong answer.
+    #[test]
+    fn dns_011_a_ds_question_is_answered_from_the_parents_delegation_nsec() {
+        let t0 = Instant::now();
+        let deleg = |types: &[RecordType]| {
+            denial(
+                "example.",
+                ResponseCode::NoError,
+                &[nsec("sub.example.", "tt.example.", types, 600)],
+            )
+        };
+        let mut r = Ranges::default();
+        r.learn(
+            &deleg(&[RecordType::NS, RecordType::RRSIG, RecordType::NSEC]),
+            t0,
+        );
+        let s = r
+            .synthesize(&n("sub.example."), RecordType::DS, t0)
+            .expect("an unsigned delegation: no DS");
+        assert_eq!(s.denial, Denial::NoData);
+        assert!(
+            r.synthesize(&n("sub.example."), RecordType::A, t0)
+                .is_none(),
+            "any other type belongs to the child"
+        );
+
+        let mut r = Ranges::default();
+        r.learn(
+            &deleg(&[
+                RecordType::NS,
+                RecordType::DS,
+                RecordType::RRSIG,
+                RecordType::NSEC,
+            ]),
+            t0,
+        );
+        assert!(
+            r.synthesize(&n("sub.example."), RecordType::DS, t0)
+                .is_none()
+        );
+
+        // The child's apex NSEC learned later takes the owner's place: still no DS answer.
+        let mut r = Ranges::default();
+        r.learn(
+            &deleg(&[RecordType::NS, RecordType::RRSIG, RecordType::NSEC]),
+            t0,
+        );
+        r.learn(
+            &denial(
+                "sub.example.",
+                ResponseCode::NoError,
+                &[nsec(
+                    "sub.example.",
+                    "www.sub.example.",
+                    &NSEC_APEX_TYPES,
+                    600,
+                )],
+            ),
+            t0,
+        );
+        assert!(
+            r.synthesize(&n("sub.example."), RecordType::DS, t0)
+                .is_none()
+        );
+    }
+
+    /// An NSEC chain with names of an example zone: the apex covering the wildcard, and an
+    /// `_sip._tcp` name with the empty non-terminal `_tcp` above it, and a last one that wraps.
+    fn zone_with_empty_non_terminals(t0: Instant) -> Ranges {
+        let mut r = Ranges::default();
+        r.learn(
+            &denial(
+                "example.com.",
+                ResponseCode::NXDomain,
+                &[
+                    nsec("example.com.", "_dmarc.example.com.", &NSEC_APEX_TYPES, 600),
+                    nsec(
+                        "_dmarc.example.com.",
+                        "_sip._tcp.example.com.",
+                        &[RecordType::TXT, RecordType::RRSIG, RecordType::NSEC],
+                        600,
+                    ),
+                    nsec(
+                        "_sip._tcp.example.com.",
+                        "x.example.com.",
+                        &[RecordType::SRV, RecordType::RRSIG, RecordType::NSEC],
+                        600,
+                    ),
+                    nsec(
+                        "x.example.com.",
+                        "_sip._tcp.x.example.com.",
+                        &[RecordType::A, RecordType::RRSIG, RecordType::NSEC],
+                        600,
+                    ),
+                    nsec(
+                        "_sip._tcp.x.example.com.",
+                        "zzz.example.com.",
+                        &[RecordType::SRV, RecordType::RRSIG, RecordType::NSEC],
+                        600,
+                    ),
+                    nsec(
+                        "zzz.example.com.",
+                        "example.com.",
+                        &[RecordType::A, RecordType::RRSIG, RecordType::NSEC],
+                        600,
+                    ),
+                ],
+            ),
+            t0,
+        );
+        r
+    }
+
+    /// REQ: DNS-011 (upstream 07054cce2, ADR-1145) — a name that has names below it exists even though no NSEC
+    /// is at it: it is not proven absent (depth 1 and depth 2), and goes upstream.
+    #[test]
+    fn dns_011_an_empty_non_terminal_is_not_denied() {
+        let t0 = Instant::now();
+        let r = zone_with_empty_non_terminals(t0);
+        for q in ["_tcp.example.com.", "_tcp.x.example.com."] {
+            for qtype in [RecordType::A, RecordType::SRV, RecordType::TXT] {
+                assert!(
+                    r.synthesize(&n(q), qtype, t0).is_none(),
+                    "{q} {qtype} exists, with names below it"
+                );
+            }
+        }
+    }
+
+    /// REQ: DNS-011 (upstream 07054cce2, ADR-1145) — names that are not ancestors of the range's next name
+    /// still get the NXDOMAIN, also in the same zone as an empty non-terminal, and after the
+    /// zone's last NSEC, which wraps to the apex.
+    #[test]
+    fn dns_011_a_missing_name_is_still_denied_beside_empty_non_terminals() {
+        let t0 = Instant::now();
+        let r = zone_with_empty_non_terminals(t0);
+        for q in [
+            "_aaa.example.com.",
+            "_dmarc2.example.com.",
+            "_sip._udp.example.com.",
+            "zzzz.example.com.",
+        ] {
+            let s = r
+                .synthesize(&n(q), RecordType::A, t0)
+                .unwrap_or_else(|| panic!("{q} is proven absent"));
+            assert_eq!(s.denial, Denial::NxDomain, "{q}");
+        }
+    }
+
+    /// REQ: DNS-011 (upstream 07054cce2, ADR-1145) — a question for every type at once (ANY) is never
+    /// answered from a range, at a name with an NSEC or at a missing one.
+    #[test]
+    fn dns_011_an_any_question_is_not_answered_from_a_range() {
+        let t0 = Instant::now();
+        let r = zone_with_empty_non_terminals(t0);
+        assert!(
+            r.synthesize(&n("zzz.example.com."), RecordType::ANY, t0)
+                .is_none()
+        );
+        assert!(
+            r.synthesize(&n("_aaa.example.com."), RecordType::ANY, t0)
+                .is_none()
+        );
+        assert!(
+            r.synthesize(&n("zzz.example.com."), RecordType::AAAA, t0)
+                .is_some(),
+            "a type is still answered"
+        );
+    }
+
+    /// REQ: DNS-011 (upstream 07054cce2, ADR-1145) — a signature the validator did not prove secure is not a
+    /// signature of the range: the NSEC record is not kept with it.
+    #[test]
+    fn dns_011_a_signature_that_is_not_secure_is_not_kept() {
+        let t0 = Instant::now();
+        let mut r = Ranges::default();
+        let mut m = denial("example.", ResponseCode::NoError, &[]);
+        m.add_authority(nsec("a.example.", "b.example.", &[RecordType::A], 600));
+        let mut s = sig("a.example.", RecordType::NSEC, "example.");
+        s.proof = Proof::Indeterminate;
+        m.add_authority(s);
         r.learn(&m, t0);
         assert_eq!(r.len(), 0);
     }

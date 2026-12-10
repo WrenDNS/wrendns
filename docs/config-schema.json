@@ -2596,7 +2596,7 @@
       "description": "How DNSSEC is checked (DNS-011, `spec/03` §5).",
       "oneOf": [
         {
-          "description": "Answers pass through as the upstream sent them (its AD bit is kept for clients that\nask).",
+          "description": "Answers pass through as the upstream sent them (every query asks the upstream for the\nAD bit, which is kept for clients that set DO or AD).",
           "type": "string",
           "const": "off"
         },

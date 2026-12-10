@@ -35,7 +35,7 @@ const BUSY_THRESHOLD: usize = 32;
 /// A connection that has had a query waiting this long with no answer at all in that time is
 /// dead (a silently dropped connection: no FIN, no reset). Longer than any attempt timeout, so a
 /// slow answer on a quiet connection isn't mistaken for one.
-const STALE: Duration = Duration::from_secs(3);
+pub(crate) const STALE: Duration = Duration::from_secs(3);
 
 /// How often a connection with queries waiting checks for staleness and drops the waiters that
 /// gave up.
@@ -131,6 +131,12 @@ impl ConnStats {
             &self.tls_full
         };
         c.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// REQ: UPS-002 (ADR-1145) — a DoQ query sent again on a new connection because the one it
+    /// reused was gone.
+    pub(crate) fn retry(&self) {
+        self.retried.fetch_add(1, Ordering::Relaxed);
     }
 
     fn closed(&self, why: Close) {
