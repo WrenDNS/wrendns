@@ -554,7 +554,12 @@ mod tests {
             &denial(
                 "sub.example.",
                 ResponseCode::NoError,
-                &[nsec("sub.example.", "www.sub.example.", &NSEC_APEX_TYPES, 600)],
+                &[nsec(
+                    "sub.example.",
+                    "www.sub.example.",
+                    &NSEC_APEX_TYPES,
+                    600,
+                )],
             ),
             t0,
         );
@@ -622,7 +627,12 @@ mod tests {
             &denial(
                 "sub.example.",
                 ResponseCode::NoError,
-                &[nsec("sub.example.", "www.sub.example.", &NSEC_APEX_TYPES, 600)],
+                &[nsec(
+                    "sub.example.",
+                    "www.sub.example.",
+                    &NSEC_APEX_TYPES,
+                    600,
+                )],
             ),
             t0,
         );

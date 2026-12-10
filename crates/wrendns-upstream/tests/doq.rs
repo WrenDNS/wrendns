@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 use quinn::crypto::rustls::QuicServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::sync::Notify;
 use wrendns_proto::{NameBuf, ResponseBuilder, parse_query, rcode, rtype, summarize};
 use wrendns_upstream::{
     Bootstrap, Endpoint, ExchangeError, Question, TlsOptions, Upstream, UpstreamOptions,
 };
-use tokio::sync::Notify;
 
 struct Cert {
     der: CertificateDer<'static>,
@@ -457,7 +457,12 @@ async fn ups_002_doq_an_expired_unclaimed_handshake_does_not_fail_the_next_query
     hold.notify_one();
     // Nobody waits for the handshake now: it completes, and the connection idles out unused.
     assert!(
-        wait_until(Duration::from_secs(5), || srv.seen.conns.load(Ordering::SeqCst) == 1).await,
+        wait_until(Duration::from_secs(5), || srv
+            .seen
+            .conns
+            .load(Ordering::SeqCst)
+            == 1)
+        .await,
         "the held handshake completed"
     );
     // ... and the connection idles out unused (idle timeout 600 ms).
@@ -484,7 +489,12 @@ async fn ups_002_doq_a_failed_unclaimed_handshake_does_not_fail_the_next_query()
     hold.notify_one();
     // The held handshake is refused; give that a moment to reach the client.
     assert!(
-        wait_until(Duration::from_secs(5), || srv.seen.incoming.load(Ordering::SeqCst) == 1).await
+        wait_until(Duration::from_secs(5), || srv
+            .seen
+            .incoming
+            .load(Ordering::SeqCst)
+            == 1)
+        .await
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     let second = ask(&up).await;
@@ -505,7 +515,12 @@ async fn ups_002_doq_an_unclaimed_handshake_counts_as_a_reused_connection() {
     assert!(matches!(first, Err(ExchangeError::Timeout)), "{first:?}");
     hold.notify_one();
     assert!(
-        wait_until(Duration::from_secs(5), || srv.seen.conns.load(Ordering::SeqCst) == 1).await,
+        wait_until(Duration::from_secs(5), || srv
+            .seen
+            .conns
+            .load(Ordering::SeqCst)
+            == 1)
+        .await,
         "the held handshake completed"
     );
     let second = ask(&up).await;
@@ -637,10 +652,7 @@ async fn ups_002_doq_a_slow_bootstrap_lookup_does_not_use_up_the_handshake_bound
         if ask(&up).await.is_ok() {
             break start.elapsed();
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(12),
-            "never connected"
-        );
+        assert!(start.elapsed() < Duration::from_secs(12), "never connected");
     };
     assert!(
         answered < Duration::from_secs(8),

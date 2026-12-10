@@ -8669,9 +8669,30 @@ mod ad_tests {
         assert_eq!(
             got,
             [
-                ("neither, then AD only", false, true, false, true, vec![true]),
-                ("AD only, then neither", true, false, false, true, vec![true]),
-                ("DO only, then neither", true, false, false, false, vec![true, true]),
+                (
+                    "neither, then AD only",
+                    false,
+                    true,
+                    false,
+                    true,
+                    vec![true]
+                ),
+                (
+                    "AD only, then neither",
+                    true,
+                    false,
+                    false,
+                    true,
+                    vec![true]
+                ),
+                (
+                    "DO only, then neither",
+                    true,
+                    false,
+                    false,
+                    false,
+                    vec![true, true]
+                ),
             ],
             "per order: AD on each answer, which came from the cache, the upstream's AD bits"
         );
