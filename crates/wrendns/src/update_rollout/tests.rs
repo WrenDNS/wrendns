@@ -2659,9 +2659,9 @@ fn clu_902_latest_view_round_trips_and_is_kept_per_primary() {
     )
     .unwrap();
     assert_eq!(min.checked_s, 0);
-    remember_latest("pi-1", v.clone());
-    assert_eq!(forwarded_latest("pi-1"), Some(v));
-    assert_eq!(forwarded_latest("pi-2"), None);
+    remember_latest("node-a", v.clone());
+    assert_eq!(forwarded_latest("node-a"), Some(v));
+    assert_eq!(forwarded_latest("node-b"), None);
 }
 
 // REQ: CLU-902, OPS-004 (ADR-1125 point 31) — the fallback's premise: a primary built before `check`
