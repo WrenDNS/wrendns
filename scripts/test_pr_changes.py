@@ -17,8 +17,8 @@ assert SPEC and SPEC.loader
 pr_changes = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pr_changes)
 
-ALL = {"code": True, "ui": True, "native": True}
-NONE = {"code": False, "ui": False, "native": False}
+ALL = {"code": True, "ui": True, "native": True, "cmdb": True}
+NONE = {"code": False, "ui": False, "native": False, "cmdb": False}
 
 
 def nul(*paths: str) -> bytes:
@@ -54,6 +54,12 @@ class Classify(unittest.TestCase):
     def test_ops_004_native(self):
         for p in ("deploy/compose/e2e.sh", "deploy/systemd/guided-e2e.sh", "deploy/grafana/build.py"):
             self.assertEqual(pr_changes.classify(p), "NATIVE", p)
+
+    def test_dsc_918_companion_paths(self):
+        self.assertEqual(pr_changes.classify("crates/wrendns-cmdb/src/api.rs"), "CMDB")
+        self.assertEqual(pr_changes.classify("crates/wrendns-cmdb/tests/x.rs"), "CMDB")
+        self.assertEqual(pr_changes.classify("crates/wrendns-cmdb/Cargo.toml"), "CODE")
+        self.assertEqual(pr_changes.classify("crates/wrendns-cmdb-other/src/a.rs"), "CODE")
 
     def test_ops_004_the_files_the_crates_read_are_code(self):
         for p in (
@@ -103,21 +109,37 @@ class Decide(unittest.TestCase):
 
     def test_ops_004_ui_only(self):
         self.assertEqual(
-            pr_changes.decide(["ui/src/x.ts", "README.md"]), {"code": False, "ui": True, "native": False}
+            pr_changes.decide(["ui/src/x.ts", "README.md"]), {"code": False, "ui": True, "native": False, "cmdb": False}
         )
 
     def test_ops_004_deploy_only(self):
         self.assertEqual(
-            pr_changes.decide(["deploy/compose/compose.yaml"]), {"code": False, "ui": False, "native": True}
+            pr_changes.decide(["deploy/compose/compose.yaml"]), {"code": False, "ui": False, "native": True, "cmdb": False}
         )
 
     def test_ops_004_ui_and_deploy(self):
         self.assertEqual(
-            pr_changes.decide(["ui/a.ts", "deploy/b.sh"]), {"code": False, "ui": True, "native": True}
+            pr_changes.decide(["ui/a.ts", "deploy/b.sh"]), {"code": False, "ui": True, "native": True, "cmdb": False}
         )
 
     def test_ops_004_code_runs_everything(self):
         self.assertEqual(pr_changes.decide(["README.md", "crates/a/src/lib.rs"]), ALL)
+
+    def test_dsc_918_companion_sources_run_only_the_cmdb_job(self):
+        self.assertEqual(
+            pr_changes.decide(["crates/wrendns-cmdb/src/store.rs", "README.md"]),
+            {"code": False, "ui": False, "native": False, "cmdb": True},
+        )
+
+    def test_dsc_918_companion_manifest_and_shared_crates_run_everything(self):
+        for p in (
+            "crates/wrendns-cmdb/Cargo.toml",
+            "crates/wrendns-cmdb/tests/deps.rs",
+            "crates/wrendns-sqlite/src/lib.rs",
+            "crates/wrendns-observation/src/record.rs",
+            "Cargo.lock",
+        ):
+            self.assertEqual(pr_changes.decide([p]), ALL, p)
 
     def test_ops_004_empty_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -136,12 +158,12 @@ class Cli(unittest.TestCase):
     def test_ops_004_output_lines(self):
         r = run([], nul("ui/a.ts", 'docs/design/café "x".md'))
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stdout.decode(), "code=false\nui=true\nnative=false\n")
+        self.assertEqual(r.stdout.decode(), "code=false\nui=true\nnative=false\ncmdb=false\n")
 
     def test_ops_004_all(self):
         r = run(["--all"], b"")
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stdout.decode(), "code=true\nui=true\nnative=true\n")
+        self.assertEqual(r.stdout.decode(), "code=true\nui=true\nnative=true\ncmdb=true\n")
 
     def test_ops_004_empty_input_fails(self):
         for data in (b"", b"\0", b"\0\0"):
@@ -158,7 +180,7 @@ class Cli(unittest.TestCase):
     def test_ops_004_non_utf8_path_is_docs_by_prefix(self):
         r = run([], b"docs/design/\xff.md\0")
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stdout.decode(), "code=false\nui=false\nnative=false\n")
+        self.assertEqual(r.stdout.decode(), "code=false\nui=false\nnative=false\ncmdb=false\n")
 
 
 if __name__ == "__main__":
