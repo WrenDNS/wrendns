@@ -1244,20 +1244,48 @@ fn dsc_918_a_snapshot_after_compaction_keeps_the_history() {
 #[test]
 fn dsc_918_a_wrong_hash_or_window_is_refused() {
     let (_d, db) = db();
-    let mut a = json_of(&rec("unifi", "client-0", T0, T0 * 1000, "a", &mac_of(1)));
-    let b = json_of(&rec("unifi", "client-1", T0, T0 * 1000, "b", &mac_of(2)));
+    let mut a = json_of(&rec(
+        "external_x",
+        "client-0",
+        T0,
+        T0 * 1000,
+        "a",
+        &mac_of(1),
+    ));
+    let b = json_of(&rec(
+        "external_x",
+        "client-1",
+        T0,
+        T0 * 1000,
+        "b",
+        &mac_of(2),
+    ));
     a["body_hash"] = b["body_hash"].clone();
     let late = {
-        let mut v = json_of(&rec("unifi", "client-2", T0, T0 * 1000, "c", &mac_of(3)));
+        let mut v = json_of(&rec(
+            "external_x",
+            "client-2",
+            T0,
+            T0 * 1000,
+            "c",
+            &mac_of(3),
+        ));
         v["window"] = json!(T0 + HOUR);
         v
     };
     let old = {
-        let mut v = json_of(&rec("unifi", "client-3", T0, T0 * 1000, "d", &mac_of(4)));
+        let mut v = json_of(&rec(
+            "external_x",
+            "client-3",
+            T0,
+            T0 * 1000,
+            "d",
+            &mac_of(4),
+        ));
         v["window"] = json!(T0 - 2 * 86_400);
         v
     };
-    let (s, refused) = put(&db, T0 * 1000, Channel::Feed, vec![a, late, old, b]);
+    let (s, refused) = put(&db, T0 * 1000, Channel::Post, vec![a, late, old, b]);
     assert_eq!(s.stored, 1);
     let fields: Vec<&str> = refused.iter().map(|r| r.field.as_str()).collect();
     assert_eq!(fields, ["body_hash", "window", "window"]);
@@ -1613,4 +1641,148 @@ fn dsc_918_csv_unterminated_quote_and_duplicate_ids() {
     assert_eq!(c.duplicates, ["r1"]);
     assert_eq!(c.records.len(), 3);
     assert!(crate::import::csv_records("id,n\nr1,\"a\n", &map, &o).is_err());
+}
+
+/// REQ: DSC-918 (review M-new) - the claimed hash is refused only on POST and import: a node newer
+/// than the companion may hash with fields this build lacks. Its record is kept under the hash
+/// computed here, a `seen` that names the node's own hash finds the record's body, and a rebuild
+/// reads it back.
+#[test]
+fn dsc_918_a_hash_this_build_does_not_compute_is_kept_from_a_node() {
+    let (_d, db) = db();
+    let o = rec("unifi", "client-0", T0, (T0 + 5) * 1000, "n", &mac_of(1));
+    let mut full = json_of(&o);
+    full["body_hash"] = json!("00ff00ff00ff00ff");
+    let (s, refused) = put(&db, T0 * 1000, Channel::Feed, vec![full]);
+    assert_eq!((s.stored, refused.len()), (1, 0));
+    assert_eq!(
+        count(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM obs_body WHERE key = '{}'",
+                o.body_hash
+            )
+        ),
+        1
+    );
+    // The same body from the same node, a window later, as a `seen` of the node's hash.
+    let mut seen = rec(
+        "unifi",
+        "client-0",
+        T0 + HOUR,
+        (T0 + HOUR + 5) * 1000,
+        "n",
+        &mac_of(1),
+    );
+    seen.kind = Kind::Seen;
+    let mut seen = json_of(&seen);
+    seen["body_hash"] = json!("00ff00ff00ff00ff");
+    let (s, _) = put(&db, T0 * 1000, Channel::Feed, vec![seen]);
+    assert_eq!((s.stored, s.unknown_body), (1, 0));
+    // The same wrong hash on the POST route is refused.
+    let mut ext = json_of(&rec("external_x", "a", T0, T0 * 1000, "n", &mac_of(2)));
+    ext["body_hash"] = json!("00ff00ff00ff00ff");
+    assert_eq!(put(&db, T0 * 1000, Channel::Post, vec![ext]).1.len(), 1);
+    let before = rebuild::identity_dump(&db).unwrap();
+    let rep = rebuild::rebuild(&db, T0 * 1000).unwrap();
+    assert_eq!(rep.unreadable, 0);
+    assert_eq!(rebuild::identity_dump(&db).unwrap(), before);
+}
+
+/// REQ: DSC-918 (review L-new-1) - the disk cap compacts everything but each record's newest
+/// window, so a changed observation of the current window still replaces its row.
+#[test]
+fn dsc_918_the_cap_leaves_the_current_window_alone() {
+    let (_d, db) = db();
+    let at = |w: i64| (T0 + w * HOUR + 5) * 1000;
+    for w in 0..2 {
+        let vals: Vec<Value> = (0..40)
+            .map(|i| {
+                json_of(&rec(
+                    "unifi",
+                    &format!("c{i}"),
+                    T0 + w * HOUR,
+                    at(w),
+                    "n",
+                    &mac_of(i),
+                ))
+            })
+            .collect();
+        put(&db, at(w), Channel::Feed, vals);
+    }
+    db.write(|tx| {
+        tx.c.execute("UPDATE obs_body SET body = randomblob(40000)", [])?;
+        Ok(())
+    })
+    .unwrap();
+    let m = db
+        .write(|tx| store::maintain(tx, at(1) + 60_000, 1))
+        .unwrap();
+    assert!(m.cap_hit);
+    // The newest window of every record is still a row; the older one went into runs.
+    assert_eq!(
+        count(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM obs_window WHERE window = {}",
+                T0 + HOUR
+            )
+        ),
+        40
+    );
+    // A changed observation of that window replaces its row; it is not Stale.
+    let changed = rec(
+        "unifi",
+        "c0",
+        T0 + HOUR,
+        at(1) + 30_000,
+        "renamed",
+        &mac_of(0),
+    );
+    let (s, _) = put(&db, at(1), Channel::Feed, vec![json_of(&changed)]);
+    assert_eq!((s.replaced, s.stale), (1, 0));
+}
+
+/// REQ: DSC-920 (review L-new-2, L-new-3) - a record whose observations are all gone keeps its
+/// identity evidence and its stamped location through a rebuild, and the replay of a run does not
+/// move its `last_seen` back.
+#[test]
+fn dsc_920_rebuild_keeps_the_evidence_and_last_seen_of_a_dropped_record() {
+    let (_d, db) = db();
+    let at = |w: i64| (T0 + w * HOUR + 7) * 1000;
+    for w in 0..6 {
+        let mut o = rec("unifi", "client-0", T0 + w * HOUR, at(w), "n", &mac_of(1));
+        o.location = Some("main".into());
+        o.fqdn = Some("n.example.test".into());
+        let o = o.finish().unwrap();
+        put(&db, at(w), Channel::Feed, vec![json_of(&o)]);
+    }
+    // Everything into one run, then the run is past retention: no observation is left.
+    db.write(|tx| store::compact(tx, T0 + 10 * HOUR)).unwrap();
+    let last_seen = |db: &Db| count(db, "SELECT last_seen FROM source_record");
+    assert_eq!(last_seen(&db), at(5));
+    let ident = count(&db, "SELECT COUNT(*) FROM ci_ident");
+    assert!(ident >= 2);
+    rebuild::rebuild(&db, at(5)).unwrap();
+    assert_eq!(
+        last_seen(&db),
+        at(5),
+        "the run's synthetic time did not move it back"
+    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM ci_ident"), ident);
+    assert_eq!(count(&db, "SELECT last_obs FROM source_record"), at(5));
+    // Now with no retained observation at all.
+    db.write(|tx| store::maintain(tx, at(5) + 401 * DAY * 1000, 0))
+        .unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM obs_run"), 0);
+    rebuild::rebuild(&db, at(5)).unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM ci_ident"), ident);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM site_xwalk WHERE method = 'stamped'"
+        ),
+        1
+    );
+    assert_eq!(last_seen(&db), at(5));
 }

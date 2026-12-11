@@ -142,6 +142,11 @@ fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
         }
     }
     drop(triple);
+    // The replay of a run puts a synthetic time on a record; what it last really said stands.
+    tx.c.execute(
+        "UPDATE source_record SET last_obs = MAX(last_obs, last_seen)",
+        [],
+    )?;
     for (rid, state, miss) in swept {
         tx.c.execute(
             "UPDATE source_record SET state = ?2, miss = ?3 WHERE rid = ?1",
@@ -202,11 +207,12 @@ fn seed_from_decisions(tx: &Tx<'_>) -> Result<()> {
         cat: Option<String>,
         class: Option<String>,
         name: Option<String>,
+        body: Option<String>,
     }
     let seeds: Vec<Seed> = {
         let mut st = tx.c.prepare(
             "SELECT d.uid, d.at_ms, d.detail, s.source_system, s.source_instance, s.source_record_id,
-                    s.first_seen, s.last_seen, s.state, s.ci_category, s.ci_class, s.name
+                    s.first_seen, s.last_seen, s.state, s.ci_category, s.ci_class, s.name, s.body
              FROM decision d JOIN source_record s ON s.source_system = d.source_system
               AND s.source_instance = d.source_instance AND s.source_record_id = d.source_record_id
              WHERE d.kind = 'mint' AND d.uid IS NOT NULL ORDER BY d.id",
@@ -223,6 +229,7 @@ fn seed_from_decisions(tx: &Tx<'_>) -> Result<()> {
                 cat: r.get(9)?,
                 class: r.get(10)?,
                 name: r.get(11)?,
+                body: r.get(12)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?
@@ -254,6 +261,24 @@ fn seed_from_decisions(tx: &Tx<'_>) -> Result<()> {
                 if s.state == "gone" { "gone" } else { "active" }
             ],
         )?;
+        // Its identity evidence and its stamped location come from the body it last had, kept
+        // whether or not an observation of it is retained.
+        if let Some(key) = &s.body
+            && let Some((obs, _)) = crate::ingest::read_body(tx, key)?
+        {
+            crate::identity::index(tx, &s.uid, &obs)?;
+            if let Some(loc) = &obs.location {
+                crate::identity::note_site(
+                    tx,
+                    loc,
+                    &s.key.0,
+                    &s.key.1,
+                    &crate::identity::site_of(&obs),
+                    "stamped",
+                    s.last,
+                )?;
+            }
+        }
     }
     Ok(())
 }

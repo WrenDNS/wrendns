@@ -102,9 +102,15 @@ pub fn read_record(
         field: String::new(),
         reason: e.to_string(),
     })?;
-    // The claimed body hash of a full record is checked, so a wrong one cannot point the record at
-    // another record's body (the bodies are keyed by it).
-    if obs.kind == Kind::Full && obs.body_hash != obs.compute_body_hash() {
+    // The claimed body hash of a full record from an external system or a file is checked, so a
+    // wrong one cannot point the record at another record's body (the bodies are keyed by the
+    // hash). A node's feed is not refused for it: a node newer than the companion may hash a
+    // body with fields this build does not know, and the companion keys such a body by the hash
+    // it computes itself (see `apply`).
+    if channel == Channel::Post
+        && obs.kind == Kind::Full
+        && obs.body_hash != obs.compute_body_hash()
+    {
         return Err(refuse(
             "body_hash",
             "does not match the normalised fields of the record",
@@ -267,15 +273,41 @@ pub fn apply(
         format!("o:{}", obs.obs_id)
     } else if ann.any() {
         format!("e:{}", obs.obs_id)
+    } else if obs.kind == Kind::Full {
+        // Keyed by the hash computed here, not the one claimed.
+        obs.compute_body_hash().to_string()
     } else {
         obs.body_hash.to_string()
     };
-    let have_body: bool =
-        tx.c.query_row("SELECT 1 FROM obs_body WHERE key = ?1", [&body_key], |_| {
-            Ok(true)
-        })
-        .optional()?
-        .unwrap_or(false);
+    let body_exists = |key: &str| -> Result<bool> {
+        Ok(tx
+            .c
+            .query_row("SELECT 1 FROM obs_body WHERE key = ?1", [key], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false))
+    };
+    let mut body_key = body_key;
+    let mut have_body = body_exists(&body_key)?;
+    if obs.kind != Kind::Full && !have_body && !ann.any() {
+        // A `seen` or `gone` names the hash its node computed; when that is not one this build
+        // computes (a newer node), the record's current body stands for it.
+        if let Some(rid) = rid {
+            let current: Option<String> =
+                tx.c.query_row(
+                    "SELECT body FROM source_record WHERE rid = ?1",
+                    [rid],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if let Some(key) = current
+                && body_exists(&key)?
+            {
+                body_key = key;
+                have_body = true;
+            }
+        }
+    }
     if obs.kind != Kind::Full {
         if ann.any() {
             // A `seen` that carries `outbound` or `echo_of` has no body to look for and none
@@ -473,7 +505,7 @@ pub fn update_state(
             "present"
         };
         tx.c.execute(
-            "UPDATE source_record SET body = ?2, last_seen = ?3, last_obs = ?3, state = ?4, miss = 0,
+            "UPDATE source_record SET body = ?2, last_seen = MAX(last_seen, ?3), last_obs = ?3, state = ?4, miss = 0,
                     origin = ?5, snap = CASE WHEN ?6 > 0 THEN ?6 ELSE snap END,
                     ci_category = COALESCE(?7, ci_category), ci_class = COALESCE(?8, ci_class),
                     name = COALESCE(?9, name),

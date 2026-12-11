@@ -339,20 +339,29 @@ type Run = (i64, i64, i64, i64, i64, String, bool);
 /// `obs_run` rows. A run answers "what did this source say in window W" exactly: its windows are
 /// `first_window + i * stride` for `i < count`. Outbound rows are never compacted. A window a run
 /// already covers is dropped, never turned into a second run, and a run is never replaced.
-#[allow(clippy::too_many_lines)]
 pub fn compact(tx: &Tx<'_>, cutoff_window: i64) -> Result<u64> {
+    compact_with(tx, cutoff_window, false)
+}
+
+/// [`compact`], and with `keep_latest` the newest window row of every record stays a row: the
+/// disk cap compacts everything else, but a changed observation of the current window must still
+/// replace its row, not meet a run that covers it.
+#[allow(clippy::too_many_lines)]
+pub fn compact_with(tx: &Tx<'_>, cutoff_window: i64, keep_latest: bool) -> Result<u64> {
     struct Row {
         rid: i64,
         window: i64,
         body: String,
         gone: bool,
     }
+    let newest_stays = "AND (?2 = 0 OR window < (SELECT MAX(w2.window) FROM obs_window w2
+                                                  WHERE w2.rid = obs_window.rid AND w2.outbound = 0))";
     let rows: Vec<Row> = {
-        let mut st = tx.c.prepare(
+        let mut st = tx.c.prepare(&format!(
             "SELECT rid, window, body, kind FROM obs_window
-             WHERE outbound = 0 AND window < ?1 ORDER BY rid, window",
-        )?;
-        let it = st.query_map([cutoff_window], |r| {
+             WHERE outbound = 0 AND window < ?1 {newest_stays} ORDER BY rid, window"
+        ))?;
+        let it = st.query_map(rusqlite::params![cutoff_window, keep_latest], |r| {
             Ok(Row {
                 rid: r.get(0)?,
                 window: r.get(1)?,
@@ -454,8 +463,8 @@ pub fn compact(tx: &Tx<'_>, cutoff_window: i64) -> Result<u64> {
     }
     drop(upsert);
     let n = tx.c.execute(
-        "DELETE FROM obs_window WHERE outbound = 0 AND window < ?1",
-        [cutoff_window],
+        &format!("DELETE FROM obs_window WHERE outbound = 0 AND window < ?1 {newest_stays}"),
+        rusqlite::params![cutoff_window, keep_latest],
     )?;
     Ok(n as u64)
 }
@@ -505,7 +514,7 @@ pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintaine
     }
     // Over the cap: compact everything first, then drop the oldest runs, 500 at a time.
     out.cap_hit = true;
-    out.compacted += compact(tx, secs + 1)?;
+    out.compacted += compact_with(tx, secs + 1, true)?;
     while tx.used_bytes()? > cap {
         let n = tx.c.execute(
             "DELETE FROM obs_run WHERE (rid, first_window) IN
