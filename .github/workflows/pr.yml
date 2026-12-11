@@ -32,6 +32,7 @@ jobs:
       code: ${{ steps.diff.outputs.code }}
       ui: ${{ steps.diff.outputs.ui }}
       native: ${{ steps.diff.outputs.native }}
+      cmdb: ${{ steps.diff.outputs.cmdb }}
       dhcp: ${{ steps.diff.outputs.dhcp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -367,15 +368,37 @@ jobs:
         with:
           fail-on-severity: high
 
+  # REQ: DSC-918 (T31.11a) - the CMDB companion's own sources (crates/wrendns-cmdb/ apart from its
+  # manifest): format, lint and test that crate alone. A change that also touches a shared crate, the
+  # manifest or the lockfile is CODE and runs the whole tier instead (`code` true), so this job then
+  # steps aside.
+  cmdb:
+    needs: changes
+    if: needs.changes.outputs.cmdb == 'true' && needs.changes.outputs.code != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
+        with: { components: "clippy, rustfmt" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt -p wrendns-cmdb --check
+      - run: cargo clippy -p wrendns-cmdb --all-targets -- -D warnings
+      - run: cargo test -p wrendns-cmdb
+      - run: cargo check -p wrendns-cmdb --release
+
   # The one required check. It needs every other job in this file, so a failure anywhere is a
   # failure here; it runs even when a needed job failed or was skipped (`if: always()`), and
   # scripts/pr_ok.py passes only when no needed job failed, was cancelled or has an unknown result.
   # A job skipped because its dependency failed is covered because that dependency is itself in
   # `needs`: if `changes` fails, fmt, clippy, test, deny, ui and native-lite are all skipped, and
-  # `changes` still fails pr-ok. Jobs covered: changes, fmt, clippy, test, dhcp-sim, deny, site,
+  # `changes` still fails pr-ok. Jobs covered: changes, fmt, clippy, test, dhcp-sim, cmdb, deny, site,
   # privacy, ui, native-lite and dependency-review. Add every new job to `needs`.
   pr-ok:
-    needs: [changes, fmt, clippy, test, dhcp-sim, deny, site, privacy, ui, native-lite, dependency-review]
+    needs: [changes, fmt, clippy, test, dhcp-sim, cmdb, deny, site, privacy, ui, native-lite, dependency-review]
     if: always()
     runs-on: ubuntu-latest
     permissions:

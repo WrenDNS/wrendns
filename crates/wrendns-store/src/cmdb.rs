@@ -289,54 +289,19 @@ const ATTR_PRIMER: &[u8] = b"{\"addresses\":[\"\"],\"ap\":\"\",\"attached_owner\
 /// The most a record's attributes can inflate to (well above the cap on what is written).
 const ATTRS_INFLATE_MAX: usize = 64 * 1024;
 
-struct Codec {
-    comp: zstd::bulk::Compressor<'static>,
-    decomp: zstd::bulk::Decompressor<'static>,
-}
-
-fn codec() -> &'static Mutex<Option<Codec>> {
-    static CODEC: std::sync::OnceLock<Mutex<Option<Codec>>> = std::sync::OnceLock::new();
-    CODEC.get_or_init(|| {
-        let made = (|| {
-            Some(Codec {
-                comp: zstd::bulk::Compressor::with_dictionary(3, ATTR_PRIMER).ok()?,
-                decomp: zstd::bulk::Decompressor::with_dictionary(ATTR_PRIMER).ok()?,
-            })
-        })();
-        Mutex::new(made)
-    })
+fn packer() -> &'static wrendns_sqlite::Packer {
+    static PACKER: std::sync::OnceLock<wrendns_sqlite::Packer> = std::sync::OnceLock::new();
+    PACKER.get_or_init(|| wrendns_sqlite::Packer::new(ATTR_PRIMER, 3, ATTRS_INFLATE_MAX))
 }
 
 /// A record's attributes as stored.
 fn encode_attrs(json: &str) -> SqlValue {
-    let packed = {
-        let mut g = codec().lock().unwrap_or_else(PoisonError::into_inner);
-        g.as_mut()
-            .and_then(|c| c.comp.compress(json.as_bytes()).ok())
-    };
-    match packed {
-        Some(b) if b.len() < json.len() => SqlValue::Blob(b),
-        _ => SqlValue::Text(json.to_owned()),
-    }
+    packer().encode(json)
 }
 
 /// The attribute JSON of a stored value.
 fn decode_attrs(v: ValueRef<'_>) -> String {
-    match v {
-        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
-        ValueRef::Blob(b) => {
-            let out = {
-                let mut g = codec().lock().unwrap_or_else(PoisonError::into_inner);
-                g.as_mut()
-                    .and_then(|c| c.decomp.decompress(b, ATTRS_INFLATE_MAX).ok())
-            };
-            out.map_or_else(
-                || "{}".to_owned(),
-                |o| String::from_utf8_lossy(&o).into_owned(),
-            )
-        }
-        _ => "{}".to_owned(),
-    }
+    packer().decode(v)
 }
 
 fn record_of(r: &Row<'_>) -> rusqlite::Result<RecordRow> {
@@ -413,33 +378,16 @@ pub struct CmdbDb {
     r: Mutex<Connection>,
 }
 
-fn tune(conn: &Connection) -> Result<()> {
-    conn.busy_timeout(Duration::from_secs(5))?;
-    // Records are about 800 bytes: bigger pages waste less at the end of each (only a new file
-    // takes the size; an existing one keeps its own).
-    conn.pragma_update(None, "page_size", PAGE_SIZE)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.pragma_update(None, "temp_store", "MEMORY")?;
-    conn.pragma_update(None, "cache_size", -CACHE_KIB)?;
-    // REQ: API-014 (ADR-1118, note of 2026-12-01) - a rewritten or deleted record's old bytes are
-    // overwritten, as in the state database: an address an older version stored with its
-    // password leaves no copy in unused space once the start rewrites it.
-    conn.pragma_update(None, "secure_delete", "ON")?;
-    Ok(())
-}
-
-/// Creates the file with mode 0600 before SQLite does (the WAL and the shared-memory file take
-/// their mode from it).
-fn create_private(path: &Path) -> std::io::Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path).map(|_| ())
+fn tune(conn: &Connection, cache_kib: i64) -> Result<()> {
+    Ok(wrendns_sqlite::tune(
+        conn,
+        wrendns_sqlite::Tuning {
+            // Records are about 800 bytes: bigger pages waste less at the end of each (only a
+            // new file takes the size; an existing one keeps its own).
+            page_size: PAGE_SIZE,
+            cache_kib,
+        },
+    )?)
 }
 
 /// REQ: DSC-919 (T42.1, ADR-1118 point 3) - the device CI a MAC selects in an existing `cmdb.db`,
@@ -496,13 +444,12 @@ impl DeviceLookup {
 impl CmdbDb {
     /// Opens (creating if needed) `path` and applies pending migrations.
     pub fn open(path: &Path) -> Result<Self> {
-        create_private(path)?;
+        wrendns_sqlite::create_private(path)?;
         let w = Connection::open(path)?;
-        tune(&w)?;
+        tune(&w, CACHE_KIB)?;
         let r = Connection::open(path)?;
-        tune(&r)?;
         // The reader (the API's pages) needs little cache.
-        r.pragma_update(None, "cache_size", -READER_CACHE_KIB)?;
+        tune(&r, READER_CACHE_KIB)?;
         let db = Self {
             path: path.to_path_buf(),
             w: Mutex::new(w),
@@ -523,31 +470,7 @@ impl CmdbDb {
 
     fn migrate(&self) -> Result<()> {
         let mut conn = self.wconn();
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-            [],
-        )?;
-        loop {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let done: usize = tx
-                .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()?
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0);
-            let Some(sql) = MIGRATIONS.get(done) else {
-                break;
-            };
-            tx.execute_batch(sql)?;
-            tx.execute(
-                "INSERT INTO meta (key, value) VALUES ('schema', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [done.saturating_add(1).to_string()],
-            )?;
-            tx.commit()?;
-        }
-        Ok(())
+        Ok(wrendns_sqlite::migrate(&mut conn, MIGRATIONS)?)
     }
 
     /// Runs `f` in one immediate transaction on the writer connection. The stamp counter is kept

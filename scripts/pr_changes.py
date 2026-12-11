@@ -5,7 +5,7 @@ NFR-005; ADR-1073).
 
 Reads the changed paths from stdin, separated by NUL (the workflow pipes
 `git -c core.quotePath=false diff -z --name-only --no-renames "$BASE_SHA" HEAD`), and prints three
-lines for $GITHUB_OUTPUT: `code=true|false`, `ui=true|false`, `native=true|false`. `--all` prints all
+lines for $GITHUB_OUTPUT: `code=true|false`, `ui=true|false`, `native=true|false`, `cmdb=true|false`. `--all` prints all
 three as true without reading anything (workflow_dispatch).
 
 Every path is exactly one of:
@@ -13,11 +13,15 @@ Every path is exactly one of:
   DOCS    affects no job (the explicit list below, each entry checked: see DOCS_RULES)
   UI      read by the ui job only
   NATIVE  read by the native-lite job only
+  CMDB    the CMDB companion's own sources (T31.11a): read by the cmdb job only
   CODE    everything else
 
 UNKNOWN PATHS RUN EVERYTHING. CODE is the default for any path no explicit rule matches, so a new
 directory or file the lists do not know runs every job. `code` is true when any path is CODE; `ui` is
-true when `code` is true or any path is UI; `native` is true when `code` is true or any path is NATIVE.
+true when `code` is true or any path is UI; `native` is true when `code` is true or any path is NATIVE;
+`cmdb` is true when `code` is true or any path is CMDB. The cmdb job formats, lints and tests the
+companion's crate alone, so a change inside it does not run the node's whole tier; the shared crates it
+links (`wrendns-observation`, `wrendns-sqlite`), the crate's manifest and the lockfile are CODE.
 
   exit 0  the three lines were printed
   exit 1  the input holds no path (an empty diff is an error, never "nothing changed")
@@ -44,7 +48,12 @@ CODE_RULES = (
     "docs/examples/",  # wrendns-config tests/config.rs include_str! of wrendns.toml
     "scripts/pr_changes.py",  # the classification itself: a change to it changes what is tested
     "scripts/pr_ok.py",  # the pr-ok verdict, likewise
+    "crates/wrendns-cmdb/Cargo.toml",  # a new dependency runs cargo-deny and the whole tier
+    "crates/wrendns-cmdb/tests/deps.rs",  # reads Cargo.lock, which only CODE paths change
 )
+
+# Read only by the cmdb job: the companion's own sources and tests (T31.11a; its Cargo.toml is CODE).
+CMDB_RULES = ("crates/wrendns-cmdb/",)
 
 # Read only by the ui job: ui/ (its build and tests), the OpenAPI lint ruleset, and the help
 # glossary that the UI imports (ui/src/lib/help.ts, ui/scripts/check-help.mjs; no crate reads it).
@@ -84,13 +93,15 @@ def _under(path: str, rules: tuple[str, ...]) -> bool:
 
 
 def classify(path: str) -> str:
-    """Return "DOCS", "UI", "NATIVE" or "CODE" for one repository path. The default is CODE."""
+    """Return "DOCS", "UI", "NATIVE", "CMDB" or "CODE" for one repository path. The default is CODE."""
     if _under(path, CODE_RULES):
         return "CODE"
     if _under(path, UI_RULES):
         return "UI"
     if _under(path, NATIVE_RULES):
         return "NATIVE"
+    if _under(path, CMDB_RULES):
+        return "CMDB"
     if not _under(path, NOT_DOCS) and (
         _under(path, DOCS_RULES) or any(p.fullmatch(path) for p in DOCS_PATTERNS)
     ):
@@ -99,7 +110,7 @@ def classify(path: str) -> str:
 
 
 def decide(paths: list[str]) -> dict[str, bool]:
-    """The three outputs for a non-empty list of paths. Raises ValueError on an empty list."""
+    """The four outputs for a non-empty list of paths. Raises ValueError on an empty list."""
     paths = [p for p in paths if p]
     if not paths:
         raise ValueError("no changed paths: an empty diff is an error, not 'nothing changed'")
@@ -109,11 +120,12 @@ def decide(paths: list[str]) -> dict[str, bool]:
         "code": code,
         "ui": code or "UI" in classes,
         "native": code or "NATIVE" in classes,
+        "cmdb": code or "CMDB" in classes,
     }
 
 
 def render(outputs: dict[str, bool]) -> str:
-    return "".join(f"{k}={'true' if outputs[k] else 'false'}\n" for k in ("code", "ui", "native"))
+    return "".join(f"{k}={'true' if outputs[k] else 'false'}\n" for k in ("code", "ui", "native", "cmdb"))
 
 
 def emit(outputs: dict[str, bool]) -> None:
@@ -124,7 +136,7 @@ def emit(outputs: dict[str, bool]) -> None:
 
 def main(argv: list[str], stdin) -> int:
     if argv == ["--all"]:
-        emit({"code": True, "ui": True, "native": True})
+        emit({"code": True, "ui": True, "native": True, "cmdb": True})
         return 0
     if argv:
         print("usage: pr_changes.py [--all]  (NUL-separated paths on stdin)", file=sys.stderr)

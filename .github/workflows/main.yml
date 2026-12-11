@@ -77,6 +77,7 @@ jobs:
                   "crates/wrendns-store/**",
                   "crates/wrendns-config/**",
                   "crates/wrendns-observation/**",
+                  "crates/wrendns-sqlite/**",
                   "Cargo.lock",
                   "Dockerfile",
                   "deploy/cluster3/**",

@@ -25,6 +25,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 # REQ: DSC-906 (T31.2) - the rows replicated to a standby travel as JSON (already in the tree).
 serde_json = "1.0.151"
+# REQ: DSC-918 (T31.11a, ADR-1118 note (a)) - the SQLite helpers the CMDB and the DHCP store used privately,
+# now shared with the CMDB companion.
+wrendns-sqlite = { path = "../wrendns-sqlite" }
 wrendns-telemetry = { version = "1.1.0", path = "../wrendns-telemetry" }
 thiserror = "2.0.21"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }

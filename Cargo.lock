@@ -3478,6 +3478,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-cmdb"
+version = "1.1.0"
+dependencies = [
+ "axum",
+ "base64",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "webpki-roots",
+ "wrendns-cmdb",
+ "wrendns-observation",
+ "wrendns-sqlite",
+]
+
+[[package]]
 name = "wrendns-config"
 version = "1.1.0"
 dependencies = [
@@ -3644,6 +3672,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-sqlite"
+version = "1.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+ "zstd",
+]
+
+[[package]]
 name = "wrendns-store"
 version = "1.1.0"
 dependencies = [
@@ -3657,6 +3694,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "wrendns-dhcp",
+ "wrendns-sqlite",
  "wrendns-telemetry",
  "xxhash-rust",
  "zstd",

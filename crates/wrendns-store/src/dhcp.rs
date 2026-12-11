@@ -209,17 +209,6 @@ fn from_u32(i: i64, what: &str) -> Result<u32> {
     u32::try_from(i).map_err(|_| corrupt(what))
 }
 
-fn create_private(path: &Path) -> std::io::Result<()> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(path).map(|_| ())
-}
-
 const MIGRATION_1: &str = "
 CREATE TABLE leases (
     addr INTEGER PRIMARY KEY, client_kind INTEGER, client BLOB, state INTEGER NOT NULL,
@@ -376,7 +365,7 @@ impl DhcpStore {
     /// file that cannot be read is [`DhcpStoreError::Unreadable`].
     pub fn open(path: &Path, level: u8) -> Result<(Self, Opened)> {
         let existed = files::store_present(path);
-        if let Err(e) = create_private(path) {
+        if let Err(e) = wrendns_sqlite::create_private(path) {
             return Err(if existed {
                 DhcpStoreError::Unreadable(e.to_string())
             } else {
