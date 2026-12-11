@@ -173,7 +173,7 @@ mod tests {
         let long = format!("{{\"name\":\"{}\"}}", "a".repeat(400));
         let stored = p.encode(&long);
         assert!(matches!(stored, SqlValue::Blob(_)));
-        let v = rusqlite::types::Value::from(stored);
+        let v = stored;
         assert_eq!(p.decode(ValueRef::from(&v)), long);
         let short = p.encode("{}");
         assert!(matches!(short, SqlValue::Text(_)));

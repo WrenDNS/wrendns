@@ -3478,6 +3478,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-cmdb"
+version = "1.1.0"
+dependencies = [
+ "axum",
+ "base64",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "webpki-roots",
+ "wrendns-observation",
+ "wrendns-sqlite",
+]
+
+[[package]]
 name = "wrendns-config"
 version = "1.1.0"
 dependencies = [

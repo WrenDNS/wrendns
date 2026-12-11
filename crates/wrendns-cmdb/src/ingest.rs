@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-918, DSC-920 (T31.11a; design `docs/design/cmdb-companion.md` sections 3.5, 6.1 and
+//! 6.2) - what happens to an observation on its way in: the intake (`outbound` and `echo_of`
+//! refused on `POST /api/v1/observations` and the file import), the window rule, the bodies, and
+//! the latest state of the source record and its CI.
+//!
+//! **The window rule** (section 6.1). A source record has one window row per window; a later
+//! observation in the same window replaces it, except a record that carries `outbound`: each
+//! outbound correction is kept, in a row of its own keyed by its `obs_id`, so two corrections of
+//! one record within one window never merge. A later ordinary observation of the record in that
+//! window replaces only the ordinary row. At most [`OUTBOUND_CAP`] outbound rows are kept per
+//! source record per window; past that they are counted, not stored. `outbound` and `echo_of`
+//! are accepted only in records pulled from a paired node's feed ([`Channel::Feed`]).
+
+use rusqlite::{OptionalExtension, params};
+use serde_json::Value;
+use wrendns_observation::{Kind, Observation};
+
+use crate::identity::{self, Linked};
+use crate::store::{Result, Tx};
+
+/// The most outbound rows kept per source record per window (design section 6.1).
+pub const OUTBOUND_CAP: i64 = 64;
+/// The caps of design section 8.4: CIs and source records.
+pub const MAX_CIS: i64 = 65_536;
+pub const MAX_SOURCE_RECORDS: i64 = 262_144;
+
+/// Where a record came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// Pulled from a paired node's feed (its snapshot or its observation pages).
+    Feed,
+    /// `POST /api/v1/observations` or the file import: an external system or an import.
+    Post,
+}
+
+/// Why a record was refused at the door.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Refused {
+    /// Its position in the batch.
+    pub index: usize,
+    pub field: String,
+    pub reason: String,
+}
+
+/// The fields of a record the observation type does not carry (they are added within the major
+/// version by T44.4, design section 3.1): kept with the body of the record that has them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Annotations {
+    pub outbound: Option<Value>,
+    pub echo_of: Option<Value>,
+}
+
+impl Annotations {
+    /// Whether the record carries `outbound`.
+    pub fn is_outbound(&self) -> bool {
+        self.outbound.is_some()
+    }
+
+    fn any(&self) -> bool {
+        self.outbound.is_some() || self.echo_of.is_some()
+    }
+}
+
+/// Reads one record from JSON, as the channel allows. A record from [`Channel::Post`] is refused
+/// when it carries `outbound` or `echo_of`, or when its source is not `external_<name>` or
+/// `import`.
+pub fn read_record(
+    mut v: Value,
+    channel: Channel,
+    index: usize,
+) -> std::result::Result<(Observation, Annotations), Refused> {
+    let refuse = |field: &str, reason: &str| Refused {
+        index,
+        field: field.to_owned(),
+        reason: reason.to_owned(),
+    };
+    let Some(map) = v.as_object_mut() else {
+        return Err(refuse("", "a record is a JSON object"));
+    };
+    let ann = Annotations {
+        outbound: map.remove("outbound").filter(|v| !v.is_null()),
+        echo_of: map.remove("echo_of").filter(|v| !v.is_null()),
+    };
+    if channel == Channel::Post {
+        for (name, present) in [
+            ("outbound", ann.outbound.is_some()),
+            ("echo_of", ann.echo_of.is_some()),
+        ] {
+            if present {
+                return Err(refuse(
+                    name,
+                    "accepted only in records pulled from a paired node's feed",
+                ));
+            }
+        }
+    }
+    let obs: Observation = serde_json::from_value(v).map_err(|e| Refused {
+        index,
+        field: String::new(),
+        reason: e.to_string(),
+    })?;
+    if channel == Channel::Post {
+        let s = obs.source_system.as_str();
+        if !(obs.source_system.is_external() || s == "import") {
+            return Err(refuse(
+                "source_system",
+                "this route takes `external_<name>` or `import`",
+            ));
+        }
+    }
+    Ok((obs, ann))
+}
+
+/// How one record went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// A new window row.
+    Stored,
+    /// It replaced the window's ordinary row.
+    Replaced,
+    /// The same observation (`obs_id`) was already stored: nothing changed.
+    Duplicate,
+    /// A newer observation of the same window is already stored.
+    Stale,
+    /// A new outbound row.
+    OutboundStored,
+    /// The record already has [`OUTBOUND_CAP`] outbound rows in the window: counted only.
+    OutboundCapped,
+    /// A `seen` or `gone` for a body the store does not hold: a snapshot is needed.
+    UnknownBody,
+    /// The caps of design section 8.4 leave no room for a new source record.
+    NoRoom,
+}
+
+/// Counts of one batch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Summary {
+    pub stored: u64,
+    pub replaced: u64,
+    pub duplicate: u64,
+    pub stale: u64,
+    pub outbound_stored: u64,
+    pub outbound_capped: u64,
+    pub unknown_body: u64,
+    pub no_room: u64,
+    pub minted: u64,
+    /// Records that carried nothing to make a CI from (no MAC, serial or key): T31.12's review.
+    pub unlinked: u64,
+}
+
+impl Summary {
+    /// Adds an outcome.
+    pub fn add(&mut self, o: Outcome) {
+        match o {
+            Outcome::Stored => self.stored += 1,
+            Outcome::Replaced => self.replaced += 1,
+            Outcome::Duplicate => self.duplicate += 1,
+            Outcome::Stale => self.stale += 1,
+            Outcome::OutboundStored => self.outbound_stored += 1,
+            Outcome::OutboundCapped => self.outbound_capped += 1,
+            Outcome::UnknownBody => self.unknown_body += 1,
+            Outcome::NoRoom => self.no_room += 1,
+        }
+    }
+}
+
+/// One batch's context: who is ingesting and when.
+#[derive(Debug, Clone)]
+pub struct Batch<'a> {
+    /// The node (or empty) the records were pulled from: a snapshot's sweep applies to its own.
+    pub origin: &'a str,
+    pub now_ms: i64,
+    /// The snapshot number being taken, when a snapshot page is ingested.
+    pub snap: i64,
+    /// The CIs and the source records the caps still allow, counted once and used up as the
+    /// batch goes.
+    pub ci_room: i64,
+    pub record_room: i64,
+}
+
+impl<'a> Batch<'a> {
+    /// A batch starting now, with the room the caps leave.
+    pub fn start(tx: &Tx<'_>, origin: &'a str, now_ms: i64, snap: i64) -> Result<Self> {
+        let cis: i64 =
+            tx.c.query_row("SELECT COUNT(*) FROM ci", [], |r| r.get(0))?;
+        let recs: i64 =
+            tx.c.query_row("SELECT COUNT(*) FROM source_record", [], |r| r.get(0))?;
+        Ok(Self {
+            origin,
+            now_ms,
+            snap,
+            ci_room: MAX_CIS - cis,
+            record_room: MAX_SOURCE_RECORDS - recs,
+        })
+    }
+}
+
+/// The body JSON of a record as stored: the normalised record with the raw record, plus the
+/// annotations the observation type does not carry.
+fn body_json(obs: &Observation, ann: &Annotations) -> String {
+    let mut v = serde_json::to_value(obs).unwrap_or(Value::Null);
+    if let Some(m) = v.as_object_mut() {
+        if let Some(o) = &ann.outbound {
+            m.insert("outbound".to_owned(), o.clone());
+        }
+        if let Some(e) = &ann.echo_of {
+            m.insert("echo_of".to_owned(), e.clone());
+        }
+    }
+    v.to_string()
+}
+
+fn kind_code(k: Kind) -> i64 {
+    match k {
+        Kind::Full => 0,
+        Kind::Seen => 1,
+        Kind::Gone => 2,
+    }
+}
+
+/// Stores one observation: its window row and body, and (for an ordinary record) the latest state
+/// of its source record and the CI.
+#[allow(clippy::too_many_lines)]
+pub fn apply(
+    tx: &Tx<'_>,
+    batch: &mut Batch<'_>,
+    obs: &Observation,
+    ann: &Annotations,
+) -> Result<Outcome> {
+    let (system, instance, record) = (
+        obs.source_system.as_str(),
+        obs.source_instance.as_str(),
+        obs.source_record_id.as_str(),
+    );
+    let rid: Option<i64> =
+        tx.c.query_row(
+            "SELECT rid FROM source_record
+             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3",
+            params![system, instance, record],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // A seen or a gone names a body by its hash: a record the store has never seen full cannot
+    // be made from it.
+    // A record that carries `outbound` or `echo_of` has a body of its own, keyed by its `obs_id`
+    // (the prefix keeps it apart from a body keyed by its hash, and from the other kind).
+    let body_key = if ann.is_outbound() {
+        format!("o:{}", obs.obs_id)
+    } else if ann.any() {
+        format!("e:{}", obs.obs_id)
+    } else {
+        obs.body_hash.to_string()
+    };
+    let have_body: bool =
+        tx.c.query_row("SELECT 1 FROM obs_body WHERE key = ?1", [&body_key], |_| {
+            Ok(true)
+        })
+        .optional()?
+        .unwrap_or(false);
+    if obs.kind != Kind::Full && (rid.is_none() || !have_body) {
+        return Ok(Outcome::UnknownBody);
+    }
+    let rid =
+        if let Some(r) = rid {
+            r
+        } else {
+            if batch.record_room <= 0 {
+                return Ok(Outcome::NoRoom);
+            }
+            batch.record_room -= 1;
+            tx.c.execute(
+            "INSERT INTO source_record (source_system, source_instance, source_record_id, origin,
+                                        first_seen, last_seen, last_obs, snap)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0, ?6)",
+            params![system, instance, record, batch.origin, obs.observed_at, batch.snap],
+        )?;
+            tx.c.last_insert_rowid()
+        };
+    // A snapshot page counts the record as carried, whatever else happens to the row.
+    if batch.snap > 0 && !ann.is_outbound() {
+        tx.c.execute(
+            "UPDATE source_record SET snap = ?2, miss = 0, origin = ?3 WHERE rid = ?1",
+            params![rid, batch.snap, batch.origin],
+        )?;
+    }
+    let id = obs.obs_id.0.to_vec();
+    let outbound = ann.is_outbound();
+    let mut replaced = false;
+    // The window row first: a duplicate or a stale record changes nothing else.
+    if outbound {
+        let same: bool =
+            tx.c.query_row(
+                "SELECT 1 FROM obs_window WHERE obs_id = ?1 AND outbound = 1",
+                [&id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if same {
+            return Ok(Outcome::Duplicate);
+        }
+        let n: i64 = tx.c.query_row(
+            "SELECT COUNT(*) FROM obs_window WHERE rid = ?1 AND window = ?2 AND outbound = 1",
+            params![rid, obs.window],
+            |r| r.get(0),
+        )?;
+        if n >= OUTBOUND_CAP {
+            tx.bump_meta("outbound_capped", 1)?;
+            return Ok(Outcome::OutboundCapped);
+        }
+    } else {
+        let existing: Option<(Vec<u8>, i64)> =
+            tx.c.query_row(
+                "SELECT obs_id, observed_at FROM obs_window
+                 WHERE rid = ?1 AND window = ?2 AND outbound = 0",
+                params![rid, obs.window],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((old_id, old_at)) = &existing {
+            if *old_id == id {
+                return Ok(Outcome::Duplicate);
+            }
+            // The newer observation of a window stands; the same instant is decided by the id,
+            // so the same records in any order give the same rows.
+            if (*old_at, old_id.as_slice()) > (obs.observed_at, id.as_slice()) {
+                return Ok(Outcome::Stale);
+            }
+            tx.c.execute(
+                "DELETE FROM obs_window WHERE rid = ?1 AND window = ?2 AND outbound = 0",
+                params![rid, obs.window],
+            )?;
+            replaced = true;
+        }
+    }
+    if obs.kind == Kind::Full {
+        put_body(tx, &body_key, obs, ann, batch.now_ms)?;
+    } else {
+        tx.c.execute(
+            "UPDATE obs_body SET used_ms = MAX(used_ms, ?2) WHERE key = ?1",
+            params![body_key, batch.now_ms],
+        )?;
+    }
+    tx.c.execute(
+        "INSERT INTO obs_window (obs_id, rid, window, kind, body, outbound, observed_at, ingested_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![id, rid, obs.window, kind_code(obs.kind), body_key, outbound, obs.observed_at, batch.now_ms],
+    )?;
+    if !outbound {
+        update_state(tx, batch, rid, &body_key, obs, batch.origin, batch.snap)?;
+    }
+    Ok(if outbound {
+        Outcome::OutboundStored
+    } else if replaced {
+        Outcome::Replaced
+    } else {
+        Outcome::Stored
+    })
+}
+
+fn put_body(
+    tx: &Tx<'_>,
+    key: &str,
+    obs: &Observation,
+    ann: &Annotations,
+    now_ms: i64,
+) -> Result<()> {
+    let stored = tx.packer.encode(&body_json(obs, ann));
+    let n = tx.c.execute(
+        "INSERT OR IGNORE INTO obs_body (key, body, first_ms, used_ms) VALUES (?1, ?2, ?3, ?3)",
+        params![key, stored, now_ms],
+    )?;
+    if n == 0 {
+        tx.c.execute(
+            "UPDATE obs_body SET used_ms = MAX(used_ms, ?2) WHERE key = ?1",
+            params![key, now_ms],
+        )?;
+        return Ok(());
+    }
+    // The addresses of a new body, for display and search only (never an identifier).
+    for a in &obs.addresses {
+        tx.c.execute(
+            "INSERT OR IGNORE INTO obs_addr (body, ip, class) VALUES (?1, ?2, ?3)",
+            params![key, a.ip.to_string(), a.class],
+        )?;
+    }
+    Ok(())
+}
+
+/// The latest state of the source record, its location row and its CI. Used by [`apply`] and by a
+/// rebuild (which replays the stored observations through it).
+pub fn update_state(
+    tx: &Tx<'_>,
+    batch: &mut Batch<'_>,
+    rid: i64,
+    body_key: &str,
+    obs: &Observation,
+    origin: &str,
+    snap: i64,
+) -> Result<()> {
+    // Only the newest observation of a record sets its latest state (a late older one does not).
+    let last_obs: i64 = tx.c.query_row(
+        "SELECT last_obs FROM source_record WHERE rid = ?1",
+        [rid],
+        |r| r.get(0),
+    )?;
+    let newest = obs.observed_at >= last_obs;
+    if newest {
+        let state = if obs.kind == Kind::Gone {
+            "gone"
+        } else {
+            "present"
+        };
+        tx.c.execute(
+            "UPDATE source_record SET body = ?2, last_seen = ?3, last_obs = ?3, state = ?4, miss = 0,
+                    origin = ?5, snap = CASE WHEN ?6 > 0 THEN ?6 ELSE snap END,
+                    ci_category = COALESCE(?7, ci_category), ci_class = COALESCE(?8, ci_class),
+                    name = COALESCE(?9, name),
+                    first_seen = MIN(first_seen, ?3)
+             WHERE rid = ?1",
+            params![
+                rid,
+                body_key,
+                obs.observed_at,
+                state,
+                origin,
+                snap,
+                obs.ci_category.map(|c| format!("{c:?}").to_lowercase()),
+                obs.ci_class,
+                obs.name
+            ],
+        )?;
+    }
+    if obs.kind == Kind::Full
+        && let Some(loc) = &obs.location
+    {
+        identity::note_site(
+            tx,
+            loc,
+            obs.source_system.as_str(),
+            &obs.source_instance,
+            &identity::site_of(obs),
+            "stamped",
+            batch.now_ms,
+        )?;
+    }
+    match identity::link(tx, obs, batch.now_ms, &mut batch.ci_room)? {
+        Linked::Hit(uid) | Linked::Minted(uid) => {
+            if obs.kind == Kind::Full {
+                identity::index(tx, &uid, obs)?;
+            }
+        }
+        Linked::Unlinked | Linked::None => {}
+    }
+    Ok(())
+}
+
+/// Sweeps after a complete snapshot: a source record of `origin` the snapshot did not carry
+/// (`snap` differs) has missed one more complete snapshot, and is `gone` at the second (design
+/// section 3.3, ADR-924). A record the snapshot carried has `miss = 0`.
+pub fn sweep(tx: &Tx<'_>, origin: &str, snap: i64) -> Result<u64> {
+    tx.c.execute(
+        "UPDATE source_record SET miss = miss + 1 WHERE origin = ?1 AND snap <> ?2 AND state = 'present'",
+        params![origin, snap],
+    )?;
+    let gone: Vec<(String, String, String)> = {
+        let mut st = tx.c.prepare(
+            "SELECT source_system, source_instance, source_record_id FROM source_record
+             WHERE origin = ?1 AND snap <> ?2 AND state = 'present' AND miss >= 2",
+        )?;
+        st.query_map(params![origin, snap], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for (s, i, r) in &gone {
+        tx.c.execute(
+            "UPDATE source_record SET state = 'gone'
+             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3",
+            params![s, i, r],
+        )?;
+        tx.c.execute(
+            "UPDATE xwalk SET state = 'gone'
+             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3
+               AND state = 'active'",
+            params![s, i, r],
+        )?;
+    }
+    Ok(gone.len() as u64)
+}
+
+/// The envelope of a stored observation, read back for a rebuild or a display.
+pub fn read_body(tx: &Tx<'_>, key: &str) -> Result<Option<(Observation, Annotations)>> {
+    let Some(text) = tx.body_text(key)? else {
+        return Ok(None);
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return Ok(None);
+    };
+    Ok(read_record(v, Channel::Feed, 0).ok())
+}
+
+/// A JSON object map of a request body's `items`, or the body itself when it is one record or an
+/// array of them.
+pub fn records_of(body: Value) -> Vec<Value> {
+    match body {
+        Value::Array(a) => a,
+        Value::Object(mut m) => match m.remove("items") {
+            Some(Value::Array(a)) => a,
+            Some(other) => {
+                m.insert("items".to_owned(), other);
+                vec![Value::Object(m)]
+            }
+            None => vec![Value::Object(m)],
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Reads and stores a batch, one transaction. Refused records are listed, the rest go in.
+pub fn ingest_values(
+    tx: &Tx<'_>,
+    batch: &mut Batch<'_>,
+    values: Vec<Value>,
+    channel: Channel,
+) -> Result<(Summary, Vec<Refused>)> {
+    let mut sum = Summary::default();
+    let mut refused = Vec::new();
+    for (i, v) in values.into_iter().enumerate() {
+        match read_record(v, channel, i) {
+            Err(r) => refused.push(r),
+            Ok((mut obs, ann)) => {
+                obs.ingested_at = Some(batch.now_ms);
+                let room = batch.ci_room;
+                sum.add(apply(tx, batch, &obs, &ann)?);
+                sum.minted += u64::try_from(room - batch.ci_room).unwrap_or(0);
+                if obs.kind == Kind::Full
+                    && !obs.source_system.is_wren_app()
+                    && !identity::has_key(&obs)
+                {
+                    sum.unlinked += 1;
+                }
+            }
+        }
+    }
+    Ok((sum, refused))
+}
