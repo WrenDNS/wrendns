@@ -1,0 +1,78 @@
+# REQ: OPS-004 — an advisory code review of each pull request by Claude, paid from the owner's
+# Anthropic API key (secret ANTHROPIC_API_KEY). It is not a required check and does not gate `pr-ok`.
+#
+# Cost: it runs when a pull request is opened, reopened or marked ready for review, and again when
+# the label `ai-review` is added (remove and re-add it to review again after new pushes). It does not
+# run on every push. Claude Sonnet 5.5 reviews by default; a pull request labelled `ci:full` (cluster,
+# systemd or Helm paths) gets Claude Opus 5.5. `--max-turns` bounds one review.
+#
+# Trust: pull requests from forks are skipped (the job's `if`, and the action's own default
+# `allow_fork_prs: false`), so the key and the token never meet a fork's code. The action uses this
+# workflow's GITHUB_TOKEN (comments come from github-actions[bot]); no GitHub App and no OIDC token.
+# Claude may only read the checkout and post comments; it cannot push, run builds or run tests.
+name: ai-review
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, labeled]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
+      && (github.event.action != 'labeled' || github.event.label.name == 'ai-review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            You are reviewing a pull request to WrenDNS, a Rust and Svelte DNS server. The PR branch
+            is checked out in the working directory. Read AGENTS.md first: its rules are the
+            project's. Requirements live in spec/01, the roadmap and tasks in spec/10, the ADRs in
+            spec/11; a PR names its task (for example T31.20) and requirement IDs in its commits.
+
+            Review only what this PR changes (`gh pr diff`), reading surrounding code as needed. Look
+            for, in this order:
+            1. Correctness bugs: wrong results, data loss, races, panics, unbounded work or memory.
+            2. Security: authentication and authorization bypasses, injection, secrets in code or
+               logs, unsafe handling of untrusted input, cluster messages a member could forge.
+            3. The task's acceptance criteria in spec/10 that the change claims but does not meet,
+               and tests that would pass without the code they test.
+            4. Project rules from AGENTS.md (for example: every setting ships with its UI control,
+               new source files carry the SPDX header).
+
+            Verify each finding against the code before you report it. Do not report style,
+            formatting or naming preferences, and do not repeat what CI already checks (fmt,
+            clippy, tests). Never quote secrets, tokens, host names or IP addresses from the
+            repository in a comment.
+
+            Post at most 10 inline comments with `mcp__github_inline_comment__create_inline_comment`
+            (set `confirmed: true`), each with a severity (HIGH, MEDIUM or LOW), a concrete failure
+            scenario and a suggested fix. Then post one summary comment with `gh pr comment`:
+            the findings ranked by severity, or "No findings" with what you checked. Only post
+            GitHub comments; do not reply with review text as a message.
+          claude_args: |
+            --model ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') && 'claude-opus-5-5' || 'claude-sonnet-5-5' }}
+            --max-turns 40
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
