@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -104,7 +104,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                     "error": tx.meta("pull.error")?.filter(|e| !e.is_empty()),
                     "snapshots": tx.meta("pull.snapshots")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
                 },
-                "dev_signin": true,
+                "dev_signin": app.dev_token.is_some(),
             }))
         })
     })
@@ -116,7 +116,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
 }
 
 /// Stores the records of one request and answers with what became of each.
-async fn take(app: &App, values: Vec<Value>) -> Response {
+async fn take(app: &App, values: Vec<Value>, duplicate_ids: Vec<String>) -> Response {
     if values.is_empty() {
         return Problem::invalid("the request holds no record").into_response();
     }
@@ -143,7 +143,12 @@ async fn take(app: &App, values: Vec<Value>) -> Response {
             let code = if accepted == 0 { 422 } else { 200 };
             (
                 axum::http::StatusCode::from_u16(code).unwrap_or_default(),
-                Json(json!({"accepted": accepted, "refused": refused, "summary": sum})),
+                Json(json!({
+                    "accepted": accepted,
+                    "refused": refused,
+                    "summary": sum,
+                    "duplicate_ids": duplicate_ids,
+                })),
             )
                 .into_response()
         }
@@ -154,27 +159,42 @@ async fn take(app: &App, values: Vec<Value>) -> Response {
 /// `POST /api/v1/observations`: one record, an array of them, or `{"items": [...]}`; from an
 /// external system (`external_<name>`) or an import. A record that carries `outbound` or `echo_of`
 /// is refused (design section 3.5).
-async fn post_observations(State(app): State<App>, h: HeaderMap, body: Bytes) -> Response {
-    if let Err(p) = signed_in(&app, &h) {
-        return p.into_response();
-    }
+async fn post_observations(State(app): State<App>, req: Request) -> Response {
+    let (_, body) = match signed_in_body(&app, req).await {
+        Ok(b) => b,
+        Err(p) => return p.into_response(),
+    };
     let Ok(v) = serde_json::from_slice::<Value>(&body) else {
         return Problem::invalid("the body is not JSON").into_response();
     };
-    take(&app, ingest::records_of(v)).await
+    take(&app, ingest::records_of(v), Vec::new()).await
+}
+
+/// Checks the sign-in on the request's headers, and only then reads its body (at most
+/// [`MAX_BODY`]): an unauthenticated caller never makes the companion buffer 8 MiB.
+async fn signed_in_body(app: &App, req: Request) -> Result<(axum::http::Uri, Bytes), Problem> {
+    let (parts, body) = req.into_parts();
+    signed_in(app, &parts.headers)?;
+    let bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| {
+        Problem::new(
+            413,
+            Code::PayloadTooLarge,
+            format!("the body is more than {MAX_BODY} bytes"),
+        )
+    })?;
+    Ok((parts.uri, bytes))
 }
 
 /// `POST /api/v1/import?format=jsonl|csv&source=<external_name|import>&instance=<name>`, with
 /// `map=field:column,...` for a CSV: the file import (design section 3.5).
-async fn post_import(
-    State(app): State<App>,
-    h: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Response {
-    if let Err(p) = signed_in(&app, &h) {
-        return p.into_response();
-    }
+async fn post_import(State(app): State<App>, req: Request) -> Response {
+    let (uri, body) = match signed_in_body(&app, req).await {
+        Ok(b) => b,
+        Err(p) => return p.into_response(),
+    };
+    let Ok(Query(q)) = Query::<HashMap<String, String>>::try_from_uri(&uri) else {
+        return Problem::invalid("the query is not key=value pairs").into_response();
+    };
     let Ok(text) = std::str::from_utf8(&body) else {
         return Problem::invalid("the file is not UTF-8").into_response();
     };
@@ -191,13 +211,14 @@ async fn post_import(
         now_ms: crate::now_ms(),
     };
     let records = match get("format").unwrap_or("jsonl") {
-        "jsonl" => crate::import::jsonl_records(text),
-        "csv" => ColumnMap::parse(get("map").unwrap_or(""))
-            .and_then(|m| crate::import::csv_records(text, &m, &opts).map(|r| r.0)),
+        "jsonl" => crate::import::jsonl_records(text).map(|v| (v, Vec::new())),
+        "csv" => ColumnMap::parse(get("map").unwrap_or("")).and_then(|m| {
+            crate::import::csv_records(text, &m, &opts).map(|r| (r.records, r.duplicates))
+        }),
         other => Err(format!("`{other}` is not a format: jsonl or csv")),
     };
     match records {
-        Ok(v) => take(&app, v).await,
+        Ok((v, dups)) => take(&app, v, dups).await,
         Err(e) => Problem::invalid(e).into_response(),
     }
 }

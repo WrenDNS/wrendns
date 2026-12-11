@@ -8,11 +8,13 @@ use std::path::PathBuf;
 
 use crate::store::DEFAULT_MAX_DISK_MIB;
 
-/// Whether this build may run with the development-only sign-in: a debug build only. The real
+/// Whether this build may run with the development-only sign-in: a build made with the cargo
+/// feature `dev-signin` (off by default) and with debug assertions on. A release build, or a
+/// debug build made without the feature, can never accept it. The real
 /// sign-in through the node follows ADR-1121 (T31.11b); until then a release build has none and
 /// answers every API call 401, which is the safe state.
 pub const fn dev_signin_allowed(release_build: bool) -> bool {
-    !release_build
+    cfg!(feature = "dev-signin") && !release_build
 }
 
 /// The companion's settings.
@@ -92,7 +94,7 @@ impl Config {
         let dev_token = flag("--dev-token", "WRENDNS_CMDB_DEV_TOKEN").filter(|t| !t.is_empty());
         if dev_token.is_some() && !dev_signin_allowed(release_build) {
             return Err(
-                "the development-only sign-in is not available in a release build; the sign-in through the node follows ADR-1121"
+                "the development-only sign-in is only in a debug build made with `--features dev-signin`; the sign-in through the node follows ADR-1121"
                     .into(),
             );
         }
@@ -116,13 +118,19 @@ impl Config {
     }
 }
 
-/// The host of a node address, for the name its records are kept under.
+/// The host of a node address, for the name its records are kept under: no scheme, no user
+/// information, no port, and an IPv6 literal without its brackets.
 fn peer_of(url: &str) -> String {
-    url.split("://")
-        .nth(1)
-        .unwrap_or(url)
-        .split(['/', ':'])
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if let Some(v6) = authority.strip_prefix('[') {
+        return v6.split(']').next().unwrap_or_default().to_owned();
+    }
+    match authority.rsplit_once(':') {
+        Some((h, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            h.to_owned()
+        }
+        _ => authority.to_owned(),
+    }
 }

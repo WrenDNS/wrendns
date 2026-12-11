@@ -67,7 +67,7 @@ pub struct Options {
 }
 
 /// Splits CSV (RFC 4180: quoted fields, doubled quotes, CRLF or LF) into rows.
-pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
+pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, String> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
@@ -97,21 +97,35 @@ pub fn csv_rows(text: &str) -> Vec<Vec<String>> {
             (_, _) => field.push(c),
         }
     }
+    if quoted {
+        // Everything after the opening quote would be one cell: that is a broken file, not data.
+        return Err(format!(
+            "a quoted cell is never closed (it opens in row {})",
+            rows.len() + 1
+        ));
+    }
     if !field.is_empty() || !row.is_empty() {
         row.push(field);
         rows.push(row);
     }
-    rows
+    Ok(rows)
+}
+
+/// What a CSV file made.
+#[derive(Debug, Clone, Default)]
+pub struct CsvRecords {
+    pub records: Vec<Value>,
+    /// Rows with no record id, skipped.
+    pub skipped: usize,
+    /// Record ids that appear on more than one row (the rows make the same observation, so only
+    /// the first is stored; the caller is told).
+    pub duplicates: Vec<String>,
 }
 
 /// The records of a CSV file as JSON, one per data row; a row with no record id is skipped and
 /// counted in the second value.
-pub fn csv_records(
-    text: &str,
-    map: &ColumnMap,
-    o: &Options,
-) -> Result<(Vec<Value>, usize), String> {
-    let rows = csv_rows(text);
+pub fn csv_records(text: &str, map: &ColumnMap, o: &Options) -> Result<CsvRecords, String> {
+    let rows = csv_rows(text)?;
     let Some((head, data)) = rows.split_first() else {
         return Err("the file is empty".into());
     };
@@ -133,6 +147,8 @@ pub fn csv_records(
     let window = now_s - now_s.rem_euclid(o.window_secs.max(60));
     let mut out = Vec::new();
     let mut skipped = 0;
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut duplicates: Vec<String> = Vec::new();
     for r in data {
         let get = |f: &str| {
             col(f)
@@ -144,6 +160,9 @@ pub fn csv_records(
             skipped += 1;
             continue;
         };
+        if !seen_ids.insert(id.to_owned()) && !duplicates.iter().any(|d| d == id) {
+            duplicates.push(id.to_owned());
+        }
         let mut m = Map::new();
         m.insert("schema".into(), json!("wrendns.observation/1"));
         m.insert("source_system".into(), json!(o.source_system));
@@ -189,7 +208,11 @@ pub fn csv_records(
         }
         out.push(Value::Object(m));
     }
-    Ok((out, skipped))
+    Ok(CsvRecords {
+        records: out,
+        skipped,
+        duplicates,
+    })
 }
 
 /// The records of a JSON lines file: one JSON object a line; a line that does not parse is an

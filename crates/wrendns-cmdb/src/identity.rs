@@ -174,8 +174,9 @@ pub fn link(tx: &Tx<'_>, obs: &Observation, now_ms: i64, room: &mut i64) -> Resu
             "active"
         };
         tx.c.execute(
-            "UPDATE xwalk SET last_seen = MAX(last_seen, ?4), state = ?5
-             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3",
+            "UPDATE xwalk SET last_seen = ?4, state = ?5
+             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3
+               AND last_seen <= ?4",
             params![s, i, r, obs.observed_at, state],
         )?;
         return Ok(Linked::Hit(hit.uid));
@@ -221,7 +222,11 @@ pub fn link(tx: &Tx<'_>, obs: &Observation, now_ms: i64, room: &mut i64) -> Resu
             Some((s, i, r)),
             Some("minted"),
             "system",
-            None,
+            Some(if authoritative {
+                "{\"authoritative\":true}"
+            } else {
+                "{\"authoritative\":false}"
+            }),
         )?;
     }
     Ok(Linked::Minted(uid))

@@ -388,6 +388,7 @@ jobs:
       - run: cargo fmt -p wrendns-cmdb --check
       - run: cargo clippy -p wrendns-cmdb --all-targets -- -D warnings
       - run: cargo test -p wrendns-cmdb
+      - run: cargo check -p wrendns-cmdb --release
 
   # The one required check. It needs every other job in this file, so a failure anywhere is a
   # failure here; it runs even when a needed job failed or was skipped (`if: always()`), and

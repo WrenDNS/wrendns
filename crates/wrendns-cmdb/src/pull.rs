@@ -96,6 +96,8 @@ pub enum PullError {
 }
 
 const CURSOR: &str = "pull.cursor";
+/// How long a snapshot that did not bring the missing bodies keeps the next one off.
+const SNAPSHOT_BACKOFF_MS: i64 = 600_000;
 
 fn add(into: &mut Summary, s: &Summary) {
     into.stored += s.stored;
@@ -153,17 +155,42 @@ async fn round<F: Feed>(
     now_ms: i64,
     out: &mut Pulled,
 ) -> std::result::Result<(), PullError> {
+    // A snapshot asked for because a body is missing is not asked for again for ten minutes when
+    // the one just taken did not bring it (a record the caps keep out, say): no snapshot every
+    // tick without end.
+    let blocked = db
+        .read(|tx| tx.meta("pull.snap_block_until"))?
+        .and_then(|v| v.parse::<i64>().ok())
+        .is_some_and(|until| until > now_ms);
     let mut need_snapshot = cursor(db)?.is_none()
-        || db.read(|tx| tx.meta("pull.need_snapshot"))?.as_deref() == Some("1");
+        || (!blocked && db.read(|tx| tx.meta("pull.need_snapshot"))?.as_deref() == Some("1"));
     let mut snapped = false;
+    // The snapshot about to be taken is for a body that is missing, not for a cursor.
+    let mut for_body = false;
     for _ in 0..MAX_PAGES {
         if need_snapshot {
             // One snapshot a round: a node that still sends what the companion does not hold is
             // asked again at the next tick, not in a loop.
             if snapped {
+                db.write(|tx| {
+                    tx.set_meta("pull.need_snapshot", "0")?;
+                    tx.set_meta(
+                        "pull.snap_block_until",
+                        &(now_ms + SNAPSHOT_BACKOFF_MS).to_string(),
+                    )
+                })?;
                 return Ok(());
             }
             snapshot(db, feed, peer, now_ms, out).await?;
+            if for_body {
+                // At most one such snapshot in ten minutes, whether or not it brought the body.
+                db.write(|tx| {
+                    tx.set_meta(
+                        "pull.snap_block_until",
+                        &(now_ms + SNAPSHOT_BACKOFF_MS).to_string(),
+                    )
+                })?;
+            }
             need_snapshot = false;
             snapped = true;
             continue;
@@ -177,10 +204,11 @@ async fn round<F: Feed>(
                     store_page(db, peer, now_ms, 0, p.items, Some((&p.next, &p.epoch)))?;
                 add(&mut out.summary, &sum);
                 out.refused += refused.len() as u64;
-                if sum.unknown_body > 0 {
+                if sum.unknown_body > 0 && !blocked {
                     // A `seen` of a body the companion does not hold (after a restore, a
                     // retention that dropped it): a snapshot brings every body again.
                     need_snapshot = true;
+                    for_body = true;
                     continue;
                 }
                 if !more {
@@ -234,13 +262,22 @@ async fn snapshot<F: Feed>(
         + 1;
     db.write(|tx| tx.set_meta("snap.no", &snap.to_string()))?;
     let mut after: Option<String> = None;
-    let mut resume: Option<(String, String)> = None;
+    let mut resume: Option<(String, String, String)> = None;
     loop {
         let p = feed.snapshot(after.as_deref()).await?;
         out.pages += 1;
         // The first page's cursor is where to resume once the last page is read.
-        if resume.is_none() {
-            resume = Some((p.cursor.clone(), p.epoch.clone()));
+        match &resume {
+            None => resume = Some((p.cursor.clone(), p.epoch.clone(), p.producer.clone())),
+            Some((_, epoch, producer)) if *epoch != p.epoch || *producer != p.producer => {
+                // A failover or a restart in the middle: the pages are of two snapshots, and
+                // neither is complete. Nothing is swept; the next tick starts again.
+                return Err(FeedError::Transport(
+                    "the producer changed while a snapshot was being read".into(),
+                )
+                .into());
+            }
+            Some(_) => {}
         }
         let (sum, refused) = store_page(db, peer, now_ms, snap, p.items, None)?;
         add(&mut out.summary, &sum);
@@ -253,7 +290,7 @@ async fn snapshot<F: Feed>(
     // Complete: sweep the records it did not carry, then resume from its cursor.
     let gone = db.write(|tx| {
         let g = ingest::sweep(tx, peer, snap)?;
-        if let Some((c, e)) = &resume {
+        if let Some((c, e, _)) = &resume {
             tx.set_meta(CURSOR, c)?;
             tx.set_meta("pull.epoch", e)?;
         }

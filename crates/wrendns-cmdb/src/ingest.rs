@@ -21,6 +21,8 @@ use crate::store::{Result, Tx};
 
 /// The most outbound rows kept per source record per window (design section 6.1).
 pub const OUTBOUND_CAP: i64 = 64;
+/// The longest observation window (`window_minutes` is 15 to 1,440).
+pub const MAX_WINDOW_SECS: i64 = 1_440 * 60;
 /// The caps of design section 8.4: CIs and source records.
 pub const MAX_CIS: i64 = 65_536;
 pub const MAX_SOURCE_RECORDS: i64 = 262_144;
@@ -100,6 +102,22 @@ pub fn read_record(
         field: String::new(),
         reason: e.to_string(),
     })?;
+    // The claimed body hash of a full record is checked, so a wrong one cannot point the record at
+    // another record's body (the bodies are keyed by it).
+    if obs.kind == Kind::Full && obs.body_hash != obs.compute_body_hash() {
+        return Err(refuse(
+            "body_hash",
+            "does not match the normalised fields of the record",
+        ));
+    }
+    // The window starts at or before the observation, at most a day (the longest window) back.
+    let at_s = obs.observed_at.div_euclid(1000);
+    if obs.window < 0 || obs.window > at_s || at_s - obs.window > MAX_WINDOW_SECS {
+        return Err(refuse(
+            "window",
+            "starts after the observation, or more than 1,440 minutes before it",
+        ));
+    }
     if channel == Channel::Post {
         let s = obs.source_system.as_str();
         if !(obs.source_system.is_external() || s == "import") {
@@ -258,8 +276,19 @@ pub fn apply(
         })
         .optional()?
         .unwrap_or(false);
-    if obs.kind != Kind::Full && (rid.is_none() || !have_body) {
-        return Ok(Outcome::UnknownBody);
+    if obs.kind != Kind::Full {
+        if ann.any() {
+            // A `seen` that carries `outbound` or `echo_of` has no body to look for and none
+            // to ask a snapshot for: it is counted and left.
+            return Ok(Outcome::Stale);
+        }
+        if rid.is_none() && batch.record_room <= 0 {
+            // The caps keep the record out: a snapshot would not change that.
+            return Ok(Outcome::NoRoom);
+        }
+        if rid.is_none() || !have_body {
+            return Ok(Outcome::UnknownBody);
+        }
     }
     let rid =
         if let Some(r) = rid {
@@ -280,8 +309,17 @@ pub fn apply(
     // A snapshot page counts the record as carried, whatever else happens to the row.
     if batch.snap > 0 && !ann.is_outbound() {
         tx.c.execute(
-            "UPDATE source_record SET snap = ?2, miss = 0, origin = ?3 WHERE rid = ?1",
+            "UPDATE source_record SET snap = ?2, miss = 0, origin = ?3,
+                    state = CASE WHEN state = 'gone' THEN 'present' ELSE state END
+             WHERE rid = ?1",
             params![rid, batch.snap, batch.origin],
+        )?;
+        // Carried by a complete snapshot: present, so its crosswalk row is active again.
+        tx.c.execute(
+            "UPDATE xwalk SET state = 'active'
+             WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3
+               AND state = 'gone'",
+            params![system, instance, record],
         )?;
     }
     let id = obs.obs_id.0.to_vec();
@@ -310,6 +348,28 @@ pub fn apply(
             return Ok(Outcome::OutboundCapped);
         }
     } else {
+        // The same observation under another window is the same observation.
+        let same: bool =
+            tx.c.query_row(
+                "SELECT 1 FROM obs_window WHERE obs_id = ?1 AND outbound = 0",
+                [&id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if same {
+            return Ok(Outcome::Duplicate);
+        }
+        // A window a compacted run already covers is history: a snapshot that sends the old
+        // full again must not make a second row, which compaction would turn into a run that
+        // overwrites the first (H1).
+        if let Some(run_body) = crate::store::run_body_at(tx, rid, obs.window)? {
+            return Ok(if run_body == body_key {
+                Outcome::Duplicate
+            } else {
+                Outcome::Stale
+            });
+        }
         let existing: Option<(Vec<u8>, i64)> =
             tx.c.query_row(
                 "SELECT obs_id, observed_at FROM obs_window

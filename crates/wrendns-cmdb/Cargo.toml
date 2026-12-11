@@ -11,6 +11,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# REQ: DSC-918 (ADR-1118 note (e), review fix L5) - the development-only sign-in exists only in a
+# build made with this feature AND with debug assertions; off by default, so no release-profile
+# build can accept it. Tests turn it on through the dev-dependency below.
+dev-signin = []
+
 [lib]
 name = "wrendns_cmdb"
 path = "src/lib.rs"
@@ -51,5 +57,6 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
 
 [dev-dependencies]
+wrendns-cmdb = { path = ".", features = ["dev-signin"] }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time", "net"] }

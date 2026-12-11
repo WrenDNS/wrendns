@@ -309,12 +309,37 @@ pub struct Maintained {
     pub cap_hit: bool,
 }
 
-/// Collapses runs of window rows with the same body older than `cutoff_window` (Unix s) into
-/// `obs_run` rows. A run answers "what did this source say in window W" exactly: its windows are
-/// `first_window + i * stride` for `i < count`. Outbound rows are never compacted.
+/// The body a compacted run says a source record had in `window`, when a run covers that window
+/// (its windows are `first_window + i * stride`).
+pub fn run_body_at(tx: &Tx<'_>, rid: i64, window: i64) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    let row: Option<(String, i64, i64)> =
+        tx.c.query_row(
+            "SELECT body, first_window, stride FROM obs_run
+             WHERE rid = ?1 AND first_window <= ?2 AND last_window >= ?2
+             ORDER BY first_window DESC LIMIT 1",
+            rusqlite::params![rid, window],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.and_then(|(body, first, stride)| {
+        let hit = if stride == 0 {
+            window == first
+        } else {
+            (window - first) % stride == 0
+        };
+        hit.then_some(body)
+    }))
+}
+
 /// A run being built: (rid, first, last, stride, count, body, gone).
 type Run = (i64, i64, i64, i64, i64, String, bool);
 
+/// Collapses runs of window rows with the same body older than `cutoff_window` (Unix s) into
+/// `obs_run` rows. A run answers "what did this source say in window W" exactly: its windows are
+/// `first_window + i * stride` for `i < count`. Outbound rows are never compacted. A window a run
+/// already covers is dropped, never turned into a second run, and a run is never replaced.
+#[allow(clippy::too_many_lines)]
 pub fn compact(tx: &Tx<'_>, cutoff_window: i64) -> Result<u64> {
     struct Row {
         rid: i64,
@@ -346,12 +371,19 @@ pub fn compact(tx: &Tx<'_>, cutoff_window: i64) -> Result<u64> {
     )?;
     let mut cur: Option<Run> = None;
     let mut last_rid = -1;
+    // The last window the record's earlier runs reach: a row at or before it is already history.
+    let mut max_last = i64::MIN;
     for row in &rows {
         if row.rid != last_rid {
             if let Some(r) = cur.take() {
                 upsert.execute(rusqlite::params![r.0, r.1, r.2, r.3, r.4, r.5, r.6])?;
             }
             last_rid = row.rid;
+            max_last = tx.c.query_row(
+                "SELECT COALESCE(MAX(last_window), -1) FROM obs_run WHERE rid = ?1",
+                [row.rid],
+                |r| r.get(0),
+            )?;
             // Continue the run the record already has, when this row extends it.
             cur = {
                 use rusqlite::OptionalExtension;
@@ -373,6 +405,20 @@ pub fn compact(tx: &Tx<'_>, cutoff_window: i64) -> Result<u64> {
                 )
                 .optional()?
             };
+        }
+        if row.window <= max_last {
+            // A run of this record already reaches this window. When it covers it, the row is a
+            // second copy (a snapshot sent an old full again) and is only dropped; a run is
+            // never replaced by a shorter one (H1). A window in a gap of the runs becomes a run
+            // of its own and never overwrites one.
+            if run_body_at(tx, row.rid, row.window)?.is_none() {
+                tx.c.execute(
+                    "INSERT OR IGNORE INTO obs_run (rid, first_window, last_window, stride, count, body, gone)
+                     VALUES (?1, ?2, ?2, 0, 1, ?3, ?4)",
+                    rusqlite::params![row.rid, row.window, row.body, row.gone],
+                )?;
+            }
+            continue;
         }
         let extends = cur.as_ref().is_some_and(|c| {
             c.5 == row.body
@@ -443,6 +489,12 @@ pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintaine
         "DELETE FROM obs_run WHERE last_window < ?1",
         [secs - RUN_RETENTION_DAYS * DAY],
     )? as u64;
+    // The outbound rows are not compacted (each is kept, design section 6.1); they go with the
+    // runs, after the same 400 days.
+    out.runs_dropped += tx.c.execute(
+        "DELETE FROM obs_window WHERE outbound = 1 AND window < ?1",
+        [secs - RUN_RETENTION_DAYS * DAY],
+    )? as u64;
     out.bodies_dropped = drop_orphan_bodies(tx, now_ms - BODY_RETENTION_DAYS * DAY * 1000)?;
     if max_disk_mib == 0 {
         return Ok(out);
@@ -460,6 +512,16 @@ pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintaine
                (SELECT rid, first_window FROM obs_run ORDER BY last_window LIMIT 500)",
             [],
         )?;
+        // With no run left the cap reclaims the oldest outbound rows too.
+        let n = if n == 0 {
+            tx.c.execute(
+                "DELETE FROM obs_window WHERE outbound = 1 AND obs_id IN
+                   (SELECT obs_id FROM obs_window WHERE outbound = 1 ORDER BY window LIMIT 500)",
+                [],
+            )?
+        } else {
+            n
+        };
         if n == 0 {
             break;
         }

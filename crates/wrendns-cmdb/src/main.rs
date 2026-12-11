@@ -89,7 +89,22 @@ fn import(db: &Db, args: &[String]) {
     let records = match value_of(args, "--format").as_deref().unwrap_or("jsonl") {
         "jsonl" => wrendns_cmdb::import::jsonl_records(&text),
         "csv" => ColumnMap::parse(&value_of(args, "--map").unwrap_or_default())
-            .and_then(|m| wrendns_cmdb::import::csv_records(&text, &m, &opts).map(|r| r.0)),
+            .and_then(|m| wrendns_cmdb::import::csv_records(&text, &m, &opts))
+            .map(|c| {
+                if !c.duplicates.is_empty() {
+                    out(&format!(
+                        "{} record ids appear on more than one row (only the first is stored): {}",
+                        c.duplicates.len(),
+                        c.duplicates
+                            .iter()
+                            .take(10)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                c.records
+            }),
         other => Err(format!("`{other}` is not a format: jsonl or csv")),
     }
     .unwrap_or_else(|e| fail(&e));

@@ -492,8 +492,10 @@ fn dsc_918_file_import_csv_and_jsonl() {
         identity_serials: false,
         now_ms: T0 * 1000,
     };
-    let (recs, skipped) = crate::import::csv_records(csv, &map, &o).unwrap();
+    let c = crate::import::csv_records(csv, &map, &o).unwrap();
+    let (recs, skipped) = (c.records, c.skipped);
     assert_eq!((recs.len(), skipped), (2, 1));
+    assert!(c.duplicates.is_empty());
     assert!(crate::import::ColumnMap::parse("nothing:col").is_err());
     let (s, refused) = put(&db, T0 * 1000, Channel::Post, recs);
     assert!(refused.is_empty());
@@ -519,7 +521,12 @@ fn dsc_918_file_import_csv_and_jsonl() {
             .unwrap_err()
             .contains("id")
     );
-    assert_eq!(crate::import::csv_rows("a,\"b\"\"c\"\r\n1,2\r\n").len(), 2);
+    assert_eq!(
+        crate::import::csv_rows("a,\"b\"\"c\"\r\n1,2\r\n")
+            .unwrap()
+            .len(),
+        2
+    );
     let lines = "{\"not\":\"a record\"}\n\n";
     let recs = crate::import::jsonl_records(lines).unwrap();
     assert_eq!(recs.len(), 1);
@@ -618,7 +625,7 @@ fn dsc_918_retention_drops_runs_and_idle_bodies_only() {
                     "unifi",
                     &format!("c{i}"),
                     T0 + w * HOUR,
-                    now + w,
+                    now + w * HOUR * 1000,
                     &format!("name-{i}-{w}"),
                     &mac_of(i),
                 ))
@@ -680,7 +687,7 @@ fn dsc_918_disk_cap_drops_oldest_runs_first() {
                     "unifi",
                     &format!("c{i}"),
                     T0 + w * HOUR,
-                    now + w,
+                    now + w * HOUR * 1000,
                     &format!("n-{i}-{w}"),
                     &mac_of(i),
                 );
@@ -1164,7 +1171,7 @@ fn dsc_918_dev_signin_is_refused_in_a_release_build() {
         .to_vec();
     assert!(Config::from_args(&args, none, false).is_ok());
     let e = Config::from_args(&args, none, true).unwrap_err();
-    assert!(e.contains("release build"), "{e}");
+    assert!(e.contains("dev-signin"), "{e}");
     // The environment is no way round it.
     let env = |k: &str| (k == "WRENDNS_CMDB_DEV_TOKEN").then(|| "0123456789abcdef".to_owned());
     assert!(Config::from_args(&[], env, true).is_err());
@@ -1174,4 +1181,436 @@ fn dsc_918_dev_signin_is_refused_in_a_release_build() {
     assert!(Config::from_args(&["--dev-token".into(), "short".into()], none, false).is_err());
     let c = Config::from_args(&args, none, false).unwrap();
     assert!(!format!("{c:?}").contains("0123456789abcdef"));
+}
+
+// -- the review fixes ------------------------------------------------------------------------------
+
+/// REQ: DSC-918 (review H1) - a snapshot after compaction sends the old full again; it must not
+/// make a second row that compaction would turn into a run replacing the first one.
+#[test]
+fn dsc_918_a_snapshot_after_compaction_keeps_the_history() {
+    let (_d, db) = db();
+    let make = |w: i64, name: &str| {
+        rec(
+            "unifi",
+            "client-0",
+            T0 + w * HOUR,
+            (T0 + w * HOUR + 3) * 1000,
+            name,
+            &mac_of(1),
+        )
+    };
+    for w in 0..6 {
+        let o = make(w, "same");
+        put(&db, o.observed_at, Channel::Feed, vec![json_of(&o)]);
+    }
+    db.write(|tx| store::compact(tx, T0 + 10 * HOUR)).unwrap();
+    let runs = |db: &Db| {
+        (
+            count(db, "SELECT COUNT(*) FROM obs_run"),
+            count(db, "SELECT SUM(count) FROM obs_run"),
+            count(db, "SELECT COUNT(*) FROM obs_window"),
+        )
+    };
+    assert_eq!(runs(&db), (1, 6, 0));
+    // The snapshot sends the record's first full again: the same observation, in a covered window.
+    let again = make(0, "same");
+    let (s, _) = put(&db, again.observed_at, Channel::Feed, vec![json_of(&again)]);
+    assert_eq!((s.duplicate, s.stored), (1, 0));
+    // A different body for a covered window is history too, and does not change it.
+    let other = make(2, "other");
+    let (s, _) = put(&db, other.observed_at, Channel::Feed, vec![json_of(&other)]);
+    assert_eq!((s.stale, s.stored), (1, 0));
+    assert_eq!(runs(&db), (1, 6, 0));
+    db.write(|tx| store::compact(tx, T0 + 20 * HOUR)).unwrap();
+    assert_eq!(runs(&db), (1, 6, 0), "the history is intact");
+    // A compaction that finds a covered row in the window table (as an older build could have
+    // left) drops it and never replaces the run.
+    db.write(|tx| {
+        tx.c.execute(
+            "INSERT INTO obs_window (obs_id, rid, window, kind, body, outbound, observed_at, ingested_at)
+             SELECT randomblob(16), rid, first_window, 0, body, 0, 1, 1 FROM obs_run",
+            [],
+        )?;
+        store::compact(tx, T0 + 20 * HOUR)
+    })
+    .unwrap();
+    assert_eq!(runs(&db), (1, 6, 0));
+}
+
+/// REQ: DSC-918 (review H2, M4) - a full record's claimed body hash is checked, the window must
+/// start at or before the observation and at most a day before it, and the same observation under
+/// another window is the same observation.
+#[test]
+fn dsc_918_a_wrong_hash_or_window_is_refused() {
+    let (_d, db) = db();
+    let mut a = json_of(&rec("unifi", "client-0", T0, T0 * 1000, "a", &mac_of(1)));
+    let b = json_of(&rec("unifi", "client-1", T0, T0 * 1000, "b", &mac_of(2)));
+    a["body_hash"] = b["body_hash"].clone();
+    let late = {
+        let mut v = json_of(&rec("unifi", "client-2", T0, T0 * 1000, "c", &mac_of(3)));
+        v["window"] = json!(T0 + HOUR);
+        v
+    };
+    let old = {
+        let mut v = json_of(&rec("unifi", "client-3", T0, T0 * 1000, "d", &mac_of(4)));
+        v["window"] = json!(T0 - 2 * 86_400);
+        v
+    };
+    let (s, refused) = put(&db, T0 * 1000, Channel::Feed, vec![a, late, old, b]);
+    assert_eq!(s.stored, 1);
+    let fields: Vec<&str> = refused.iter().map(|r| r.field.as_str()).collect();
+    assert_eq!(fields, ["body_hash", "window", "window"]);
+    // The same observation (same obs_id) under another valid window: a duplicate, not an error.
+    let first = rec("unifi", "client-5", T0, (T0 + 600) * 1000, "e", &mac_of(5));
+    let mut moved = json_of(&first);
+    moved["window"] = json!(T0 - HOUR);
+    let (s1, _) = put(&db, T0 * 1000, Channel::Feed, vec![json_of(&first)]);
+    let (s2, r2) = put(&db, T0 * 1000, Channel::Feed, vec![moved]);
+    assert_eq!((s1.stored, s2.duplicate, r2.len()), (1, 1, 0));
+}
+
+/// REQ: DSC-920 (review M1) - observations dropped by retention take no CI or crosswalk row with
+/// them: a rebuild puts them back from the decision log, so a replayed merge still finds its CIs.
+#[test]
+fn dsc_920_rebuild_keeps_cis_whose_observations_were_dropped() {
+    let (_d, db) = db();
+    let now = (T0 + 5) * 1000;
+    put(&db, now, Channel::Feed, hosts(T0, now, ""));
+    let uids: Vec<String> = db
+        .read(|tx| {
+            let mut st =
+                tx.c.prepare("SELECT uid FROM xwalk ORDER BY source_record_id")?;
+            Ok(st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    db.write(|tx| Ok(identity::merge(tx, &uids[0], &uids[1], "t", now)?.unwrap()))
+        .unwrap();
+    // 401 days on, every run is gone.
+    db.write(|tx| store::maintain(tx, now + 401 * DAY * 1000, 0))
+        .unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM obs_run"), 0);
+    let before = rebuild::identity_dump(&db).unwrap();
+    assert_eq!(before.iter().filter(|l| l.starts_with("x|")).count(), 12);
+    rebuild::rebuild(&db, now).unwrap();
+    assert_eq!(rebuild::identity_dump(&db).unwrap(), before);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM ci WHERE state = 'active'"),
+        11
+    );
+}
+
+/// REQ: DSC-920 (review M2, M3) - a record the sweep marked gone stays gone through a rebuild;
+/// one a later snapshot carries is present again, crosswalk row and all.
+#[tokio::test]
+async fn dsc_920_rebuild_keeps_what_the_sweep_decided() {
+    let (_d, db) = db();
+    let node = FakeNode::new();
+    node.st.lock().unwrap().present = (0..4).map(|i| node_rec(i, T0, "n")).collect();
+    pull::pull_once(&db, &node, "node-a", T0 * 1000)
+        .await
+        .unwrap();
+    let gone = node.st.lock().unwrap().present.remove(0);
+    for (k, epoch) in [(1, "00000000000000bb"), (2, "00000000000000cc")] {
+        node.st.lock().unwrap().epoch = epoch.into();
+        pull::pull_once(&db, &node, "node-a", (T0 + k * HOUR) * 1000)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM xwalk WHERE state = 'gone'"),
+        1
+    );
+    let before = rebuild::identity_dump(&db).unwrap();
+    assert!(
+        before
+            .iter()
+            .any(|l| l.starts_with("x|") && l.ends_with("|gone"))
+    );
+    rebuild::rebuild(&db, T0 * 1000).unwrap();
+    assert_eq!(rebuild::identity_dump(&db).unwrap(), before);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM source_record WHERE state = 'gone'"
+        ),
+        1
+    );
+    // The node carries it again (the same observation): present, and active in the crosswalk.
+    node.st.lock().unwrap().present.insert(0, gone);
+    node.st.lock().unwrap().epoch = "00000000000000dd".into();
+    pull::pull_once(&db, &node, "node-a", (T0 + 3 * HOUR) * 1000)
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM source_record WHERE state = 'gone'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM xwalk WHERE state = 'gone'"),
+        0
+    );
+}
+
+/// REQ: DSC-918 (review M3) - pages of one snapshot from two producers are not one snapshot: it
+/// is abandoned, nothing is swept, and the cursor does not move.
+#[tokio::test]
+async fn dsc_918_a_snapshot_across_two_epochs_is_not_swept() {
+    struct Failover;
+    impl Feed for Failover {
+        async fn page(&self, _: Option<&str>) -> Result<Page, FeedError> {
+            Err(FeedError::SnapshotRequired)
+        }
+        async fn snapshot(&self, after: Option<&str>) -> Result<SnapPage, FeedError> {
+            let first = after.is_none();
+            Ok(SnapPage {
+                producer: if first { "node-a" } else { "node-b" }.into(),
+                epoch: if first {
+                    "00000000000000aa"
+                } else {
+                    "00000000000000bb"
+                }
+                .into(),
+                cursor: "00000000000000aa.1".into(),
+                next: first.then(|| "1".to_owned()),
+                items: vec![node_rec(if first { 1 } else { 2 }, T0, "n")],
+            })
+        }
+    }
+    let (_d, db) = db();
+    // A record an earlier snapshot made, which this half-snapshot does not carry.
+    let now = T0 * 1000;
+    db.write(|tx| {
+        let mut b = Batch::start(tx, "node-a", now, 0)?;
+        ingest::ingest_values(tx, &mut b, vec![node_rec(7, T0, "old")], Channel::Feed)
+    })
+    .unwrap();
+    db.write(|tx| {
+        tx.c.execute("UPDATE source_record SET miss = 1", [])
+            .map_err(Into::into)
+    })
+    .unwrap();
+    let e = pull::pull_once(&db, &Failover, "node-a", now)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("changed"), "{e}");
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM source_record WHERE state = 'gone'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT miss FROM source_record WHERE source_record_id = 'client-7'"
+        ),
+        1
+    );
+    assert_eq!(pull::cursor(&db).unwrap(), None);
+}
+
+/// REQ: DSC-918 (review L1) - a body that stays missing after a snapshot does not make a snapshot
+/// every tick, and a `seen` that carries `outbound` asks for none.
+#[tokio::test]
+async fn dsc_918_a_missing_body_does_not_loop_snapshots() {
+    let (_d, db) = db();
+    let node = FakeNode::new();
+    node.st.lock().unwrap().present = vec![node_rec(1, T0, "n")];
+    let mut ghost = rec("unifi", "ghost", T0, T0 * 1000, "g", &mac_of(9));
+    ghost.kind = Kind::Seen;
+    node.push(json_of(&ghost));
+    // The first round: no cursor, so a snapshot.
+    pull::pull_once(&db, &node, "node-a", T0 * 1000)
+        .await
+        .unwrap();
+    let served = |n: &FakeNode| n.st.lock().unwrap().snapshots_served;
+    assert_eq!(served(&node), 1);
+    // The `seen` of a body that no snapshot brings: one snapshot, then ten minutes without.
+    node.push(json_of(&ghost));
+    pull::pull_once(&db, &node, "node-a", (T0 + 60) * 1000)
+        .await
+        .unwrap();
+    assert_eq!(served(&node), 2);
+    node.push(json_of(&ghost));
+    pull::pull_once(&db, &node, "node-a", (T0 + 120) * 1000)
+        .await
+        .unwrap();
+    node.push(json_of(&ghost));
+    pull::pull_once(&db, &node, "node-a", (T0 + 180) * 1000)
+        .await
+        .unwrap();
+    assert_eq!(served(&node), 2, "no snapshot while the backoff lasts");
+    node.push(json_of(&ghost));
+    pull::pull_once(&db, &node, "node-a", (T0 + 700) * 1000)
+        .await
+        .unwrap();
+    assert_eq!(served(&node), 3, "and one more once it is over");
+    // A `seen` with `outbound` has no body to look for.
+    let mut out = rec("unifi", "client-1", T0, (T0 + 10) * 1000, "n", &mac_of(1));
+    out.kind = Kind::Seen;
+    let mut v = json_of(&out);
+    v["outbound"] = json!({"a": 1});
+    let (s, _) = put(&db, T0 * 1000, Channel::Feed, vec![v]);
+    assert_eq!((s.unknown_body, s.stale), (0, 1));
+}
+
+/// REQ: DSC-920 (review L2) - only the newest observation of a record sets its crosswalk state: a
+/// late, older one does not bring a gone record back.
+#[test]
+fn dsc_920_a_late_old_observation_does_not_flip_the_crosswalk() {
+    let (_d, db) = db();
+    let at = |w: i64| (T0 + w * HOUR + 5) * 1000;
+    let full = |w: i64| rec("unifi", "client-0", T0 + w * HOUR, at(w), "n", &mac_of(1));
+    put(&db, at(0), Channel::Feed, vec![json_of(&full(0))]);
+    let mut gone = full(2);
+    gone.kind = Kind::Gone;
+    put(&db, at(2), Channel::Feed, vec![json_of(&gone)]);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM xwalk WHERE state = 'gone'"),
+        1
+    );
+    put(&db, at(3), Channel::Feed, vec![json_of(&full(1))]);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM xwalk WHERE state = 'gone'"),
+        1
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM source_record WHERE state = 'gone'"
+        ),
+        1
+    );
+}
+
+/// REQ: DSC-918 (review L3) - outbound rows go after 400 days, with their bodies.
+#[test]
+fn dsc_918_outbound_rows_have_retention() {
+    let (_d, db) = db();
+    let base = rec("unifi", "client-0", T0, (T0 + 1) * 1000, "n", &mac_of(1));
+    let now = (T0 + 5) * 1000;
+    put(&db, now, Channel::Feed, vec![json_of(&base)]);
+    let many: Vec<Value> = (0..20).map(|n| outbound_json(&base, 10 + n, "x")).collect();
+    put(&db, now, Channel::Feed, many);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM obs_window WHERE outbound = 1"),
+        20
+    );
+    // Compaction leaves them; 30 days on they are still kept.
+    db.write(|tx| store::maintain(tx, now + 30 * DAY * 1000, 0))
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM obs_window WHERE outbound = 1"),
+        20
+    );
+    // 401 days on they are gone, with their bodies.
+    db.write(|tx| store::maintain(tx, now + 401 * DAY * 1000, 0))
+        .unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM obs_window WHERE outbound = 1"),
+        0
+    );
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM obs_body WHERE key LIKE 'o:%'"),
+        0
+    );
+}
+
+/// REQ: DSC-918 (review L3) - past the cap, with no run left, the oldest outbound rows are taken.
+#[test]
+fn dsc_918_the_cap_takes_outbound_rows_when_no_run_is_left() {
+    let (_d, db) = db();
+    let base = rec("unifi", "client-0", T0, (T0 + 1) * 1000, "n", &mac_of(1));
+    let now = (T0 + 5) * 1000;
+    put(&db, now, Channel::Feed, vec![json_of(&base)]);
+    let many: Vec<Value> = (0..64).map(|n| outbound_json(&base, 10 + n, "x")).collect();
+    put(&db, now, Channel::Feed, many);
+    // Make the bodies big and incompressible, so 64 of them pass a 1 MiB cap.
+    db.write(|tx| {
+        tx.c.execute(
+            "UPDATE obs_body SET body = randomblob(40000) WHERE key LIKE 'o:%'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(db.read(|tx| tx.used_bytes()).unwrap() > 1 << 20);
+    let m = db
+        .write(|tx| store::maintain(tx, now + 30 * DAY * 1000, 1))
+        .unwrap();
+    assert!(m.cap_hit);
+    assert!(db.read(|tx| tx.used_bytes()).unwrap() <= 1 << 20);
+    assert!(count(&db, "SELECT COUNT(*) FROM obs_window WHERE outbound = 1") < 64);
+}
+
+/// REQ: DSC-918 (review L4) - the sign-in is checked before the body is read, and an oversize
+/// body is 413.
+#[tokio::test]
+async fn dsc_918_the_body_is_read_only_after_the_sign_in() {
+    let (_d, db) = db();
+    let key = "dev-sign-in-1234567890";
+    let app = crate::api::App {
+        db: std::sync::Arc::new(db),
+        dev_token: Some(key.into()),
+        max_disk_mib: 1024,
+    };
+    let addr = serve(crate::api::router(app)).await;
+    let big = "x".repeat(crate::api::MAX_BODY + 1);
+    let (st, _) = http(addr, "POST", "/api/v1/observations", Some(key), &big).await;
+    assert_eq!(st, 413);
+    let (st, _) = http(addr, "POST", "/api/v1/observations", None, "{}").await;
+    assert_eq!(st, 401);
+    let (st, v) = http(addr, "GET", "/api/v1/status", Some(key), "").await;
+    assert_eq!((st, v["dev_signin"].as_bool()), (200, Some(true)));
+}
+
+/// REQ: DSC-918 (review L6) - the name a node's records are kept under is its host: no port, no
+/// user information, an IPv6 literal without brackets.
+#[test]
+fn dsc_918_peer_name_is_the_host() {
+    let peer = |u: &str| {
+        crate::config::Config::from_args(&["--node-url".into(), u.into()], |_| None, false)
+            .unwrap()
+            .peer
+    };
+    assert_eq!(
+        peer("https://node-a.example.test:8443/x"),
+        "node-a.example.test"
+    );
+    assert_eq!(peer("https://[2001:db8::1]:8443"), "2001:db8::1");
+    assert_eq!(peer("https://[2001:db8::1]"), "2001:db8::1");
+    assert_eq!(
+        peer("http://someone@node-a.example.test"),
+        "node-a.example.test"
+    );
+}
+
+/// REQ: DSC-918 (review L7) - an unterminated quote is an error, and a record id on two rows is
+/// reported.
+#[test]
+fn dsc_918_csv_unterminated_quote_and_duplicate_ids() {
+    assert!(
+        crate::import::csv_rows("a,b\n1,\"oops\n2,3\n")
+            .unwrap_err()
+            .contains("never closed")
+    );
+    let map = crate::import::ColumnMap::parse("record_id:id,name:n").unwrap();
+    let o = crate::import::Options {
+        source_system: "import".into(),
+        source_instance: "plant".into(),
+        window_secs: 3600,
+        identity_serials: false,
+        now_ms: T0 * 1000,
+    };
+    let c = crate::import::csv_records("id,n\nr1,a\nr2,b\nr1,c\n", &map, &o).unwrap();
+    assert_eq!(c.duplicates, ["r1"]);
+    assert_eq!(c.records.len(), 3);
+    assert!(crate::import::csv_records("id,n\nr1,\"a\n", &map, &o).is_err());
 }

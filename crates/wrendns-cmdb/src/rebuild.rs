@@ -32,14 +32,23 @@ pub fn rebuild(db: &Db, now_ms: i64) -> Result<Report> {
 #[allow(clippy::too_many_lines)]
 fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
     let mut rep = Report::default();
+    // What the sweep decided is kept through the rebuild: a record the snapshots marked gone, and
+    // how many snapshots a record has missed, are not in any observation.
+    let swept: Vec<(i64, String, i64)> = {
+        let mut st = tx.c.prepare(
+            "SELECT rid, state, miss FROM source_record WHERE state = 'gone' OR miss > 0",
+        )?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?
+    };
     tx.c.execute_batch(
         "DELETE FROM xwalk;
          DELETE FROM ci;
          DELETE FROM ci_ident;
          DELETE FROM site_xwalk WHERE method NOT IN ('manual', 'crosswalk');
-         UPDATE source_record SET body = NULL, state = 'present', miss = 0, last_obs = 0,
-                ci_category = NULL, ci_class = NULL, name = NULL;",
+         UPDATE source_record SET last_obs = 0;",
     )?;
+    seed_from_decisions(tx)?;
     let windows: Vec<i64> = {
         let mut st = tx.c.prepare(
             "SELECT window FROM obs_window WHERE outbound = 0
@@ -133,6 +142,22 @@ fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
         }
     }
     drop(triple);
+    for (rid, state, miss) in swept {
+        tx.c.execute(
+            "UPDATE source_record SET state = ?2, miss = ?3 WHERE rid = ?1",
+            rusqlite::params![rid, state, miss],
+        )?;
+        if state == "gone" {
+            tx.c.execute(
+                "UPDATE xwalk SET state = 'gone' WHERE state = 'active' AND EXISTS (
+                   SELECT 1 FROM source_record s WHERE s.rid = ?1
+                     AND s.source_system = xwalk.source_system
+                     AND s.source_instance = xwalk.source_instance
+                     AND s.source_record_id = xwalk.source_record_id)",
+                [rid],
+            )?;
+        }
+    }
     // The merges, in the order they were made.
     let merges: Vec<(String, String)> = {
         let mut st =
@@ -161,13 +186,85 @@ fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
     Ok(rep)
 }
 
+/// Puts back the CIs and crosswalk rows the decision log made, for every source record the store
+/// still has, whether or not an observation of it is retained: retention and the disk cap drop
+/// observations, never a uid (design section 4.1), so the merges replayed after still find
+/// their CIs. A record's first `mint` decision names its uid.
+fn seed_from_decisions(tx: &Tx<'_>) -> Result<()> {
+    struct Seed {
+        uid: String,
+        at: i64,
+        detail: Option<String>,
+        key: (String, String, String),
+        first: i64,
+        last: i64,
+        state: String,
+        cat: Option<String>,
+        class: Option<String>,
+        name: Option<String>,
+    }
+    let seeds: Vec<Seed> = {
+        let mut st = tx.c.prepare(
+            "SELECT d.uid, d.at_ms, d.detail, s.source_system, s.source_instance, s.source_record_id,
+                    s.first_seen, s.last_seen, s.state, s.ci_category, s.ci_class, s.name
+             FROM decision d JOIN source_record s ON s.source_system = d.source_system
+              AND s.source_instance = d.source_instance AND s.source_record_id = d.source_record_id
+             WHERE d.kind = 'mint' AND d.uid IS NOT NULL ORDER BY d.id",
+        )?;
+        st.query_map([], |r| {
+            Ok(Seed {
+                uid: r.get(0)?,
+                at: r.get(1)?,
+                detail: r.get(2)?,
+                key: (r.get(3)?, r.get(4)?, r.get(5)?),
+                first: r.get(6)?,
+                last: r.get(7)?,
+                state: r.get(8)?,
+                cat: r.get(9)?,
+                class: r.get(10)?,
+                name: r.get(11)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for s in seeds {
+        let authoritative = s
+            .detail
+            .as_deref()
+            .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+            .and_then(|v| v.get("authoritative")?.as_bool())
+            .unwrap_or(false);
+        tx.c.execute(
+            "INSERT OR IGNORE INTO ci (uid, category, class, name, state, created)
+             VALUES (?1, ?2, ?3, ?4, 'active', ?5)",
+            rusqlite::params![s.uid, s.cat, s.class, s.name, s.at],
+        )?;
+        tx.c.execute(
+            "INSERT OR IGNORE INTO xwalk (uid, source_system, source_instance, source_record_id,
+                    authoritative, method, first_seen, last_seen, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'minted', ?6, ?7, ?8)",
+            rusqlite::params![
+                s.uid,
+                s.key.0,
+                s.key.1,
+                s.key.2,
+                authoritative,
+                s.first,
+                s.last,
+                if s.state == "gone" { "gone" } else { "active" }
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 /// A snapshot of the tables a rebuild must reproduce: every crosswalk row and every alias.
 pub fn identity_dump(db: &Db) -> Result<Vec<String>> {
     db.read(|tx| {
         let mut out = Vec::new();
         let mut st = tx.c.prepare(
             "SELECT 'x|' || uid || '|' || source_system || '|' || source_instance || '|' ||
-                    source_record_id || '|' || method || '|' || authoritative FROM xwalk
+                    source_record_id || '|' || method || '|' || authoritative || '|' || state FROM xwalk
              UNION ALL SELECT 'a|' || alias || '|' || uid || '|' || reverted FROM ci_alias
              UNION ALL SELECT 'c|' || uid || '|' || state FROM ci
              ORDER BY 1",

@@ -79,8 +79,10 @@ fn dsc_918_the_companion_links_nothing_of_the_node() {
 fn dsc_918_the_node_does_not_link_the_companion() {
     let g = graph();
     for (name, deps) in &g {
+        // (The companion's dev-dependency on itself, which turns its test feature on, is no link
+        // from the node.)
         assert!(
-            !deps.iter().any(|d| d == "wrendns-cmdb"),
+            name == "wrendns-cmdb" || !deps.iter().any(|d| d == "wrendns-cmdb"),
             "{name} depends on wrendns-cmdb: the companion must not be linked into the node"
         );
     }
