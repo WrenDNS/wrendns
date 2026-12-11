@@ -176,7 +176,10 @@ impl Applier for Companions {
         let member_ips = cx.host.companion_member_ips();
         for (ci, c) in next.iter().enumerate() {
             for (ai, ip) in c.address.iter().enumerate() {
-                if member_ips.contains(ip) {
+                if member_ips
+                    .iter()
+                    .any(|m| m.to_canonical() == ip.to_canonical())
+                {
                     return Err(Problem::new(
                         Code::AddressRefused,
                         format!(
@@ -200,8 +203,15 @@ impl Applier for Companions {
         // REQ: API-906 (T31.20 AC 4; §7.3) — the clash rule: a configured record, a zone's record,
         // a hosts-file name, another companion or a node already holding the name refuses the
         // registration, and the refusal names the holder (a device name loses to the companion).
-        let no_devices = crate::device_dns::DeviceNames::default();
-        for c in &next {
+        // Only a new or moved entry is held to the rule, so a stale line in a hosts file never
+        // blocks a write that does not touch the name. The hosts files are read once, here at the
+        // preview (the write reads them again, off the runtime); the check is best effort and per
+        // node, since a member's files may differ.
+        let hosts = crate::companions::HostsIndex::read(&candidate);
+        for c in next
+            .iter()
+            .filter(|c| crate::companions::is_moved(cx.cfg, c))
+        {
             if c.record != CompanionRecord::Managed {
                 continue;
             }
@@ -213,10 +223,9 @@ impl Applier for Companions {
                 &c.address,
                 &candidate,
                 &file_cfg,
-                &no_devices,
                 Some(c.id.as_str()),
-            ) && holder.kind != "device"
-            {
+                &hosts,
+            ) {
                 let mut p = Problem::new(
                     Code::NameTaken,
                     format!(

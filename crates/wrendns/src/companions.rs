@@ -224,7 +224,6 @@ impl Runtime {
         req: CompanionDiscoverRequest,
         cfg: &Config,
         file_cfg: &Config,
-        device_names: &crate::device_dns::DeviceNames,
         member_ips: Vec<IpAddr>,
     ) -> Result<CompanionDiscovery, Problem> {
         let parsed = parse_upstream(&req.upstream)
@@ -257,14 +256,9 @@ impl Runtime {
         };
 
         let proposed_name = Some(parsed.host.clone());
-        let name_holder = check_name_holder(
-            &parsed.host,
-            &typed_addrs,
-            cfg,
-            file_cfg,
-            device_names,
-            None,
-        );
+        let hosts = HostsIndex::read(cfg);
+        let name_holder =
+            check_name_holder(&parsed.host, &typed_addrs, cfg, file_cfg, None, &hosts);
 
         Ok(CompanionDiscovery {
             status: raw.status,
@@ -507,10 +501,12 @@ fn parse_advertise_ip(s: &str) -> Option<IpAddr> {
 }
 
 fn check_target_ip(ip: IpAddr, member_ips: &[IpAddr]) -> Result<(), Problem> {
+    // `::ffff:192.0.2.1` is the same host as `192.0.2.1`.
+    let ip = ip.to_canonical();
     if let Some(why) = refused_address_reason(ip) {
         return Err(Problem::new(Code::AddressRefused, format!("{ip}: {why}")));
     }
-    if member_ips.contains(&ip) {
+    if member_ips.iter().any(|m| m.to_canonical() == ip) {
         return Err(Problem::new(
             Code::AddressRefused,
             format!(
@@ -1558,15 +1554,15 @@ fn classify_health(status: u16, body: &[u8], now: i64) -> Option<HealthReading> 
 }
 
 /// REQ: API-906 (T31.20, §7.3, §7.14.12 P3) — checks whether `host` is already held by a
-/// companion, zone, configured record, device name, or node name, and whether an ordinary API
+/// companion, zone, configured record, hosts-file name, or node name, and whether an ordinary API
 /// `RECORD` matches `typed_addrs` and can be adopted atomically.
 pub(crate) fn check_name_holder(
     host: &str,
     typed_addrs: &[IpAddr],
     cfg: &Config,
     file_cfg: &Config,
-    device_names: &crate::device_dns::DeviceNames,
     ignore_companion_id: Option<&str>,
+    hosts: &HostsIndex,
 ) -> Option<CompanionNameHolder> {
     let target = host.trim_end_matches('.').to_ascii_lowercase();
 
@@ -1641,22 +1637,11 @@ pub(crate) fn check_name_holder(
         });
     }
 
-    if let Some(file) = hosts_file_holder(cfg, &target) {
+    // A device name that composes the same label is not a clash: it loses to the companion.
+    if let Some(file) = hosts.holder(&target) {
         return Some(CompanionNameHolder {
             kind: "hosts".to_owned(),
             detail: format!("the hosts file `{file}` holds this name"),
-            adoptable: false,
-        });
-    }
-
-    if let Some((ip, _)) = device_names
-        .by_ip
-        .iter()
-        .find(|(_, n)| n.eq_ignore_ascii_case(&target))
-    {
-        return Some(CompanionNameHolder {
-            kind: "device".to_owned(),
-            detail: format!("currently answered for device {ip}"),
             adoptable: false,
         });
     }
@@ -1675,22 +1660,153 @@ pub(crate) fn check_name_holder(
     None
 }
 
-/// The hosts file (`[local] hosts_files`) that names `target`, if any.
-fn hosts_file_holder(cfg: &Config, target: &str) -> Option<String> {
-    for file in &cfg.local.hosts_files {
-        let Ok(text) = std::fs::read_to_string(file.as_str()) else {
-            continue;
-        };
-        for line in text.lines() {
-            let mut tok = line.split('#').next().unwrap_or("").split_whitespace();
-            if tok.next().is_some()
-                && tok.any(|h| h.trim_end_matches('.').eq_ignore_ascii_case(target))
-            {
-                return Some(file.as_str().to_owned());
+/// The names the `[local] hosts_files` hold, read once per write (never on the DNS path). The
+/// lines are read by the rule the node answers from (`wrendns_policy::local::hosts_line`), so a
+/// name is "held" exactly when the node would answer it. Best effort and per node: a member whose
+/// files differ from this node's is not seen.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct HostsIndex(Vec<(String, Vec<(String, IpAddr)>)>);
+
+impl HostsIndex {
+    pub(crate) fn read(cfg: &Config) -> Self {
+        use wrendns_policy::local::{HostsLine, hosts_line};
+        let mut files = Vec::new();
+        for file in &cfg.local.hosts_files {
+            let Ok(text) = std::fs::read_to_string(file.as_str()) else {
+                continue;
+            };
+            let mut names = Vec::new();
+            for line in text.lines() {
+                if let HostsLine::Entry { ip, hosts, .. } = hosts_line(line) {
+                    for h in hosts {
+                        names.push((h.trim_end_matches('.').to_ascii_lowercase(), ip));
+                    }
+                }
             }
+            files.push((file.as_str().to_owned(), names));
+        }
+        Self(files)
+    }
+
+    /// The same read, off the async runtime's threads.
+    pub(crate) async fn read_blocking(cfg: &Arc<Config>) -> Self {
+        let cfg = Arc::clone(cfg);
+        tokio::task::spawn_blocking(move || Self::read(&cfg))
+            .await
+            .unwrap_or_default()
+    }
+
+    fn holder(&self, target: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(_, names)| names.iter().any(|(n, _)| n == target))
+            .map(|(f, _)| f.as_str())
+    }
+
+    fn addresses(&self, target: &str) -> Vec<IpAddr> {
+        self.0
+            .iter()
+            .flat_map(|(_, names)| names.iter())
+            .filter(|(n, _)| n == target)
+            .map(|(_, ip)| *ip)
+            .collect()
+    }
+}
+
+/// Whether `c` is new or has a different upstream, address or record than the entry of the same
+/// id in `before`. Only such an entry is checked against the clash rule and the member rule, so
+/// one stale line never blocks a write that does not touch the name.
+pub(crate) fn is_moved(before: &Config, c: &CompanionConfig) -> bool {
+    before
+        .companion
+        .iter()
+        .find(|b| b.id == c.id)
+        .is_none_or(|b| b.upstream != c.upstream || b.address != c.address || b.record != c.record)
+}
+
+/// How long the lookups of one registry write may take together.
+const NAME_LOOKUP_BUDGET: Duration = Duration::from_secs(5);
+
+/// Every address this node itself would answer for `host`: configured and zone records, hosts-file
+/// lines, the managed names of the other companions.
+fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex) -> Vec<IpAddr> {
+    let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(host);
+    let mut out = Vec::new();
+    let records = cfg
+        .record
+        .iter()
+        .chain(cfg.zone.iter().flat_map(|z| z.record.iter()));
+    for r in records.filter(|r| same(r.name.as_str())) {
+        if let Ok(ip) = r.value.as_str().parse::<IpAddr>() {
+            out.push(ip);
         }
     }
-    None
+    for c in &cfg.companion {
+        if c.id.as_str() != ignore_id
+            && c.record == CompanionRecord::Managed
+            && c.upstream_host().is_some_and(|h| same(&h))
+        {
+            out.extend(c.address.iter().copied());
+        }
+    }
+    out.extend(hosts.addresses(&host.to_ascii_lowercase()));
+    out
+}
+
+/// REQ: API-906 (T31.20 AC 3, section 7.2) — "same host is refused, by address": for every new or
+/// moved entry, whether or not an address is typed, the name is refused when this node's own data
+/// (records, hosts files, managed names) or a lookup through the node's resolver gives a member's
+/// address or an address of a refused class. The resolver keeps an answer that is one of this
+/// node's own listener addresses, which the fetch resolver would strip. The lookups run together
+/// under one time budget before the write lock is taken; a name that does not resolve, or a budget
+/// that runs out, is accepted. The check is point-in-time: the connect checks the address again at
+/// every probe, and a name that moves afterwards is refused there.
+async fn check_names_not_members(
+    companions: &[CompanionConfig],
+    before: &Config,
+    member_ips: &[IpAddr],
+    hosts: &HostsIndex,
+) -> Result<(), Problem> {
+    let mut lookups = tokio::task::JoinSet::new();
+    for c in companions.iter().filter(|c| is_moved(before, c)) {
+        let Some(host) = c.upstream_host() else {
+            continue;
+        };
+        for ip in local_addresses(&host, before, c.id.as_str(), hosts) {
+            check_target_ip(ip, member_ips).map_err(|p| {
+                Problem::new(
+                    p.code,
+                    format!("`{host}` is answered by this node and {}", p.detail),
+                )
+            })?;
+        }
+        let ips = member_ips.to_vec();
+        lookups.spawn(async move {
+            let found = crate::node_resolver::resolve_unstripped(&host).await;
+            found
+                .ok()
+                .into_iter()
+                .flatten()
+                .try_for_each(|ip| check_target_ip(ip, &ips))
+                .map_err(|p| {
+                    Problem::new(
+                        p.code,
+                        format!("`{host}` resolves to an address that {}", p.detail),
+                    )
+                })
+        });
+    }
+    let drained = tokio::time::timeout(NAME_LOOKUP_BUDGET, async {
+        while let Some(done) = lookups.join_next().await {
+            if let Ok(Err(p)) = done {
+                return Err(p);
+            }
+        }
+        Ok(())
+    })
+    .await;
+    lookups.abort_all();
+    drained.unwrap_or(Ok(()))
 }
 
 pub(crate) fn is_adoptable_record_set(
@@ -1826,6 +1942,9 @@ pub(crate) fn entry_from_config(
         claims: is_admin.then(|| c.claims.iter().map(ToString::to_string).collect()),
         scopes: is_admin.then(|| c.scopes.iter().map(ToString::to_string).collect()),
         allow_relay: is_admin.then_some(c.allow_relay),
+        blocked_paths: is_admin.then(|| c.blocked_paths.iter().map(ToString::to_string).collect()),
+        request_headers: is_admin
+            .then(|| c.request_headers.iter().map(ToString::to_string).collect()),
         cert_warn_days: is_admin.then(|| c.cert_warn_days.map(u16::from)).flatten(),
         header_timeout_s: is_admin.then(|| u16::try_from(c.header_timeout_s).unwrap_or(30)),
         enabled: is_admin.then_some(c.enabled),
@@ -1838,11 +1957,42 @@ pub(crate) fn entry_from_config(
     }
 }
 
+/// A change to one entry, applied by the primary to the list it holds at that moment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EditOp {
+    Patch {
+        id: String,
+        patch: Box<CompanionPatch>,
+    },
+    Remove {
+        id: String,
+        keep_record: bool,
+    },
+}
+
+/// What one registry write does on the primary.
+enum Write {
+    /// Replaces the list (the guarded row).
+    Replace {
+        companions: Vec<CompanionConfig>,
+        adopt_records: Vec<String>,
+        keep_records: Vec<(String, Vec<IpAddr>)>,
+    },
+    /// Edits one entry of the list in force.
+    Edit(EditOp),
+}
+
 /// Wire request for forwarding a cluster-wide companion registry update from a replica to the
 /// primary (`KIND_WRITE`).
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ClusterWriteRequest {
+    /// The sender's list. A primary of an older build replaces its registry with it; a current
+    /// primary applies `op` instead when there is one.
     pub(crate) companions: Vec<CompanionConfig>,
+    /// An edit to apply to the primary's own list, under its lock (never the whole list).
+    #[serde(default)]
+    pub(crate) op: Option<EditOp>,
     #[serde(default)]
     pub(crate) adopt_records: Vec<String>,
     #[serde(default)]
@@ -1872,42 +2022,83 @@ pub(crate) async fn write_cluster_companions(
     if let Some(c) = src.cluster.as_deref()
         && !c.is_primary()
     {
-        let Some(primary) = c.reachable_primary() else {
-            return Err(Problem::new(
-                Code::PrimaryUnreachable,
-                "this node cannot reach the primary to save companions",
-            ));
-        };
-        let body = serde_json::to_vec(&ClusterWriteRequest {
-            companions,
-            adopt_records,
-            keep_records,
-            by,
-        })
-        .map_err(|e| Problem::internal(e.to_string()))?;
-        let reply_bytes = c
-            .call(&primary, KIND_WRITE, body, Duration::from_secs(15))
-            .await
-            .map_err(|e| {
-                Problem::new(
-                    Code::PrimaryUnreachable,
-                    format!("the primary did not accept the companion update: {e}"),
-                )
-            })?;
-        let reply: ClusterWriteReply = serde_json::from_slice(&reply_bytes)
-            .map_err(|e| Problem::internal(format!("bad companion write reply: {e}")))?;
-        if reply.ok {
-            return Ok(());
-        }
-        return Err(Problem::new(
-            Code::InvalidConfig,
-            reply
-                .detail
-                .unwrap_or_else(|| "the primary refused the companion update".to_owned()),
-        ));
+        return forward_write(
+            c,
+            ClusterWriteRequest {
+                companions,
+                op: None,
+                adopt_records,
+                keep_records,
+                by,
+            },
+        )
+        .await;
     }
+    let write = Write::Replace {
+        companions,
+        adopt_records,
+        keep_records,
+    };
+    apply_local_write(src, write, by).await
+}
 
-    apply_local_write(src, companions, adopt_records, keep_records, by).await
+/// Applies one edit on the primary, to the list it holds, under its lock.
+async fn edit_cluster_companions(
+    src: &Arc<Sources>,
+    op: EditOp,
+    by: String,
+) -> Result<(), Problem> {
+    if let Some(c) = src.cluster.as_deref()
+        && !c.is_primary()
+    {
+        // The list is what a primary of an older build would replace its own with.
+        let (list, _) = apply_edit(&src.config.load(), &src.file_config.load(), op.clone())?;
+        return forward_write(
+            c,
+            ClusterWriteRequest {
+                companions: list,
+                op: Some(op),
+                adopt_records: Vec::new(),
+                keep_records: Vec::new(),
+                by,
+            },
+        )
+        .await;
+    }
+    apply_local_write(src, Write::Edit(op), by).await
+}
+
+async fn forward_write(
+    c: &wrendns_cluster::net::Cluster,
+    req: ClusterWriteRequest,
+) -> Result<(), Problem> {
+    let Some(primary) = c.reachable_primary() else {
+        return Err(Problem::new(
+            Code::PrimaryUnreachable,
+            "this node cannot reach the primary to save companions",
+        ));
+    };
+    let body = serde_json::to_vec(&req).map_err(|e| Problem::internal(e.to_string()))?;
+    let reply_bytes = c
+        .call(&primary, KIND_WRITE, body, Duration::from_secs(15))
+        .await
+        .map_err(|e| {
+            Problem::new(
+                Code::PrimaryUnreachable,
+                format!("the primary did not accept the companion update: {e}"),
+            )
+        })?;
+    let reply: ClusterWriteReply = serde_json::from_slice(&reply_bytes)
+        .map_err(|e| Problem::internal(format!("bad companion write reply: {e}")))?;
+    if reply.ok {
+        return Ok(());
+    }
+    Err(Problem::new(
+        Code::InvalidConfig,
+        reply
+            .detail
+            .unwrap_or_else(|| "the primary refused the companion update".to_owned()),
+    ))
 }
 
 /// Primary RPC handler for `KIND_WRITE`.
@@ -1931,15 +2122,15 @@ pub(crate) async fn handle_cluster_write(
     }
     let req: ClusterWriteRequest =
         serde_json::from_slice(&body).map_err(|e| format!("bad companion write body: {e}"))?;
-    let reply = match apply_local_write(
-        &src,
-        req.companions,
-        req.adopt_records,
-        req.keep_records,
-        req.by,
-    )
-    .await
-    {
+    let write = match req.op {
+        Some(op) => Write::Edit(op),
+        None => Write::Replace {
+            companions: req.companions,
+            adopt_records: req.adopt_records,
+            keep_records: req.keep_records,
+        },
+    };
+    let reply = match apply_local_write(&src, write, req.by).await {
         Ok(()) => ClusterWriteReply {
             ok: true,
             code: None,
@@ -1955,13 +2146,19 @@ pub(crate) async fn handle_cluster_write(
 }
 
 #[allow(clippy::too_many_lines)]
-async fn apply_local_write(
-    src: &Arc<Sources>,
-    companions: Vec<CompanionConfig>,
-    adopt_records: Vec<String>,
-    keep_records: Vec<(String, Vec<IpAddr>)>,
-    by: String,
-) -> Result<(), Problem> {
+async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Result<(), Problem> {
+    // The name checks need the network, so they run before the write lock is taken (a lookup never
+    // holds up other writers) and against the configuration read now. An edit never moves a name.
+    let hosts = HostsIndex::read_blocking(&src.config.load_full()).await;
+    if let Write::Replace { companions, .. } = &write {
+        check_names_not_members(
+            companions,
+            &src.config.load_full(),
+            &member_ips_of(src),
+            &hosts,
+        )
+        .await?;
+    }
     let _guard = src.config_writes.lock().await;
     if let Some(p) = crate::rollout::surface::pinned_problem(src) {
         return Err(p);
@@ -1975,32 +2172,26 @@ async fn apply_local_write(
     let file_cfg = src.file_config.load_full();
     let before_cfg = src.config.load_full();
     let member_ips = member_ips_of(src);
-    let device_names = src.pipeline.device_names.load_full();
+
+    // An edit is applied to the list in force now, under the lock, so it can never undo a
+    // narrowing (a removal, a disable, a scope cut) that was written meanwhile.
+    let (companions, adopt_records, keep_records) = match write {
+        Write::Replace {
+            companions,
+            adopt_records,
+            keep_records,
+        } => (companions, adopt_records, keep_records),
+        Write::Edit(op) => {
+            let (list, keep) = apply_edit(&before_cfg, &file_cfg, op)?;
+            (list, Vec::new(), keep)
+        }
+    };
 
     let now = crate::companion_keys::now_secs();
     // Validate candidate configuration before mutating state.db.
     for c in &companions {
         for &ip in &c.address {
             check_target_ip(ip, &member_ips)?;
-        }
-        // REQ: API-906 (T31.20, §7.2) — a name that resolves to a refused class or to a member
-        // is refused too. Only a new or moved entry is looked up (a later write never blocks on a
-        // name that moved after registration), and a name that does not resolve yet is not an
-        // error (the connect checks the class again on every probe).
-        let moved = before_cfg
-            .companion
-            .iter()
-            .find(|b| b.id == c.id)
-            .is_none_or(|b| {
-                b.upstream != c.upstream || b.address != c.address || b.record != c.record
-            });
-        if moved
-            && c.address.is_empty()
-            && let Ok(parsed) = parse_upstream(c.upstream.as_str())
-            && let Err(p) = resolve_target_ips(&parsed, &[], &member_ips).await
-            && p.code == Code::AddressRefused
-        {
-            return Err(p);
         }
         if c.enabled
             && let Some(product) = &c.product
@@ -2110,16 +2301,16 @@ async fn apply_local_write(
     // Check managed name collisions against zones, records, and node hosts.
     for (_, c) in &api_companions {
         if c.record == CompanionRecord::Managed
+            && is_moved(&before_cfg, c)
             && let Some(host) = c.upstream_host()
             && let Some(holder) = check_name_holder(
                 &host,
                 &c.address,
                 &merged,
                 &file_cfg,
-                &device_names,
                 Some(c.id.as_str()),
+                &hosts,
             )
-            && holder.kind != "device"
         {
             return Err(Problem::new(
                 Code::NameTaken,
@@ -2216,31 +2407,97 @@ pub(crate) async fn patch_companion(
     patch: CompanionPatch,
     by: String,
 ) -> Result<CompanionEntry, Problem> {
-    if let Some(field) = patch.weakening_field() {
+    // Refused before anything is sent; the primary checks again against the list it holds.
+    apply_edit(
+        &src.config.load(),
+        &src.file_config.load(),
+        EditOp::Patch {
+            id: id.clone(),
+            patch: Box::new(patch.clone()),
+        },
+    )?;
+    edit_cluster_companions(
+        src,
+        EditOp::Patch {
+            id: id.clone(),
+            patch: Box::new(patch),
+        },
+        by,
+    )
+    .await?;
+    let cfg = src.config.load_full();
+    let updated = cfg
+        .companion
+        .iter()
+        .find(|c| c.id.as_str() == id)
+        .ok_or_else(|| Problem::new(Code::CompanionNotFound, format!("no companion `{id}`")))?;
+    let snaps = src.companions.snapshots();
+    let node = crate::http::node_name(&cfg);
+    Ok(entry_from_config(
+        updated,
+        snaps.get(updated.id.as_str()),
+        &node,
+        true,
+    ))
+}
+
+/// Applies `DELETE /api/v1/companions/{id}?keepRecord=<bool>` to the cluster configuration (P3).
+pub(crate) async fn delete_companion(
+    src: &Arc<Sources>,
+    id: String,
+    keep_record: bool,
+    by: String,
+) -> Result<(), Problem> {
+    edit_cluster_companions(src, EditOp::Remove { id, keep_record }, by).await
+}
+
+/// The list after `op`, taken from the list in force (`cfg`), and the names to keep as ordinary
+/// records. Refuses an entry the files define, one that is not there, and a weakening field.
+/// An edited list and the names to keep as ordinary records.
+type Edited = (Vec<CompanionConfig>, Vec<(String, Vec<IpAddr>)>);
+
+fn apply_edit(cfg: &Config, file_cfg: &Config, op: EditOp) -> Result<Edited, Problem> {
+    let (id, patch, keep_record) = match op {
+        EditOp::Patch { id, patch } => (id, Some(*patch), false),
+        EditOp::Remove { id, keep_record } => (id, None, keep_record),
+    };
+    if let Some(field) = patch.as_ref().and_then(CompanionPatch::weakening_field) {
         return Err(Problem::new(
             Code::WeakeningNeedsGuarded,
             format!("changing `{field}` widens companion trust or access"),
         )
         .hint("Preview and confirm this change through /api/v1/guarded/companions."));
     }
-
-    let file_cfg = src.file_config.load_full();
     if file_cfg.companion.iter().any(|c| c.id.as_str() == id) {
         return Err(Problem::new(
             Code::SetByFile,
             format!("companion `{id}` is defined in the configuration files"),
         ));
     }
-
-    let cfg = src.config.load_full();
     let mut list = cfg.companion.clone();
-    let Some(entry) = list.iter_mut().find(|c| c.id.as_str() == id) else {
+    let Some(pos) = list.iter().position(|c| c.id.as_str() == id) else {
         return Err(Problem::new(
             Code::CompanionNotFound,
             format!("no companion `{id}`"),
         ));
     };
+    let mut keep_records = Vec::new();
+    if let Some(patch) = patch {
+        patch_entry(&mut list[pos], patch)?;
+    } else {
+        let removed = list.remove(pos);
+        if keep_record
+            && removed.record == CompanionRecord::Managed
+            && !removed.address.is_empty()
+            && let Some(host) = removed.upstream_host()
+        {
+            keep_records.push((host, removed.address));
+        }
+    }
+    Ok((list, keep_records))
+}
 
+fn patch_entry(entry: &mut CompanionConfig, patch: CompanionPatch) -> Result<(), Problem> {
     if let Some(label) = patch.label {
         entry.label =
             SafeString::new(label.trim()).map_err(|e| Problem::invalid(format!("`label`: {e}")))?;
@@ -2291,55 +2548,7 @@ pub(crate) async fn patch_companion(
     if let Some(false) = patch.enabled {
         entry.enabled = false;
     }
-
-    let updated_cfg = entry.clone();
-    write_cluster_companions(src, list, Vec::new(), Vec::new(), by).await?;
-    let snaps = src.companions.snapshots();
-    let node = crate::http::node_name(&src.config.load());
-    Ok(entry_from_config(
-        &updated_cfg,
-        snaps.get(updated_cfg.id.as_str()),
-        &node,
-        true,
-    ))
-}
-
-/// Applies `DELETE /api/v1/companions/{id}?keepRecord=<bool>` to the cluster configuration (P3).
-pub(crate) async fn delete_companion(
-    src: &Arc<Sources>,
-    id: String,
-    keep_record: bool,
-    by: String,
-) -> Result<(), Problem> {
-    let file_cfg = src.file_config.load_full();
-    if file_cfg.companion.iter().any(|c| c.id.as_str() == id) {
-        return Err(Problem::new(
-            Code::SetByFile,
-            format!("companion `{id}` is defined in the configuration files"),
-        ));
-    }
-    let cfg = src.config.load_full();
-    let Some(removed) = cfg.companion.iter().find(|c| c.id.as_str() == id).cloned() else {
-        return Err(Problem::new(
-            Code::CompanionNotFound,
-            format!("no companion `{id}`"),
-        ));
-    };
-    let next: Vec<CompanionConfig> = cfg
-        .companion
-        .iter()
-        .filter(|c| c.id.as_str() != id)
-        .cloned()
-        .collect();
-    let mut keep_records = Vec::new();
-    if keep_record
-        && removed.record == CompanionRecord::Managed
-        && !removed.address.is_empty()
-        && let Some(host) = removed.upstream_host()
-    {
-        keep_records.push((host, removed.address));
-    }
-    write_cluster_companions(src, next, Vec::new(), keep_records, by).await
+    Ok(())
 }
 
 #[cfg(test)]

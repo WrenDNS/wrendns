@@ -47,6 +47,17 @@
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
   const gained = (a: string[], b: string[]) => a.some((x) => !b.includes(x));
 
+  // The list is read again first, so the form starts from what the nodes hold now, not from a page
+  // that has sat open.
+  async function startEdit(id: string, enable = false) {
+    try {
+      list = await api.companions();
+      const c = list.companions.find((x) => x.id === id);
+      if (c) openEdit(c, enable);
+    } catch (e) {
+      error = e;
+    }
+  }
   function openEdit(c: S['CompanionEntry'], enable = false) {
     const o = toConfigItem(c);
     editing = c;
@@ -83,6 +94,7 @@
     else delete n.cert_warn_days;
     return n as Item;
   });
+  const daysBad = $derived(String(ed.days).trim() !== '' && !(Number(ed.days) >= 1 && Number(ed.days) <= 60 && Number.isInteger(Number(ed.days))));
   const marks = $derived.by(() => {
     const o = editing && toConfigItem(editing);
     const n = draft;
@@ -170,6 +182,8 @@
       scopes: c.scopes ?? ['companion:self'],
       allow_relay: c.allowRelay ?? false,
       header_timeout_s: c.headerTimeoutS ?? 30,
+      blocked_paths: c.blockedPaths ?? [],
+      request_headers: c.requestHeaders ?? [],
       ...(c.certWarnDays != null ? { cert_warn_days: c.certWarnDays } : {}),
       ...(c.product ? { product: c.product } : {}),
       enabled: c.enabled ?? true,
@@ -381,7 +395,7 @@
           </select>
         </label>
         <label class="small">Icon <input bind:value={ed.icon} /></label>
-        <label class="small">Cert warn (days) <input bind:value={ed.days} placeholder="default" /></label>
+        <label class="small">Cert warn (days) <input bind:value={ed.days} placeholder="default" />{#if daysBad}<span class="badge bad">1 to 60</span>{/if}</label>
       </div>
       <label class="small">Pages (id | label | /path)<textarea rows="3" bind:value={ed.pg}></textarea></label>
       <div class="row">
@@ -422,6 +436,7 @@
             id="companions"
             label="Change companion"
             startLabel="Review change"
+            disabled={daysBad || !draft.label.trim()}
             value={{ companion: [...(list?.companions ?? []).filter((x) => x.id !== editing?.id).map(toConfigItem), draft] }}
             onDone={() => {
               editing = null;
@@ -429,7 +444,7 @@
             }}
           />
         {:else}
-          <button class="primary small" disabled={busy || !draft.label.trim()} onclick={saveOrdinary} data-testid="companion-edit-save">Save</button>
+          <button class="primary small" disabled={busy || daysBad || !draft.label.trim()} onclick={saveOrdinary} data-testid="companion-edit-save">Save</button>
         {/if}
         <button class="small" disabled={busy} onclick={() => (editing = null)}>Cancel</button>
       </div>
@@ -570,7 +585,7 @@
                 <button class="link small" disabled={busy} onclick={() => issuePairing(c)} data-testid={`companion-token-${c.id}`}>
                   Pairing bundle
                 </button>
-                <button class="link small" disabled={busy} onclick={() => openEdit(c)} data-testid={`companion-edit-${c.id}`}>
+                <button class="link small" disabled={busy} onclick={() => startEdit(c.id)} data-testid={`companion-edit-${c.id}`}>
                   Edit
                 </button>
                 {#if c.enabled !== false}
@@ -578,7 +593,7 @@
                     Disable
                   </button>
                 {:else}
-                  <button class="link small" disabled={busy} onclick={() => openEdit(c, true)} data-testid={`companion-enable-${c.id}`}>
+                  <button class="link small" disabled={busy} onclick={() => startEdit(c.id, true)} data-testid={`companion-enable-${c.id}`}>
                     Enable
                   </button>
                 {/if}

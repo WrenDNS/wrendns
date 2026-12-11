@@ -9760,6 +9760,11 @@ export interface components {
         CompanionEntry: {
             address?: string[] | null;
             allowRelay?: boolean | null;
+            /**
+             * @description Admin only: path prefixes the node never forwards (stage 2), so a card that edits the
+             *     entry sends them back instead of dropping them.
+             */
+            blockedPaths?: string[] | null;
             cert?: components["schemas"]["CompanionCertInfo"] | null;
             /** Format: int32 */
             certWarnDays?: number | null;
@@ -9784,6 +9789,8 @@ export interface components {
             product?: string | null;
             reason?: string | null;
             record?: string | null;
+            /** @description Admin only: extra request header names (stage 2), kept for the same reason. */
+            requestHeaders?: string[] | null;
             scopes?: string[] | null;
             section: string;
             /** Format: int64 */
@@ -9917,7 +9924,11 @@ export interface components {
             address?: unknown;
             allowRelay?: unknown;
             blockedPaths?: unknown;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Absent keeps the setting; `null` clears it (so a patch that travels to the primary keeps the
+             *     difference).
+             */
             certWarnDays?: number | null;
             claims?: unknown;
             enabled?: boolean | null;

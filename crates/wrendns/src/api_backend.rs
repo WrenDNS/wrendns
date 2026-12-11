@@ -5411,10 +5411,9 @@ impl Backend for ApiBackend {
         Box::pin(async move {
             let cfg = src.config.load_full();
             let file_cfg = src.file_config.load_full();
-            let device_names = src.pipeline.device_names.load_full();
             let member_ips = crate::companions::member_ips_of(&src);
             src.companions
-                .discover(req, &cfg, &file_cfg, &device_names, member_ips)
+                .discover(req, &cfg, &file_cfg, member_ips)
                 .await
         })
     }

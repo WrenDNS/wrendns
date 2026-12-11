@@ -28077,6 +28077,16 @@
               "null"
             ]
           },
+          "blockedPaths": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Admin only: path prefixes the node never forwards (stage 2), so a card that edits the\nentry sends them back instead of dropping them."
+          },
           "cert": {
             "oneOf": [
               {
@@ -28184,6 +28194,16 @@
               "string",
               "null"
             ]
+          },
+          "requestHeaders": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Admin only: extra request header names (stage 2), kept for the same reason."
           },
           "scopes": {
             "type": [
@@ -28653,6 +28673,7 @@
               "null"
             ],
             "format": "int32",
+            "description": "Absent keeps the setting; `null` clears it (so a patch that travels to the primary keeps the\ndifference).",
             "minimum": 0
           },
           "claims": {},

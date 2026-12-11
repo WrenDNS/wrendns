@@ -221,6 +221,11 @@ test('api_906 t31_20 card: help topic, per-node state, edit marks, ordinary save
   await card.getByTestId('companion-edit-e2e-edit').click();
   await card.getByTestId('companion-edit-label').fill('E2E Renamed');
   await expect(card.getByTestId('weak-mark')).toHaveCount(0);
+  // A certificate warning that is not 1 to 60 days is refused before it is saved, not read as "clear".
+  await card.getByPlaceholder('default').fill('abc');
+  await expect(card.getByText('1 to 60')).toBeVisible();
+  await expect(card.getByTestId('companion-edit-save')).toBeDisabled();
+  await card.getByPlaceholder('default').fill('');
   await card.getByTestId('companion-edit-save').click();
   await expect(row).toContainText('E2E Renamed', { timeout: 15_000 });
   await expect(card.getByTestId('companion-edit-form')).toHaveCount(0);

@@ -649,6 +649,8 @@ async fn api_906_weakening_needs_a_recent_sign_in() {
     // Start from an operator-level entry so lowering the role is possible.
     let mut op = base.clone();
     op["min_role"] = json!("operator");
+    op["blocked_paths"] = json!(["/api/setup", "/api/auth/"]);
+    op["request_headers"] = json!(["x-one"]);
     fx.put(&caller, vec![op.clone()]).await.expect("registered");
 
     let with = |f: &dyn Fn(&mut Value)| {
@@ -761,6 +763,19 @@ async fn api_906_weakening_needs_a_recent_sign_in() {
         assert!(!pv.needs_recent_sign_in, "{what} needs no recent sign-in");
     }
 
+    // Enabling a disabled entry again is a weakening; disabling it was not.
+    let mut off = op.clone();
+    off["enabled"] = json!(false);
+    fx.put(&caller, vec![off.clone()]).await.expect("disabled");
+    let pv = preview(vec![op.clone()]).await.expect("re-enable");
+    assert!(
+        pv.weakening && pv.needs_recent_sign_in,
+        "re-enabling must be marked"
+    );
+    fx.put(&caller, vec![op.clone()])
+        .await
+        .expect("enabled again");
+
     // A weakening apply with a sign-in older than 10 minutes is refused; ordinary is not.
     let mut stale = admin_caller();
     stale.signed_in_at = stale.signed_in_at.map(|t| t.saturating_sub(601));
@@ -782,27 +797,41 @@ async fn api_906_weakening_needs_a_recent_sign_in() {
     fx.reload.abort();
 }
 
-/// REQ: API-906 (T31.20 AC 3; §7.2) — an address class that is refused, a member's address, a
-/// name that resolves to one and an IP-literal upstream under A are all refused at registration.
+/// REQ: API-906 (T31.20 AC 3; §7.2) — an address class that is refused, a member's address (in
+/// either form of an IPv4 address), and an IP-literal upstream under A are refused by the preview
+/// alone, before anything is confirmed.
 #[tokio::test]
 async fn api_906_registration_refuses_member_hosts_and_bad_addresses() {
     let fx = Fixture::new(|_, cfg| {
         cfg.api.listen = "192.0.2.10:8053".parse().unwrap();
     });
     let caller = admin_caller();
-    // A member's own address (the node listens on 192.0.2.10).
-    let err = fx
-        .put(
+    let preview = |entry: Value| {
+        fx.engine.preview(
             &caller,
-            vec![sample_companion_json(
-                "xdr",
-                "xdr.home.example.net",
-                "192.0.2.10",
-            )],
+            wrendns_config::guarded::COMPANIONS,
+            GuardedPreviewRequest {
+                node: None,
+                value: json!({ "companion": [entry] }),
+                options: Value::Null,
+            },
         )
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, Code::AddressRefused, "{}", err.detail);
+    };
+    // A member's own address (the node listens on 192.0.2.10), plain and IPv4-mapped.
+    for ip in ["192.0.2.10", "::ffff:192.0.2.10"] {
+        let err = preview(sample_companion_json("xdr", "xdr.home.example.net", ip))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, Code::AddressRefused, "{ip}: {}", err.detail);
+    }
+    // A free address passes the same preview.
+    preview(sample_companion_json(
+        "xdr",
+        "xdr.home.example.net",
+        "192.0.2.11",
+    ))
+    .await
+    .expect("a free address is accepted");
     // Refused classes.
     for ip in [
         "169.254.169.254",
@@ -811,11 +840,7 @@ async fn api_906_registration_refuses_member_hosts_and_bad_addresses() {
         "127.0.0.1",
         "fe80::1",
     ] {
-        let err = fx
-            .put(
-                &caller,
-                vec![sample_companion_json("xdr", "xdr.home.example.net", ip)],
-            )
+        let err = preview(sample_companion_json("xdr", "xdr.home.example.net", ip))
             .await
             .unwrap_err();
         assert_eq!(err.code, Code::InvalidConfig, "{ip}: {}", err.detail);
@@ -823,18 +848,194 @@ async fn api_906_registration_refuses_member_hosts_and_bad_addresses() {
     // An IP-literal upstream is refused under A.
     let mut lit = sample_companion_json("xdr", "xdr.home.example.net", "192.0.2.20");
     lit["upstream"] = json!("https://192.0.2.20");
-    let err = fx.put(&caller, vec![lit]).await.unwrap_err();
+    let err = preview(lit).await.unwrap_err();
     assert_eq!(err.code, Code::InvalidConfig);
     assert!(err.detail.contains("IP literal"), "{}", err.detail);
-    // A name that resolves to a member: the node's own resolver is asked at the write.
-    let ips = crate::companions::member_ips_of(&fx.src);
-    assert_eq!(ips, vec!["192.0.2.10".parse::<IpAddr>().unwrap()]);
-    let parsed = wrendns_config::companion::parse_upstream("https://localhost").unwrap();
-    let refused = crate::companions::resolve_target_ips(&parsed, &[], &ips)
+    fx.reload.abort();
+}
+
+/// REQ: API-906 (T31.20 AC 3; §7.2) — a name that resolves to a member's address is refused at the
+/// write, for a new or moved entry whether or not an address is typed (an own-record name here),
+/// by the node's own data first and then by the resolver, which sees the node's own listener
+/// address too. A name that does not resolve is accepted, and an entry that did not move is not
+/// looked up again.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_name_resolving_to_a_member_is_refused() {
+    use crate::node_resolver::TEST_NAMES;
+    let hosts = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        hosts.path(),
+        "192.0.2.10 viahosts.home.example.net\n0.0.0.0 blocked.home.example.net\nnot-an-ip stale.home.example.net\n",
+    )
+    .unwrap();
+    let hosts_path = hosts.path().to_string_lossy().into_owned();
+    let fx = Fixture::new(|_, cfg| {
+        cfg.api.listen = "192.0.2.10:8053".parse().unwrap();
+        cfg.local.hosts_files = vec![wrendns_config::SafeString::new(&hosts_path).unwrap()];
+    });
+    let caller = admin_caller();
+    let own = |id: &str, host: &str, label: &str| {
+        let mut v = sample_companion_json(id, host, "192.0.2.20");
+        v["record"] = json!("own");
+        v["address"] = json!([]);
+        v["label"] = json!(label);
+        v
+    };
+    let answer = |host: &str, ips: Option<&[&str]>| {
+        TEST_NAMES.lock().unwrap().push((
+            host.to_owned(),
+            ips.map(|l| l.iter().map(|i| i.parse().unwrap()).collect()),
+        ));
+    };
+
+    // The resolver gives a member's address, even though the fetch resolver would strip it.
+    answer("resolves.home.example.net", Some(&["192.0.2.10"]));
+    let err = fx
+        .put(
+            &caller,
+            vec![own("one", "resolves.home.example.net", "One")],
+        )
         .await
         .unwrap_err();
-    assert_eq!(refused.code, Code::AddressRefused, "{}", refused.detail);
+    assert_eq!(err.code, Code::AddressRefused, "{}", err.detail);
     assert_eq!(fx.src.config.load().companion.len(), 0);
+    // So does a refused class, and an IPv4-mapped member.
+    answer("meta.home.example.net", Some(&["169.254.169.254"]));
+    let err = fx
+        .put(&caller, vec![own("two", "meta.home.example.net", "Two")])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::AddressRefused);
+    answer("mapped.home.example.net", Some(&["::ffff:192.0.2.10"]));
+    let err = fx
+        .put(&caller, vec![own("six", "mapped.home.example.net", "Six")])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::AddressRefused);
+    // The node's own data answers the name with a member's address: a hosts-file line.
+    let err = fx
+        .put(
+            &caller,
+            vec![own("three", "viahosts.home.example.net", "Three")],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::AddressRefused, "{}", err.detail);
+    assert!(
+        err.detail.contains("answered by this node"),
+        "{}",
+        err.detail
+    );
+
+    // A name that does not resolve yet is accepted.
+    fx.put(&caller, vec![own("four", "later.home.example.net", "Four")])
+        .await
+        .expect("an unresolved name is accepted");
+
+    // An entry that did not move is not looked up again: the name now points at a member, and a
+    // change to its label still goes through (and the other writes are not blocked by it).
+    answer("later.home.example.net", Some(&["192.0.2.10"]));
+    let mut four = own("four", "later.home.example.net", "Four Renamed");
+    four["min_role"] = json!("viewer");
+    fx.put(&caller, vec![four.clone()])
+        .await
+        .expect("not moved, no lookup");
+    // A hosts line that skips (0.0.0.0, loopback, a first word that is no address) holds no name.
+    for host in ["blocked.home.example.net", "stale.home.example.net"] {
+        let mut m = sample_companion_json("five", host, "192.0.2.21");
+        m["label"] = json!("Five");
+        fx.put(&caller, vec![four.clone(), m])
+            .await
+            .unwrap_or_else(|e| panic!("{host}: {e:?}"));
+        fx.put(&caller, vec![four.clone()]).await.expect("removed");
+    }
+    // But a name another file line really holds is a clash that names the hosts file.
+    let mut m = sample_companion_json("five", "viahosts.home.example.net", "192.0.2.21");
+    m["label"] = json!("Five");
+    let err = fx.put(&caller, vec![four.clone(), m]).await.unwrap_err();
+    assert_eq!(err.code, Code::NameTaken, "{}", err.detail);
+    assert!(err.detail.contains("hosts"), "{}", err.detail);
+    fx.reload.abort();
+}
+
+/// REQ: API-906, CLU-004 (T31.20) — PATCH and DELETE are applied to the list in force under the
+/// write lock, so a removal made after the request was read is never undone by it.
+#[tokio::test]
+async fn api_906_edit_never_undoes_a_concurrent_removal() {
+    let fx = Fixture::new(|_, _| {});
+    let caller = admin_caller();
+    let a = sample_companion_json("alpha", "alpha.home.example.net", "192.0.2.21");
+    let mut b = sample_companion_json("bravo", "bravo.home.example.net", "192.0.2.22");
+    b["label"] = json!("Bravo Console");
+    fx.put(&caller, vec![a.clone(), b.clone()])
+        .await
+        .expect("two");
+
+    let backend = ApiBackend {
+        src: Arc::clone(&fx.src),
+    };
+    // Hold the lock; the patch waits for it. Meanwhile bravo is removed (as a guarded write would).
+    let guard = fx.src.config_writes.lock().await;
+    let patch = tokio::spawn({
+        let backend = ApiBackend {
+            src: Arc::clone(&fx.src),
+        };
+        async move {
+            backend
+                .companion_patch(
+                    "alpha".into(),
+                    CompanionPatch {
+                        label: Some("Alpha Renamed".into()),
+                        ..CompanionPatch::default()
+                    },
+                    "admin".into(),
+                )
+                .await
+        }
+    });
+    tokio::task::yield_now().await;
+    fx.state
+        .delete_managed(crate::managed::COMPANION, "bravo", None)
+        .unwrap();
+    let file = fx.src.file_config.load_full();
+    let merged =
+        crate::managed::merge_on(&file, &file, &crate::managed::entries(&fx.state)).unwrap();
+    fx.src.config.store(Arc::new(merged));
+    drop(guard);
+    let patched = patch.await.unwrap().expect("patched");
+    assert_eq!(patched.label, "Alpha Renamed");
+    let ids: Vec<String> = crate::managed::entries(&fx.state)
+        .companions
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(ids, vec!["alpha".to_owned()], "bravo stays removed");
+
+    // A clear of the certificate warning is a clear (null), not "unchanged".
+    backend
+        .companion_patch(
+            "alpha".into(),
+            CompanionPatch {
+                cert_warn_days: Some(Some(9)),
+                ..CompanionPatch::default()
+            },
+            "admin".into(),
+        )
+        .await
+        .expect("set");
+    let wire: CompanionPatch = serde_json::from_value(
+        serde_json::to_value(CompanionPatch {
+            cert_warn_days: Some(None),
+            ..CompanionPatch::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(wire.cert_warn_days, Some(None), "null survives the wire");
+    let none: CompanionPatch =
+        serde_json::from_value(serde_json::to_value(CompanionPatch::default()).unwrap()).unwrap();
+    assert_eq!(none.cert_warn_days, None, "absent stays absent");
     fx.reload.abort();
 }
 

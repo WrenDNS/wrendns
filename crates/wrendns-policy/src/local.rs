@@ -136,6 +136,43 @@ pub fn reverse_name(ip: IpAddr) -> NameBuf {
 
 pub use wrendns_config::device_label;
 
+/// One line of a hosts file, read by the rule the node answers from.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostsLine<'a> {
+    /// Blank, comment-only, or an unspecified or loopback address (never answered).
+    Skip,
+    /// The first word is not an IP address.
+    NotIp,
+    /// An address and the names it carries.
+    Entry {
+        ip: IpAddr,
+        ip_text: &'a str,
+        hosts: Vec<&'a str>,
+    },
+}
+
+/// REQ: DNS-010, API-906 — the one rule for a hosts-file line, shared by [`LocalData::add_hosts`]
+/// and the companion clash check, so they never disagree on which names the node answers.
+#[must_use]
+pub fn hosts_line(line: &str) -> HostsLine<'_> {
+    let line = line.split('#').next().unwrap_or("").trim();
+    let mut tok = line.split_whitespace();
+    let Some(ip_text) = tok.next() else {
+        return HostsLine::Skip;
+    };
+    let Ok(ip) = ip_text.parse::<IpAddr>() else {
+        return HostsLine::NotIp;
+    };
+    if ip.is_unspecified() || ip.is_loopback() {
+        return HostsLine::Skip;
+    }
+    HostsLine::Entry {
+        ip,
+        ip_text,
+        hosts: tok.collect(),
+    }
+}
+
 impl LocalData {
     /// Builds from `[[record]]` entries and `[local] hosts_files`.
     pub fn from_config(cfg: &Config) -> (Self, LoadReport) {
@@ -241,22 +278,18 @@ impl LocalData {
     /// loopback, which aren't hosts on your network.
     pub fn add_hosts(&mut self, text: &str, origin: &str, ttl: u32, report: &mut LoadReport) {
         for (n, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or("").trim();
-            let mut tok = line.split_whitespace();
-            let Some(ip_s) = tok.next() else { continue };
-            let Ok(ip) = ip_s.parse::<IpAddr>() else {
-                report
+            match hosts_line(line) {
+                HostsLine::Skip => {}
+                HostsLine::NotIp => report
                     .warnings
-                    .push(format!("{origin}:{}: not an IP address, skipped", n + 1));
-                continue;
-            };
-            if ip.is_unspecified() || ip.is_loopback() {
-                continue;
-            }
-            let rt = if ip.is_ipv4() { "A" } else { "AAAA" };
-            for host in tok {
-                if let Err(e) = self.add(host, rt, ip_s, ttl) {
-                    report.warnings.push(format!("{origin}:{}: {e}", n + 1));
+                    .push(format!("{origin}:{}: not an IP address, skipped", n + 1)),
+                HostsLine::Entry { ip, ip_text, hosts } => {
+                    let rt = if ip.is_ipv4() { "A" } else { "AAAA" };
+                    for host in hosts {
+                        if let Err(e) = self.add(host, rt, ip_text, ttl) {
+                            report.warnings.push(format!("{origin}:{}: {e}", n + 1));
+                        }
+                    }
                 }
             }
         }
@@ -531,6 +564,36 @@ label = "Own"
         cfg.companion.remove(0);
         let (gone, _) = LocalData::from_config(&cfg);
         assert!(ask(&gone, "xdr.home.example.net", rtype::A).is_none());
+    }
+
+    /// REQ: API-906, DNS-010 — the one hosts-file rule: what the node answers is what the companion
+    /// clash check sees, and unspecified, loopback and non-address lines hold no name.
+    #[test]
+    fn api_906_hosts_line_rule_is_shared() {
+        assert_eq!(hosts_line("  # only a comment"), HostsLine::Skip);
+        assert_eq!(hosts_line("0.0.0.0 ads.example.test"), HostsLine::Skip);
+        assert_eq!(hosts_line(":: ads.example.test"), HostsLine::Skip);
+        assert_eq!(hosts_line("127.0.0.1 localhost"), HostsLine::Skip);
+        assert_eq!(hosts_line("not-an-ip a.example.test"), HostsLine::NotIp);
+        assert_eq!(
+            hosts_line("192.0.2.7 a.example.test b.example.test # note"),
+            HostsLine::Entry {
+                ip: "192.0.2.7".parse().unwrap(),
+                ip_text: "192.0.2.7",
+                hosts: vec!["a.example.test", "b.example.test"],
+            }
+        );
+        let mut d = LocalData::default();
+        let mut report = LoadReport::default();
+        d.add_hosts(
+            "192.0.2.7 a.example.test\n0.0.0.0 gone.example.test\nbad b.example.test\n",
+            "h",
+            60,
+            &mut report,
+        );
+        assert!(ask(&d, "a.example.test", rtype::A).is_some());
+        assert!(ask(&d, "gone.example.test", rtype::A).is_none());
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
     }
 
     /// REQ: DNS-023 (T22.1) — device names become one label each.
