@@ -128,7 +128,8 @@ impl Packer {
     pub fn encode(&self, text: &str) -> SqlValue {
         let packed = {
             let mut g = self.codec.lock().unwrap_or_else(PoisonError::into_inner);
-            g.as_mut().and_then(|c| c.comp.compress(text.as_bytes()).ok())
+            g.as_mut()
+                .and_then(|c| c.comp.compress(text.as_bytes()).ok())
         };
         match packed {
             Some(b) if b.len() < text.len() => SqlValue::Blob(b),
