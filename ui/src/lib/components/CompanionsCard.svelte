@@ -36,6 +36,117 @@
   let discovery = $state<S['CompanionDiscovery'] | null>(null);
   let discoverBusy = $state(false);
 
+  // Edit (T31.20): ordinary fields save through PATCH; a field the guarded row judges goes through the
+  // guarded change, and a red mark shows where it widens (the node decides at the preview).
+  type Item = ReturnType<typeof toConfigItem>;
+  let editing = $state<S['CompanionEntry'] | null>(null);
+  let ed = $state({ addr: '', pin: '', pg: '', dns: false, days: '', up: '' } as Record<string, any>);
+  const ROLES = ['viewer', 'operator', 'admin'];
+  const SECTIONS = ['Companions', 'Monitor', 'Devices', 'Filtering & DNS', 'System'];
+  const words = (t: string) => t.split(/[\s,]+/).filter(Boolean);
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  const gained = (a: string[], b: string[]) => a.some((x) => !b.includes(x));
+
+  // The list is read again first, so the form starts from what the nodes hold now, not from a page
+  // that has sat open.
+  async function startEdit(id: string, enable = false) {
+    try {
+      list = await api.companions();
+      const c = list.companions.find((x) => x.id === id);
+      if (c) openEdit(c, enable);
+    } catch (e) {
+      error = e;
+    }
+  }
+  function openEdit(c: S['CompanionEntry'], enable = false) {
+    const o = toConfigItem(c);
+    editing = c;
+    ed = {
+      ...o,
+      addr: o.address.join(', '),
+      pin: o.tls_pin.join(', '),
+      pg: o.pages.map((p) => `${p.id} | ${p.label} | ${p.path}`).join('\n'),
+      dns: o.scopes.includes('dns:queries:read'),
+      days: o.cert_warn_days ?? '',
+      enabled: enable || o.enabled,
+    };
+  }
+  const draft = $derived.by(() => {
+    if (!editing) return null;
+    const scopes = ed.scopes.filter((x: string) => x !== 'dns:queries:read');
+    if (ed.dns) scopes.push('dns:queries:read');
+    const n: Record<string, unknown> = {
+      ...ed,
+      label: ed.label.trim(),
+      icon: ed.icon.trim(),
+      upstream: ed.upstream.trim(),
+      address: words(ed.addr),
+      tls_pin: words(ed.pin),
+      scopes,
+      pages: ed.pg
+        .split('\n')
+        .map((l: string) => l.split('|').map((x) => x.trim()))
+        .filter((p: string[]) => p.length === 3 && p[0])
+        .map(([id, label, path]: string[]) => ({ id, label, path })),
+    };
+    for (const k of ['addr', 'pin', 'pg', 'dns', 'days']) delete n[k];
+    if (String(ed.days).trim()) n.cert_warn_days = Number(ed.days);
+    else delete n.cert_warn_days;
+    return n as Item;
+  });
+  const daysBad = $derived(String(ed.days).trim() !== '' && !(Number(ed.days) >= 1 && Number(ed.days) <= 60 && Number.isInteger(Number(ed.days))));
+  const marks = $derived.by(() => {
+    const o = editing && toConfigItem(editing);
+    const n = draft;
+    if (!o || !n) return {} as Record<string, boolean>;
+    return {
+      upstream: n.upstream !== o.upstream,
+      address: !same(n.address, o.address),
+      tls_pin: !same(n.tls_pin, o.tls_pin),
+      record: n.record !== o.record,
+      min_role: ROLES.indexOf(n.min_role) < ROLES.indexOf(o.min_role),
+      claims: gained(n.claims, o.claims),
+      scopes: gained(n.scopes, o.scopes),
+      allow_relay: n.allow_relay && !o.allow_relay,
+      enabled: n.enabled && !o.enabled,
+    };
+  });
+  // Raising the role, dropping a claim or scope and disabling are not widening, but they are the guarded row's.
+  const guardedEdit = $derived.by(() => {
+    const o = editing && toConfigItem(editing);
+    const n = draft;
+    return (
+      !!o &&
+      !!n &&
+      (Object.values(marks).some(Boolean) ||
+        n.min_role !== o.min_role ||
+        !same(n.claims, o.claims) ||
+        !same(n.scopes, o.scopes) ||
+        n.allow_relay !== o.allow_relay ||
+        n.enabled !== o.enabled)
+    );
+  });
+
+  async function saveOrdinary() {
+    if (!editing || !draft) return;
+    busy = true;
+    try {
+      await api.patchCompanion(editing.id, {
+        label: draft.label,
+        section: draft.section,
+        icon: draft.icon,
+        pages: draft.pages,
+        certWarnDays: draft.cert_warn_days ?? null,
+      });
+      editing = null;
+      load();
+    } catch (e) {
+      error = e;
+    } finally {
+      busy = false;
+    }
+  }
+
   function load() {
     api
       .companions()
@@ -71,6 +182,8 @@
       scopes: c.scopes ?? ['companion:self'],
       allow_relay: c.allowRelay ?? false,
       header_timeout_s: c.headerTimeoutS ?? 30,
+      blocked_paths: c.blockedPaths ?? [],
+      request_headers: c.requestHeaders ?? [],
       ...(c.certWarnDays != null ? { cert_warn_days: c.certWarnDays } : {}),
       ...(c.product ? { product: c.product } : {}),
       enabled: c.enabled ?? true,
@@ -269,6 +382,75 @@
     </div>
   {/if}
 
+  {#snippet mark(k: string)}{#if marks[k]}<span class="badge bad" data-testid="weak-mark">weakens</span>{/if}{/snippet}
+  {#if editing && draft}
+    <div class="notice" data-testid="companion-edit-form">
+      <strong>Edit {editing.label}</strong>
+      <div class="row">
+        <label class="small">Label <input bind:value={ed.label} data-testid="companion-edit-label" /></label>
+        <label class="small">
+          Section
+          <select bind:value={ed.section}>
+            {#each SECTIONS as sec (sec)}<option>{sec}</option>{/each}
+          </select>
+        </label>
+        <label class="small">Icon <input bind:value={ed.icon} /></label>
+        <label class="small">Cert warn (days) <input bind:value={ed.days} placeholder="default" />{#if daysBad}<span class="badge bad">1 to 60</span>{/if}</label>
+      </div>
+      <label class="small">Pages (id | label | /path)<textarea rows="3" bind:value={ed.pg}></textarea></label>
+      <div class="row">
+        <label class="small">Upstream {@render mark('upstream')}<input bind:value={ed.upstream} /></label>
+        <label class="small">Address(es) {@render mark('address')}<input bind:value={ed.addr} data-testid="companion-edit-address" /></label>
+        <label class="small">TLS pin {@render mark('tls_pin')}<input bind:value={ed.pin} /></label>
+        <label class="small">
+          DNS record {@render mark('record')}
+          <select bind:value={ed.record}><option>managed</option><option>own</option></select>
+        </label>
+        <label class="small">
+          Min role {@render mark('min_role')}
+          <select bind:value={ed.min_role}>{#each ROLES as r (r)}<option>{r}</option>{/each}</select>
+        </label>
+      </div>
+      <div class="row small">
+        {#each ['name', 'email', 'address'] as cl (cl)}
+          <label>
+            <input
+              type="checkbox"
+              checked={ed.claims.includes(cl)}
+              onchange={(e) => (ed.claims = e.currentTarget.checked ? [...ed.claims, cl] : ed.claims.filter((x: string) => x !== cl))}
+            />
+            Claim: {cl}
+          </label>
+        {/each}
+        {@render mark('claims')}
+        <label><input type="checkbox" bind:checked={ed.dns} data-testid="companion-edit-dns" /> Token reads the query log</label>
+        {@render mark('scopes')}
+        <label><input type="checkbox" bind:checked={ed.allow_relay} /> Allow through WrenDNS Cloud relay</label>
+        {@render mark('allow_relay')}
+        <label><input type="checkbox" bind:checked={ed.enabled} /> Enabled</label>
+        {@render mark('enabled')}
+      </div>
+      <div class="row">
+        {#if guardedEdit}
+          <GuardedChange
+            id="companions"
+            label="Change companion"
+            startLabel="Review change"
+            disabled={daysBad || !draft.label.trim()}
+            value={{ companion: [...(list?.companions ?? []).filter((x) => x.id !== editing?.id).map(toConfigItem), draft] }}
+            onDone={() => {
+              editing = null;
+              load();
+            }}
+          />
+        {:else}
+          <button class="primary small" disabled={busy || daysBad || !draft.label.trim()} onclick={saveOrdinary} data-testid="companion-edit-save">Save</button>
+        {/if}
+        <button class="small" disabled={busy} onclick={() => (editing = null)}>Cancel</button>
+      </div>
+    </div>
+  {/if}
+
   {#if adding}
     <div class="notice" data-testid="companion-add-form">
       <p class="small">
@@ -326,28 +508,15 @@
         <label class="small">Label <input bind:value={label} placeholder="XDR" data-testid="companion-label" /></label>
         <label class="small">
           Section
-          <select bind:value={section}>
-            <option value="Companions">Companions</option>
-            <option value="Monitor">Monitor</option>
-            <option value="Devices">Devices</option>
-            <option value="Filtering & DNS">Filtering & DNS</option>
-            <option value="System">System</option>
-          </select>
+          <select bind:value={section}>{#each SECTIONS as sec (sec)}<option>{sec}</option>{/each}</select>
         </label>
         <label class="small">
           Min role
-          <select bind:value={minRole}>
-            <option value="viewer">viewer</option>
-            <option value="operator">operator</option>
-            <option value="admin">admin</option>
-          </select>
+          <select bind:value={minRole}>{#each ROLES as r (r)}<option>{r}</option>{/each}</select>
         </label>
         <label class="small">
           DNS record
-          <select bind:value={recordMode}>
-            <option value="managed">managed</option>
-            <option value="own">own</option>
-          </select>
+          <select bind:value={recordMode}><option>managed</option><option>own</option></select>
         </label>
         <label class="small">TLS pin <input bind:value={tlsPin} placeholder="webpki" /></label>
         <label class="small">
@@ -405,15 +574,27 @@
                 {#if c.skewSeconds != null && Math.abs(c.skewSeconds) > 30}
                   <div class="muted">Clock skew: {c.skewSeconds} s</div>
                 {/if}
+                {#each c.nodes ?? [] as n (n.node)}
+                  <div class="muted" data-testid={`companion-node-${c.id}-${n.node}`}>
+                    {n.node}: {n.state}{#if n.reason} ({n.reason}){/if}
+                  </div>
+                {/each}
               </td>
               <td class="small mono">{c.open}</td>
               <td class="num nowrap">
                 <button class="link small" disabled={busy} onclick={() => issuePairing(c)} data-testid={`companion-token-${c.id}`}>
                   Pairing bundle
                 </button>
+                <button class="link small" disabled={busy} onclick={() => startEdit(c.id)} data-testid={`companion-edit-${c.id}`}>
+                  Edit
+                </button>
                 {#if c.enabled !== false}
                   <button class="link small" disabled={busy} onclick={() => disable(c)} data-testid={`companion-disable-${c.id}`}>
                     Disable
+                  </button>
+                {:else}
+                  <button class="link small" disabled={busy} onclick={() => startEdit(c.id, true)} data-testid={`companion-enable-${c.id}`}>
+                    Enable
                   </button>
                 {/if}
                 <button

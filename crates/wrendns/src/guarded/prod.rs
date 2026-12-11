@@ -698,6 +698,10 @@ impl Host for ProdHost {
         )
     }
 
+    fn companion_member_ips(&self) -> Vec<std::net::IpAddr> {
+        crate::companions::member_ips_of(&self.src)
+    }
+
     fn check_companion_entitlement(
         &self,
         companion_id: &str,

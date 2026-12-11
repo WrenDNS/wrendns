@@ -171,6 +171,25 @@ impl Applier for Companions {
             return Err(Problem::new(Code::InvalidConfig, msg));
         }
 
+        // REQ: API-906 (T31.20, §7.2) — no address of any member (same host is refused by
+        // address, at the preview as well as at the write).
+        let member_ips = cx.host.companion_member_ips();
+        for (ci, c) in next.iter().enumerate() {
+            for (ai, ip) in c.address.iter().enumerate() {
+                if member_ips
+                    .iter()
+                    .any(|m| m.to_canonical() == ip.to_canonical())
+                {
+                    return Err(Problem::new(
+                        Code::AddressRefused,
+                        format!(
+                            "companion[{ci}].address[{ai}]: {ip} belongs to a WrenDNS cluster member (a companion must not share a node's host)"
+                        ),
+                    ));
+                }
+            }
+        }
+
         // Check licensed companions against live PlatformService entitlements (REQ: API-906, CLD-912, §8.18).
         for c in &next {
             if c.enabled
@@ -181,35 +200,52 @@ impl Applier for Companions {
             }
         }
 
-        // Check managed DNS name collisions against zones and non-adopted records.
-        for c in &next {
+        // REQ: API-906 (T31.20 AC 4; §7.3) — the clash rule: a configured record, a zone's record,
+        // a hosts-file name, another companion or a node already holding the name refuses the
+        // registration, and the refusal names the holder (a device name loses to the companion).
+        // Only a new or moved entry is held to the rule, so a stale line in a hosts file never
+        // blocks a write that does not touch the name. The hosts files are read once, here at the
+        // preview (the write reads them again, off the runtime); the check is best effort and per
+        // node, since a member's files may differ.
+        // The check is synchronous, so it cannot hand the read to `spawn_blocking`; it reads the
+        // (small) files only when an entry is new or moved.
+        let moved: Vec<&CompanionConfig> = next
+            .iter()
+            .filter(|c| crate::companions::is_moved(cx.cfg, c))
+            .collect();
+        let hosts = if moved.is_empty() {
+            crate::companions::HostsIndex::default()
+        } else {
+            crate::companions::HostsIndex::read(&candidate)
+        };
+        for c in moved {
             if c.record != CompanionRecord::Managed {
                 continue;
             }
             let Some(host) = c.upstream_host() else {
                 continue;
             };
-            if candidate
-                .zone
-                .iter()
-                .any(|z| z.name.as_str().eq_ignore_ascii_case(&host))
-            {
-                return Err(Problem::new(
+            if let Some(holder) = crate::companions::check_name_holder(
+                &host,
+                &c.address,
+                &candidate,
+                &file_cfg,
+                Some(c.id.as_str()),
+                &hosts,
+            ) {
+                let mut p = Problem::new(
                     Code::NameTaken,
-                    format!("`{host}` is already an authoritative zone apex"),
-                ));
-            }
-            if candidate.record.iter().any(|r| {
-                r.name
-                    .as_str()
-                    .trim_end_matches('.')
-                    .eq_ignore_ascii_case(&host)
-            }) {
-                return Err(Problem::new(
-                    Code::NameTaken,
-                    format!("`{host}` is already a configured local DNS record"),
-                )
-                .hint("Pass it in `options.adoptRecords` if its A/AAAA addresses match the companion, or choose a different hostname."));
+                    format!(
+                        "`{host}` is already held ({}): {}",
+                        holder.kind, holder.detail
+                    ),
+                );
+                if holder.kind == "record" && !holder.adoptable {
+                    p = p.hint("Choose a different hostname.");
+                } else if holder.kind == "record" {
+                    p = p.hint("Pass it in `options.adoptRecords` to use the existing record, or choose a different hostname.");
+                }
+                return Err(p);
             }
         }
 

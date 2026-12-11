@@ -6,7 +6,7 @@
 // the P3 keep-record option (cleaning up afterwards).
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { expect, request, test, type BrowserContext, type Page } from '@playwright/test';
 import { E2E_ROOT } from './ports';
 
 test.describe.configure({ mode: 'serial' });
@@ -179,6 +179,134 @@ test('api_906 register, inspect managed record, disable, and remove companion wi
   await expect(keptRow).toBeVisible({ timeout: 15_000 });
   await expect(keptRow).toContainText('the UI / API');
   await page.request.delete('/api/v1/records/e2e-xdr.home.example.net', { headers: h() });
+});
+
+// REQ: API-906, API-902 (T31.20 AC 2, AC 9) — the Companions card: the `?` help topic opens, a
+// registered companion shows its state per node, the edit panel marks each widening field in red
+// and sends it through the confirmation step, ordinary fields save at once, and a disabled companion
+// is enabled again through the same confirmation (a weakening, so it needs the recent sign-in).
+test('api_906 t31_20 card: help topic, per-node state, edit marks, ordinary save, and enable', async () => {
+  await page.goto('/#/settings?tab=companions');
+  const card = page.getByTestId('companions-card');
+  await expect(card).toBeVisible();
+
+  await card.getByRole('button', { name: /^Help: / }).click();
+  const panel = page.getByTestId('help-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('Companion');
+  await page.keyboard.press('Escape');
+  await expect(panel).toHaveCount(0);
+
+  const phraseFor = async () => {
+    const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+    await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+    return (await phraseEl.innerText()).trim();
+  };
+  await card.getByTestId('companion-add-btn').click();
+  await card.getByTestId('companion-upstream').fill('https://e2e-edit.home.example.net');
+  await card.getByTestId('companion-address').fill('192.0.2.46');
+  await card.getByTestId('companion-id').fill('e2e-edit');
+  await card.getByTestId('companion-label').fill('E2E Edit');
+  await card.getByRole('button', { name: 'Review registration' }).click();
+  await expect(page.getByTestId('guarded-weakens')).toBeVisible({ timeout: 15_000 });
+  await card.getByLabel('Confirmation phrase').fill(await phraseFor());
+  await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+  const row = card.getByTestId('companion-row-e2e-edit');
+  await expect(row).toBeVisible({ timeout: 15_000 });
+
+  // The state is given per node (this node probes; nothing answers at the documentation address).
+  await expect(card.getByTestId('companion-node-e2e-edit-home-dns')).toContainText('home-dns');
+
+  // Ordinary fields: no red mark, a plain Save through PATCH.
+  await card.getByTestId('companion-edit-e2e-edit').click();
+  await card.getByTestId('companion-edit-label').fill('E2E Renamed');
+  await expect(card.getByTestId('weak-mark')).toHaveCount(0);
+  // A certificate warning that is not 1 to 60 days is refused before it is saved, not read as "clear".
+  await card.getByPlaceholder('default').fill('abc');
+  await expect(card.getByText('1 to 60')).toBeVisible();
+  await expect(card.getByTestId('companion-edit-save')).toBeDisabled();
+  await card.getByPlaceholder('default').fill('');
+  await card.getByTestId('companion-edit-save').click();
+  await expect(row).toContainText('E2E Renamed', { timeout: 15_000 });
+  await expect(card.getByTestId('companion-edit-form')).toHaveCount(0);
+
+  // A widening field is marked in red and goes through the confirmation step, not Save.
+  await card.getByTestId('companion-edit-e2e-edit').click();
+  await card.getByTestId('companion-edit-dns').check();
+  await expect(card.getByTestId('weak-mark')).toHaveCount(1);
+  await expect(card.getByTestId('companion-edit-save')).toHaveCount(0);
+  await card.getByTestId('companion-edit-address').fill('192.0.2.47');
+  await expect(card.getByTestId('weak-mark')).toHaveCount(2);
+  await card.getByRole('button', { name: 'Cancel' }).first().click();
+  await expect(card.getByTestId('companion-edit-form')).toHaveCount(0);
+
+  // Disable is an ordinary write; Enable is a weakening through the confirmation step.
+  await card.getByTestId('companion-disable-e2e-edit').click();
+  await expect(row).toContainText('disabled', { timeout: 15_000 });
+  await card.getByTestId('companion-enable-e2e-edit').click();
+  await expect(card.getByTestId('weak-mark')).toHaveCount(1);
+  await card.getByRole('button', { name: 'Review change' }).click();
+  await expect(page.getByTestId('guarded-weakens')).toBeVisible({ timeout: 15_000 });
+  await card.getByLabel('Confirmation phrase').fill(await phraseFor());
+  await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+  await expect(row).not.toContainText('disabled', { timeout: 15_000 });
+
+  // Remove (the managed name goes with it).
+  await card.getByTestId('companion-remove-e2e-edit').click();
+  await card.getByTestId('companion-remove-go').click();
+  await expect(card.getByTestId('companions-empty')).toBeVisible({ timeout: 15_000 });
+});
+
+// REQ: API-906 (T31.20 AC 6, AC 7; ADR-1121 point 7) — the node's same-site controls against the
+// real server: a request from a sibling name or another site with the cookie is refused on `/api/v1`,
+// a frame or object load is refused, a top-level navigation (the OIDC callback and the confirm links)
+// and a request with no Fetch Metadata (an agent) are not, a non-GET with a foreign `Origin` is refused,
+// two session cookies are refused and cleared, a cookie flood gets the 431 page, and COOP and CORP are
+// set. (`__Host-` needs HTTPS and is covered by api_906_same_site_controls_https_cookie_duplicate_gate_origin_and_431.)
+test('api_906 t31_20 same-site controls: Fetch Metadata gate, Origin check, duplicate cookies, 431, COOP and CORP', async () => {
+  const fm = (site: string, mode: string, dest: string) => ({
+    'sec-fetch-site': site,
+    'sec-fetch-mode': mode,
+    'sec-fetch-dest': dest,
+  });
+  const me = (headers: Record<string, string> = {}) => page.request.get('/api/v1/auth/me', { headers, failOnStatusCode: false });
+
+  expect((await me()).status(), 'no Fetch Metadata (an agent or curl) is not refused').toBe(200);
+  expect((await me(fm('same-origin', 'cors', 'empty'))).status()).toBe(200);
+  for (const site of ['same-site', 'cross-site']) {
+    const r = await me(fm(site, 'cors', 'empty'));
+    expect(r.status(), site).toBe(403);
+    expect((await r.json()).code).toBe('cross_site_refused');
+    expect(r.headers()['cross-origin-resource-policy']).toBe('same-origin');
+  }
+  expect((await me(fm('same-origin', 'navigate', 'iframe'))).status()).toBe(403);
+  expect((await me(fm('same-site', 'navigate', 'object'))).status()).toBe(403);
+  expect((await me(fm('cross-site', 'navigate', 'document'))).status(), 'the OIDC callback and confirm links').toBe(200);
+
+  const foreign = await page.request.put('/api/v1/records/origin-check.e2e.test', {
+    headers: { ...h(), origin: 'https://evil.home.example.net' },
+    data: { records: [{ type: 'A', value: '192.0.2.99' }] },
+    failOnStatusCode: false,
+  });
+  expect(foreign.status()).toBe(403);
+  expect((await foreign.json()).code).toBe('origin_refused');
+
+  // Two session cookies, of any of the names: 400, and the answer clears them. A separate client, so
+  // the clearing does not end this browser's own session.
+  const bare = await request.newContext({ baseURL: new URL(page.url()).origin });
+  const dup = await bare.get('/api/v1/auth/me', { headers: { cookie: 'wrendns_session=a; telltale_session=b' }, failOnStatusCode: false });
+  expect(dup.status()).toBe(400);
+  expect((await dup.json()).code).toBe('duplicate_session_cookie');
+  expect(dup.headersArray().filter((x) => x.name.toLowerCase() === 'set-cookie').length).toBeGreaterThan(0);
+  await bare.dispose();
+
+  const flood = await page.request.get('/', { headers: { cookie: `x=${'a'.repeat(17 * 1024)}` }, failOnStatusCode: false });
+  expect(flood.status()).toBe(431);
+  expect(await flood.text()).toContain('Too many cookies');
+
+  const doc = await page.request.get('/');
+  expect(doc.headers()['cross-origin-opener-policy']).toBe('same-origin');
+  expect((await me()).headers()['cross-origin-resource-policy']).toBe('same-origin');
 });
 
 test('api_906 t31_22 menu merge, fallback notices, new-tab form-POST launch, and responsive layout', async () => {

@@ -99,6 +99,13 @@ pub struct CompanionEntry {
     pub scopes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_relay: Option<bool>,
+    /// Admin only: path prefixes the node never forwards (stage 2), so a card that edits the
+    /// entry sends them back instead of dropping them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_paths: Option<Vec<String>>,
+    /// Admin only: extra request header names (stage 2), kept for the same reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_headers: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert_warn_days: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +211,15 @@ pub struct CompanionDiscovery {
     pub name_holder: Option<CompanionNameHolder>,
 }
 
+#[allow(clippy::option_option)]
+fn present_or_null<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
 /// Request body of `PATCH /api/v1/companions/{id}` — non-weakening changes only (§7.14.2, §8.2).
 /// Sending any weakening field (or `enabled: true`) is refused with `409 weakening_needs_guarded`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, ToSchema)]
@@ -217,7 +233,13 @@ pub struct CompanionPatch {
     pub icon: Option<String>,
     #[serde(default)]
     pub pages: Option<Vec<CompanionPageInfo>>,
-    #[serde(default)]
+    /// Absent keeps the setting; `null` clears it (so a patch that travels to the primary keeps the
+    /// difference).
+    #[serde(
+        default,
+        deserialize_with = "present_or_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub cert_warn_days: Option<Option<u16>>,
     #[serde(default)]
     pub header_timeout_s: Option<u16>,
@@ -872,6 +894,8 @@ pub(crate) async fn list_companions(
             entry.claims = None;
             entry.scopes = None;
             entry.allow_relay = None;
+            entry.blocked_paths = None;
+            entry.request_headers = None;
             entry.cert_warn_days = None;
             entry.header_timeout_s = None;
             entry.enabled = None;

@@ -37,6 +37,8 @@ fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
         claims: Some(vec!["name".into()]),
         scopes: Some(vec!["companion:self".into()]),
         allow_relay: Some(false),
+        blocked_paths: None,
+        request_headers: None,
         cert_warn_days: None,
         header_timeout_s: Some(30),
         enabled: Some(enabled),

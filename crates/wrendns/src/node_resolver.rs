@@ -403,6 +403,35 @@ impl Resolve for Unconfigured {
     }
 }
 
+/// Answers a test sets for [`resolve_unstripped`].
+#[cfg(test)]
+pub(crate) static TEST_NAMES: std::sync::Mutex<Vec<(String, Option<Vec<IpAddr>>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// REQ: API-906 (T31.20, section 7.2) - resolves `host` the way [`NodeResolver`] does, but keeps an
+/// answer that is one of this node's own listener addresses instead of stripping it as a block
+/// answer. The companion registry needs to see exactly that answer, to refuse a name that points
+/// at a cluster member.
+#[cfg(not(test))]
+pub(crate) async fn resolve_unstripped(host: &str) -> Result<Vec<IpAddr>, String> {
+    let mut st = (*STATE.load_full()).clone();
+    st.listen.clear();
+    resolve(&st, host).await
+}
+
+/// The test build never reaches the network: a name a test did not set does not resolve.
+#[cfg(test)]
+#[allow(clippy::unused_async)]
+pub(crate) async fn resolve_unstripped(host: &str) -> Result<Vec<IpAddr>, String> {
+    let answers = TEST_NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match answers.iter().find(|(h, _)| h == host) {
+        Some((_, Some(ips))) => Ok(ips.clone()),
+        _ => Err(format!("cannot resolve {host}")),
+    }
+}
+
 /// REQ: UPS-009 (T26.8) - resolves `host` for a socket-address client (RFC 2136, which connects
 /// to `server:port` itself).
 pub(crate) async fn resolve_host(host: &str) -> Result<Vec<IpAddr>, String> {
