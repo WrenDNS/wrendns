@@ -200,6 +200,24 @@
       "reqs": ["DSC-918", "DSC-015"],
       "code": "crates/wrendns-observation/src"
     },
+    "wrendns-sqlite": {
+      "layer": "control",
+      "summary": "The SQLite base the node's stores and the CMDB companion share.",
+      "detail": "A very small library holding what every SQLite file of WrenDNS needs: the file made private (mode 0600) before SQLite makes it, write-ahead logging with secure delete, ordered migrations, and a column stored compressed with a primer of the names it repeats. The query-log store, the DHCP store and the CMDB companion all use it, so the companion links no query-log or telemetry code. It depends on nothing else of WrenDNS.",
+      "types": ["Packer", "Tuning"],
+      "adrs": ["ADR-1118"],
+      "reqs": ["DSC-918"],
+      "code": "crates/wrendns-sqlite/src"
+    },
+    "wrendns-cmdb": {
+      "layer": "control",
+      "summary": "The CMDB companion: observations in, configuration items out.",
+      "detail": "A separate program, not part of the node. It pulls the node's observation feed (or takes records from an external system or a file), keeps each source record's window rows and bodies in its own SQLite file, gives every device a stable uid through a crosswalk, keeps permanent aliases for merged devices, and can rebuild all of it from the retained observations. The node never links it, and DNS never waits on it.",
+      "types": ["Db", "HttpFeed", "Config", "Problem"],
+      "adrs": ["ADR-1118"],
+      "reqs": ["DSC-918", "DSC-920"],
+      "code": "crates/wrendns-cmdb/src"
+    },
     "wrendns-support": {
       "layer": "control",
       "summary": "The support package's pure core: a tar.gz writer, pseudonyms, redaction, and settings classification.",

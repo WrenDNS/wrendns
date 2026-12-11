@@ -34,6 +34,8 @@ wrendns run --role=controller   # control plane only (API, UI, compiler, analyti
 | `wrendns-api` | axum REST API, auth, OpenAPI, WebSocket/SSE tail, embedded UI assets | |
 | `wrendns-config` | Config schema (serde), validation, env overrides, GitOps mode, migrations | |
 | `wrendns-observation` | The observation record `wrendns.observation/1` and its normalisers (serials, MACs, FQDN, status, strings), `SafeString` and the DSC-015 cleaning; shared by the node and the CMDB companion (DSC-918, ADR-1118) | `forbid(unsafe)`; off the hot path. Depends on no part of the DNS path or the node's runtime; `wrendns-config` re-exports `SafeString` from it (T31.9a). |
+| `wrendns-sqlite` | The SQLite base the node's stores and the CMDB companion share: the private file (0600), WAL and `secure_delete`, migrations and the compressed-column helper of ADR-1023 (DSC-918, ADR-1118 note (a)) | `forbid(unsafe)`; off the hot path. Depends on no other WrenDNS crate. |
+| `wrendns-cmdb` (bin) | The CMDB companion: the pull loop, the store of observations, the crosswalk and uids, `rebuild` (DSC-918, DSC-920, ADR-1118) | `forbid(unsafe)`; off the DNS path. Never linked into `wrendns`, and links none of `wrendns-net`, `wrendns-proto`, `wrendns-filter`, `wrendns-api` or `wrendns-store` (`tests/deps.rs`). |
 | `wrendns` (bin) | CLI, role wiring, signal handling, `ctl` subcommands | |
 | `ui/` | SPA (Svelte 5 + Vite + uPlot); built output embedded with `rust-embed` | Target ≤ 520 KiB gzipped (ADR-1020, ADR-1137). |
 
