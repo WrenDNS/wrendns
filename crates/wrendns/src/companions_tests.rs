@@ -352,6 +352,492 @@ async fn api_906_guarded_companions_preview_apply_patch_delete_and_p3_adopt() {
     reload_task.abort();
 }
 
+/// A node with a state database, a reload that re-merges it, and a guarded engine, for the
+/// registry tests that go through the guarded row.
+struct Fixture {
+    _dir: tempfile::TempDir,
+    src: Arc<crate::http::Sources>,
+    state: Arc<wrendns_store::state::State>,
+    engine: Arc<Engine>,
+    reload: tokio::task::JoinHandle<()>,
+}
+
+impl Fixture {
+    fn new(prepare: impl FnOnce(&mut crate::http::Sources, &mut Config)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (reload_tx, mut reload_rx) = tokio::sync::mpsc::channel(8);
+        let mut src = crate::http::tests::sources_in(dir.path());
+        src.reload = reload_tx;
+        let mut file_cfg = (**src.file_config.load()).clone();
+        prepare(&mut src, &mut file_cfg);
+        src.file_config.store(Arc::new(file_cfg.clone()));
+        src.config.store(Arc::new(file_cfg));
+        let state =
+            Arc::new(wrendns_store::state::State::open(&dir.path().join("state.db")).unwrap());
+        let auth = Arc::new(Auth::new(
+            Arc::clone(&state),
+            wrendns_api::auth::Settings::default(),
+        ));
+        let _ = src.auth.set(Arc::clone(&auth));
+        let src = Arc::new(src);
+        let (s2, st2) = (Arc::clone(&src), Arc::clone(&state));
+        let reload = tokio::spawn(async move {
+            while let Some(reply) = reload_rx.recv().await {
+                let file = s2.file_config.load_full();
+                let entries = crate::managed::entries(&st2);
+                if let Ok(merged) = crate::managed::merge_on(&file, &file, &entries) {
+                    s2.config.store(Arc::new(merged));
+                    let _ = reply.send(true);
+                } else {
+                    let _ = reply.send(false);
+                }
+            }
+        });
+        let host = ProdHost::new(Arc::clone(&src), axum::Router::new(), &auth);
+        let engine = Engine::new(
+            "node-a".into(),
+            Arc::clone(&state),
+            host,
+            crate::guarded::appliers::rows(),
+            wrendns_api::guarded::Supervisor {
+                kind: "none".into(),
+                how: "not declared".into(),
+            },
+        );
+        Self {
+            _dir: dir,
+            src,
+            state,
+            engine,
+            reload,
+        }
+    }
+
+    /// Previews `companions` with `list` and applies it when the preview is accepted.
+    async fn put(
+        &self,
+        caller: &GuardedCaller,
+        list: Vec<Value>,
+    ) -> Result<wrendns_api::guarded::GuardedPreview, wrendns_api::problem::Problem> {
+        let value = json!({ "companion": list });
+        let pv = self
+            .engine
+            .preview(
+                caller,
+                wrendns_config::guarded::COMPANIONS,
+                GuardedPreviewRequest {
+                    node: None,
+                    value: value.clone(),
+                    options: Value::Null,
+                },
+            )
+            .await?;
+        self.engine
+            .apply(
+                caller,
+                wrendns_config::guarded::COMPANIONS,
+                GuardedApplyRequest {
+                    node: None,
+                    preview_id: pv.preview_id.clone(),
+                    confirm: pv.phrase.clone(),
+                    reason: Some("test".into()),
+                    value,
+                    options: Value::Null,
+                    acknowledge: Vec::new(),
+                },
+            )
+            .await?;
+        Ok(pv)
+    }
+
+    fn local_data(&self) -> wrendns_policy::local::LocalData {
+        wrendns_policy::local::LocalData::from_config(&self.src.config.load()).0
+    }
+}
+
+/// REQ: API-906, DNS-010 (T31.20 AC 4; §7.3) — the managed record: made by the same write that
+/// registers the companion, refused (naming the holder) when the name is taken, never editable
+/// through the records API, moved with the address, kept while disabled, removed with the
+/// companion unless the admin keeps it, and carried by the replicated entry to every member.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_managed_record() {
+    let hosts = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        hosts.path(),
+        "192.0.2.77 printer.home.example.net # hosts-file name\n",
+    )
+    .unwrap();
+    let hosts_path = hosts.path().to_string_lossy().into_owned();
+    let fx = Fixture::new(|_, cfg| {
+        cfg.local.hosts_files = vec![wrendns_config::SafeString::new(&hosts_path).unwrap()];
+    });
+    let caller = admin_caller();
+    let xdr = sample_companion_json("xdr", "xdr.home.example.net", "192.0.2.20");
+
+    // A clash is refused, and the refusal names the holder: a configured record, a hosts-file
+    // name, another companion.
+    fx.state
+        .put_managed(
+            crate::managed::RECORD,
+            "nas.home.example.net",
+            &serde_json::to_string(&vec![crate::managed::RecordValue {
+                rtype: "A".into(),
+                value: "192.0.2.50".into(),
+                ttl: Some(300),
+                node_only: false,
+            }])
+            .unwrap(),
+            None,
+            None,
+            1,
+            "admin",
+        )
+        .unwrap();
+    let entries = crate::managed::entries(&fx.state);
+    let merged = crate::managed::merge_on(
+        &fx.src.file_config.load(),
+        &fx.src.file_config.load(),
+        &entries,
+    )
+    .unwrap();
+    fx.src.config.store(Arc::new(merged));
+    let clash = fx
+        .put(
+            &caller,
+            vec![sample_companion_json(
+                "nas",
+                "nas.home.example.net",
+                "192.0.2.21",
+            )],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(clash.code, Code::NameTaken);
+    assert!(clash.detail.contains("record"), "{}", clash.detail);
+    let clash = fx
+        .put(
+            &caller,
+            vec![sample_companion_json(
+                "prn",
+                "printer.home.example.net",
+                "192.0.2.22",
+            )],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(clash.code, Code::NameTaken);
+    assert!(clash.detail.contains("hosts"), "{}", clash.detail);
+    assert!(
+        fx.src.config.load().companion.is_empty(),
+        "a refused write changes nothing"
+    );
+
+    // Registering writes the entry and the record together: the name answers at once, with a PTR.
+    fx.put(&caller, vec![xdr.clone()])
+        .await
+        .expect("registered");
+    let a = |d: &wrendns_policy::local::LocalData, name: &str| {
+        let mut qb = [0u8; 512];
+        let n = wrendns_proto::NameBuf::from_presentation(name).unwrap();
+        let len =
+            wrendns_proto::build_query(&mut qb, 1, &n, wrendns_proto::rtype::A, 1, true, None)
+                .unwrap();
+        let q = wrendns_proto::parse_query(&qb[..len]).unwrap();
+        let mut out = [0u8; 1500];
+        d.answer(&q, &mut out, None).map(|l| out[l - 4..l].to_vec())
+    };
+    assert_eq!(
+        a(&fx.local_data(), "xdr.home.example.net"),
+        Some(vec![192, 0, 2, 20])
+    );
+
+    // Never editable or removable through the records API (nor from the Names page).
+    let backend = ApiBackend {
+        src: Arc::clone(&fx.src),
+    };
+    for body in [
+        Some(json!({ "records": [{ "type": "A", "value": "192.0.2.99" }] })),
+        None,
+    ] {
+        let err = backend
+            .write_managed(ManagedWrite {
+                session: false,
+                kind: ManagedKind::Record,
+                name: "xdr.home.example.net".into(),
+                body,
+                dry_run: false,
+                expect: None,
+                by: "admin".into(),
+                simulate: None,
+                role: Some(wrendns_api::auth::Role::Admin),
+                role_name: None,
+                agent: None,
+                origin: None,
+                node_view: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, Code::ManagedByCompanion);
+    }
+    let listed = backend.list_local_names();
+    let row = listed
+        .iter()
+        .find(|n| n.name == "xdr.home.example.net")
+        .unwrap();
+    assert_eq!(row.managed_by.as_deref(), Some("XDR Console"));
+
+    // The address moves with the entry, in the same write.
+    let mut moved = xdr.clone();
+    moved["address"] = json!(["192.0.2.23"]);
+    let pv = fx.put(&caller, vec![moved.clone()]).await.expect("moved");
+    assert!(pv.weakening, "a new address is a weakening");
+    assert_eq!(
+        a(&fx.local_data(), "xdr.home.example.net"),
+        Some(vec![192, 0, 2, 23])
+    );
+
+    // Disabling keeps the record.
+    let patched = backend
+        .companion_patch(
+            "xdr".into(),
+            CompanionPatch {
+                enabled: Some(false),
+                ..CompanionPatch::default()
+            },
+            "admin".into(),
+        )
+        .await
+        .expect("disabled");
+    assert_eq!(patched.enabled, Some(false));
+    assert_eq!(
+        a(&fx.local_data(), "xdr.home.example.net"),
+        Some(vec![192, 0, 2, 23])
+    );
+
+    // The replicated entry carries it: a member rebuilt from the shared part answers the name.
+    let shared = wrendns_config::shared::shared_part(&fx.src.config.load());
+    let member = wrendns_config::shared::with_shared(&Config::default(), &shared).unwrap();
+    assert_eq!(member.companion.len(), 1);
+    let (d, _) = wrendns_policy::local::LocalData::from_config(&member);
+    assert_eq!(a(&d, "xdr.home.example.net"), Some(vec![192, 0, 2, 23]));
+
+    // Removal takes the record with it (the keep-as-ordinary option is tested with P3).
+    backend
+        .companion_delete("xdr".into(), false, "admin".into())
+        .await
+        .expect("removed");
+    assert_eq!(a(&fx.local_data(), "xdr.home.example.net"), None);
+    assert!(
+        crate::managed::entries(&fx.state)
+            .records
+            .iter()
+            .all(|(n, _)| n != "xdr.home.example.net")
+    );
+    fx.reload.abort();
+}
+
+/// REQ: API-906, API-902 (T31.20 AC 2; ADR-1121 point 3) — each weakening case is marked and
+/// needs a sign-in within 10 minutes; removing, disabling, relabelling, moving and editing pages
+/// are not and do not.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn api_906_weakening_needs_a_recent_sign_in() {
+    let fx = Fixture::new(|_, _| {});
+    let caller = admin_caller();
+    let base = sample_companion_json("xdr", "xdr.home.example.net", "192.0.2.20");
+    // Start from an operator-level entry so lowering the role is possible.
+    let mut op = base.clone();
+    op["min_role"] = json!("operator");
+    fx.put(&caller, vec![op.clone()]).await.expect("registered");
+
+    let with = |f: &dyn Fn(&mut Value)| {
+        let mut v = op.clone();
+        f(&mut v);
+        vec![v]
+    };
+    // Every weakening case of ADR-1121 point 3.
+    let weakening: Vec<(&str, Vec<Value>)> = vec![
+        (
+            "added",
+            vec![op.clone(), {
+                let mut hub = sample_companion_json("hub", "hub.home.example.net", "192.0.2.24");
+                hub["label"] = json!("Hub Console");
+                hub
+            }],
+        ),
+        (
+            "upstream",
+            with(&|v| v["upstream"] = json!("https://xdr2.home.example.net")),
+        ),
+        ("address", with(&|v| v["address"] = json!(["192.0.2.25"]))),
+        (
+            "tls_pin",
+            with(&|v| v["tls_pin"] = json!([format!("ca_spki:{}", "a".repeat(64))])),
+        ),
+        (
+            "http",
+            with(&|v| {
+                v["upstream"] = json!("http://xdr.home.example.net");
+                v["tls_pin"] = json!([]);
+            }),
+        ),
+        ("allow_relay", with(&|v| v["allow_relay"] = json!(true))),
+        ("claims", with(&|v| v["claims"] = json!(["name", "email"]))),
+        (
+            "scopes",
+            with(&|v| v["scopes"] = json!(["companion:self", "dns:queries:read"])),
+        ),
+        ("min_role", with(&|v| v["min_role"] = json!("viewer"))),
+    ];
+    let preview = |list: Vec<Value>| {
+        let value = json!({ "companion": list });
+        fx.engine.preview(
+            &caller,
+            wrendns_config::guarded::COMPANIONS,
+            GuardedPreviewRequest {
+                node: None,
+                value,
+                options: Value::Null,
+            },
+        )
+    };
+    for (what, list) in weakening {
+        let pv = preview(list)
+            .await
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!(pv.weakening, "{what} must be marked");
+        assert!(pv.needs_recent_sign_in, "{what} must need a recent sign-in");
+    }
+    // Never weakening: remove, disable, relabel, move, edit pages, raise the role.
+    let ordinary: Vec<(&str, Vec<Value>)> = vec![
+        ("removed", Vec::new()),
+        (
+            "disabled",
+            vec![{
+                let mut v = op.clone();
+                v["enabled"] = json!(false);
+                v
+            }],
+        ),
+        (
+            "relabelled",
+            vec![{
+                let mut v = op.clone();
+                v["label"] = json!("Home XDR");
+                v
+            }],
+        ),
+        (
+            "moved",
+            vec![{
+                let mut v = op.clone();
+                v["section"] = json!("Monitor");
+                v
+            }],
+        ),
+        (
+            "pages",
+            vec![{
+                let mut v = op.clone();
+                v["pages"] = json!([{ "id": "home", "label": "Overview", "path": "/" }, { "id": "hosts", "label": "Hosts", "path": "/hosts" }]);
+                v
+            }],
+        ),
+        (
+            "raised",
+            vec![{
+                let mut v = op.clone();
+                v["min_role"] = json!("admin");
+                v
+            }],
+        ),
+    ];
+    for (what, list) in ordinary {
+        let pv = preview(list)
+            .await
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert!(!pv.weakening, "{what} is not a weakening");
+        assert!(!pv.needs_recent_sign_in, "{what} needs no recent sign-in");
+    }
+
+    // A weakening apply with a sign-in older than 10 minutes is refused; ordinary is not.
+    let mut stale = admin_caller();
+    stale.signed_in_at = stale.signed_in_at.map(|t| t.saturating_sub(601));
+    let err = fx
+        .put(&stale, with(&|v| v["allow_relay"] = json!(true)))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::ReauthRequired);
+    fx.put(
+        &stale,
+        vec![{
+            let mut v = op.clone();
+            v["label"] = json!("Home XDR");
+            v
+        }],
+    )
+    .await
+    .expect("an ordinary change needs no recent sign-in");
+    fx.reload.abort();
+}
+
+/// REQ: API-906 (T31.20 AC 3; §7.2) — an address class that is refused, a member's address, a
+/// name that resolves to one and an IP-literal upstream under A are all refused at registration.
+#[tokio::test]
+async fn api_906_registration_refuses_member_hosts_and_bad_addresses() {
+    let fx = Fixture::new(|_, cfg| {
+        cfg.api.listen = "192.0.2.10:8053".parse().unwrap();
+    });
+    let caller = admin_caller();
+    // A member's own address (the node listens on 192.0.2.10).
+    let err = fx
+        .put(
+            &caller,
+            vec![sample_companion_json(
+                "xdr",
+                "xdr.home.example.net",
+                "192.0.2.10",
+            )],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::AddressRefused, "{}", err.detail);
+    // Refused classes.
+    for ip in [
+        "169.254.169.254",
+        "224.0.0.1",
+        "0.0.0.0",
+        "127.0.0.1",
+        "fe80::1",
+    ] {
+        let err = fx
+            .put(
+                &caller,
+                vec![sample_companion_json("xdr", "xdr.home.example.net", ip)],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, Code::InvalidConfig, "{ip}: {}", err.detail);
+    }
+    // An IP-literal upstream is refused under A.
+    let mut lit = sample_companion_json("xdr", "xdr.home.example.net", "192.0.2.20");
+    lit["upstream"] = json!("https://192.0.2.20");
+    let err = fx.put(&caller, vec![lit]).await.unwrap_err();
+    assert_eq!(err.code, Code::InvalidConfig);
+    assert!(err.detail.contains("IP literal"), "{}", err.detail);
+    // A name that resolves to a member: the node's own resolver is asked at the write.
+    let ips = crate::companions::member_ips_of(&fx.src);
+    assert_eq!(ips, vec!["192.0.2.10".parse::<IpAddr>().unwrap()]);
+    let parsed = wrendns_config::companion::parse_upstream("https://localhost").unwrap();
+    let refused = crate::companions::resolve_target_ips(&parsed, &[], &ips)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, Code::AddressRefused, "{}", refused.detail);
+    assert_eq!(fx.src.config.load().companion.len(), 0);
+    fx.reload.abort();
+}
+
 /// REQ: API-906, CLU-010 (T31.20) — `upgrade_gate` holds/strips `Feature::Companions` and
 /// `/metrics` emits `wrendns_companion_up` only when companions are configured.
 #[test]

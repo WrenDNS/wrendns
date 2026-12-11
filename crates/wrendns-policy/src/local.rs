@@ -473,6 +473,66 @@ mod tests {
         Some((s.rcode, ans, s.header.flags.aa()))
     }
 
+    /// REQ: API-906, DNS-010 (T31.20 AC 4; ADR-1121 point 4) — the managed companion record is built
+    /// from the replicated `[[companion]]` entry alone, so every member answers it: an A (and AAAA)
+    /// record with a PTR, kept while the companion is disabled, gone with the entry, and none for
+    /// an `own` name.
+    #[test]
+    fn api_906_managed_record_is_answered_with_ptr_and_follows_the_entry() {
+        let mut cfg: Config = wrendns_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                r#"
+[[companion]]
+id = "xdr"
+upstream = "https://xdr.home.example.net"
+address = ["192.0.2.30"]
+label = "XDR"
+
+[[companion]]
+id = "hub"
+upstream = "https://hub.home.example.net"
+address = ["2001:db8::30"]
+label = "Hub"
+enabled = false
+
+[[companion]]
+id = "own"
+upstream = "https://own.home.example.net"
+address = ["192.0.2.31"]
+record = "own"
+label = "Own"
+"#,
+            )
+            .load()
+            .unwrap()
+            .config;
+        cfg.local.auto_ptr = false;
+        let (d, report) = LocalData::from_config(&cfg);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+        let a = ask(&d, "xdr.home.example.net", rtype::A).expect("A answered");
+        assert_eq!(a.1, vec![(rtype::A, vec![192, 0, 2, 30])]);
+        assert!(a.2, "authoritative");
+        // The PTR is generated even with `[local] auto_ptr` off.
+        let ptr = ask(&d, "30.2.0.192.in-addr.arpa", rtype::PTR).expect("PTR answered");
+        assert_eq!(ptr.1.len(), 1);
+        // Disabling keeps the record (the companion's own console still needs its name).
+        let aaaa = ask(&d, "hub.home.example.net", rtype::AAAA).expect("kept while disabled");
+        assert_eq!(aaaa.1.len(), 1);
+        // The admin's own name is not the node's to create.
+        assert!(ask(&d, "own.home.example.net", rtype::A).is_none());
+
+        // An address change moves the record; removing the entry removes it.
+        cfg.companion[0].address = vec!["192.0.2.32".parse().unwrap()];
+        let (moved, _) = LocalData::from_config(&cfg);
+        let a = ask(&moved, "xdr.home.example.net", rtype::A).unwrap();
+        assert_eq!(a.1, vec![(rtype::A, vec![192, 0, 2, 32])]);
+        cfg.companion.remove(0);
+        let (gone, _) = LocalData::from_config(&cfg);
+        assert!(ask(&gone, "xdr.home.example.net", rtype::A).is_none());
+    }
+
     /// REQ: DNS-023 (T22.1) — device names become one label each.
     #[test]
     fn dns_023_device_label() {

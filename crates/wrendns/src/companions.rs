@@ -1016,6 +1016,16 @@ pub(crate) fn format_rfc3339_unix(secs: i64) -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
+/// REQ: API-906 (T31.20 AC 8; §7.14.12) — the certificate warning follows a third of the
+/// certificate's lifetime (`total` seconds) or, when the admin set `cert_warn_days`, that many
+/// days. An expired certificate always warns.
+fn cert_warns(remaining: i64, total: i64, cert_warn_days: Option<u8>) -> bool {
+    match cert_warn_days {
+        Some(d) => remaining <= 0 || remaining / 86_400 <= i64::from(d),
+        None => remaining <= 0 || remaining.saturating_mul(3) < total,
+    }
+}
+
 fn cert_info_from_chain(
     chain: &[Vec<u8>],
     cert_warn_days: Option<u8>,
@@ -1028,10 +1038,7 @@ fn cert_info_from_chain(
     let remaining = not_after_ts - now;
     let total = (not_after_ts - not_before_ts).max(1);
     let days_left = remaining / 86_400;
-    let warn = match cert_warn_days {
-        Some(d) => days_left <= i64::from(d),
-        None => remaining <= 0 || remaining.saturating_mul(3) < total,
-    };
+    let warn = cert_warns(remaining, total, cert_warn_days);
     Some(CompanionCertInfo {
         issuer: cert.issuer().to_string(),
         not_before: format_rfc3339_unix(not_before_ts),
@@ -1495,17 +1502,41 @@ async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot 
         }
     };
 
-    if answer.status != 200 {
-        return fail("bad_health_answer", cert);
-    }
-    let Ok(body) = serde_json::from_slice::<HealthBody>(&answer.body) else {
+    let Some(h) = classify_health(answer.status, &answer.body, unix_now_i64()) else {
         return fail("bad_health_answer", cert);
     };
+    ProbeSnapshot {
+        state: h.state.to_owned(),
+        reason: h.reason,
+        checked_at,
+        cert,
+        skew_seconds: h.skew_seconds,
+    }
+}
+
+/// What the node reads out of one health answer.
+#[derive(Debug, PartialEq, Eq)]
+struct HealthReading {
+    state: &'static str,
+    reason: Option<String>,
+    skew_seconds: Option<i64>,
+}
+
+/// REQ: API-906 (T31.20 AC 8; §8.8, §7.14.12) — only a `200` with a body that matches the schema
+/// counts; `degraded` and `down` must come with `200`. Anything else (another status, a redirect,
+/// an HTML page from a single-page app's fallback, an unknown `status`) is `None` and the caller
+/// shows the companion unavailable with `bad_health_answer`. A `reason` outside
+/// `^[a-z0-9_]{1,64}$` is shown as `unknown`; `time` gives the clock skew.
+fn classify_health(status: u16, body: &[u8], now: i64) -> Option<HealthReading> {
+    if status != 200 {
+        return None;
+    }
+    let body = serde_json::from_slice::<HealthBody>(body).ok()?;
     let state = match body.status.as_str() {
         "ok" => "available",
         "degraded" => "degraded",
         "down" => "unavailable",
-        _ => return fail("bad_health_answer", cert),
+        _ => return None,
     };
     let reason = body.reason.map(|r| {
         if valid_health_reason(&r) {
@@ -1518,15 +1549,12 @@ async fn probe_one(c: &CompanionConfig, member_ips: &[IpAddr]) -> ProbeSnapshot 
         .time
         .as_deref()
         .and_then(wrendns_config::parse_rfc3339)
-        .map(|ts| ts - unix_now_i64());
-
-    ProbeSnapshot {
-        state: state.to_owned(),
+        .map(|ts| ts - now);
+    Some(HealthReading {
+        state,
         reason,
-        checked_at,
-        cert,
         skew_seconds,
-    }
+    })
 }
 
 /// REQ: API-906 (T31.20, §7.3, §7.14.12 P3) — checks whether `host` is already held by a
@@ -1613,6 +1641,14 @@ pub(crate) fn check_name_holder(
         });
     }
 
+    if let Some(file) = hosts_file_holder(cfg, &target) {
+        return Some(CompanionNameHolder {
+            kind: "hosts".to_owned(),
+            detail: format!("the hosts file `{file}` holds this name"),
+            adoptable: false,
+        });
+    }
+
     if let Some((ip, _)) = device_names
         .by_ip
         .iter()
@@ -1636,6 +1672,24 @@ pub(crate) fn check_name_holder(
         });
     }
 
+    None
+}
+
+/// The hosts file (`[local] hosts_files`) that names `target`, if any.
+fn hosts_file_holder(cfg: &Config, target: &str) -> Option<String> {
+    for file in &cfg.local.hosts_files {
+        let Ok(text) = std::fs::read_to_string(file.as_str()) else {
+            continue;
+        };
+        for line in text.lines() {
+            let mut tok = line.split('#').next().unwrap_or("").split_whitespace();
+            if tok.next().is_some()
+                && tok.any(|h| h.trim_end_matches('.').eq_ignore_ascii_case(target))
+            {
+                return Some(file.as_str().to_owned());
+            }
+        }
+    }
     None
 }
 
@@ -1928,6 +1982,25 @@ async fn apply_local_write(
     for c in &companions {
         for &ip in &c.address {
             check_target_ip(ip, &member_ips)?;
+        }
+        // REQ: API-906 (T31.20, §7.2) — a name that resolves to a refused class or to a member
+        // is refused too. Only a new or moved entry is looked up (a later write never blocks on a
+        // name that moved after registration), and a name that does not resolve yet is not an
+        // error (the connect checks the class again on every probe).
+        let moved = before_cfg
+            .companion
+            .iter()
+            .find(|b| b.id == c.id)
+            .is_none_or(|b| {
+                b.upstream != c.upstream || b.address != c.address || b.record != c.record
+            });
+        if moved
+            && c.address.is_empty()
+            && let Ok(parsed) = parse_upstream(c.upstream.as_str())
+            && let Err(p) = resolve_target_ips(&parsed, &[], &member_ips).await
+            && p.code == Code::AddressRefused
+        {
+            return Err(p);
         }
         if c.enabled
             && let Some(product) = &c.product
@@ -2302,6 +2375,108 @@ mod tests {
             parse_manifest(bad_schema).unwrap_err().code,
             Code::BadManifest
         );
+    }
+
+    // REQ: API-906, CLU-004 (T31.20 AC 1) — the `wrendns-companion` thread runs only while a
+    // companion is enabled: not with no companion, not with only disabled ones, and it stops
+    // again when the last one is disabled or removed.
+    #[test]
+    fn api_906_nothing_without_companions_thread() {
+        let entry = |enabled: bool| -> CompanionConfig {
+            serde_json::from_value(serde_json::json!({
+                "id": "xdr", "upstream": "https://xdr.home.example.net",
+                "address": ["192.0.2.30"], "label": "XDR", "enabled": enabled,
+            }))
+            .unwrap()
+        };
+        let running = |rt: &Runtime| rt.spawn_on_worker(Box::pin(async {}));
+        let rt = Runtime::default();
+        let mut cfg = Config::default();
+        assert!(!running(&rt), "no thread before any configuration");
+        rt.reconfigure(&cfg, Vec::new());
+        assert!(!running(&rt), "no companion, no thread");
+        cfg.companion.push(entry(false));
+        rt.reconfigure(&cfg, Vec::new());
+        assert!(!running(&rt), "a disabled companion starts no thread");
+        cfg.companion[0] = entry(true);
+        rt.reconfigure(&cfg, Vec::new());
+        assert!(running(&rt), "an enabled companion starts it");
+        cfg.companion[0] = entry(false);
+        rt.reconfigure(&cfg, Vec::new());
+        assert!(!running(&rt), "the last one disabled stops it");
+        cfg.companion[0] = entry(true);
+        rt.reconfigure(&cfg, Vec::new());
+        assert!(running(&rt));
+        cfg.companion.clear();
+        rt.reconfigure(&cfg, Vec::new());
+        assert!(!running(&rt), "removed, stopped");
+    }
+
+    // REQ: API-906 (T31.20 AC 8) — a health answer counts only as `200` with the schema.
+    #[test]
+    fn api_906_health_answer_only_200_with_the_schema_counts() {
+        let ok = br#"{"status":"ok","time":"2026-12-01T10:00:00Z","version":"1.2.3"}"#;
+        let now = wrendns_config::parse_rfc3339("2026-12-01T09:59:30Z").unwrap();
+        let h = classify_health(200, ok, now).expect("ok");
+        assert_eq!((h.state, h.skew_seconds), ("available", Some(30)));
+
+        // Another status, a redirect, an HTML fallback page and unknown words are unavailable.
+        for (status, body) in [
+            (404, ok.as_slice()),
+            (302, ok.as_slice()),
+            (503, br#"{"status":"down"}"#.as_slice()),
+            (200, b"<!doctype html><title>app</title>".as_slice()),
+            (200, br#"{"status":"fine"}"#.as_slice()),
+            (200, br#"{"reason":"x"}"#.as_slice()),
+            (200, b"".as_slice()),
+        ] {
+            assert_eq!(
+                classify_health(status, body, now),
+                None,
+                "{status} {body:?}"
+            );
+        }
+        // `degraded` and `down` come with 200 and show as such.
+        assert_eq!(
+            classify_health(200, br#"{"status":"degraded","reason":"db_slow"}"#, now)
+                .map(|h| (h.state, h.reason)),
+            Some(("degraded", Some("db_slow".to_owned())))
+        );
+        assert_eq!(
+            classify_health(200, br#"{"status":"down"}"#, now).map(|h| h.state),
+            Some("unavailable")
+        );
+        // A reason outside `^[a-z0-9_]{1,64}$` is shown as unknown, never as sent.
+        for bad in ["Bad Reason", "<script>", "", "x-y"] {
+            let body = format!(
+                r#"{{"status":"degraded","reason":{}}}"#,
+                serde_json::json!(bad)
+            );
+            assert_eq!(
+                classify_health(200, body.as_bytes(), now).and_then(|h| h.reason),
+                Some("unknown".to_owned()),
+                "{bad}"
+            );
+        }
+    }
+
+    // REQ: API-906 (T31.20 AC 8) — the certificate warning follows a third of the lifetime, or
+    // `cert_warn_days` when the admin set it.
+    #[test]
+    fn api_906_certificate_warning_follows_a_third_of_the_lifetime() {
+        let day = 86_400;
+        // A 90-day certificate renewed at 30 days left never warns; below a third it does.
+        assert!(!cert_warns(30 * day, 90 * day, None));
+        assert!(cert_warns(29 * day, 90 * day, None));
+        // A 6-day certificate warns only when its renewal is late (under 2 days left).
+        assert!(!cert_warns(3 * day, 6 * day, None));
+        assert!(cert_warns(day, 6 * day, None));
+        // `cert_warn_days` replaces the rule.
+        assert!(cert_warns(10 * day, 90 * day, Some(14)));
+        assert!(!cert_warns(20 * day, 90 * day, Some(14)));
+        // Expired always warns.
+        assert!(cert_warns(-1, 90 * day, Some(1)));
+        assert!(cert_warns(0, 90 * day, None));
     }
 
     // REQ: API-906 (T31.20) — health reason allowlist rejects control/uppercase/symbols.

@@ -274,6 +274,12 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn check_companions_gate(&self, _before: &Config, _after: &Config) -> Result<(), Problem> {
         Ok(())
     }
+    /// REQ: API-906 (T31.20, §7.2) — every address of every cluster member: a companion's
+    /// `address` may never be one of them (cookies ignore ports, so a companion on a node's host
+    /// would receive the node's cookie).
+    fn companion_member_ips(&self) -> Vec<std::net::IpAddr> {
+        Vec::new()
+    }
     /// REQ: API-906, CLD-912 (T31.21, T36.18, §8.18) — verifies a licensed companion's live
     /// platform entitlement before guarded registration/enable.
     fn check_companion_entitlement(
