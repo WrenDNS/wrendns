@@ -3644,6 +3644,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-sqlite"
+version = "1.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+ "zstd",
+]
+
+[[package]]
 name = "wrendns-store"
 version = "1.1.0"
 dependencies = [
@@ -3657,6 +3666,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "wrendns-dhcp",
+ "wrendns-sqlite",
  "wrendns-telemetry",
  "xxhash-rust",
  "zstd",
