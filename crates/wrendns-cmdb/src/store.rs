@@ -169,6 +169,13 @@ const MIGRATIONS: &[&str] = &[
         detail TEXT
     );
     CREATE INDEX decision_by_record ON decision (source_system, source_instance, source_record_id);",
+    // 2: a node's own body hash, when it differs from the one this build computes (a newer node
+    // hashing fields this build does not know), mapped to the key the body is stored under, so a
+    // later `seen` or `gone` naming the node's hash finds exactly that body and nothing older.
+    "CREATE TABLE body_alias (
+        claimed TEXT PRIMARY KEY,
+        key TEXT NOT NULL
+    ) WITHOUT ROWID;",
 ];
 
 /// The primer of the stored bodies: the field names every record repeats (a raw-content
@@ -480,6 +487,10 @@ fn drop_orphan_bodies(tx: &Tx<'_>, used_before: i64) -> Result<u64> {
     )?;
     tx.c.execute(
         "DELETE FROM obs_addr WHERE body NOT IN (SELECT key FROM obs_body)",
+        [],
+    )?;
+    tx.c.execute(
+        "DELETE FROM body_alias WHERE key NOT IN (SELECT key FROM obs_body)",
         [],
     )?;
     Ok(n as u64)

@@ -289,23 +289,22 @@ pub fn apply(
     let mut body_key = body_key;
     let mut have_body = body_exists(&body_key)?;
     if obs.kind != Kind::Full && !have_body && !ann.any() {
-        // A `seen` or `gone` names the hash its node computed; when that is not one this build
-        // computes (a newer node), the record's current body stands for it.
-        if let Some(rid) = rid {
-            let current: Option<String> =
-                tx.c.query_row(
-                    "SELECT body FROM source_record WHERE rid = ?1",
-                    [rid],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten();
-            if let Some(key) = current
-                && body_exists(&key)?
-            {
-                body_key = key;
-                have_body = true;
-            }
+        // A `seen` or `gone` names the hash its node computed. When a newer node's hash differs
+        // from this build's, the full record that carried it left a mapping to the key its body
+        // is stored under; only that exact body stands for it. Without a mapping the body is
+        // unknown (a missed full), which asks for a snapshot rather than reusing an older body.
+        let alias: Option<String> =
+            tx.c.query_row(
+                "SELECT key FROM body_alias WHERE claimed = ?1",
+                [obs.body_hash.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(key) = alias
+            && body_exists(&key)?
+        {
+            body_key = key;
+            have_body = true;
         }
     }
     if obs.kind != Kind::Full {
@@ -428,6 +427,12 @@ pub fn apply(
     }
     if obs.kind == Kind::Full {
         put_body(tx, &body_key, obs, ann, batch.now_ms)?;
+        if !ann.any() && obs.body_hash.to_string() != body_key {
+            tx.c.execute(
+                "INSERT OR REPLACE INTO body_alias (claimed, key) VALUES (?1, ?2)",
+                params![obs.body_hash.to_string(), body_key],
+            )?;
+        }
     } else {
         tx.c.execute(
             "UPDATE obs_body SET used_ms = MAX(used_ms, ?2) WHERE key = ?1",

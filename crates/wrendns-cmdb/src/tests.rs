@@ -1689,6 +1689,31 @@ fn dsc_918_a_hash_this_build_does_not_compute_is_kept_from_a_node() {
     assert_eq!(rebuild::identity_dump(&db).unwrap(), before);
 }
 
+/// REQ: DSC-918 (recheck of the node-hash fallback) - a `seen` naming a hash no full record
+/// mapped (the companion missed the full that changed the body) is an unknown body, so a
+/// snapshot is asked for; the record's older body does not stand in for it.
+#[test]
+fn dsc_918_a_seen_after_a_missed_full_is_an_unknown_body() {
+    let (_d, db) = db();
+    let o = rec("unifi", "client-0", T0, (T0 + 5) * 1000, "n", &mac_of(1));
+    let (s, _) = put(&db, T0 * 1000, Channel::Feed, vec![json_of(&o)]);
+    assert_eq!(s.stored, 1);
+    // The node changed the body (a full the companion never got), then sends a `seen` of it.
+    let mut seen = rec(
+        "unifi",
+        "client-0",
+        T0 + HOUR,
+        (T0 + HOUR + 5) * 1000,
+        "renamed",
+        &mac_of(1),
+    );
+    seen.kind = Kind::Seen;
+    let mut seen = json_of(&seen);
+    seen["body_hash"] = json!("0123456789abcdef");
+    let (s, _) = put(&db, T0 * 1000, Channel::Feed, vec![seen]);
+    assert_eq!((s.stored, s.unknown_body), (0, 1));
+}
+
 /// REQ: DSC-918 (review L-new-1) - the disk cap compacts everything but each record's newest
 /// window, so a changed observation of the current window still replaces its row.
 #[test]
