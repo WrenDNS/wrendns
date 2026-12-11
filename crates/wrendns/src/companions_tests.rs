@@ -928,6 +928,13 @@ async fn api_906_name_resolving_to_a_member_is_refused() {
         err.detail
     );
 
+    // A typed address does not exempt the name: the name itself still points at a member.
+    answer("typed.home.example.net", Some(&["192.0.2.10"]));
+    let mut typed = own("typed", "typed.home.example.net", "Typed");
+    typed["address"] = json!(["192.0.2.20"]);
+    let err = fx.put(&caller, vec![typed]).await.unwrap_err();
+    assert_eq!(err.code, Code::AddressRefused, "{}", err.detail);
+
     // A name that does not resolve yet is accepted.
     fx.put(&caller, vec![own("four", "later.home.example.net", "Four")])
         .await
@@ -1036,6 +1043,76 @@ async fn api_906_edit_never_undoes_a_concurrent_removal() {
     let none: CompanionPatch =
         serde_json::from_value(serde_json::to_value(CompanionPatch::default()).unwrap()).unwrap();
     assert_eq!(none.cert_warn_days, None, "absent stays absent");
+    fx.reload.abort();
+}
+
+/// REQ: API-906, CLU-004 (T31.20) — an `op` that reaches the primary over the forward goes through
+/// every check of a local edit: a widening patch and `enabled: true` are refused (even forged
+/// into the body), a missing entry keeps its code, and a plain relabel is applied to the
+/// primary's own list.
+#[tokio::test]
+async fn api_906_forwarded_op_is_checked_by_the_primary() {
+    let fx = Fixture::new(|_, _| {});
+    let caller = admin_caller();
+    fx.put(
+        &caller,
+        vec![sample_companion_json(
+            "alpha",
+            "alpha.home.example.net",
+            "192.0.2.21",
+        )],
+    )
+    .await
+    .expect("registered");
+    let send = |body: Value| {
+        let src = Arc::clone(&fx.src);
+        async move {
+            let reply = crate::companions::run_cluster_write_for_test(
+                &src,
+                &serde_json::to_vec(&body).unwrap(),
+            )
+            .await
+            .expect("a reply");
+            serde_json::from_slice::<Value>(&reply).unwrap()
+        }
+    };
+    let patch = |id: &str, patch: Value| json!({ "companions": [], "by": "node-b", "op": { "patch": { "id": id, "patch": patch } } });
+    for forged in [
+        json!({ "enabled": true }),
+        json!({ "upstream": "https://evil.home.example.net" }),
+        json!({ "address": ["192.0.2.99"] }),
+        json!({ "scopes": ["companion:self", "dns:queries:read"] }),
+    ] {
+        let reply = send(patch("alpha", forged.clone())).await;
+        assert_eq!(reply["ok"], false, "{forged}");
+        assert_eq!(reply["code"], "WeakeningNeedsGuarded", "{forged}");
+    }
+    let reply = send(patch("nope", json!({ "label": "X" }))).await;
+    assert_eq!(reply["code"], "CompanionNotFound");
+    let reply = send(json!({ "companions": [], "by": "node-b", "op": { "remove": { "id": "nope", "keep_record": true } } })).await;
+    assert_eq!(reply["code"], "CompanionNotFound");
+    // None of that touched the registry; a plain relabel does.
+    assert_eq!(
+        fx.src.config.load().companion[0].label.as_str(),
+        "XDR Console"
+    );
+    let reply = send(patch("alpha", json!({ "label": "Renamed" }))).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(fx.src.config.load().companion[0].label.as_str(), "Renamed");
+    assert_eq!(fx.src.config.load().companion.len(), 1);
+    // The codes survive the way back.
+    assert_eq!(
+        crate::companions::code_from_wire_for_test(Some("CompanionNotFound")),
+        Code::CompanionNotFound
+    );
+    assert_eq!(
+        crate::companions::code_from_wire_for_test(Some("WeakeningNeedsGuarded")),
+        Code::WeakeningNeedsGuarded
+    );
+    assert_eq!(
+        crate::companions::code_from_wire_for_test(None),
+        Code::InvalidConfig
+    );
     fx.reload.abort();
 }
 

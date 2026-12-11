@@ -207,11 +207,18 @@ impl Applier for Companions {
         // blocks a write that does not touch the name. The hosts files are read once, here at the
         // preview (the write reads them again, off the runtime); the check is best effort and per
         // node, since a member's files may differ.
-        let hosts = crate::companions::HostsIndex::read(&candidate);
-        for c in next
+        // The check is synchronous, so it cannot hand the read to `spawn_blocking`; it reads the
+        // (small) files only when an entry is new or moved.
+        let moved: Vec<&CompanionConfig> = next
             .iter()
             .filter(|c| crate::companions::is_moved(cx.cfg, c))
-        {
+            .collect();
+        let hosts = if moved.is_empty() {
+            crate::companions::HostsIndex::default()
+        } else {
+            crate::companions::HostsIndex::read(&candidate)
+        };
+        for c in moved {
             if c.record != CompanionRecord::Managed {
                 continue;
             }

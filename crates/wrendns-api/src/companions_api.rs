@@ -894,6 +894,8 @@ pub(crate) async fn list_companions(
             entry.claims = None;
             entry.scopes = None;
             entry.allow_relay = None;
+            entry.blocked_paths = None;
+            entry.request_headers = None;
             entry.cert_warn_days = None;
             entry.header_timeout_s = None;
             entry.enabled = None;

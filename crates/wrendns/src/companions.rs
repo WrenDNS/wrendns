@@ -222,8 +222,9 @@ impl Runtime {
     pub(crate) async fn discover(
         &self,
         req: CompanionDiscoverRequest,
-        cfg: &Config,
+        cfg: &Arc<Config>,
         file_cfg: &Config,
+        device_names: &crate::device_dns::DeviceNames,
         member_ips: Vec<IpAddr>,
     ) -> Result<CompanionDiscovery, Problem> {
         let parsed = parse_upstream(&req.upstream)
@@ -256,9 +257,11 @@ impl Runtime {
         };
 
         let proposed_name = Some(parsed.host.clone());
-        let hosts = HostsIndex::read(cfg);
+        let hosts = HostsIndex::read_blocking(cfg).await;
+        // A device name is information only: it loses to the companion and never refuses.
         let name_holder =
-            check_name_holder(&parsed.host, &typed_addrs, cfg, file_cfg, None, &hosts);
+            check_name_holder(&parsed.host, &typed_addrs, cfg, file_cfg, None, &hosts)
+                .or_else(|| device_holder(&parsed.host, device_names));
 
         Ok(CompanionDiscovery {
             status: raw.status,
@@ -1660,6 +1663,23 @@ pub(crate) fn check_name_holder(
     None
 }
 
+/// The device that is answered under `host` today, shown by discovery as information.
+fn device_holder(
+    host: &str,
+    device_names: &crate::device_dns::DeviceNames,
+) -> Option<CompanionNameHolder> {
+    let target = host.trim_end_matches('.');
+    device_names
+        .by_ip
+        .iter()
+        .find(|(_, n)| n.eq_ignore_ascii_case(target))
+        .map(|(ip, _)| CompanionNameHolder {
+            kind: "device".to_owned(),
+            detail: format!("currently answered for device {ip}; the companion's record wins"),
+            adoptable: false,
+        })
+}
+
 /// The names the `[local] hosts_files` hold, read once per write (never on the DNS path). The
 /// lines are read by the rule the node answers from (`wrendns_policy::local::hosts_line`), so a
 /// name is "held" exactly when the node would answer it. Best effort and per node: a member whose
@@ -2052,14 +2072,16 @@ async fn edit_cluster_companions(
         && !c.is_primary()
     {
         // The list is what a primary of an older build would replace its own with.
-        let (list, _) = apply_edit(&src.config.load(), &src.file_config.load(), op.clone())?;
+        // and the names to keep, which an older primary reads from `keep_records`.
+        let (list, keep_records) =
+            apply_edit(&src.config.load(), &src.file_config.load(), op.clone())?;
         return forward_write(
             c,
             ClusterWriteRequest {
                 companions: list,
                 op: Some(op),
                 adopt_records: Vec::new(),
-                keep_records: Vec::new(),
+                keep_records,
                 by,
             },
         )
@@ -2094,11 +2116,26 @@ async fn forward_write(
         return Ok(());
     }
     Err(Problem::new(
-        Code::InvalidConfig,
+        code_from_wire(reply.code.as_deref()),
         reply
             .detail
             .unwrap_or_else(|| "the primary refused the companion update".to_owned()),
     ))
+}
+
+/// The refusals of a registry write that keep their meaning across the forward (the primary sends
+/// the code's name); anything else is an invalid configuration.
+fn code_from_wire(code: Option<&str>) -> Code {
+    match code {
+        Some("CompanionNotFound") => Code::CompanionNotFound,
+        Some("WeakeningNeedsGuarded") => Code::WeakeningNeedsGuarded,
+        Some("SetByFile") => Code::SetByFile,
+        Some("NameTaken") => Code::NameTaken,
+        Some("AddressRefused") => Code::AddressRefused,
+        Some("UpgradeRequired") => Code::UpgradeRequired,
+        Some("CompanionNeedsCloudLink") => Code::CompanionNeedsCloudLink,
+        _ => Code::InvalidConfig,
+    }
 }
 
 /// Primary RPC handler for `KIND_WRITE`.
@@ -2120,8 +2157,15 @@ pub(crate) async fn handle_cluster_write(
     {
         return Err("an unknown or ephemeral member cannot write companions".to_owned());
     }
+    run_cluster_write(&src, &body).await
+}
+
+/// What the primary does with a forwarded write once the sender is accepted: an `op` is applied
+/// to the primary's own list (every check of a local write holds, a widening patch included),
+/// otherwise the sender's list replaces it.
+async fn run_cluster_write(src: &Arc<Sources>, body: &[u8]) -> Result<Vec<u8>, String> {
     let req: ClusterWriteRequest =
-        serde_json::from_slice(&body).map_err(|e| format!("bad companion write body: {e}"))?;
+        serde_json::from_slice(body).map_err(|e| format!("bad companion write body: {e}"))?;
     let write = match req.op {
         Some(op) => Write::Edit(op),
         None => Write::Replace {
@@ -2130,7 +2174,7 @@ pub(crate) async fn handle_cluster_write(
             keep_records: req.keep_records,
         },
     };
-    let reply = match apply_local_write(&src, write, req.by).await {
+    let reply = match apply_local_write(src, write, req.by).await {
         Ok(()) => ClusterWriteReply {
             ok: true,
             code: None,
@@ -2143,6 +2187,20 @@ pub(crate) async fn handle_cluster_write(
         },
     };
     serde_json::to_vec(&reply).map_err(|e| e.to_string())
+}
+
+/// The primary's side of a forward without the cluster handshake, for the tests.
+#[cfg(test)]
+pub(crate) async fn run_cluster_write_for_test(
+    src: &Arc<Sources>,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    run_cluster_write(src, body).await
+}
+
+#[cfg(test)]
+pub(crate) fn code_from_wire_for_test(code: Option<&str>) -> Code {
+    code_from_wire(code)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2407,8 +2465,10 @@ pub(crate) async fn patch_companion(
     patch: CompanionPatch,
     by: String,
 ) -> Result<CompanionEntry, Problem> {
-    // Refused before anything is sent; the primary checks again against the list it holds.
-    apply_edit(
+    // Refused before anything is sent; the primary checks again against the list it holds. The
+    // entry answered is this one (what the patch makes of it), so a follower whose copy of the
+    // configuration has not caught up does not answer with the old values.
+    let (list, _) = apply_edit(
         &src.config.load(),
         &src.file_config.load(),
         EditOp::Patch {
@@ -2416,6 +2476,10 @@ pub(crate) async fn patch_companion(
             patch: Box::new(patch.clone()),
         },
     )?;
+    let updated = list
+        .into_iter()
+        .find(|c| c.id.as_str() == id)
+        .ok_or_else(|| Problem::new(Code::CompanionNotFound, format!("no companion `{id}`")))?;
     edit_cluster_companions(
         src,
         EditOp::Patch {
@@ -2425,16 +2489,10 @@ pub(crate) async fn patch_companion(
         by,
     )
     .await?;
-    let cfg = src.config.load_full();
-    let updated = cfg
-        .companion
-        .iter()
-        .find(|c| c.id.as_str() == id)
-        .ok_or_else(|| Problem::new(Code::CompanionNotFound, format!("no companion `{id}`")))?;
     let snaps = src.companions.snapshots();
-    let node = crate::http::node_name(&cfg);
+    let node = crate::http::node_name(&src.config.load());
     Ok(entry_from_config(
-        updated,
+        &updated,
         snaps.get(updated.id.as_str()),
         &node,
         true,
