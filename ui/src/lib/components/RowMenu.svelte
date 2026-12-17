@@ -6,7 +6,7 @@
   // button that opened it. Entries the person's role can't use are not listed.
   import type { S } from '../api';
   import { canPerm } from '../session.svelte';
-  import { SPANS, deviceOf, hideDevice, hideName, quickRule, type Action, type Done, type Scope, type Span } from '../log-actions';
+  import { SPANS, hideDevice, hideName, isBroadName, namePattern, quickRule, type Action, type Done, type Scope, type Span } from '../log-actions';
 
   let {
     row,
@@ -20,19 +20,25 @@
     opener: HTMLElement;
     onclose: () => void;
     onmore: (r: S['QueryRow']) => void;
-    ondone: (d: Done) => void;
+    ondone: (d: Done, viaKeyboard: boolean, opener: HTMLElement) => void;
     onerror: (e: unknown) => void;
   } = $props();
 
-  const rules = canPerm('rules', 'create') && canPerm('rules', 'update');
-  const exclusions = canPerm('exclusions', 'update');
+  // Reading what is there is part of every action: a rule or an exclusion needs read as well as write.
+  const rules = canPerm('rules', 'read') && canPerm('rules', 'create') && canPerm('rules', 'update');
+  const exclusions = canPerm('exclusions', 'read') && canPerm('exclusions', 'update');
   let view = $state<{ action: Action; scope: Scope } | null>(null);
+  // A name too broad to act on without asking (a whole top-level domain, a single label).
+  let confirm = $state<{ text: string; go: () => Promise<Done> } | null>(null);
+  let kb = false; // the last activation came from the keyboard
+  let opened = 0; // the entry that opened the durations, to give the focus back to it
+  const broad = $derived(isBroadName(row.name));
   let busy = $state(false);
   let menu = $state<HTMLElement | undefined>();
   let pos = $state({ top: 0, left: 0 });
 
   const scopes = $derived<{ v: Scope; l: string }[]>([
-    { v: 'device', l: `this device (${deviceOf(row)})` },
+    { v: 'device', l: `this device (${row.clientName ?? row.client})` },
     ...(row.group ? [{ v: 'group' as Scope, l: `its group (${row.group})` }] : []),
     { v: 'everyone', l: 'everyone' },
   ]);
@@ -51,7 +57,7 @@
   });
   // A view change (into or out of a submenu) puts the focus on its first entry.
   $effect(() => {
-    const first = view ? 1 : 0; // past "Back", onto "1 hour"
+    const first = confirm ? 1 : view ? 1 : opened; // past "Back", onto "1 hour"; back onto the entry that opened it
     queueMicrotask(() => focusItem(first));
   });
 
@@ -72,14 +78,32 @@
     else if (e.key === 'ArrowUp') (e.preventDefault(), focusItem(i - 1));
     else if (e.key === 'Home') (e.preventDefault(), focusItem(0));
     else if (e.key === 'End') (e.preventDefault(), focusItem(-1));
-    else if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && view) (e.preventDefault(), (view = null));
+    else if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && (view || confirm)) (e.preventDefault(), back());
+    else if (e.key === 'ArrowRight' && !view && !confirm && l[i]?.getAttribute('aria-haspopup')) (e.preventDefault(), l[i].click());
     else if (e.key === 'Tab') close();
   }
 
+  function back() {
+    view = confirm ? view : null;
+    confirm = null;
+  }
+  function enter(action: Action, scope: Scope, e: MouseEvent) {
+    opened = items().indexOf(e.currentTarget as HTMLElement);
+    view = { action, scope };
+  }
+  /** Run an action; a broad name is confirmed first. */
+  function act(f: () => Promise<Done>, warn: string | null, e: MouseEvent) {
+    kb = e.detail === 0;
+    if (warn && !confirm) {
+      confirm = { text: warn, go: f };
+      return;
+    }
+    void run(f);
+  }
   async function run(f: () => Promise<Done>) {
     busy = true;
     try {
-      ondone(await f());
+      ondone(await f(), kb, opener);
     } catch (e) {
       onerror(e);
     } finally {
@@ -92,24 +116,28 @@
 <svelte:window onresize={() => close()} />
 <div class="scrim" role="presentation" onclick={() => close()} oncontextmenu={() => close()}></div>
 <div class="menu" role="menu" aria-label={view ? `${view.action === 'allow' ? 'Allow' : 'Block'} ${row.name} for ${scopes.find((s) => s.v === view!.scope)?.l}` : `Actions for ${row.name}`} tabindex="-1" data-testid="row-menu" bind:this={menu} onkeydown={key} style:top="{pos.top}px" style:left="{pos.left}px">
-  {#if view}
-    <button type="button" role="menuitem" tabindex="-1" onclick={() => (view = null)}>‹ Back</button>
+  {#if confirm}
+    <button type="button" role="menuitem" tabindex="-1" onclick={back}>‹ Back</button>
+    <div class="head" data-testid="row-menu-confirm">{confirm.text}</div>
+    <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => run(confirm!.go)}>Yes, continue</button>
+  {:else if view}
+    <button type="button" role="menuitem" tabindex="-1" onclick={back}>‹ Back</button>
     <div class="head" aria-hidden="true">{view.action === 'allow' ? 'Allow' : 'Block'} {row.name} for {scopes.find((s) => s.v === view!.scope)?.l}</div>
     {#each SPANS as s (s.v)}
-      <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => run(() => quickRule(row, view!.action, view!.scope, s.v as Span))}>{s.l}</button>
+      <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={(e) => act(() => quickRule(row, view!.action, view!.scope, s.v as Span), view!.scope === 'everyone' && broad ? `${row.name} is a whole top-level or public domain: this would ${view!.action} it, and everything under it, for everyone.` : null, e)}>{s.l}</button>
     {/each}
   {:else}
     {#if rules}
       {#each ['allow', 'block'] as const as a (a)}
         {#each scopes as s (s.v)}
-          <button type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" onclick={() => (view = { action: a, scope: s.v })}>{a === 'allow' ? 'Allow' : 'Block'} for {s.l} ›</button>
+          <button type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" onclick={(e) => enter(a, s.v, e)}>{a === 'allow' ? 'Allow' : 'Block'} for {s.l} ›</button>
         {/each}
       {/each}
     {/if}
     {#if exclusions}
       {#if rules}<hr />{/if}
-      <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => run(() => hideName(row))}>Hide this name from the log</button>
-      <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => run(() => hideDevice(row))}>Hide this device from the log</button>
+      <button type="button" role="menuitem" tabindex="-1" disabled={busy} title={`Adds ${namePattern(row.name).join(' and ')} to the log exclusions`} onclick={(e) => act(() => hideName(row), broad ? `${row.name} is a whole top-level or public domain: this would hide every name under it from the log and event sinks.` : null, e)}>Hide this name from the log and event sinks</button>
+      <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={(e) => act(() => hideDevice(row), null, e)}>Hide this device from the log and event sinks</button>
     {/if}
     <hr />
     <button type="button" role="menuitem" tabindex="-1" onclick={() => { onmore(row); close(false); }}>More options…</button>

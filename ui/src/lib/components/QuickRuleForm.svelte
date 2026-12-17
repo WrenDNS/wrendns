@@ -13,7 +13,6 @@
   import SimulationCard from './SimulationCard.svelte';
   import { isRouterKey, routerKey, routerLabel, routerLabelOf } from '../router-name';
   import { isHashed } from '../icons/map';
-  import { untilMidnight } from '../log-actions';
 
   let {
     domain = '',
@@ -102,6 +101,14 @@
       ? [{ v: 'keep', l: `Keep the current end (${endsAt(rule.expires)})` }, ...durations]
       : durations,
   );
+
+  /** Minutes until local midnight (at least 1). */
+  function untilMidnight(): number {
+    const now = new Date();
+    const end = new Date(now);
+    end.setHours(24, 0, 0, 0);
+    return Math.max(1, Math.round((end.getTime() - now.getTime()) / 60000));
+  }
 
   function ruleBody(): S['RuleInput'] {
     const open = duration === 'always' || duration === 'keep';

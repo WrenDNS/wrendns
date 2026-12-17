@@ -1,32 +1,70 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // REQ: FLT-005, OBS-903 (T58.2) — what a query log action did, with Undo for 10 seconds and a link.
-  import { toasts, dismiss } from '../toast.svelte';
+  // The newest message is read out by a live region of its own; the buttons stay outside it.
+  import { toasts, dismiss, hold, release, type Toast } from '../toast.svelte';
+  import { ActionError } from '../log-actions';
   import ErrorNote from './ErrorNote.svelte';
 
   let failed = $state<unknown>(null);
-  async function undo(id: number, f?: () => Promise<void>) {
-    dismiss(id);
-    if (!f) return;
+  let failTimer: ReturnType<typeof setTimeout> | undefined;
+  const newest = $derived(toasts.items.at(-1)?.text ?? '');
+
+  function fail(e: unknown) {
+    failed = e;
+    clearTimeout(failTimer);
+    failTimer = setTimeout(() => (failed = null), 15_000);
+  }
+  // A new action clears an old failure.
+  $effect(() => {
+    void toasts.items.length;
+    failed = null;
+  });
+
+  function leave(t: Toast) {
+    // Focus was inside the toast: give it back to the row's button.
+    const had = document.getElementById(`toast-${t.id}`)?.contains(document.activeElement);
+    dismiss(t.id);
+    if (had && t.back?.isConnected) t.back.focus();
+  }
+  async function undo(t: Toast) {
+    leave(t);
     try {
       failed = null;
-      await f();
+      await t.undo?.();
     } catch (e) {
-      failed = e;
+      fail(e);
     }
   }
+  // An action made from the keyboard moves the focus to its Undo (after the menu has given its focus back).
+  $effect(() => {
+    const t = toasts.items.find((x) => x.focus);
+    if (!t) return;
+    t.focus = false;
+    setTimeout(() => {
+      const el = document.getElementById(`toast-${t.id}`);
+      (el?.querySelector<HTMLElement>('[data-testid="toast-undo"]') ?? el?.querySelector<HTMLElement>('[data-testid="toast-link"]'))?.focus();
+    }, 50);
+  });
 </script>
 
-<div class="toasts" role="status" aria-live="polite" data-testid="toasts">
+<div class="sr-only" role="status" aria-live="polite" data-testid="toasts-live">{newest}</div>
+<div class="toasts" data-testid="toasts">
   {#each toasts.items as t (t.id)}
-    <div class="toast" data-testid="toast">
+    <div class="toast" id={`toast-${t.id}`} data-testid="toast" data-seq={t.id} role="group" aria-label="Done" onmouseenter={() => hold(t.id)} onmouseleave={() => release(t.id)} onfocusin={() => hold(t.id)} onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) release(t.id); }}>
       <span>{t.text}</span>
       <a href={t.link.href} data-testid="toast-link">{t.link.label}</a>
-      {#if t.undo}<button type="button" class="link" data-testid="toast-undo" onclick={() => undo(t.id, t.undo)}>Undo</button>{/if}
-      <button type="button" class="link" aria-label="Dismiss" onclick={() => dismiss(t.id)}>×</button>
+      {#if t.undo}<button type="button" class="link" data-testid="toast-undo" onclick={() => undo(t)}>Undo</button>{/if}
+      <button type="button" class="link" aria-label="Dismiss" onclick={() => leave(t)}>×</button>
     </div>
   {/each}
-  {#if failed}<div class="toast"><ErrorNote error={failed} /></div>{/if}
+  {#if failed}
+    <div class="toast" data-testid="toast-failed">
+      <ErrorNote error={failed} />
+      {#if failed instanceof ActionError}<a href={failed.link.href}>{failed.link.label}</a>{/if}
+      <button type="button" class="link" aria-label="Dismiss" onclick={() => (failed = null)}>×</button>
+    </div>
+  {/if}
 </div>
 
 <style>

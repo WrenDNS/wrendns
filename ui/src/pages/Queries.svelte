@@ -206,6 +206,11 @@
     let pending: S['QueryRow'][] = [];
     es.addEventListener('query', (m) => {
       pending.push(JSON.parse((m as MessageEvent).data) as S['QueryRow']);
+      // Held while a row menu is open: keep the newest MAX_LIVE and count the rest as skipped.
+      if (menu && pending.length > MAX_LIVE) {
+        pending.shift();
+        skipped++;
+      }
     });
     es.addEventListener('dropped', (m) => {
       skipped += (JSON.parse((m as MessageEvent).data) as S['TailDropped']).dropped;
@@ -282,10 +287,12 @@
   // REQ: FLT-005, OBS-903 (T58.2) — the ⋯ menu of a row, and what its actions say.
   let menu = $state<{ row: S['QueryRow']; opener: HTMLElement } | null>(null);
   let actionError = $state<unknown>(null);
-  const hasActions = $derived((canPerm('rules', 'create') && canPerm('rules', 'update')) || canPerm('exclusions', 'update'));
-  function done(d: Done) {
+  const hasActions = $derived(
+    (canPerm('rules', 'read') && canPerm('rules', 'create') && canPerm('rules', 'update')) || (canPerm('exclusions', 'read') && canPerm('exclusions', 'update')),
+  );
+  function done(d: Done, viaKeyboard: boolean, opener: HTMLElement) {
     actionError = null;
-    showToast(d);
+    showToast(d, { focus: viaKeyboard, back: opener });
   }
 
   async function explain(r: S['QueryRow']) {
