@@ -340,7 +340,7 @@ Each finding was checked against the code and the note before it was folded in.
 | H2 "any API change" too wide | The first deny list missed password and second-factor changes, plan approval, node promotion and removal, new log destinations, authoritative zones, RPZ by URL, and every future route | Accepted with the owner's allowlist (§8.4, §10.3); MCP immediate tools (`refresh_lists`, `pause_blocking`, `check_upstream`, `Effect::Immediate` in `mcp.rs`) never mirrored |
 | M1 no device-data mark | No `deviceData` field exists in the code (spec/13 describes one) | Accepted: flag on any occurrence in any stored result (§10.3) |
 | M2 proposals visible to the agents' plan routes | `plans.rs` `list`, `approve`, `reject` and MCP `apply_plan`, `discard_plan` act on every plan in the store | Accepted: a separate store and owner key (§8.4); guarded changes are links with no prefill |
-| M3 (not in the findings passed to the designer) | — | The recheck reports it closed; no change made in this note for it |
+| M3 Approver not bound to the conversation's starter: an admin opening an operator's conversation could approve a card the operator steered, with the admin's role | `plans.rs` `decide()` accepts any non-agent operator; the design first let readers approve | Owner decision 2026-12-17 (answer 2): only the person who started the conversation can approve, in their own `Via::Session`; admins see the cards read-only; the approver's user ID is in the hash (§6.3, §10.2.3) |
 | M4 relay bypass | `RelayContext` and `is_relayed` in `auth/mod.rs`; MCP passes it to the REST handlers | Accepted (§10.5) |
 | M5 rendering and hash gaps | — | Accepted (§10.2, §8.4) |
 | M6 cost accounting gaps | — | Accepted (§9, §6.6) |
@@ -355,7 +355,7 @@ The recheck found H1, H2 and M1 to M9 closed and raised the items below. Each wa
 
 | Finding | Checked | Outcome |
 |---|---|---|
-| N1 DNS targets unrestricted | `plan_set_local_name` takes any full name (`mcp.rs`, `PUT /api/v1/records/{name}`) | Owner decision 2026-12-17: restricted (§8.4 item 2), checked by the assistant's validator at proposal and at Approve. This note also restricts the forwarded *domain* to local domains and private reverse zones, since a LAN target for a public domain would still hand that domain to a LAN device |
+| N1 DNS targets unrestricted | `plan_set_local_name` takes any full name (`mcp.rs`, `PUT /api/v1/records/{name}`) | Owner decision 2026-12-17: restricted (§8.4 item 2), checked by the assistant's validator at proposal and at Approve. This note also restricts the forwarded *domain* to local domains and private reverse zones, since a LAN target for a public domain would still hand that domain to a LAN device; the owner confirmed this limit on 2026-12-17 (question tool) |
 | N2 substring pass without boundaries | — | Accepted (§7.3); fixtures for devices named `com` and `a` (§13) |
 | N3 the opt-ins over the relay | `allow_remote_guarded` lets guarded cloud routes run relayed (`cloud_api.rs`) | Accepted: both opt-ins refused relayed whatever it says (§6.7) |
 | N4 low impact too wide | — | Accepted (§10.3) |
