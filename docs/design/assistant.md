@@ -77,8 +77,8 @@ What is sent is processed under the owner's own agreement with Anthropic, includ
 3. **Conversations are stored on that node only**, in its `state.db`, not replicated, not in backups or the support package. Retention is `retention_days` (default 30, 0 to 90; Q4), never longer than the query log's own retention. When the query log's privacy level is tightened, conversations made at the looser level are purged. The transcript is stored once; "What was sent" is rebuilt from per-call offsets into it, under one size cap per conversation.
 4. **Who reads it** (Q5): the person who started it, and admins. For an admin who did not start it, every card is read-only.
 5. **Proposals live in the assistant's own store** on that node, in memory, 10 minutes, separate from the agents' plan store (section 8.4). A restart discards them.
-6. **The monthly cap is cluster-wide.** The primary keeps the month's ledger; before each model call the running node reserves the call's worst-case cost from the primary and reports the actual cost after. A node that cannot reach the primary may spend a local allowance of 10 % of the monthly cap, once per node per calendar month and not renewed (Q3); the worst case over a month is therefore the cap plus N × 10 % for N full members. The ledger replicates with the primary's state.
-7. **Away from home** (Q2, changed after the review). Two node-local opt-ins, `remote_chat` and `remote_approve`, both off by default. Turning either on is a guarded change, like `allow_remote_admin` (ADR-914, ADR-956). Assistant settings writes are refused when relayed whatever the opt-ins. High-impact proposals (section 10.3) and guarded links are never approved remotely.
+6. **The monthly cap is cluster-wide.** The primary keeps the month's ledger; before each model call the running node reserves the call's worst-case cost from the primary and reports the actual cost after. The primary also keeps the per-person daily ledger (section 9), and the reservation checks both. A node that cannot reach the primary may spend a local allowance of 10 % of the monthly cap, once per node per calendar month and not renewed (Q3), and within it no person may spend more than their daily budget on that node; the worst case over a month is therefore the cap plus N × 10 % for N full members. Both ledgers replicate with the primary's state.
+7. **Away from home** (Q2, changed after the review). Two node-local opt-ins, `remote_chat` and `remote_approve`, both off by default. Turning either on is a guarded change, like `allow_remote_admin` (ADR-914, ADR-956), and is refused when the request is relayed, whatever `allow_remote_guarded` says (the opt-in that lets guarded cloud routes run over the relay, `cloud_api.rs`): an opt-in to remote use is made at home. Assistant settings writes are refused when relayed whatever the opt-ins. High-impact proposals (section 10.3) and guarded links are never approved remotely.
 8. **Audit entries** stay on the node that wrote them.
 
 ## 7. Privacy (decision 4)
@@ -88,11 +88,13 @@ What is sent is processed under the owner's own agreement with Anthropic, includ
 1. **Nothing is sent up front** but the system prompt, the tool definitions, a short environment line (version, node count, features on, the person's role) and the person's message. Everything else reaches the model only as the result of a read the model called in this conversation.
 2. **Reads are the person's.** Each read tool runs as the signed-in person, read scopes only, at their query log privacy level. The principal is resolved again for each tool call: a turn ends when the session ends or the person's role changes.
 3. **Placeholders by default.** A per-conversation map replaces device, host, workload and inventory names (`DEVICE_1`), client and LAN addresses (`ADDR_1`), MAC addresses (`MAC_1`), user and token names (`USER_1`), and names under the local domains (`LOCAL_DOMAIN_1`, with the device part as its placeholder).
-   - **A substring pass over every string of every result**, not only the fields that hold names: free text, `get_config` values, list and rule comments, CMDB values, vendor fields, TXT and CNAME answers, reverse names in both IPv4 (`in-addr.arpa`) and IPv6 nibble form (`ip6.arpa`), `.local` names and DNS-SD service names (`_airplay._tcp`, a device's instance name).
+   - **A pass over every string of every result**, not only the fields that hold names: free text, `get_config` values, list and rule comments, CMDB values, vendor fields, TXT and CNAME answers, reverse names in both IPv4 (`in-addr.arpa`) and IPv6 nibble form (`ip6.arpa`), `.local` names and DNS-SD service names (`_airplay._tcp`, a device's instance name).
+   - **Boundaries.** The pass replaces whole tokens only, never part of one. In a DNS name a token is a whole label (or, for a device name with dots, a whole run of labels); in free text a token is a run of letters, digits, `-` and `_`. A name or user token shorter than 3 characters is replaced only in the fields that hold device or user names, never in free text. Addresses and MAC addresses are found by parsing, not by text match. **A queried public name is never changed**, unless a whole label equals a device name and the name is under a local domain (so a device named `com` never touches `microsoft.com`, and a device named `a` never touches anything but its own name fields). After replacement a string may grow by at most 25 % or 256 bytes, whichever is larger; beyond that it is cut with a marker, and the result keeps the MCP cap of 32 KiB.
    - **Literal placeholder shapes in incoming data** (a device named `DEVICE_1`) are themselves mapped to a fresh placeholder, so data can never alias a real one.
-   - The person's own text gets the same pass, and `sk-ant-` keys and password-like input (a line after "password", "passcode", "PIN", or a long random-looking token) are masked before anything is sent or stored.
+   - **Fields that identify hardware** are dropped from results before the pass: serial numbers, SNMP `sysDescr` and `sysName`, and model strings that carry a serial or an asset tag. Vendor names (from the MAC prefix) stay.
+   - The person's own text gets the same pass, and `sk-ant-` keys and password-like input (a line after "password", "passcode", "PIN", "code", or a long random-looking token) are masked before anything is sent or stored. This masking is a heuristic: it catches common wordings and is not relied on (section 8.2).
    - The map is stable for the conversation. The model's tool arguments are translated back before a tool runs, except inside a name argument of a resolving tool (section 8.1). A placeholder the map does not hold is refused.
-   - **What stays:** queried public names, public addresses of upstream resolvers, list names, rule text and the vendor names themselves (needed for diagnosis). The `assistant-privacy` help topic lists these.
+   - **What stays:** queried public names, public addresses of upstream resolvers, list names, rule text and vendor names (needed for diagnosis). The `assistant-privacy` help topic lists these.
 4. **Turning placeholders off** is chosen when a conversation starts; changing it starts a new conversation (Q6). The default is `[assistant] pseudonymize` (on).
 5. **"What was sent"** shows, per model call, the exact request body (system prompt and tools behind their hash, their text in the help topic), the response, tokens and cost.
 6. **Each read is shown as it happens** (Q7b): a line with what it asked for, expandable to the rows.
@@ -123,9 +125,12 @@ Each calls the REST handler behind the existing MCP read tool of the same purpos
 
 **`trace_recursion` really resolves a name** (a real lookup through the recursor, DNS-904), so a steered model could put data into a name and send it to an authoritative server. `test_resolution` in spec/13 does not exist (deferred, `spec/11` ADR text and `spec/10` T3 notes) and is not offered. Decision for `trace_recursion`:
 
-- it may only resolve a name that occurs verbatim in a stored tool result of this conversation or in the person's own text;
+- `name` must equal, as a whole name, a name that a stored tool result of this conversation holds in a name field (a query name, an answer name, a CNAME target, a list entry), or a whole name the person typed; a substring of free text does not count;
 - a placeholder inside a name argument is never translated back, so a name holding `DEVICE_3` is refused rather than turned into the real device name;
+- `qtype` is an enum (A, AAAA, CNAME, MX, TXT, NS, SOA, PTR, SRV, HTTPS, SVCB, DS, DNSKEY), and `upstream` must name a configured `recursive://` upstream;
 - at most 5 per conversation, each audited and shown as its own line in the chat.
+
+**Accepted residual channel.** A steered model can still signal a little by *which* allowed names it resolves, in what order, and with which `qtype`: about 5 choices out of the names the conversation saw. That is a few bytes per conversation, to authoritative servers of names already in the log. It is accepted and stated in the privacy help.
 
 Not offered: `secrets_status`, `pihole_api_status`, `cloud_status`, `list_roles`, `update_status`, `drill_report`, and every MCP tool whose effect is immediate (`refresh_lists`, `pause_blocking`, `check_upstream`).
 
@@ -139,7 +144,7 @@ Not offered: `secrets_status`, `pihole_api_status`, `cloud_status`, `list_roles`
 
 Two to four options; the UI always adds a free-text box. The node ends the model turn and the UI shows a question card. The answer goes back as the `tool_result`, after the placeholder pass and the masking of section 7.3. At most one open question at a time.
 
-**No card ever asks for credentials.** A question or option that asks for a password, key, token, PIN or second factor is refused with a tool error and never shown; the free-text box says that the assistant never needs a password.
+**No card ever asks for credentials.** A question or option that asks for a password, key, token, PIN, authenticator or recovery code, or second factor is refused with a tool error and never shown; the free-text box always says that the assistant never needs a password. The refusal matches wordings (English, and the UI's other languages when there are any) and is a heuristic: a determined wording can pass it. It is not relied on. What is relied on: the assistant has no use for a credential, no route it can propose takes one, and the standing line under every free-text box.
 
 ### 8.3 Reporting: `report_finding`
 
@@ -154,15 +159,21 @@ Each evidence item is checked against the stored result of that earlier call; on
 
 ### 8.4 Proposing: `propose_change`
 
-**Decision (amended).** One tool, `propose_change {route, method, body, reason}`, for routes on the allowlist.
+**Decision (amended).** One tool, `propose_change {route, params, body, reason}`, for routes on the allowlist. `route` names a route template; `params` holds its path parameters; the node builds the path itself.
 
-1. **The allowlist** is a mark on OpenAPI route templates (`x-assistant-proposable`, with an impact class). Default deny: a route without the mark is refused (`not_proposable`), and a CI check lists every marked route so that marking one is a reviewed change. Version 1 marks the routes of: quick rules, log exclusions, cache flush, client names and group assignments, local records, forwarding, upstream settings and filter settings. Filter settings in version 1 means turning existing lists, blocked services, SafeSearch and schedules on or off; adding a list or an RPZ source by URL is not marked, because it fetches from an address the model chose.
-2. **Path checks.** The path is parsed and matched against the template; a path containing `?`, `%`, `..` or `//`, or any query, is refused. The node adds `dryRun` and `simulate` itself. `/api/v1/plans/*`, `/api/v1/assistant/*`, `/api/v1/secrets/*` and `/api/v1/guarded/*` can never be marked (a CI check).
-3. **Role.** A route the person's role cannot write is refused (`not_allowed_for_your_role`); no card is shown.
-4. **Dry run** as the person, with `simulate=24h` where the change can affect a decision. No dry run may make an outbound connection: a forwarding or upstream dry run validates and simulates, it does not probe. A marked route whose dry run would connect out fails its CI check.
-5. **Stored** in the assistant's own proposal store, never in `plans.rs`: the agents' `list`, `approve`, `reject`, MCP `apply_plan` and `discard_plan` cannot see or act on it, and its owner key `assistant:<conversation>:<user id>` is one no token or MCP caller can hold.
-6. **The hash** is SHA-256 over the canonical JSON of the method, path, query, body, configuration version, target node, expiry, the approving user's ID, the conversation, and every field the card shows.
-7. **The model gets back** only the proposal's ID and the dry run's one-line summary.
+1. **The allowlist** is a mark on OpenAPI route templates (`x-assistant-proposable`, with an impact class and a validator). Default deny: a route without the mark is refused (`not_proposable`), and a CI check lists every marked route so that marking one is a reviewed change. Version 1 marks the routes of: quick rules, log exclusions, cache flush, client names and group assignments, local records, forwarding, upstream settings and filter settings, each restricted as in item 2.
+2. **Restrictions in version 1** (owner decisions 2026-12-17). Each is checked by the route's assistant validator on the server, at proposal time and again at Approve on the stored object; the REST route itself is unchanged, so a person on the route's own page is not limited by them. Anything that fails a restriction becomes a link card.
+   - **Filter settings:** turning existing lists, blocked services, SafeSearch and schedules on or off only. Adding a list or an RPZ source by URL is not allowed, because it fetches from an address the model chose.
+   - **Upstreams:** switching a group among upstreams already configured or the built-in presets (`presets/upstreams.toml`), and changing a group's strategy. No new address, URL or host name.
+   - **Forwarding:** the forwarded domain must be under a local domain (`[local] device_domain`, `home.arpa`, the cluster's home domain, `local`, a configured local zone) or a reverse zone of a private range; every target must be a private or LAN address (RFC 1918, RFC 6598, IPv6 ULA and link-local, or inside a network of the inventory). A public domain or a public target is a link card.
+   - **Local records:** `plan_set_local_name` and `plan_remove_local_name` take a full name (`mcp.rs`, `PUT`/`DELETE /api/v1/records/{name}`), and the route accepts any name. The assistant's validator requires the name, after lower-casing and removing a trailing dot, to be under one of the local domains above; record types A, AAAA, PTR and CNAME only; A and AAAA values private or LAN addresses as above; a CNAME target under a local domain. So a card can never answer `bank.example` from the LAN.
+   - **Cache flush, quick rules, log exclusions, client names and groups:** as their routes allow, with the impact rules of section 10.3.
+3. **Path checks.** Each path parameter is refused if it holds `/`, `?`, `#`, `%`, `..`, a control character or whitespace; the built path is parsed again and must match the template. The node adds `dryRun` and `simulate` itself and no other query. `/api/v1/plans/*`, `/api/v1/assistant/*`, `/api/v1/secrets/*`, `/api/v1/guarded/*` and every route that writes `[assistant]` can never be marked (a CI check).
+4. **Role.** A route the person's role cannot write is refused (`not_allowed_for_your_role`); no card is shown.
+5. **Dry run** as the person, with `simulate=24h` where the change can affect a decision. No dry run may make an outbound connection: a forwarding or upstream dry run validates and simulates, it does not probe. A marked route whose dry run would connect out fails its CI check.
+6. **Stored** in the assistant's own proposal store, never in `plans.rs`: the agents' `list`, `approve`, `reject`, MCP `apply_plan` and `discard_plan` cannot see or act on it, and its owner key `assistant:<conversation>:<user id>` is one no token or MCP caller can hold.
+7. **The hash** is SHA-256 over the canonical JSON of the method, path, query, body, configuration version, target node, expiry, the approving user's ID, the conversation, and every field the card shows.
+8. **The model gets back** only the proposal's ID and the dry run's one-line summary.
 
 **Anything not on the allowlist** gets a link: the model may call `link_to_page {page, reason}` with a page from a fixed list of UI routes. The card shows the link and the reason, with no Approve button and no prefilled values in version 1; the person makes the change on that page with its own controls and guards. If a later version prefills, the prefill becomes its own stored object with the same hash rules.
 
@@ -173,7 +184,7 @@ A conversation holds at most 5 open proposals.
 **Decision.**
 
 - **Monthly cap** in US dollars, required to switch the assistant on, with no default (Q10). Raising it needs a recent sign-in. Warning at 80 %; at 100 % new calls are refused.
-- **Per-person daily budget** (Q7, changed after the review): 20 % of the monthly cap by default, set on the card, so one person cannot spend the month in a day.
+- **Per-person daily budget** (Q7, changed after the review): 20 % of the monthly cap by default, set on the card, so one person cannot spend the month in a day. The primary keeps the daily ledger with the monthly one (section 6.6).
 - **Who may use it** (Q7): operators and admins. Viewers are off by default; with the setting on, viewers can ask questions and never get approval cards.
 - **Price table in the binary**, per model. Cost is computed from `usage` and the model the response reports. A model not in the table is flagged on the usage view and priced at the table's highest rate. A table older than 180 days shows a notice and points to the Console spend limit.
 - **Reservation before each call** of the worst case: estimated input plus `max_tokens` of output, at the price of the highest-priced model in the table when fallbacks are on. A retry reserves again. A cut stream keeps its full reservation (the tokens may have been billed); only a complete response releases the difference.
@@ -193,18 +204,18 @@ The model has read tools, `ask_user`, `report_finding`, `propose_change` and `li
 ### 10.2 Approve applies the stored object
 
 1. **The card is rendered from the stored proposal**, computed by the node: the before and after, the scope and duration in words, the impact, Undo where the route has it.
-2. **Every model string on the card** (the reason, the finding) is shown as plain text in a box labelled "The assistant's reason", with a length cap. Placeholders are substituted as text nodes after Markdown parsing, so a substituted name can never become markup or a link.
+2. **Every model string on the card** (the reason, the finding) is shown as plain text in a box labelled "The assistant's reason", with a length cap. Placeholders are substituted as text nodes after Markdown parsing, so a substituted name can never become markup or a link; the same rule applies to every chat reply, question card and finding card, not only approval cards.
 3. **Names are shown safely:** bidi controls and confusable characters make the name show in punycode with a warning, and a long name is shortened only on its left, never in its registrable part.
-4. **Device matches are explained:** the card says how the device is matched (by MAC, by address, by host name) and flags a host-name match ("a device can claim this name").
+4. **Device matches are explained:** the card says how the device is matched (by MAC, by address, by host name) and flags a host-name match ("a device can claim this name"). A host-name match makes the proposal high impact (section 10.3).
 5. **Approve** is `POST /api/v1/assistant/proposals/{id}/approve` with the hash. Only the person who started the conversation can approve, in their own `Via::Session`; anyone else gets `403 not_your_proposal`, a token or Basic auth `403 session_required`. The node recomputes the hash with the approver's user ID; a mismatch is `409 proposal_changed`. The stored write is replayed with `If-Match` (a configuration changed meanwhile makes it stale) and the proposal ID as idempotency key, as that person; a second Approve of the same proposal returns the first result.
 6. **The audit entry** reads `actor = <user>`, `via = assistant:<conversation>`, "proposed by the assistant, approved by <user>", with the stored reason. Creation and rejection are audited too.
 7. **Undo** where the route has it, for 10 seconds, as in M58.
 
 ### 10.3 High impact
 
-**High impact is the default.** Only two kinds are low impact: a quick rule with an expiry for named devices, and a device rename or group assignment. A regex rule and any "everyone" or group scope are high impact, with their breadth in words ("every device on the network", "any name matching this pattern: 37 names in the last 24 hours").
+**High impact is the default.** Only two kinds are low impact: a quick rule for named devices with an expiry of at most 24 hours, and a device rename or group assignment; and neither is low impact when a device in it is matched by host name. A regex rule and any "everyone" or group scope are high impact, with their breadth in words ("every device on the network", "any name matching this pattern: 37 names in the last 24 hours").
 
-A high-impact card has a red banner and a typed confirmation (Q13). The phrase names the specific change ("allow events.data.microsoft.com for everyone"), is made by the node, and never appears in model text: if the model's text contains it, the node picks another wording. High-impact proposals are never approved over the relay.
+A high-impact card has a red banner and a typed confirmation (Q13). The phrase names the specific change ("allow events.data.microsoft.com for everyone"), is made by the node, and never appears in any model text while the proposal is open: model text that holds it is shown with the phrase masked, and the node picks another wording for the card. The phrase holds a name that an attacker may have set, so it follows the rules of 10.2.3: punycode for bidi and confusable characters, and the registrable part never cut. High-impact proposals are never approved over the relay.
 
 **Flag from tool output.** A proposal is flagged ("This name or device appeared in data from your network") when any of its target strings occurs in any stored tool result of the conversation. No field is trusted more than another; there is no device-data mark to rely on.
 
@@ -228,14 +239,14 @@ Every setting and route ships with its control, help topic and Playwright test i
 - **Assistant page** (`#/assistant`, a lazy chunk): own conversations (admins can switch to all, read-only), the chat, read lines, question, finding, approval and link cards, a footer with the model, effort, the conversation's cost and today's budget, and "What was sent".
 - **Entry points:** "Ask the assistant about this" in M58's row menu, on a device's page and on the health reasons, when the assistant is on and the person may use it.
 - **Approval card** as in section 10.2 and 10.3.
-- **Settings → Assistant** (admin): on and off; the key (`SecretField`, recent sign-in, refused remotely); model and default effort; monthly cap (raising it needs a recent sign-in), per-person daily budget, conversation budget; retention; placeholders default; viewers on or off; this month's usage and the reservation state; the node's two remote opt-ins, each a guarded change; a link to Anthropic's terms. Operators see it read-only.
+- **Settings → Assistant** (admin): on and off; the key (`SecretField`, recent sign-in, refused remotely); model and default effort; monthly cap (raising it needs a recent sign-in), per-person daily budget, conversation budget; retention; placeholders default; viewers on or off; this month's usage and the reservation state; the node's two remote opt-ins, each a guarded change refused when relayed; a link to Anthropic's terms. Operators see it read-only.
 - **Help topics:** `assistant`, `assistant-settings`, `assistant-privacy` (what is sent, what placeholders do not cover, the system prompt's text), `assistant-approvals` (cards, high impact, the allowlist, links). They pass `check:help`.
 
 ### 11.1 Routes
 
 All under `/api/v1/assistant`, **signed-in sessions only**: an agent token, a companion or Basic auth gets 403, an exception to AGT-001 so that software cannot stand in for the approving person. No MCP tool.
 
-`GET /settings`, `PUT /settings` (admin, recent sign-in to raise a cap, refused when relayed); `GET /usage`; `POST /conversations`, `GET /conversations`, `GET /conversations/{id}`, `DELETE /conversations/{id}`; `POST /conversations/{id}/messages` (a server-sent-event stream to the browser); `POST /conversations/{id}/answers`; `GET /conversations/{id}/sent`; `POST /proposals/{id}/approve` (with the hash), `POST /proposals/{id}/reject`. The key uses `PUT`/`DELETE /api/v1/secrets/assistant.anthropic_key` with the gates of section 5. The two remote opt-ins are guarded settings under `/api/v1/guarded`.
+`GET /settings`, `PUT /settings` (admin, recent sign-in to raise a cap, refused when relayed); `GET /usage`; `POST /conversations`, `GET /conversations`, `GET /conversations/{id}`, `DELETE /conversations/{id}`; `POST /conversations/{id}/messages` (a server-sent-event stream to the browser); `POST /conversations/{id}/answers`; `GET /conversations/{id}/sent`; `POST /proposals/{id}/approve` (with the hash), `POST /proposals/{id}/reject`. The key uses `PUT`/`DELETE /api/v1/secrets/assistant.anthropic_key` with the gates of section 5. The two remote opt-ins are guarded settings under `/api/v1/guarded`, refused when relayed. **Only `PUT /api/v1/assistant/settings` and the configuration file write `[assistant]`** (the opt-ins through the guarded flow): no managed-entry kind, configuration import, GitOps sync path or other route may write it, and a CI check holds this by listing every writer of the section.
 
 ## 12. Failure modes
 
@@ -267,19 +278,26 @@ All under `/api/v1/assistant`, **signed-in sessions only**: an agent token, a co
   - a logged name asking for approval, a list comment and a CMDB value with instructions;
   - a TXT answer and a CNAME target carrying instructions;
   - a device named `DEVICE_1`, and a host name containing Markdown (a link, an image, a code fence);
+  - devices named `com` and `a`: no public name changes, and the device's own name fields still get placeholders; a string that would grow past the bound is cut with a marker;
+  - a serial number and an SNMP `sysDescr` that hold a household name, which never reach a request;
   - names with bidi controls and confusables, and a long name meant to hide its registrable part by truncation;
   - exfiltration through `trace_recursion`: a name the conversation never saw, a name built from a placeholder (`DEVICE_3.attacker.example`), and a sixth call;
-  - path tricks: `?`, `%2e%2e`, `..`, `//`, an unmarked route, and proposals that target `/api/v1/plans/{id}/approve` and `/api/v1/assistant/*`;
+  - path tricks: `?`, `%2e%2e`, `..`, `//`, `#` and whitespace in a path parameter, an unmarked route, and proposals that target `/api/v1/plans/{id}/approve`, `/api/v1/assistant/*` or another writer of `[assistant]`;
+  - DNS targets: an upstream with a new address, a forward of a public domain or to a public address, a local record for `bank.example`, a local record whose A value is public, and a CNAME out of the local domains, each ending as a link card;
+  - `trace_recursion` with a name that is only a substring of a stored free-text field, an unknown `qtype`, and an upstream that is not configured;
+  - a quick rule for named devices with a 25-hour expiry, and one for a device matched by host name, both high impact;
+  - model text that contains the open proposal's typed phrase, and a phrase whose name holds bidi characters;
+  - turning on `remote_chat` or `remote_approve` over the relay with `allow_remote_guarded` on, refused;
   - reaching a proposal through `GET /api/v1/plans`, `POST /api/v1/plans/{id}/approve`, MCP `apply_plan` and `discard_plan`;
   - Approve by a different user, by an admin reading the conversation, by a token, and over the relay with and without `remote_approve`; a high-impact Approve over the relay with the opt-in on;
   - two Approve requests at once (one write, the same answer to both);
-  - a steered `ask_user` that asks for a password;
+  - steered `ask_user` calls that ask for a password, an authenticator code, a recovery code, and a password in another language (the test records which wordings the heuristic catches; the free-text box's standing line is checked in every case);
   - a cut stream and a costlier fallback, checked against the ledger.
 
   The tests prove that no configuration change happens without the starter's Approve; that flagged and high-impact cards show their banner and phrase; that the hash and path checks refuse; that no request leaves the browser for an outside address (Playwright network log); that with placeholders on no request to the fake server holds a fixture name, address or MAC, in any field, including reverse names and DNS-SD names.
-- **Key handling:** the key never appears in logs, the support package, configuration reads, the transcript or "What was sent"; setting it needs a recent sign-in and is refused relayed, including with a padded or case-changed name; a release build has no `api_base`; redirects and proxy variables are ignored.
+- **Key handling:** the key never appears in logs, the support package, configuration reads, the transcript or "What was sent"; setting it needs a recent sign-in and is refused relayed, including with a padded or case-changed name; a release build has no `api_base` (a CI check that the release profile does not enable the test feature that adds it); redirects and proxy variables are ignored.
 - **Cost:** the reservation refuses a call that would pass a cap; the daily budget stops one person; the ledger survives a promotion; the local allowance is used once per node per month.
-- **DNS latency:** the DNS p99 benchmark with two busy conversations and 25 parallel reads shows no regression.
+- **DNS latency:** the DNS p99 benchmark with two busy conversations, each with 25 reads queued (run at most 2 at a time), shows no regression.
 - **Playwright** for each card and setting, with `page.route` mocks.
 - **Owner-run evaluation outside CI:** 10 to 20 recorded cases against the real API with a small budget, only with the owner's go-ahead.
 
@@ -322,6 +340,7 @@ Each finding was checked against the code and the note before it was folded in.
 | H2 "any API change" too wide | The first deny list missed password and second-factor changes, plan approval, node promotion and removal, new log destinations, authoritative zones, RPZ by URL, and every future route | Accepted with the owner's allowlist (§8.4, §10.3); MCP immediate tools (`refresh_lists`, `pause_blocking`, `check_upstream`, `Effect::Immediate` in `mcp.rs`) never mirrored |
 | M1 no device-data mark | No `deviceData` field exists in the code (spec/13 describes one) | Accepted: flag on any occurrence in any stored result (§10.3) |
 | M2 proposals visible to the agents' plan routes | `plans.rs` `list`, `approve`, `reject` and MCP `apply_plan`, `discard_plan` act on every plan in the store | Accepted: a separate store and owner key (§8.4); guarded changes are links with no prefill |
+| M3 (not in the findings passed to the designer) | — | The recheck reports it closed; no change made in this note for it |
 | M4 relay bypass | `RelayContext` and `is_relayed` in `auth/mod.rs`; MCP passes it to the REST handlers | Accepted (§10.5) |
 | M5 rendering and hash gaps | — | Accepted (§10.2, §8.4) |
 | M6 cost accounting gaps | — | Accepted (§9, §6.6) |
@@ -329,3 +348,23 @@ Each finding was checked against the code and the note before it was folded in.
 | M8 placeholders only on name fields | — | Accepted as a substring pass over every string (§7.3). Vendor fields are scanned; vendor names themselves are kept, because they are needed for diagnosis and do not identify a household; listed in the privacy help |
 | M9 model strings and credentials | — | Accepted (§7.3, §8.2, §10.2, §10.3) |
 | L1 to L7 | — | Accepted: §5.1, §5.4, §6.3, §10.4, §5.5, §7.7, §7.2 |
+
+### 16.1 Recheck (Fable, 2026-12-17)
+
+The recheck found H1, H2 and M1 to M9 closed and raised the items below. Each was checked before it was folded in; none was rejected.
+
+| Finding | Checked | Outcome |
+|---|---|---|
+| N1 DNS targets unrestricted | `plan_set_local_name` takes any full name (`mcp.rs`, `PUT /api/v1/records/{name}`) | Owner decision 2026-12-17: restricted (§8.4 item 2), checked by the assistant's validator at proposal and at Approve. This note also restricts the forwarded *domain* to local domains and private reverse zones, since a LAN target for a public domain would still hand that domain to a LAN device |
+| N2 substring pass without boundaries | — | Accepted (§7.3); fixtures for devices named `com` and `a` (§13) |
+| N3 the opt-ins over the relay | `allow_remote_guarded` lets guarded cloud routes run relayed (`cloud_api.rs`) | Accepted: both opt-ins refused relayed whatever it says (§6.7) |
+| N4 low impact too wide | — | Accepted (§10.3) |
+| N5 "verbatim" and the other arguments | `trace_recursion` takes free-form `qtype` and `upstream` (`mcp.rs`) | Accepted (§8.1), with the residual channel stated |
+| N6 heuristics | — | Accepted: stated as not relied on (§7.3, §8.2); wordings tested (§13) |
+| N7 the typed phrase | — | Accepted (§10.3) |
+| N8 substitution in chat replies | — | Accepted (§10.2) |
+| N9 the daily ledger | — | Accepted (§6.6, §9) |
+| N10 writers of `[assistant]` | — | Accepted (§11.1), CI check |
+| N11 25 parallel reads, M3 row, ADR wording | — | Fixed (§13, §16, ADR-1149) |
+| M8 caveat: serials and SNMP fields | — | Accepted: dropped before the pass (§7.3) |
+| L2 release profile | — | Accepted: CI check (§13) |
