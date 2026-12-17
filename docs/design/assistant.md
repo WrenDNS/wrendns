@@ -3,7 +3,7 @@
 **Requirements:** AGT-901 to AGT-904, API-913. **ADR:** ADR-1149 (Proposed; amended 2026-12-17). **Milestone:** M59 in `spec/10`.
 **Owner request:** 2026-12-17, while debugging Microsoft Phone Link from the query log: "an AI agent where I can explain what I am experiencing like we are here ... it could return the root cause with the ability to approve the recommended actions."
 
-Status: **Proposed, second version.** The owner answered the open questions on 2026-12-17 (section 14). A Fable security review of the first version followed; its findings and their outcomes are in section 16, and four answers changed after it. ADR-1149 stays Proposed until the Fable review of the code at T59.6. No node code before T59.1 closes.
+Status: **Proposed, third version.** The owner answered the open questions on 2026-12-17 (section 14). A Fable security review of the first version followed, and four answers changed after it; a recheck of the second version followed that, with two more owner decisions. Findings and outcomes are in section 16. ADR-1149 stays Proposed until the Fable review of the code at T59.6. No node code before T59.1 closes.
 
 Where this note says *decision*, build it that way; if a builder finds a reason not to, amend ADR-1149 and say why in the task report.
 
@@ -320,7 +320,7 @@ All thirteen recommendations were accepted ("Accept all recs"). After the Fable 
 - **Q12. Refusal fallback:** on.
 - **Q13. Typed confirmation on high-impact proposals:** yes.
 
-**Still for the owner:** the exact routes of "filter settings" in the version 1 allowlist (this note leaves adding lists by URL out); the `anthropic-version` to pin (T59.1).
+**Answered after the recheck (2026-12-17):** filter settings are on and off only; upstreams, forwarding and local records are restricted as in section 8.4 item 2. **Still open:** the `anthropic-version` to pin (T59.1).
 
 ## 15. Risks the owner should weigh
 
