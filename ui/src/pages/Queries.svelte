@@ -14,7 +14,11 @@
   import TuningSettings from '../lib/components/TuningSettings.svelte';
   import QuickRuleForm from '../lib/components/QuickRuleForm.svelte';
   import CacheCard from '../lib/components/CacheCard.svelte';
-  import { can } from '../lib/session.svelte';
+  import RowMenu from '../lib/components/RowMenu.svelte';
+  import Toasts from '../lib/components/Toasts.svelte';
+  import { showToast } from '../lib/toast.svelte';
+  import type { Done } from '../lib/log-actions';
+  import { can, canPerm } from '../lib/session.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { isRouterKey, routerLabelOf } from '../lib/router-name';
   import Picker, { type PickItem } from '../lib/components/Picker.svelte';
@@ -209,7 +213,8 @@
     es.onopen = () => (liveState = 'open');
     es.onerror = () => (liveState = 'retrying');
     const flush = setInterval(() => {
-      if (pending.length === 0) return;
+      // A row menu open: hold the new rows so the rows under it stay where they are (T58.2).
+      if (pending.length === 0 || menu) return;
       const why = pending.find((r) => r.locationUnavailable)?.locationUnavailable;
       if (why) unplaced = why;
       rows = [...pending.reverse(), ...rows].slice(0, MAX_LIVE);
@@ -272,6 +277,15 @@
   function renamed(ip: string, name: string) {
     if (live) rows = rows.map((x) => (x.client === ip ? { ...x, clientName: name } : x));
     else void load();
+  }
+
+  // REQ: FLT-005, OBS-903 (T58.2) — the ⋯ menu of a row, and what its actions say.
+  let menu = $state<{ row: S['QueryRow']; opener: HTMLElement } | null>(null);
+  let actionError = $state<unknown>(null);
+  const hasActions = $derived((canPerm('rules', 'create') && canPerm('rules', 'update')) || canPerm('exclusions', 'update'));
+  function done(d: Done) {
+    actionError = null;
+    showToast(d);
   }
 
   async function explain(r: S['QueryRow']) {
@@ -442,6 +456,7 @@
   </form>
 
   <ErrorNote {error} />
+  <ErrorNote error={actionError} />
 
   <section class="card">
     {#if rows.length === 0 && !loading}
@@ -481,7 +496,12 @@
                     <span class="up" style:width={`${(r.upstreamMs / maxMs) * 100}%`}></span>
                   </div>
                 </td>
-                <td><button class="link" onclick={() => explain(r)}>Why?</button></td>
+                <td class="nowrap">
+                  <button class="link" onclick={() => explain(r)}>Why?</button>
+                  {#if hasActions}
+                    <button type="button" class="icon-btn row-menu-btn" data-testid="row-menu-btn" aria-haspopup="menu" aria-expanded={menu?.row === r} aria-label={`Actions for ${r.name} from ${r.clientName ?? r.client}`} onclick={(e) => (menu = { row: r, opener: e.currentTarget })}><span aria-hidden="true">⋯</span></button>
+                  {/if}
+                </td>
               </tr>
             {/each}
           </tbody>
@@ -503,6 +523,12 @@
     </div>
   </section>
 </div>
+
+<!-- An each block, so the menu keeps its own row and button while it closes. -->
+{#each menu ? [menu] : [] as m (m)}
+  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} ondone={done} onerror={(e) => (actionError = e)} />
+{/each}
+<Toasts />
 
 {#if why}
   <Drawer title={`Why: ${why.name}`} onclose={() => (why = null)}>
