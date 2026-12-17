@@ -3915,7 +3915,7 @@ async fn config_entries(
     State(b): State<Shared>,
     Query(q): Query<EntriesQuery>,
     ext: axum::http::Extensions,
-) -> Result<Json<Items<ConfigEntry>>, Problem> {
+) -> Result<axum::response::Response, Problem> {
     // REQ: API-902 (ADR-956 §2) — the reserved kind `guarded` is read and written only through
     // `/api/v1/guarded`: the generic kind routes refuse it.
     if q.kind.as_deref() == Some("guarded") {
@@ -3945,6 +3945,7 @@ async fn config_entries(
         }
     }
     // A replica's entries come from its primary (CLU-002): the read waits on the cluster.
+    let etag = config_etag(&b).await?;
     let bk = Arc::clone(&b);
     let mut items = blocking(move || Ok(bk.config_entries(q.kind.as_deref()))).await?;
     if let Some(p) = &custom_filter {
@@ -3953,10 +3954,16 @@ async fn config_entries(
                 .is_some_and(|ok| p.permissions.contains(ok, auth::Verb::Read))
         });
     }
-    Ok(Json(Items {
-        missing_nodes: Vec::new(),
-        items,
-    }))
+    // REQ: API-901 (T58.2) — the `ETag` is the configuration version read before the entries, so a
+    // write that follows with `If-Match` is refused if anything changed after they were read.
+    Ok((
+        [(axum::http::header::ETAG, etag)],
+        Json(Items {
+            missing_nodes: Vec::new(),
+            items,
+        }),
+    )
+        .into_response())
 }
 
 /// Quick rules: per-device and per-group allow and block (T6.12, ADR-067).

@@ -97,7 +97,7 @@ async function pick(...names: (string | RegExp)[]) {
 }
 
 /** A page of one logged query from a device the server does not know by a configured name. */
-async function mockLog(p: Page, opts: { clientName?: string; name?: string; routerLease?: string }) {
+async function mockLog(p: Page, opts: { clientName?: string; name?: string; leases?: { ip: string; hostname: string }[] }) {
   const row = {
     time: new Date().toISOString(),
     tsUnixMicros: Date.now() * 1000,
@@ -116,7 +116,7 @@ async function mockLog(p: Page, opts: { clientName?: string; name?: string; rout
   await p.route('**/api/v1/queries?*', (r) => r.fulfill({ json: { items: [row], scanned: { blocksRead: 0, blocksTotal: 0, rowsScanned: 0, segments: 0 } } }));
   await p.route('**/api/v1/dhcp/leases', (r) =>
     r.fulfill({
-      json: { items: opts.routerLease ? [{ mac: '02:00:00:00:00:44', ip: '192.0.2.44', hostname: opts.routerLease, source: 'router', offline: false, expiresUnixSeconds: 0 }] : [] },
+      json: { items: (opts.leases ?? []).map((l, i) => ({ mac: `02:00:00:00:00:${(0x40 + i).toString(16)}`, ip: l.ip, hostname: l.hostname, source: 'router', offline: false, expiresUnixSeconds: 0 })) },
     }),
   );
   // A new URL each time, so the page reads the log again and shows this row, not the last test's.
@@ -260,22 +260,27 @@ test('obs_903 row menu: Undo takes out only what its action added', async () => 
   await dropOverride();
 });
 
-test('flt_005 row menu: a device known only by a router name gets the router name for a rule and its address for the log', async () => {
+test('flt_005 row menu: a router name keys a block only, says so, and never widens a rule that exists', async () => {
   await clearRules();
   await dropOverride();
-  await mockLog(page, { clientName: 'Kitchen Tablet', routerLease: 'Kitchen Tablet' });
+  await mockLog(page, { clientName: 'Kitchen Tablet', leases: [{ ip: '192.0.2.44', hostname: 'Kitchen Tablet' }] });
   try {
-    await pick(/^Block for this device \(Kitchen Tablet\)/, 'Always');
+    await pick(/^Block for all devices named kitchen-tablet/, 'Always');
+    await expect(page.getByTestId('toast').first()).toContainText('all devices named kitchen-tablet');
     const [made] = await rules();
     expect(made.devices).toEqual(['hostname:kitchen-tablet']);
-    // A rule written for the same device by address is the same device: changed, not doubled.
+    // A rule for the same device written by address is found by the router key too, and keeps its own devices.
     await page.request.put(`/api/v1/rules/${made.id}`, { headers: h(), data: { action: 'block', domain: NAME, devices: ['192.0.2.44'], groups: [] } });
     await pick(/^Allow for this device/, 'Always');
     const once = await rules();
     expect(once).toHaveLength(1);
     expect(once[0].id).toBe(made.id);
     expect(once[0].action).toBe('allow');
-    expect(once[0].devices).toEqual(['hostname:kitchen-tablet']);
+    expect(once[0].devices).toEqual(['192.0.2.44']);
+    // An allow is never keyed by a name a device can claim.
+    await clearRules();
+    await pick(/^Allow for this device/, 'Always');
+    expect((await rules())[0].devices).toEqual(['192.0.2.44']);
 
     await pick('Hide this device from the log');
     await expect(page.getByTestId('toast').last()).toContainText('192.0.2.44');
@@ -284,6 +289,50 @@ test('flt_005 row menu: a device known only by a router name gets the router nam
     await unmock(page);
     await clearRules();
     await dropOverride();
+  }
+});
+
+test('flt_005 row menu: a router lease with that name at another address, or two leases with it, key the rule by address', async () => {
+  await clearRules();
+  for (const leases of [
+    [{ ip: '192.0.2.99', hostname: 'Kitchen Tablet' }],
+    [
+      { ip: '192.0.2.44', hostname: 'Kitchen Tablet' },
+      { ip: '192.0.2.99', hostname: 'kitchen-tablet' },
+    ],
+  ]) {
+    await mockLog(page, { clientName: 'Kitchen Tablet', leases });
+    try {
+      await pick(/^Block for this device/, 'Always');
+      expect((await rules())[0].devices).toEqual(['192.0.2.44']);
+    } finally {
+      await unmock(page);
+      await clearRules();
+    }
+  }
+});
+
+test('flt_005 row menu: a configured device finds a rule that was written by its router name', async () => {
+  await clearRules();
+  const made = await page.request.put('/api/v1/clients/Kitchen Tablet', { headers: h(), data: { match: ['192.0.2.44'] } });
+  expect(made.status()).toBe(200);
+  try {
+    const first = await page.request.put('/api/v1/rules/r-by-router', { headers: h(), data: { action: 'block', domain: NAME, devices: ['hostname:kitchen-tablet'], groups: [] } });
+    expect(first.status()).toBe(200);
+    await mockLog(page, { clientName: 'Kitchen Tablet' });
+    try {
+      await pick(/^Allow for this device/, 'Always');
+      const once = await rules();
+      expect(once).toHaveLength(1);
+      expect(once[0].id).toBe('r-by-router');
+      expect(once[0].action).toBe('allow');
+      expect(once[0].devices).toEqual(['hostname:kitchen-tablet']);
+    } finally {
+      await unmock(page);
+    }
+  } finally {
+    await clearRules();
+    await page.request.delete('/api/v1/clients/Kitchen Tablet', { headers: h() });
   }
 });
 
@@ -307,13 +356,20 @@ test('flt_005 row menu: a name that covers a whole public domain is confirmed fi
   await mockLog(page, { name: 'test' });
   try {
     await pickRaw(/^Block for everyone/, 'Always');
-    await expect(page.getByTestId('row-menu-confirm')).toContainText('whole top-level');
+    await expect(page.getByTestId('row-menu-confirm')).toContainText('label(s)');
     expect(await rules('test')).toHaveLength(0);
     await page.keyboard.press('Escape');
     await pickRaw('Hide this name from the log');
     await expect(page.getByTestId('row-menu-confirm')).toBeVisible();
     await page.keyboard.press('Escape');
     expect(await logDomains()).not.toContain('test');
+    // Two labels (cloudfront.net, github.io, me.uk) are confirmed too.
+    await unmock(page);
+    await mockLog(page, { name: 'cloudfront.net' });
+    await pickRaw(/^Block for everyone/, 'Always');
+    await expect(page.getByTestId('row-menu-confirm')).toBeVisible();
+    await page.keyboard.press('Escape');
+    expect(await rules('cloudfront.net')).toHaveLength(0);
   } finally {
     await unmock(page);
   }
@@ -431,6 +487,79 @@ test('obs_008 row menu: in the live view the menu stays open and new rows wait u
   await expect.poll(() => rows(page)).toBeGreaterThan(held);
   await page.getByRole('switch', { name: 'Live' }).uncheck();
   await wctx.close();
+});
+
+test('obs_903 row menu: undoing two hides in the order they were made leaves the file\'s exclusions in force, and hiding needs no rules read', async () => {
+  await dropOverride();
+  await openLog();
+  const reads: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'GET' && new URL(r.url()).pathname === '/api/v1/rules') reads.push(r.url());
+  });
+  await pick('Hide this name from the log');
+  const seq = async () => page.getByTestId('toast').last().getAttribute('data-seq');
+  const s1 = await seq();
+  const first = page.locator(`[data-testid="toast"][data-seq="${s1}"]`);
+  await pickRaw('Hide this device from the log'); // (pick would clear the first toast)
+  await expect.poll(seq).not.toBe(s1);
+  const second = page.locator(`[data-testid="toast"][data-seq="${await seq()}"]`);
+  expect(reads).toEqual([]);
+  // The oldest first: the second action's entries are still there, so the section stays stored.
+  await first.getByTestId('toast-undo').click();
+  await expect.poll(logDomains).toEqual([]);
+  expect((await logClients()).length).toBe(1);
+  await second.getByTestId('toast-undo').click();
+  await expect.poll(logClients).toEqual([]);
+  const e = (await (await page.request.get('/api/v1/config/entries?kind=exclusions')).json()).items[0];
+  expect(e.source).toBe('file');
+});
+
+test('api_005 row menu: hovering and leaving a toast that holds the keyboard focus does not start its clock', async () => {
+  test.setTimeout(60_000);
+  await dropOverride();
+  await openLog();
+  const btn = menuButton();
+  await btn.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: /^Hide this device/ }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('toast-undo')).toBeFocused();
+  const toast = page.getByTestId('toast').first();
+  await toast.hover();
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(11_500);
+  await expect(toast).toBeVisible();
+  await expect(page.getByTestId('toast-undo')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(logClients).toEqual([]);
+  await dropOverride();
+});
+
+test('api_005 row menu: in the live view the focus still finds the row\'s button after new rows came in', async ({ browser }) => {
+  await clearRules();
+  await page.goto('/#/queries');
+  await page.getByRole('switch', { name: 'Live' }).check();
+  await expect(page.getByText('streaming')).toBeVisible({ timeout: 20_000 });
+  await expect(async () => {
+    expect(await query(NAME)).toBe(0);
+    await expect(menuButton()).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
+  const btn = menuButton();
+  await btn.focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: /^Block for everyone/ }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'Always' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('toast-undo')).toBeFocused();
+  const rows = () => page.locator('table.log tbody tr').count();
+  const n = await rows();
+  expect(await query(NAME)).toBe(0);
+  await expect.poll(rows, { timeout: 20_000 }).toBeGreaterThan(n); // the rows moved: the old buttons may be gone
+  await page.keyboard.press('Enter'); // Undo
+  await expect(page.locator('[data-testid="row-menu-btn"]:focus')).toHaveCount(1);
+  await page.getByRole('switch', { name: 'Live' }).uncheck();
+  await clearRules();
 });
 
 test('api_004 row menu: a viewer sees Why? but no menu', async ({ browser }) => {

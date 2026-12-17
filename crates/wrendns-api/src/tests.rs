@@ -4144,6 +4144,33 @@ async fn ops_010_maintenance_requests_over_http() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
 }
 
+// REQ: API-901 (T58.2) — `GET /config/entries` carries the configuration version as its ETag (read
+// before the entries), the same version as `GET /rules`, so a write after it can send `If-Match`.
+#[tokio::test]
+async fn api_901_config_entries_have_the_config_version_as_etag() {
+    let (app, _) = app();
+    let etag = |uri: &'static str| {
+        let app = &app;
+        async move {
+            let req = Request::get(uri)
+                .header("authorization", format!("Bearer {}", app.bearer))
+                .body(Body::empty())
+                .unwrap();
+            let (s, h, v) = send(app, req).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            h.get("etag").map(|e| e.to_str().unwrap().to_owned())
+        }
+    };
+    let entries = etag("/api/v1/config/entries?kind=exclusions").await;
+    assert!(
+        entries
+            .as_deref()
+            .is_some_and(|e| e.starts_with('"') && e.ends_with('"')),
+        "{entries:?}"
+    );
+    assert_eq!(entries, etag("/api/v1/rules").await);
+}
+
 // REQ: OBS-024, AGT-004 — simulations over HTTP: `simulate` needs a dry run; agents need
 // `querylog:read` (and `config:read` for a whole configuration), never a group restriction;
 // `POST /simulate` needs no reason header (it changes nothing).

@@ -46,31 +46,50 @@ export function untilMidnight(): number {
 const norm = (s: string) => s.trim().toLowerCase().replace(/\.$/, '');
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.some((y) => norm(y) === norm(x)));
 
-/** A name that covers a whole top-level or second-level public domain: too broad to act on without asking. */
-export function isBroadName(name: string): boolean {
-  const l = norm(name).split('.');
-  return l.length <= 1 || (l.length === 2 && /^(com?|net|org|gov|edu|ac|or|ne|go)$/.test(l[0]) && l[1].length === 2);
-}
-
-/** The device a row stands for: how to name it in a rule and in the log exclusions, and every key that means it. */
-export type Device = { label: string; rule: string; log: string; ids: string[] };
+/** A name of one or two labels: it may be a whole top-level domain, a public suffix or a big shared domain, so it is confirmed first. */
+export const isBroadName = (name: string) => norm(name).split('.').length <= 2;
 
 /**
- * The row's `clientName` is the best name WrenDNS has, not always a configured `[[client]]`. A rule or
- * exclusion needs a key the server resolves: the configured name, a router's name (`hostname:<label>`),
- * or the address.
+ * The device a row stands for: how to name it in a rule and in the log exclusions, and every key that means it.
+ * `hostname` is set when the rule names a router's host name (it then applies to every device that has that
+ * name); `warn` when a lookup failed and the address was used.
  */
-export async function deviceFor(r: S['QueryRow']): Promise<Device> {
+export type Device = { label: string; rule: string; log: string; ids: string[]; hostname?: string; warn?: string };
+
+/**
+ * The row's `clientName` is the best name WrenDNS has, not always a configured `[[client]]`, and a device
+ * sets its own DHCP and mDNS names, so a name is trusted only when it is a configured device. A router's
+ * name (`hostname:<label>`) is used only for a block, only when a live router lease at the row's own
+ * address gave it, and only when no other live lease carries the same label; an allow, and everything
+ * else, is keyed by address.
+ */
+export async function deviceFor(r: S['QueryRow'], action: Action = 'block'): Promise<Device> {
   const addr = r.client;
   const name = r.clientName;
   if (!name) return { label: addr, rule: addr, log: addr, ids: [addr] };
-  const configured = (await api.clients().catch(() => ({ items: [] as S['ClientInfo'][] }))).items.find((c) => norm(c.name) === norm(name));
-  if (configured) return { label: configured.name, rule: configured.name, log: configured.name, ids: [configured.name, addr] };
-  const label = routerLabel(name);
-  const leases = (await api.dhcpLeases().catch(() => ({ items: [] as S['DhcpLease'][] }))).items;
-  const router = label && leases.some((l) => l.source === 'router' && !l.offline && l.hostname && routerLabel(l.hostname) === label);
-  // A router's name follows the device across addresses for a rule; the log exclusions know only addresses and configured names.
-  return router ? { label: name, rule: routerKey(name), log: addr, ids: [routerKey(name), addr] } : { label: name, rule: addr, log: addr, ids: [addr] };
+  let warn: string | undefined;
+  const read = async <T>(f: () => Promise<{ items: T[] }>): Promise<T[]> => {
+    try {
+      return (await f()).items;
+    } catch {
+      warn = 'Could not read the devices, so this uses the address.';
+      return [];
+    }
+  };
+  const clients = await read(() => api.clients());
+  const configured = clients.find((c) => norm(c.name) === norm(name));
+  if (configured) {
+    const rk = routerLabel(configured.name) ? [routerKey(configured.name)] : [];
+    return { label: configured.name, rule: configured.name, log: configured.name, ids: [configured.name, ...rk, addr] };
+  }
+  const live = (await read(() => api.dhcpLeases())).filter((l) => l.source === 'router' && !l.offline && l.hostname);
+  const mine = live.filter((l) => l.ip === addr);
+  const label = mine.length === 1 ? routerLabel(mine[0].hostname!) : '';
+  const shared = label && live.some((l) => l !== mine[0] && routerLabel(l.hostname!) === label);
+  if (action === 'block' && label && !shared) {
+    return { label: name, rule: routerKey(mine[0].hostname!), log: addr, ids: [routerKey(mine[0].hostname!), addr], hostname: label, warn };
+  }
+  return { label: name, rule: addr, log: addr, ids: [addr], warn };
 }
 
 type Rule = S['RuleInfo'];
@@ -93,14 +112,15 @@ const sameRule = (a: Rule, b: Rule) =>
 
 /** Allow or block `r.name` (with its subdomains) for the row's device, its group or everyone. */
 export async function quickRule(r: S['QueryRow'], action: Action, scope: Scope, span: Span): Promise<Done> {
-  const dev = scope === 'device' ? await deviceFor(r) : null;
+  const dev = scope === 'device' ? await deviceFor(r, action) : null;
   const group = scope === 'group' ? r.group : null;
   const { items, etag } = await api.rulesVersioned();
   const { rule: existing, fileOnly } = findRule(items, r.name, scope, dev?.ids ?? [], group);
   const body: S['RuleInput'] = {
     action,
     domain: r.name,
-    devices: dev ? [dev.rule] : [],
+    // A rule that is changed keeps its own devices: a change never widens or moves who it applies to.
+    devices: existing ? existing.devices : dev ? [dev.rule] : [],
     groups: group ? [group] : [],
     forMinutes: span === 'always' ? undefined : span === 'today' ? untilMidnight() : Number(span),
     note: existing?.note ?? undefined,
@@ -111,12 +131,13 @@ export async function quickRule(r: S['QueryRow'], action: Action, scope: Scope, 
   } catch (e) {
     throw stale(e, 'The rules changed while this was being made. Nothing was saved; try again.', rulesLink());
   }
-  const written = (await api.rulesVersioned()).items.find((x) => x.id === id);
-  const who = dev ? dev.label : group ? `group ${group}` : 'everyone';
+  // The write is done: a failed read after it only costs the Undo.
+  const written = await api.rulesVersioned().then((v) => v.items.find((x) => x.id === id)).catch(() => undefined);
+  const who = dev ? (dev.hostname && !existing ? `all devices named ${dev.hostname}` : dev.label) : group ? `group ${group}` : 'everyone';
   const when = SPANS.find((s) => s.v === span)!.words;
   const may = existing ? canPerm('rules', 'update') : canPerm('rules', 'remove');
   return {
-    text: `${existing ? 'Changed the rule: ' : ''}${action === 'allow' ? 'Allowed' : 'Blocked'} ${r.name} for ${who} ${when}.${fileOnly ? ' A rule for it in the config file stays; this one was added beside it.' : ''}`,
+    text: `${existing ? 'Changed the rule: ' : ''}${action === 'allow' ? 'Allowed' : 'Blocked'} ${r.name} for ${who} ${when}.${fileOnly ? ' A rule for it in the config file stays; this one was added beside it.' : ''}${dev?.warn ? ` ${dev.warn}` : ''}`,
     link: rulesLink(),
     undo:
       may && written
@@ -137,12 +158,17 @@ export async function quickRule(r: S['QueryRow'], action: Action, scope: Scope, 
 }
 
 type Def = Record<string, unknown>;
+/** The config file's own `[exclusions]`, as last seen while nothing was stored through the API. */
+let fileSection: Def | null = null;
 type Excl = { def: Def; stored: boolean; etag?: string };
-/** The configuration version first, then the section: a write in between makes the version stale, never the data. */
+/** The section with the configuration version it was read at (the server reads the version first): a write in between makes the version stale, never the data. */
 async function readExclusions(): Promise<Excl> {
-  const { etag } = await api.rulesVersioned();
-  const e = (await api.configEntries('exclusions')).items.find((x) => x.name === 'default');
-  return { def: (e?.definition ?? {}) as Def, stored: e?.source === 'override', etag };
+  const { items, etag } = await api.configEntriesVersioned('exclusions');
+  const e = items.find((x) => x.name === 'default');
+  const def = (e?.definition ?? {}) as Def;
+  const stored = e?.source === 'override';
+  if (!stored) fileSection = def;
+  return { def, stored, etag };
 }
 const stable = (v: unknown): string =>
   JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Def).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
@@ -166,7 +192,8 @@ async function hide(field: 'domains' | 'clients', add: string[], what: string): 
   } catch (e) {
     throw stale(e, 'The exclusions changed while this was being made. Nothing was saved; open Settings to look.', exclLink());
   }
-  const may = before.stored ? canPerm('exclusions', 'update') : canPerm('exclusions', 'update') && canPerm('exclusions', 'remove');
+  // Undo may write the section back or, when that is what the file says, remove the override.
+  const may = canPerm('exclusions', 'update') && canPerm('exclusions', 'remove');
   return {
     text:
       `Added ${fresh.join(' and ')} to the log exclusions. These queries also stay out of event sinks and SIEM; they are still answered and counted.` +
@@ -182,8 +209,8 @@ async function hide(field: 'domains' | 'clients', add: string[], what: string): 
           if (left.length === cur.length) return;
           const next = { ...now.def, log: { ...nlog, [field]: left } };
           try {
-            // Back to the file's own section only when nothing but this action's entries differ.
-            if (!before.stored && stable(canon(next)) === stable(canon(before.def))) await api.deleteEntry('exclusions', 'default', false, now.etag);
+            // Back to the file's own section whenever that is exactly what is left, whichever action stored the override.
+            if (fileSection && stable(canon(next)) === stable(canon(fileSection))) await api.deleteEntry('exclusions', 'default', false, now.etag);
             else await api.putEntry('exclusions', 'default', next, false, undefined, now.etag);
           } catch (e) {
             throw stale(e, 'The exclusions changed just now, so Undo left them as they are. Open Settings to look.', exclLink());

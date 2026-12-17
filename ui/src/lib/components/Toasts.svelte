@@ -15,20 +15,26 @@
     clearTimeout(failTimer);
     failTimer = setTimeout(() => (failed = null), 15_000);
   }
-  // A new action clears an old failure.
+  // A new toast (a higher id than any seen) clears an old failure; one expiring does not.
+  let seen = 0;
   $effect(() => {
-    void toasts.items.length;
-    failed = null;
+    const top = toasts.items.at(-1)?.id ?? 0;
+    if (top > seen) {
+      seen = top;
+      failed = null;
+    }
   });
 
-  function leave(t: Toast) {
-    // Focus was inside the toast: give it back to the row's button.
-    const had = document.getElementById(`toast-${t.id}`)?.contains(document.activeElement);
-    dismiss(t.id);
-    if (had && t.back?.isConnected) t.back.focus();
+  // The clock runs only while neither the pointer nor the keyboard focus is on the toast.
+  const on: Record<number, { h?: boolean; f?: boolean }> = {};
+  function flag(id: number, k: 'h' | 'f', v: boolean) {
+    const o = (on[id] ??= {});
+    o[k] = v;
+    if (o.h || o.f) hold(id);
+    else release(id);
   }
   async function undo(t: Toast) {
-    leave(t);
+    dismiss(t.id);
     try {
       failed = null;
       await t.undo?.();
@@ -51,11 +57,11 @@
 <div class="sr-only" role="status" aria-live="polite" data-testid="toasts-live">{newest}</div>
 <div class="toasts" data-testid="toasts">
   {#each toasts.items as t (t.id)}
-    <div class="toast" id={`toast-${t.id}`} data-testid="toast" data-seq={t.id} role="group" aria-label="Done" onmouseenter={() => hold(t.id)} onmouseleave={() => release(t.id)} onfocusin={() => hold(t.id)} onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) release(t.id); }}>
+    <div class="toast" id={`toast-${t.id}`} data-testid="toast" data-seq={t.id} role="group" aria-label="Done" onmouseenter={() => flag(t.id, 'h', true)} onmouseleave={() => flag(t.id, 'h', false)} onfocusin={() => flag(t.id, 'f', true)} onfocusout={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) flag(t.id, 'f', false); }}>
       <span>{t.text}</span>
       <a href={t.link.href} data-testid="toast-link">{t.link.label}</a>
       {#if t.undo}<button type="button" class="link" data-testid="toast-undo" onclick={() => undo(t)}>Undo</button>{/if}
-      <button type="button" class="link" aria-label="Dismiss" onclick={() => leave(t)}>×</button>
+      <button type="button" class="link" aria-label="Dismiss" onclick={() => dismiss(t.id)}>×</button>
     </div>
   {/each}
   {#if failed}

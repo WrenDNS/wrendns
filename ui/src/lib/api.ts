@@ -671,6 +671,12 @@ export const api = {
     delCfg<S['SecretChange']>(`/secrets/${enc(name)}`, false, { force: force || undefined }, ifMatch ? { 'if-match': `"${ifMatch}"` } : undefined),
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
+  /** REQ: API-901 (T58.2) — the entries with the configuration version they were read at (the ETag), for `If-Match`. */
+  configEntriesVersioned: async (kind: string) => {
+    let etag: string | undefined;
+    const r = await call<S['Items_ConfigEntry']>('GET', '/config/entries', { query: { kind }, onHeaders: (h) => (etag = h.get('etag') ?? undefined) });
+    return { items: r.items, etag };
+  },
   // REQ: DSC-014 (T25.3) — the network inventory's status and its discovery workers.
   discoveryStatus: () => get<S['DiscoveryStatus']>('/discovery/status'),
   // REQ: DSC-906, DSC-902, DSC-903 (T31.2) — the CMDB: its status, a page of CIs, one CI with its records

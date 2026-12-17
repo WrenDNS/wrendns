@@ -342,6 +342,17 @@
     d.scrollIntoView({ block: 'center' });
   }
 
+  // REQ: T58.2 — rows keep their identity when new ones arrive above them (an open menu, and the focus a
+  // toast gives back, belong to a row's buttons): the key is the query itself, numbered only for exact twins.
+  const keyed = $derived.by(() => {
+    const seen = new Map<string, number>();
+    return rows.map((r) => {
+      const base = `${r.tsUnixMicros}:${r.client}:${r.name}:${r.qtype}`;
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      return { r, k: { base, n: `${base}:${n}` } };
+    });
+  });
   const maxMs = $derived(Math.max(1, ...rows.map((r) => r.totalMs)));
 </script>
 
@@ -478,7 +489,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each rows as r, i (r.tsUnixMicros + ':' + i)}
+            {#each keyed as { r, k } (k.n)}
               <tr>
                 <td class="nowrap" title={logDate(r.time)}>
                   {logTime(r.time)}
@@ -506,7 +517,7 @@
                 <td class="nowrap">
                   <button class="link" onclick={() => explain(r)}>Why?</button>
                   {#if hasActions}
-                    <button type="button" class="icon-btn row-menu-btn" data-testid="row-menu-btn" aria-haspopup="menu" aria-expanded={menu?.row === r} aria-label={`Actions for ${r.name} from ${r.clientName ?? r.client}`} onclick={(e) => (menu = { row: r, opener: e.currentTarget })}><span aria-hidden="true">⋯</span></button>
+                    <button type="button" class="icon-btn row-menu-btn" data-testid="row-menu-btn" data-rowkey={k.base} aria-haspopup="menu" aria-expanded={menu?.row === r} aria-label={`Actions for ${r.name} from ${r.clientName ?? r.client}`} onclick={(e) => (menu = { row: r, opener: e.currentTarget })}><span aria-hidden="true">⋯</span></button>
                   {/if}
                 </td>
               </tr>

@@ -6,7 +6,7 @@
   // button that opened it. Entries the person's role can't use are not listed.
   import type { S } from '../api';
   import { canPerm } from '../session.svelte';
-  import { SPANS, hideDevice, hideName, isBroadName, namePattern, quickRule, type Action, type Done, type Scope, type Span } from '../log-actions';
+  import { SPANS, deviceFor, hideDevice, hideName, isBroadName, namePattern, quickRule, type Action, type Device, type Done, type Scope, type Span } from '../log-actions';
 
   let {
     row,
@@ -37,11 +37,17 @@
   let menu = $state<HTMLElement | undefined>();
   let pos = $state({ top: 0, left: 0 });
 
-  const scopes = $derived<{ v: Scope; l: string }[]>([
-    { v: 'device', l: `this device (${row.clientName ?? row.client})` },
+  // How a rule would name the device (a router's host name matches every device with that name, and says so).
+  let dev = $state<Device | null>(null);
+  $effect(() => {
+    void deviceFor(row, 'block').then((d) => (dev = d)).catch(() => {});
+  });
+  const scopesFor = (a: Action): { v: Scope; l: string }[] => [
+    { v: 'device', l: a === 'block' && dev?.hostname ? `all devices named ${dev.hostname}` : `this device (${dev?.label ?? row.clientName ?? row.client})` },
     ...(row.group ? [{ v: 'group' as Scope, l: `its group (${row.group})` }] : []),
     { v: 'everyone', l: 'everyone' },
-  ]);
+  ];
+  const scopeText = (v: { action: Action; scope: Scope }) => scopesFor(v.action).find((s) => s.v === v.scope)?.l;
 
   // Beside the button, flipped up or left when it would leave the window.
   $effect(() => {
@@ -115,28 +121,28 @@
 
 <svelte:window onresize={() => close()} />
 <div class="scrim" role="presentation" onclick={() => close()} oncontextmenu={() => close()}></div>
-<div class="menu" role="menu" aria-label={view ? `${view.action === 'allow' ? 'Allow' : 'Block'} ${row.name} for ${scopes.find((s) => s.v === view!.scope)?.l}` : `Actions for ${row.name}`} tabindex="-1" data-testid="row-menu" bind:this={menu} onkeydown={key} style:top="{pos.top}px" style:left="{pos.left}px">
+<div class="menu" role="menu" aria-label={view ? `${view.action === 'allow' ? 'Allow' : 'Block'} ${row.name} for ${scopeText(view!)}` : `Actions for ${row.name}`} tabindex="-1" data-testid="row-menu" bind:this={menu} onkeydown={key} style:top="{pos.top}px" style:left="{pos.left}px">
   {#if confirm}
     <button type="button" role="menuitem" tabindex="-1" onclick={back}>‹ Back</button>
     <div class="head" data-testid="row-menu-confirm">{confirm.text}</div>
     <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={() => run(confirm!.go)}>Yes, continue</button>
   {:else if view}
     <button type="button" role="menuitem" tabindex="-1" onclick={back}>‹ Back</button>
-    <div class="head" aria-hidden="true">{view.action === 'allow' ? 'Allow' : 'Block'} {row.name} for {scopes.find((s) => s.v === view!.scope)?.l}</div>
+    <div class="head" aria-hidden="true">{view.action === 'allow' ? 'Allow' : 'Block'} {row.name} for {scopeText(view!)}</div>
     {#each SPANS as s (s.v)}
-      <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={(e) => act(() => quickRule(row, view!.action, view!.scope, s.v as Span), view!.scope === 'everyone' && broad ? `${row.name} is a whole top-level or public domain: this would ${view!.action} it, and everything under it, for everyone.` : null, e)}>{s.l}</button>
+      <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={(e) => act(() => quickRule(row, view!.action, view!.scope, s.v as Span), view!.scope === 'everyone' && broad ? `${row.name} has only ${row.name.split('.').length} label(s): it may be a whole top-level domain, a public suffix or a big shared domain. This would ${view!.action} it, and everything under it, for everyone.` : null, e)}>{s.l}</button>
     {/each}
   {:else}
     {#if rules}
       {#each ['allow', 'block'] as const as a (a)}
-        {#each scopes as s (s.v)}
+        {#each scopesFor(a) as s (s.v)}
           <button type="button" role="menuitem" tabindex="-1" aria-haspopup="menu" onclick={(e) => enter(a, s.v, e)}>{a === 'allow' ? 'Allow' : 'Block'} for {s.l} ›</button>
         {/each}
       {/each}
     {/if}
     {#if exclusions}
       {#if rules}<hr />{/if}
-      <button type="button" role="menuitem" tabindex="-1" disabled={busy} title={`Adds ${namePattern(row.name).join(' and ')} to the log exclusions`} onclick={(e) => act(() => hideName(row), broad ? `${row.name} is a whole top-level or public domain: this would hide every name under it from the log and event sinks.` : null, e)}>Hide this name from the log and event sinks</button>
+      <button type="button" role="menuitem" tabindex="-1" disabled={busy} title={`Adds ${namePattern(row.name).join(' and ')} to the log exclusions`} onclick={(e) => act(() => hideName(row), broad ? `${row.name} has only ${row.name.split('.').length} label(s): it may be a whole top-level domain, a public suffix or a big shared domain. This would hide every name under it from the log and event sinks.` : null, e)}>Hide this name from the log and event sinks</button>
       <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={(e) => act(() => hideDevice(row), null, e)}>Hide this device from the log and event sinks</button>
     {/if}
     <hr />
@@ -148,11 +154,11 @@
   .scrim {
     position: fixed;
     inset: 0;
-    z-index: 29;
+    z-index: 59; /* above the toasts, which can sit where a menu opens */
   }
   .menu {
     position: fixed;
-    z-index: 30;
+    z-index: 60;
     display: grid;
     min-width: 240px;
     max-width: min(340px, calc(100vw - 16px));
