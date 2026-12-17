@@ -7389,6 +7389,8 @@ What the research found about UniFi (public sources only; no request was made to
 
 **Note (2026-11-30, from ADR-1118's notes of the same day):** the hint route this record quotes from ADR-1118 is now `PUT /api/v1/clients/{id}/cmdb-hint` (Proposed path, ADR-1118 note (b)); the window rule that keeps each `outbound` record in its own window row is the owner's decision 2 of that note. Nothing else in this record changes.
 
+**Note (2026-12-17, owner decision through the question tool, T44.10):** the write may later also set the client's device type and icon override in UniFi (the fingerprint override; the vendor comes from the MAC address and cannot be written). Only a type a person confirmed in the CMDB companion is written, under the same proof, plan, log, echo and undo as the name, after a name write has been proven on the owner's gateway and after a supervised API check on the real controller. The stop rule of this record applies: if UniFi needs the whole client object or acts on the type, ask the owner again.
+
 ## ADR-1127 — The switch for the node's own fetches lives in `[filter]`; the bootstrap servers are the upstreams' own; the named block (Proposed 2026-11-30; UPS-009, OBS-902, API-901; T26.8; refines ADR-1122 section 7)
 **Context:** ADR-1122 section 7 and the owner's decision of 2026-11-29 (question 3, option (b)) name the switch `[upstream] own_fetches_bypass_lists` and the first step of the resolver "the global `bootstrap` servers, when set". Two things in the code do not match those words. (1) `upstream` is the array of `[[upstream]]` tables (`Config::upstream: Vec<Upstream>`), so a table `[upstream]` cannot exist beside it in TOML, and the JSON schema has no object of that name to hold a key. (2) There is no global `bootstrap` setting: `bootstrap` is a field of each `[[upstream]]` (UPS-009).
 
@@ -7826,3 +7828,27 @@ REQ: CLU-001, CLU-005, CLU-006, CLU-009.
 - **DoH3's handshake task and counters.** Upstream left them for later too.
 
 **Consequences.** A client that sets AD gets the upstream's AD with validation off. A dead sole upstream is benched after three queries, and a recovered idle upstream is brought back by the next health check. Under `parallel` the faster member is no longer counted as timing out on a cold name. A restarted DoQ or DoH3 server no longer costs a failed query per reused connection. The NSEC cache stops answering for empty non-terminals and for DS at a zone apex. The cache-miss path gains one `AD` flag write per query (no allocation) and a bounded set of detached tasks; the hit path is unchanged. Tested by the tests named in T56.6; benches are in its done note.
+
+## ADR-1147 — The web UI's size budget is 536 KiB gzipped (Accepted 2026-12-17, owner decision through the question tool; API-005; amends ADR-1137)
+
+**Context.** ADR-1137 set the budget at 520 KiB gzipped on 2026-12-08 and kept ADR-1020's rule that a further raise needs its own ADR. On 2026-12-17 `main` built at 519.9 KiB. The query log work of M58 (a row menu, comparing devices, a several-device filter and a regex match kind; ADR-1148) is estimated at 8 to 12 KiB. A lazy split saves nothing, because the gate counts every file in `ui/dist`.
+
+**Decision (owner, 2026-12-17).** The budget is **536 KiB gzipped** in total, counted as before by `ui/scripts/postbuild.mjs` over every file in `ui/dist`. The per-chunk caps, the rule that the main bundle carries no page-only code, and the size delta recorded by every task are unchanged. A further raise needs its own ADR.
+
+**Alternatives rejected.** Trimming about 10 KiB of existing UI first (slower, and the savings are not certain); a raise to 528 KiB with a trimming task beside it.
+
+**Consequences.** T58.1 changes `postbuild.mjs`, the Playwright checks that state the budget and `spec/02`, `spec/07`. The image gate (25 MiB per architecture, ADR-916) is unaffected: 16 KiB is under 0.07 % of it.
+
+## ADR-1148 — Act from the query log: a row menu, comparing devices, and a regex match kind (Accepted 2026-12-17, owner decisions through the question tool; FLT-005, OBS-903, OBS-907; M58)
+
+**Context.** While debugging Microsoft Phone Link on 2026-12-17 the owner needed to see what a PC and a phone both had blocked, to keep a device or a name out of the log, and to allow a name for a while, all from the query log. Quick rules (FLT-005) were reachable only through a row's "Why?" drawer, log exclusions (OBS-903) only on Settings → System, and a comparison only through `wrendns qlog search` on a node, one node at a time.
+
+**Decision (owner, 2026-12-17, each as recommended).**
+1. **A row menu.** Every row of the query log and the live view gets a ⋯ menu: Allow and Block for this device, its group or everyone, for 1 hour, until midnight or always (quick rules); Hide this name and Hide this device from the log (log exclusions); and More options…, the full form. Roles are those of the rule and the exclusion; a change has Undo for 10 seconds. A rule that already covers the name and scope is edited, not duplicated.
+2. **Comparing devices, all three ways.** The device filter takes several devices; "Blocked around this" shows the same name blocked for other devices, and the device's other blocks, within ten minutes either side; a Compare devices view lists the names blocked for two or more devices in a window side by side, shared names first, with the list or rule that blocked each and one step to allow a name for all of them (OBS-907).
+3. **Hiding stays the log exclusion.** Hide from the log uses the existing log exclusions (OBS-903): the queries are still answered and counted in the statistics and `/metrics`; only the log, the live view and the event sinks leave them out.
+4. **A match kind.** Quick rules and the log exclusions match `exact`, `subdomains` (the default, today's behaviour) or `regex`. Regexes use the `regex` crate (linear time, no backreferences or look-around), are matched against the whole lower-case name, are at most 256 characters, compile under a size limit, are refused at the write with the reason, and are previewed against recent logged names before saving. An older cluster member refuses a regex entry rather than reading it as a name.
+
+**Alternatives rejected.** Always-visible Allow and Block buttons on each row (a busier table); only making the Why? drawer more obvious; glob wildcards instead of regexes; keeping exact and subdomain matching only.
+
+**Consequences.** M58 (T58.1 to T58.4). The UI budget rises to 536 KiB (ADR-1147). A regex rule costs more per query than a name; T58.3 proves the DNS p99 does not regress with 200 of them. The vendor/type write to the gateway asked for in the same session is a separate step of ADR-1126 (its note of 2026-12-17, T44.10).
