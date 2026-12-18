@@ -114,10 +114,6 @@ pub(crate) struct Plan {
     pub(crate) new: Option<RecordSet>,
 }
 
-#[allow(
-    dead_code,
-    reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-)]
 /// A record set a release took out of the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Released {
@@ -131,6 +127,10 @@ pub(crate) struct Released {
     pub(crate) at: u64,
 }
 
+#[allow(
+    dead_code,
+    reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
+)]
 /// What an engine call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -156,12 +156,12 @@ pub(crate) enum EngineError {
     )]
     /// The record set exists and the node does not own it: an admin adopts it first.
     NotOwned(String),
+    /// The record set is not in the ledger, so there is nothing to release (CLD-919, release).
+    NotInLedger(String),
     #[allow(
         dead_code,
         reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
     )]
-    /// The record set is not in the ledger, so there is nothing to release (CLD-919, release).
-    NotInLedger(String),
     /// The entry's own limit on writes: come back after `retry_after`.
     Limited {
         retry_after: Duration,
