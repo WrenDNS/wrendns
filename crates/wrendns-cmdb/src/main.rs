@@ -382,6 +382,22 @@ fn accept_tenant(db: &Db, args: &[String]) {
     out("accepted; restart the companion for it to take effect");
 }
 
+/// The daily upkeep: compaction, retention and the disk cap, at start and then every hour.
+async fn upkeep(db: Arc<Db>, cap: u64) {
+    loop {
+        let d = db.clone();
+        let r =
+            tokio::task::spawn_blocking(move || d.write(|tx| store::maintain(tx, now_ms(), cap)))
+                .await;
+        match r {
+            Ok(Ok(m)) if m != store::Maintained::default() => tracing::info!(?m, "upkeep"),
+            Ok(Err(e)) => tracing::warn!(error = %e, "upkeep failed"),
+            _ => {}
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
+}
+
 async fn serve(db: Db, cfg: Config) {
     let db = Arc::new(db);
     let extra_ca = cfg
@@ -462,24 +478,7 @@ async fn serve(db: Db, cfg: Config) {
     } else {
         tracing::info!("no node is configured: the companion takes records through its API only");
     }
-    // The daily upkeep: compaction, retention and the disk cap, at start and then every hour.
-    let upkeep = db.clone();
-    let cap = cfg.max_disk_mib;
-    tokio::spawn(async move {
-        loop {
-            let d = upkeep.clone();
-            let r = tokio::task::spawn_blocking(move || {
-                d.write(|tx| store::maintain(tx, now_ms(), cap))
-            })
-            .await;
-            match r {
-                Ok(Ok(m)) if m != store::Maintained::default() => tracing::info!(?m, "upkeep"),
-                Ok(Err(e)) => tracing::warn!(error = %e, "upkeep failed"),
-                _ => {}
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-        }
-    });
+    tokio::spawn(upkeep(db.clone(), cfg.max_disk_mib));
     let listener = tokio::net::TcpListener::bind(cfg.listen)
         .await
         .unwrap_or_else(|e| fail(&format!("{}: {e}", cfg.listen)));
