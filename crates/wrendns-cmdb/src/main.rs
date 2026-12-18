@@ -8,6 +8,8 @@
 //!                     [--instance NAME] [--map field:column,...]
 //! wrendns-cmdb import-node [--file F]   import the node's CMDB (GET /api/v1/cmdb/export), or a
 //!                     saved export; run again, it changes nothing
+//! wrendns-cmdb skip-node-import [--undo]   start pulling without the import of the node's CMDB
+//!                     (a running companion sees it within 5 s); --undo forgets the choice
 //! wrendns-cmdb backup --output F [--with-observations] [--force]
 //! wrendns-cmdb restore --file F [--force] [--snapshot]
 //!                     (passphrase: --passphrase-file F, --passphrase-stdin,
@@ -17,7 +19,7 @@
 //! ```
 //!
 //! Settings: `--data-dir`, `--listen`, `--node-url`, `--node-token-file`, `--node-ca`,
-//! `--max-disk-mib` (each also `WRENDNS_CMDB_*` in the environment).
+//! `--max-disk-mib`, `--skip-node-import` (each also `WRENDNS_CMDB_*` in the environment).
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -76,13 +78,14 @@ async fn main() {
         },
         "import" => import(&db, rest),
         "import-node" => import_node(&db, &cfg, rest).await,
+        "skip-node-import" => skip_node_import(&db, rest),
         "backup" => backup(&db, rest),
         "restore" => restore(&db, &cfg, rest).await,
         "pair" => pair(&cfg, rest),
         "accept-tenant" => accept_tenant(&db, rest),
         "serve" => serve(db, cfg).await,
         other => fail(&format!(
-            "`{other}` is not a command: serve, rebuild, import, import-node, backup, restore, pair, accept-tenant, version"
+            "`{other}` is not a command: serve, rebuild, import, import-node, skip-node-import, backup, restore, pair, accept-tenant, version"
         )),
     }
 }
@@ -196,6 +199,21 @@ async fn import_node(db: &Db, cfg: &Config, args: &[String]) {
     }
 }
 
+/// REQ: DSC-920 (T31.11b review, item 1) - `wrendns-cmdb skip-node-import [--undo]`.
+fn skip_node_import(db: &Db, args: &[String]) {
+    let undo = args.iter().any(|a| a == "--undo");
+    node_import::skip(db, undo, now_ms()).unwrap_or_else(|e| fail(&e.to_string()));
+    if undo {
+        out(
+            "the choice is forgotten: a companion that has not imported the node's CMDB yet imports it before it pulls (restart it if it is already pulling)",
+        );
+    } else {
+        out(
+            "recorded: the companion pulls the node's records without importing the node's CMDB first (a running companion starts within 5 s); records the node's CMDB names may get new uids. `wrendns-cmdb import-node` still imports it later.",
+        );
+    }
+}
+
 fn passphrase(args: &[String], confirm: bool) -> zeroize::Zeroizing<String> {
     let env = |k: &str| std::env::var(k).ok();
     backup::source_of(args, env)
@@ -260,23 +278,22 @@ async fn restore(db: &Db, cfg: &Config, args: &[String]) {
             .collect::<Vec<_>>()
             .join(", ")
     ));
-    if !counts.with_observations {
-        if args.iter().any(|a| a == "--snapshot") {
-            let Some(feed) = feed_of(cfg) else {
-                fail("--snapshot needs --node-url and a node token")
-            };
-            match pull::pull_once(db, &feed, &cfg.peer, now_ms()).await {
-                Ok(p) => out(&format!(
-                    "took a fresh snapshot from the node: {} stored, {} pages",
-                    p.summary.stored, p.pages
-                )),
-                Err(e) => fail(&format!("the snapshot: {e}")),
-            }
-        } else {
-            out(
-                "the backup holds no observations: the next pull takes a fresh snapshot from the node",
-            );
+    // REQ: DSC-920 (design section 6.4) - restore always leaves the pull cursor empty: the next
+    // pull (or `--snapshot`, now) takes a fresh snapshot from the node, with or without the
+    // backup's observations.
+    if args.iter().any(|a| a == "--snapshot") {
+        let Some(feed) = feed_of(cfg) else {
+            fail("--snapshot needs --node-url and a node token")
+        };
+        match pull::pull_once(db, &feed, &cfg.peer, now_ms()).await {
+            Ok(p) => out(&format!(
+                "took a fresh snapshot from the node: {} stored, {} pages",
+                p.summary.stored, p.pages
+            )),
+            Err(e) => fail(&format!("the snapshot: {e}")),
         }
+    } else {
+        out("the next pull takes a fresh snapshot from the node");
     }
 }
 
@@ -363,11 +380,16 @@ async fn serve(db: Db, cfg: Config) {
         // CMDB before the pull loop mints anything. A failed import is tried again (30 s, then
         // twice as long each time, at most an hour apart) and the pull waits for it; it starts
         // once the import succeeds or the node answers that it has no CMDB (404).
-        let needs_import = db
-            .read(|tx| tx.meta("node_import.last_ms"))
-            .ok()
-            .flatten()
-            .is_none();
+        //
+        // A refusal (401 or 403) is shown in the status and the health answer; an operator who
+        // will not grant `ops:cmdb_export` skips the import (`skip-node-import`, or the setting).
+        if cfg.skip_node_import
+            && node_import::import_pending(&db).unwrap_or(true)
+            && let Err(e) = node_import::skip(&db, false, now_ms())
+        {
+            fail(&format!("--skip-node-import: {e}"));
+        }
+        let needs_import = node_import::import_pending(&db).unwrap_or(true);
         let (db2, peer) = (db.clone(), cfg.peer.clone());
         tokio::spawn(async move {
             if needs_import {

@@ -616,7 +616,7 @@ fn restore_in(
             tx.c.execute(&format!("DELETE FROM {t}"), [])?;
         }
         tx.c.execute(
-            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'signin.tenant.%' OR key = 'outbound_capped'",
+            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'node_import_wait.%' OR key LIKE 'signin.tenant.%' OR key = 'outbound_capped'",
             [],
         )?;
     }
@@ -662,26 +662,60 @@ fn restore_in(
     }
     // The derived tables, from the authored ones and the observations restored.
     crate::rebuild::rebuild_in(tx, now_ms).map_err(|e| msg(e.to_string()))?;
-    // A backup without observations has nothing a pull cursor could continue from: the cursor
-    // goes, so the next pull takes a fresh snapshot from the node. A backup with observations
-    // leaves the cursor as it is (a forced restore emptied it above with the rest).
-    if !header.with_observations {
-        tx.c.execute("DELETE FROM meta WHERE key LIKE 'pull.%'", [])?;
+    // REQ: DSC-920 (design section 6.4; T31.11b review, item 3) - restore loads the authored
+    // tables and then the backup's observations or a fresh snapshot from the node. The backup
+    // carries no pull cursor, and a cursor in this store (from before the restore) is not the
+    // backup's: continuing from it would skip, or replay against the wrong state, whatever the
+    // node sent between the backup and that cursor. So the pull state always goes and the next
+    // pull takes a fresh snapshot, with or without observations. With observations, the restored
+    // records join that snapshot by their crosswalk rows (same uids); their miss counts start
+    // again, so none is marked gone before two snapshots after the restore have missed it, and
+    // the snapshot number continues past every restored record's, so the first snapshot sweeps.
+    tx.c.execute("DELETE FROM meta WHERE key LIKE 'pull.%'", [])?;
+    if header.with_observations {
+        tx.c.execute("UPDATE source_record SET miss = 0", [])?;
+        let top: i64 = tx.c.query_row(
+            "SELECT COALESCE(MAX(snap), 0) FROM source_record",
+            [],
+            |r| r.get(0),
+        )?;
+        let kept: i64 = tx
+            .meta("snap.no")?
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        tx.set_meta("snap.no", &top.max(kept).to_string())?;
     }
     Ok(counts)
 }
 
 /// Writes `bytes` to `path` as a new owner-only file (mode 0600 on Unix), refusing to replace an
 /// existing one unless `force`; written beside it and renamed into place.
+///
+/// REQ: DSC-918 (T31.11b review, item 2) - the file beside it has a name no other write uses
+/// (the process id and a counter), so two writes at once never share it: each renames its own
+/// complete file into place.
 pub fn write_private(path: &std::path::Path, bytes: &[u8], force: bool) -> Result<(), BackupError> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if path.exists() && !force {
         return Err(msg(format!(
             "{} exists: give --force to replace it",
             path.display()
         )));
     }
-    let tmp = path.with_extension("tmp-wrendns-cmdb");
-    let _ = std::fs::remove_file(&tmp);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp-wrendns-cmdb-{}-{seq}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let r = write_new(&tmp, bytes).and_then(|()| {
+        std::fs::rename(&tmp, path).map_err(|e| msg(format!("{}: {e}", path.display())))
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn write_new(tmp: &std::path::Path, bytes: &[u8]) -> Result<(), BackupError> {
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -690,14 +724,11 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8], force: bool) -> Resul
         opts.mode(0o600);
     }
     let mut f = opts
-        .open(&tmp)
+        .open(tmp)
         .map_err(|e| msg(format!("{}: {e}", tmp.display())))?;
     f.write_all(bytes)
         .and_then(|()| f.sync_all())
-        .map_err(|e| msg(format!("{}: {e}", tmp.display())))?;
-    drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| msg(format!("{}: {e}", path.display())))?;
-    Ok(())
+        .map_err(|e| msg(format!("{}: {e}", tmp.display())))
 }
 
 /// Where a passphrase comes from. Never a command-line argument: those end up in `ps` and shell

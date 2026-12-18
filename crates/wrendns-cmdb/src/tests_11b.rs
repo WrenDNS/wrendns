@@ -309,11 +309,11 @@ async fn dsc_920_node_import_refuses_a_schema_mismatch() {
             + count(&db, "SELECT COUNT(*) FROM xwalk"),
         0
     );
-    // A node that refuses the credential.
+    // A node that refuses the credential: a refusal, not a failure.
     let addr = export_node(export_pages(node_import::SCHEMA)).await;
     assert!(matches!(
         node_import::import(&db, &feed(addr, &"w".repeat(24)), 5_000).await,
-        Err(ImportError::Node(_))
+        Err(ImportError::Refused { status: 401, .. })
     ));
     // A line type the format does not carry.
     let text = page(
@@ -924,20 +924,286 @@ fn dsc_920_backup_semantic_checks_refuse_an_authentic_file() {
     assert!(e.to_string().contains("version"), "{e}");
 }
 
-/// REQ: DSC-920 (design section 6.4) - restore drops the pull cursor only for a backup without
-/// observations; with them the cursor stays.
+/// REQ: DSC-920 (design section 6.4; T31.11b review, item 3) - restore always leaves the pull
+/// cursor empty, with or without observations: a cursor in the store before the restore is not
+/// the backup's, so the next pull takes a fresh snapshot. With observations, the restored records'
+/// miss counts start again and the snapshot number continues past theirs, so the first snapshot
+/// marks nothing gone and the second marks a record gone only if both missed it.
 #[test]
-fn dsc_920_restore_drops_the_pull_cursor_only_without_observations() {
+fn dsc_920_restore_always_leaves_the_pull_cursor_empty() {
     let (_d, src) = filled();
+    src.write(|tx| {
+        tx.c.execute("UPDATE source_record SET snap = 7, miss = 1", [])?;
+        tx.set_meta("snap.no", "7")?;
+        tx.set_meta("pull.cursor", "c-src")
+    })
+    .unwrap();
     for with in [true, false] {
         let (bytes, _) = backup::create(&src, PASS, with, 1).unwrap();
         let (_d2, dst) = db();
-        dst.write(|tx| tx.set_meta("pull.cursor", "c-42")).unwrap();
+        dst.write(|tx| {
+            tx.set_meta("pull.cursor", "c-42")?;
+            tx.set_meta("pull.epoch", "e-1")
+        })
+        .unwrap();
         backup::restore(&dst, &bytes, PASS, false, 2).unwrap();
         assert_eq!(
-            count(&dst, "SELECT COUNT(*) FROM meta WHERE key = 'pull.cursor'"),
-            i64::from(with),
+            count(&dst, "SELECT COUNT(*) FROM meta WHERE key LIKE 'pull.%'"),
+            0,
             "with observations: {with}"
         );
+        if with {
+            assert!(count(&dst, "SELECT COUNT(*) FROM source_record") > 0);
+            assert_eq!(
+                count(&dst, "SELECT COUNT(*) FROM source_record WHERE miss <> 0"),
+                0
+            );
+            let snap: i64 = dst
+                .read(|tx| tx.meta("snap.no"))
+                .unwrap()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert_eq!(
+                snap, 7,
+                "the next snapshot is number 8, past every restored record's"
+            );
+            // The first snapshot after the restore carries none of them: none is gone yet.
+            let origin: String = dst
+                .read(|tx| {
+                    Ok(tx
+                        .c
+                        .query_row("SELECT origin FROM source_record LIMIT 1", [], |r| r.get(0))?)
+                })
+                .unwrap();
+            let gone = dst.write(|tx| ingest::sweep(tx, &origin, 8)).unwrap();
+            assert_eq!(gone, 0, "one missed snapshot marks nothing gone");
+        }
     }
+}
+
+/// A node that refuses the export (401 or 403), counting the tries.
+struct Refusing {
+    calls: std::sync::Mutex<u32>,
+}
+
+impl node_import::Pages for Refusing {
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn page(&self, _after: Option<&str>) -> Result<String, ImportError> {
+        *self.calls.lock().unwrap() += 1;
+        Err(ImportError::Refused {
+            status: 403,
+            code: "forbidden".into(),
+        })
+    }
+}
+
+/// REQ: DSC-920 (T31.11b review, item 1) - a node that refuses the export (401 or 403) is a
+/// refusal, not a failure: the pull still waits, the status and the health answer say why (the
+/// health reason the node's Companions card shows), and `skip-node-import` lets the pull start
+/// without the import, seen by a waiting first start.
+#[tokio::test]
+async fn dsc_920_a_refused_import_is_shown_and_can_be_skipped() {
+    // 403 from the node over HTTP is a refusal, with the node's code.
+    let app = Router::new().route(
+        node_import::ROUTE,
+        get(|| async {
+            (
+                axum::http::StatusCode::FORBIDDEN,
+                "{\"code\":\"forbidden\"}",
+            )
+        }),
+    );
+    let addr = serve(app).await;
+    let (_d0, db0) = db();
+    let e = node_import::import(&db0, &feed(addr, &reader()), 5_000)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        ImportError::Refused {
+            status: 403,
+            code: "forbidden".into()
+        }
+    );
+    assert!(e.to_string().contains("ops:cmdb_export"), "{e}");
+    assert!(e.to_string().contains("skip-node-import"), "{e}");
+
+    // The first start waits on the refusal, and says so.
+    let (_d, db) = db();
+    let db = Arc::new(db);
+    assert!(node_import::import_pending(&db).unwrap());
+    let src = Arc::new(Refusing {
+        calls: std::sync::Mutex::new(0),
+    });
+    let (db2, src2) = (db.clone(), src.clone());
+    let task = tokio::spawn(async move {
+        node_import::first_import_polling(
+            &db2,
+            &*src2,
+            std::time::Duration::from_millis(30),
+            std::time::Duration::from_secs(3600),
+            std::time::Duration::from_millis(20),
+        )
+        .await
+    });
+    let tok = "dev-token-0123456789";
+    let api = serve(crate::api::router(crate::api::App {
+        db: db.clone(),
+        dev_token: Some(tok.into()),
+        max_disk_mib: 1024,
+        signin: None,
+    }))
+    .await;
+    let mut waited = 0;
+    while *src.calls.lock().unwrap() < 2 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        waited += 1;
+        assert!(waited < 500, "the refusal is tried again");
+    }
+    assert!(!task.is_finished(), "the pull still waits for the import");
+    let (st, h) = crate::tests::http(api, "GET", crate::api::HEALTH_PATH, None, "").await;
+    assert_eq!(st, 200, "the probe needs no sign-in");
+    assert_eq!(h["status"], "degraded");
+    assert_eq!(h["reason"], crate::api::REASON_IMPORT_REFUSED);
+    let reason = h["reason"].as_str().unwrap();
+    assert!(
+        (1..=64).contains(&reason.len())
+            && reason
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+        "the node shows only ^[a-z0-9_]{{1,64}}$"
+    );
+    assert!(h["time"].as_str().unwrap().ends_with('Z'));
+    let (st, v) = crate::tests::http(api, "GET", "/api/v1/status", Some(tok), "").await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["node_import"]["waiting"]["state"], "refused");
+    assert!(
+        v["node_import"]["waiting"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("ops:cmdb_export")
+    );
+    assert!(v["node_import"]["last_ms"].is_null());
+
+    // The operator's way out: recorded, seen by the waiting first start, the wait cleared.
+    node_import::skip(&db, false, 9_000).unwrap();
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("the skip is seen while the first start waits")
+        .unwrap();
+    assert_eq!(r, node_import::FirstImport::Skipped);
+    assert!(!node_import::import_pending(&db).unwrap());
+    let (_, h) = crate::tests::http(api, "GET", crate::api::HEALTH_PATH, None, "").await;
+    assert_eq!(h["status"], "ok");
+    assert!(h.get("reason").is_none());
+    let (_, v) = crate::tests::http(api, "GET", "/api/v1/status", Some(tok), "").await;
+    assert_eq!(v["node_import"]["skipped_ms"], 9_000);
+    assert!(v["node_import"]["waiting"].is_null());
+    // A first start after the skip does not ask the node at all.
+    let calls = *src.calls.lock().unwrap();
+    let r = node_import::first_import(
+        &db,
+        &*src,
+        std::time::Duration::from_secs(3600),
+        std::time::Duration::from_secs(3600),
+    )
+    .await;
+    assert_eq!(r, node_import::FirstImport::Skipped);
+    assert_eq!(*src.calls.lock().unwrap(), calls);
+    // --undo forgets the choice.
+    node_import::skip(&db, true, 9_500).unwrap();
+    assert!(node_import::import_pending(&db).unwrap());
+
+    // `import-node` (from a saved export) beside a waiting first start ends the wait too.
+    let (_d3, db3) = crate::tests_11b::db();
+    let db3 = Arc::new(db3);
+    let (db4, src4) = (db3.clone(), src.clone());
+    let task = tokio::spawn(async move {
+        node_import::first_import_polling(
+            &db4,
+            &*src4,
+            std::time::Duration::from_secs(3600),
+            std::time::Duration::from_secs(3600),
+            std::time::Duration::from_millis(20),
+        )
+        .await
+    });
+    let mut waited = 0;
+    while db3
+        .read(|tx| tx.meta(node_import::WAIT_STATE_KEY))
+        .unwrap()
+        .is_none()
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        waited += 1;
+        assert!(waited < 500);
+    }
+    let ex = node_import::from_text(&export_pages(node_import::SCHEMA).concat()).unwrap();
+    node_import::apply(&db3, &ex, 10_000).unwrap();
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .expect("the import is seen while the first start waits")
+        .unwrap();
+    assert!(matches!(r, node_import::FirstImport::Imported(_)));
+    assert!(
+        db3.read(node_import::wait_state).unwrap().is_none(),
+        "the wait is cleared"
+    );
+}
+
+/// REQ: DSC-920 (T31.11b review, item 1) - the setting: `--skip-node-import` or
+/// `WRENDNS_CMDB_SKIP_NODE_IMPORT`; anything else in the variable is refused.
+#[test]
+fn dsc_920_skip_node_import_setting() {
+    let none = |_: &str| None;
+    let cfg = crate::config::Config::from_args(&[], none, true).unwrap();
+    assert!(!cfg.skip_node_import);
+    let cfg = crate::config::Config::from_args(&["--skip-node-import".into()], none, true).unwrap();
+    assert!(cfg.skip_node_import);
+    for (v, want) in [
+        ("1", Some(true)),
+        ("true", Some(true)),
+        ("0", Some(false)),
+        ("maybe", None),
+    ] {
+        let env = |k: &str| (k == "WRENDNS_CMDB_SKIP_NODE_IMPORT").then(|| v.to_owned());
+        let r = crate::config::Config::from_args(&[], env, true);
+        assert_eq!(r.as_ref().ok().map(|c| c.skip_node_import), want, "{v}");
+    }
+}
+
+/// REQ: DSC-918 (T31.11b review, item 2) - writes of one file at once each use their own file
+/// beside it: every one succeeds, the file holds one whole write, and nothing is left beside it.
+#[test]
+fn dsc_918_concurrent_private_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("signin.json");
+    let bodies: Vec<String> = (0..16).map(|i| format!("{i:02}").repeat(4096)).collect();
+    std::thread::scope(|s| {
+        let hs: Vec<_> = bodies
+            .iter()
+            .map(|b| {
+                let path = path.clone();
+                s.spawn(move || {
+                    for _ in 0..8 {
+                        backup::write_private(&path, b.as_bytes(), true).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+    });
+    let got = std::fs::read_to_string(&path).unwrap();
+    assert!(bodies.contains(&got), "one whole write");
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("signin.json")]);
+    // Without --force an existing file is still refused, and nothing is left beside it.
+    assert!(backup::write_private(&path, b"x", false).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

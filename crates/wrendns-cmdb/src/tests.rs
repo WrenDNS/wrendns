@@ -987,7 +987,7 @@ async fn dsc_918_a_seen_of_an_unknown_body_asks_for_a_snapshot() {
 // -- the HTTP client and the API ---------------------------------------------------------------------------
 
 /// A raw HTTP/1.1 request to `addr`: the status and the JSON body of the answer.
-async fn http(
+pub(crate) async fn http(
     addr: std::net::SocketAddr,
     method: &str,
     path: &str,
