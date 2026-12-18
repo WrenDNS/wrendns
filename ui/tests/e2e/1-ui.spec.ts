@@ -6328,6 +6328,16 @@ test('obs_033 change markers', async () => {
   // Settings → System lists it, with who.
   await page.goto('/#/settings?tab=system');
   const list = page.getByTestId('changes-list');
+  // Owner rule 2026-12-18: the list sits below the actions (Version and updates first) and folds,
+  // closed until opened; open or closed is remembered.
+  const updatesBox = await page.getByTestId('updates').boundingBox();
+  const listBox = await list.boundingBox();
+  expect(updatesBox && listBox && updatesBox.y < listBox.y).toBeTruthy();
+  await expect(list).not.toHaveAttribute('open', '');
+  await list.locator('summary').click();
+  await expect(list).toHaveAttribute('open', '');
+  await page.reload();
+  await expect(list).toHaveAttribute('open', '');
   await expect(list).toContainText(applied);
   await expect(list.getByRole('row').filter({ hasText: applied })).toContainText('admin');
 
