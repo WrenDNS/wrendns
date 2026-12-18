@@ -10,6 +10,7 @@
   import { endsAt } from '../format';
   import ErrorNote from './ErrorNote.svelte';
   import Picker from './Picker.svelte';
+  import MatchPreview from './MatchPreview.svelte';
   import SimulationCard from './SimulationCard.svelte';
   import { isRouterKey, routerKey, routerLabel, routerLabelOf } from '../router-name';
   import { isHashed } from '../icons/map';
@@ -35,6 +36,8 @@
 
   let action = $state<'allow' | 'block'>('allow');
   let name = $state('');
+  // REQ: FLT-005 (T58.3, ADR-1148 point 4) — what the domain matches.
+  let match = $state<'subdomains' | 'exact' | 'regex'>('subdomains');
   let scope = $state<'device' | 'group' | 'everyone'>('device');
   let who = $state('');
   let whichGroup = $state('');
@@ -53,6 +56,7 @@
     if (rule) {
       action = rule.action === 'block' ? 'block' : 'allow';
       name = rule.domain;
+      match = rule.match === 'exact' || rule.match === 'regex' ? rule.match : 'subdomains';
       const first = rule.devices[0] ?? '';
       by = isRouterKey(first) ? 'router' : 'name';
       who = isRouterKey(first) ? routerLabelOf(first) : first;
@@ -116,6 +120,7 @@
     return {
       action,
       domain: name.trim(),
+      match: match === 'subdomains' ? undefined : match,
       devices: scope === 'device' ? [by === 'router' ? routerKey(who) : who.trim()] : [],
       groups: scope === 'group' ? [whichGroup] : [],
       expires: duration === 'keep' ? rule?.expires : undefined,
@@ -156,7 +161,13 @@
       <button type="button" aria-pressed={action === 'allow'} onclick={() => (action = 'allow')}>Allow</button>
       <button type="button" aria-pressed={action === 'block'} onclick={() => (action = 'block')}>Block</button>
     </span>
-    <input class="grow mono" aria-label="Domain" placeholder="game.example.com" bind:value={name} required />
+    <select aria-label="Match" bind:value={match}>
+      <option value="subdomains">name and subdomains</option>
+      <option value="exact">this name only</option>
+      <option value="regex">regular expression</option>
+    </select>
+    <input class="grow mono" aria-label={match === 'regex' ? 'Regular expression' : 'Domain'}
+      placeholder={match === 'regex' ? '^([a-z0-9-]+\\.)*events\\.data\\.microsoft\\.com$' : 'game.example.com'} bind:value={name} required />
   </div>
   <div class="row">
     <label class="small">For
@@ -194,11 +205,14 @@
     {#if rule}<button type="button" class="link" onclick={oncancel}>Cancel</button>{/if}
   </div>
   <p class="muted small">
-    Includes subdomains. Decides before any list. Devices may keep an old answer for a few minutes.{#if rule} Saving keeps who made the
+    {#if match === 'regex'}Matched against the whole lower-case name; at most 256 characters, no backreferences or look-around.
+    {:else if match === 'exact'}Only this name.
+    {:else}Includes subdomains.{/if} Decides before any list. Devices may keep an old answer for a few minutes.{#if rule} Saving keeps who made the
     rule and when.{/if}
   </p>
   <ErrorNote {error} />
   {#if saved && !rule}<div class="notice ok small" data-testid="quick-rule-saved">{saved}</div>{/if}
+  {#if match === 'regex' && name.trim()}<MatchPreview entries={[{ kind: match, pattern: name }]} />{/if}
   {#if name.trim() && (scope !== 'device' || who.trim())}<SimulationCard run={simulateRule} />{/if}
 </form>
 

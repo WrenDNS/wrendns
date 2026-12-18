@@ -1,0 +1,56 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<script lang="ts">
+  // REQ: FLT-005, OBS-903 (T58.3, ADR-1148 point 4) — before a quick rule or a log exclusion is
+  // saved: which of the newest 1,000 logged names its pattern matches. One line per entry; a
+  // pattern the server would refuse shows the reason. Nothing is changed.
+  import { api, ApiError, type S } from '../api';
+
+  let { entries }: { entries: { kind: string; pattern: string }[] } = $props();
+
+  type Row = { kind: string; pattern: string; res?: S['MatchPreview']; error?: string };
+  let rows = $state<Row[]>([]);
+
+  $effect(() => {
+    const list = entries.filter((e) => e.pattern.trim()).slice(0, 5);
+    if (!list.length) {
+      rows = [];
+      return;
+    }
+    // Wait for a pause in typing, and drop an answer that a newer pattern has overtaken.
+    let live = true;
+    const t = setTimeout(async () => {
+      const out: Row[] = [];
+      for (const e of list) {
+        try {
+          out.push({ ...e, res: await api.matchPreview(e.kind, e.pattern.trim()) });
+        } catch (err) {
+          out.push({ ...e, error: err instanceof ApiError ? err.detail : String(err) });
+        }
+      }
+      if (live) rows = out;
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  });
+
+  const shown = 8;
+</script>
+
+{#each rows as r (r.kind + r.pattern)}
+  <div class="small" data-testid="match-preview">
+    <code>{r.pattern}</code>:
+    {#if r.error}
+      <span class="bad-text" data-testid="match-preview-error">{r.error}</span>
+    {:else if r.res}
+      {#if r.res.names.length === 0}
+        <span class="muted">matches none of the last {r.res.scanned} logged queries.</span>
+      {:else}
+        matches {r.res.names.length}{r.res.more ? '+' : ''} of {r.res.distinctNames} names ({r.res.matchedQueries} of {r.res.scanned}
+        recent queries):
+        <span class="mono">{r.res.names.slice(0, shown).map((n) => n.name).join(', ')}{r.res.names.length > shown ? ', …' : ''}</span>
+      {/if}
+    {/if}
+  </div>
+{/each}

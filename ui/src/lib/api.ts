@@ -482,6 +482,8 @@ export const api = {
   sloAttribution: (q: { objective?: string; from?: string; scope?: string; limit?: number; step?: string }) =>
     get<S['SloAttribution']>('/stats/slo/attribution', q),
   queries: (q: Query) => get<S['QueryPage']>('/queries', q),
+  // REQ: FLT-005, OBS-903 (T58.3) — which of the newest logged names a pattern matches, before saving.
+  matchPreview: (match: string, pattern: string) => get<S['MatchPreview']>('/queries/match-preview', { match, pattern }),
   explain: (q: { name: string; client?: string; qtype?: string }) => get<S['Explanation']>('/explain', q),
   // REQ: DNS-904 — how the built-in resolver walks to an answer (a real lookup).
   // REQ: DNS-906 — each node's root trust anchors and their RFC 5011 states.

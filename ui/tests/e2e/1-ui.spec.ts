@@ -2547,6 +2547,35 @@ test('flt_005 quick rule: allow for 1 hour from the query log', async () => {
   expect(await query('ads.e2e.test')).toBe(0);
 });
 
+// REQ: FLT-005 (T58.3, ADR-1148 point 4) — a quick rule by regular expression: the form refuses
+// a pattern that does not compile with the reason before anything is saved, previews a good one
+// against the newest logged names, and the saved rule decides at once (and says `regex` on the
+// Rules page); removing it blocks the name again.
+test('flt_005 regex quick rule: refusal, preview and effect', async () => {
+  test.setTimeout(90_000);
+  expect(await query('ads.e2e.test')).toBe(0); // blocked: 0.0.0.0
+  await page.goto('/#/rules');
+  const form = page.getByTestId('quick-rule-form');
+  await form.getByRole('combobox', { name: 'Match' }).selectOption('regex');
+  const pattern = form.getByRole('textbox', { name: 'Regular expression' });
+  await pattern.fill('a(b');
+  await expect(form.getByTestId('match-preview-error')).toContainText('unclosed group');
+  await pattern.fill('^ads\\.e2e\\.test$');
+  await expect(form.getByTestId('match-preview')).toBeVisible();
+  await expect(form.getByTestId('match-preview-error')).toHaveCount(0);
+  await form.getByRole('combobox', { name: 'Applies to' }).selectOption('everyone');
+  await form.getByRole('button', { name: 'Save rule' }).click();
+  await expect(page.getByTestId('quick-rule-saved')).toBeVisible();
+  // Allowed now: it goes upstream (unreachable in this test, so not a 0.0.0.0 answer).
+  expect(await query('ads.e2e.test').catch(() => -1)).not.toBe(0);
+  const table = page.getByTestId('rules-table');
+  await expect(table).toContainText('regex');
+  await expect(table).toContainText('^ads\\.e2e\\.test$');
+  await table.getByRole('button', { name: 'Remove' }).click();
+  await expect(page.locator('main')).toContainText('No quick rules');
+  expect(await query('ads.e2e.test')).toBe(0);
+});
+
 // REQ: FLT-005 (T20.1, ADR-162, GitHub issue #57) — Edit a quick rule in place: the form starts
 // from the rule, the end time stays unless a new duration is picked, the rule keeps its ID and
 // its start, DNS follows at once (the old domain is no longer allowed, and there is no second
