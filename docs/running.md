@@ -2243,7 +2243,9 @@ negative_trust_anchors = ["corp.example"]   # internal zones that aren't signed
   the name is a delegation: NS present, SOA and DS absent; or, from a parent signed with
   NSEC3 opt-out such as `com`, `net` and `org`, a signed closest encloser proof whose next
   closer span is marked opt-out, RFC 5155 section 8.9), and if so serves it as
-  insecure. This corrects the validation library's verdict on CNAME chains in unsigned zones
+  insecure. A denial whose NSEC3 records hash with more iterations than the validation
+  library accepts (100) proves nothing here: it only makes that one answer unsigned. This
+  corrects the validation library's verdict on CNAME chains in unsigned zones
   (`www.netflix.com`, `www.amazon.com`) and on unsigned zones whose servers fail some
   questions (`score.senderscore.com`); proven zones are remembered for 15 minutes (ADR-098).
   Zones are compared label by label, so a label that holds a dot (`x\.example.com`) is never
