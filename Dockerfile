@@ -14,14 +14,22 @@ ARG NODE_VERSION=24
 
 # REQ: API-005 — the web UI is built once (it's platform-independent) and embedded in the
 # binary (ADR-009). No Node in the final image.
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS ui
+FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS ui-deps
 WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY ui/ ./
 # The help glossary (API-011) is shared with the site and imported from docs/help/.
 COPY docs/help/topics.json /docs/help/topics.json
+
+FROM ui-deps AS ui
 RUN npm run build
+
+# REQ: DSC-918 (T31.11c; ADR-1118 note (e)) - the CMDB companion's pages, the UI's second entry,
+# under their own 256 KiB budget (`npm run build:cmdb` fails over it). Their own stage: the node's
+# image never waits for it and a failure here cannot break it.
+FROM ui-deps AS ui-cmdb
+RUN npm run build:cmdb
 
 # REQ: NFR-005, NFR-001 (T39.4, ADR-1075) — the dependency layer's input: a copy of the workspace
 # that keeps only what decides how the dependencies build (the manifests, the lock file, the
@@ -57,10 +65,12 @@ RUN set -eu; cd /ctx; mkdir /skel; \
     # on build arguments, so a stamp that stays the same keeps the layer cached.
     printf '%s\n' "${DEPS_DATE_EPOCH:-${SOURCE_DATE_EPOCH:-}}" > /skel/deps-epoch
 
-FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-slim-bookworm AS build
+# The cross-compiling toolchain (zig, cargo-zigbuild, cargo-auditable, the Rust target) and the
+# image's zoneinfo, shared by the node's `build` stage and the companion's `companion-build`
+# stage. Nothing of either program is compiled here.
+FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-slim-bookworm AS toolchain
 ARG TARGETARCH
 ARG TARGETVARIANT
-ARG PROFILE=release
 ARG ZIG_VERSION=0.15.2
 ARG ZIGBUILD_VERSION=0.23.4
 # REQ: NFR-005 (T10.10) — release binaries carry their dependency list (`cargo audit bin`,
@@ -128,6 +138,11 @@ RUN set -eu; \
     test "$(find /zoneinfo -type f | wc -l)" -gt 300
 
 WORKDIR /src
+
+FROM toolchain AS build
+ARG TARGETARCH
+ARG TARGETVARIANT
+ARG PROFILE=release
 # Cargo features for a test image (deploy/cluster3 builds with `e2e`, which lets its fake source
 # stand in for the category lists' hosts). Empty for every shipped image.
 ARG CARGO_FEATURES=
@@ -201,19 +216,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     # healthcheck written for it (`/usr/local/bin/<old name> health`) still passes.
     ln -s wrendns /out/usr/local/bin/telltale; : rebrand:keep; \
     cp -a /zoneinfo /out/usr/share/zoneinfo; \
-    # REQ: DSC-918, DSC-920 (T31.11c, ADR-1118 point 9) - the CMDB companion, its own program and
-    # its own image (`companion` below). Built with the same flags as the node, but without the
-    # node's features: the companion has none, and the development-only sign-in is a feature that
-    # release builds must not have. Split the same way as the node's binary (stripped copy plus a
-    # debug file kept out of the image).
-    cargo auditable zigbuild --locked --profile "${PROFILE}" -p wrendns-cmdb --target "$t"; \
-    "$oc" --only-keep-debug "target/$t/${PROFILE}/wrendns-cmdb" /debug/wrendns-cmdb.debug; \
-    mkdir -p /out-companion/usr/local/bin /out-companion/var/lib/wrendns-cmdb /out-companion/etc; \
-    "$oc" --strip-all --keep-section=.dep-v0 --add-gnu-debuglink=/debug/wrendns-cmdb.debug \
-      "target/$t/${PROFILE}/wrendns-cmdb" /out-companion/usr/local/bin/wrendns-cmdb; \
-    printf 'root:x:0:0:root:/:/sbin/nologin\nwrendns:x:65532:65532:wrendns:/var/lib/wrendns-cmdb:/sbin/nologin\n' > /out-companion/etc/passwd; \
-    printf 'root:x:0:\nwrendns:x:65532:\n' > /out-companion/etc/group; \
-    chown 65532:65532 /out-companion/var/lib/wrendns-cmdb; \
     printf 'root:x:0:0:root:/:/sbin/nologin\nwrendns:x:65532:65532:wrendns:/var/lib/wrendns:/sbin/nologin\n' > /out/etc/passwd; \
     printf 'root:x:0:\nwrendns:x:65532:\n' > /out/etc/group; \
     # The data directory belongs to the image's user. Owned here, because `COPY --from` keeps
@@ -226,11 +228,64 @@ FROM scratch AS bin
 COPY --from=build /out/usr/local/bin/wrendns /wrendns
 COPY --from=build /debug/wrendns.debug /wrendns.debug
 
-# REQ: DSC-918, DSC-920 (T31.11c) - the CMDB companion's image: the one static binary, the 65532
-# user and its data directory, nothing else (no DNS ports, no zoneinfo). It has its own size gate
-# (deploy/image/size.py --image companion, 12 MiB compressed per architecture). Built with
+# REQ: DSC-918, DSC-920 (T31.11c; ADR-1118 point 9) - the CMDB companion is its own program with
+# its own stages, so a companion failure cannot break the node's image or its `bin` target: it
+# starts from the shared toolchain, has its own dependency layer (built from the same skeleton with
+# `-p wrendns-cmdb`) and its own target cache, and nothing of the node's stages depends on it.
+# Built with the node's flags but none of its features: the companion has none, and its
+# development-only sign-in is a feature a release build must not have.
 #   docker buildx build --target companion --load -t wrendns-cmdb:dev .
-# The node's image stays the last stage, so a plain build still produces the node's image.
+#   docker buildx build --platform linux/arm64 --target companion-bin --output type=local,dest=out .
+FROM toolchain AS companion-build
+ARG TARGETARCH
+ARG TARGETVARIANT
+ARG PROFILE=release
+COPY --from=skeleton /skel/ /src/
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    set -eu; t="$(cat /rust-target)"; \
+    up="$(echo "${PROFILE}" | tr 'a-z-' 'A-Z_')"; \
+    export "CARGO_PROFILE_${up}_STRIP=none" "CARGO_PROFILE_${up}_DEBUG=line-tables-only"; \
+    e="$(cat /src/deps-epoch)"; if [ -n "$e" ]; then export SOURCE_DATE_EPOCH="$e"; fi; \
+    cargo auditable zigbuild --locked --profile "${PROFILE}" -p wrendns-cmdb --target "$t"; \
+    for c in $(cat /src/crates.list); do \
+      u="$(echo "$c" | tr - _)"; \
+      find /src/target -mindepth 2 -maxdepth 5 \( -name "$c-*" -o -name "$u-*" -o -name "lib$u-*" -o -name "lib$u.*" \) -prune -exec rm -rf {} +; \
+    done; \
+    rm -f "target/$t/${PROFILE}/wrendns-cmdb" "target/$t/${PROFILE}/wrendns-cmdb.d"; \
+    mv /src/target /deps-target
+ARG BUILD_CACHE_SCOPE=
+ARG SOURCE_DATE_EPOCH
+COPY . .
+COPY --from=ui-cmdb /ui/dist-cmdb /src/ui/dist-cmdb
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/src/target,id=wrendns-cmdb-target-${TARGETARCH}${TARGETVARIANT}${BUILD_CACHE_SCOPE},sharing=locked \
+    set -eu; t="$(cat /rust-target)"; \
+    mkdir -p /out/usr/local/bin /out/var/lib/wrendns-cmdb /out/etc /debug; \
+    if [ ! -d "target/$t/${PROFILE}" ]; then cp -a /deps-target/. target/; fi; \
+    up="$(echo "${PROFILE}" | tr 'a-z-' 'A-Z_')"; \
+    export "CARGO_PROFILE_${up}_STRIP=none" "CARGO_PROFILE_${up}_DEBUG=line-tables-only"; \
+    cargo auditable zigbuild --locked --profile "${PROFILE}" -p wrendns-cmdb --target "$t"; \
+    oc="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy"; \
+    "$oc" --only-keep-debug "target/$t/${PROFILE}/wrendns-cmdb" /debug/wrendns-cmdb.debug; \
+    "$oc" --strip-all --keep-section=.dep-v0 --add-gnu-debuglink=/debug/wrendns-cmdb.debug \
+      "target/$t/${PROFILE}/wrendns-cmdb" /out/usr/local/bin/wrendns-cmdb; \
+    printf 'root:x:0:0:root:/:/sbin/nologin\nwrendns:x:65532:65532:wrendns:/var/lib/wrendns-cmdb:/sbin/nologin\n' > /out/etc/passwd; \
+    printf 'root:x:0:\nwrendns:x:65532:\n' > /out/etc/group; \
+    chown 65532:65532 /out/var/lib/wrendns-cmdb
+
+# REQ: DSC-918 (T31.11c) - the companion's static binary and its debug file, for the release
+# assets (`wrendns-cmdb-<arch>-linux`, covered by SHA256SUMS) and `install.sh --with-cmdb`.
+FROM scratch AS companion-bin
+COPY --from=companion-build /out/usr/local/bin/wrendns-cmdb /wrendns-cmdb
+COPY --from=companion-build /debug/wrendns-cmdb.debug /wrendns-cmdb.debug
+
+# REQ: DSC-918, DSC-920 (T31.11c) - the CMDB companion's image: the one static binary, the 65532
+# user and its data directory, nothing else (no DNS ports, no zoneinfo). Its own size gate
+# (deploy/image/size.py --image companion, 12 MiB compressed per architecture). Inside the
+# container it listens on every address at 8090 (WRENDNS_CMDB_LISTEN; the binary's own default
+# stays 127.0.0.1:8090), so a published port, a Service and a probe reach it; its API answers
+# nothing without a sign-in. The node's image stays the last stage, so a plain build still
+# produces the node's image.
 FROM scratch AS companion
 ARG VERSION=dev
 ARG REVISION=unknown
@@ -240,11 +295,16 @@ LABEL org.opencontainers.image.title="WrenDNS CMDB companion" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
-COPY --from=build /out-companion/ /
-ENV WRENDNS_INSTALL=container
+COPY --from=companion-build /out/ /
+ENV WRENDNS_INSTALL=container \
+    WRENDNS_CMDB_LISTEN=0.0.0.0:8090
 USER 65532:65532
 # The only writable path (the store and its backups); a read-only root filesystem works as for the node.
 VOLUME ["/var/lib/wrendns-cmdb"]
+EXPOSE 8090/tcp
+# `wrendns-cmdb health` GETs /healthz on the listener above (no curl in a scratch image).
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["/usr/local/bin/wrendns-cmdb", "health"]
 ENTRYPOINT ["/usr/local/bin/wrendns-cmdb"]
 CMD ["serve"]
 

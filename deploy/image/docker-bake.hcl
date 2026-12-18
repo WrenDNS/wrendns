@@ -6,12 +6,20 @@
 #   bin    the `bin` stage: wrendns and wrendns.debug, the release assets.
 # Both targets share the `build` stage, which BuildKit solves once. Driven by
 # deploy/image/leg-build.sh; every value comes in through the environment.
+#
+# REQ: DSC-918 (T31.11c) - the group `companion` is the CMDB companion's leg, a bake of its own (its
+# own job in image.yml, so a companion failure never fails the node's leg):
+#   companion-image  the companion's image: an OCI layout (its own size gate), a loaded image
+#                    (the smoke test) and, when PUSH=true, pushed by digest to COMPANION_IMAGE;
+#   companion-bin    the `companion-bin` stage: wrendns-cmdb and wrendns-cmdb.debug.
+# They share the `companion-build` stage (the shared toolchain, then the companion alone).
 
 variable "PLATFORM" { default = "linux/amd64" }
 variable "ARCH" { default = "amd64" }
 variable "PROFILE" { default = "release" }
 variable "OUT" { default = "out" }
 variable "IMAGE" { default = "" }
+variable "COMPANION_IMAGE" { default = "" }
 variable "PUSH" { default = "false" }
 # "gha" reads and writes the GitHub cache (a speed-up only); anything else uses no cache.
 # Writing it never fails a build (ignore-error): the cache service being down is not a build error.
@@ -30,6 +38,10 @@ variable "DEPS_DATE_EPOCH" { default = "" }
 
 group "default" {
   targets = ["image", "bin"]
+}
+
+group "companion" {
+  targets = ["companion-image", "companion-bin"]
 }
 
 target "base" {
@@ -64,4 +76,26 @@ target "bin" {
   inherits = ["base"]
   target   = "bin"
   output   = ["type=local,dest=${OUT}/bin"]
+}
+
+target "companion-base" {
+  inherits = ["base"]
+  # The companion's own cache scope; it also reads the node's, whose toolchain layers it shares.
+  cache-from = CACHE == "gha" ? ["type=gha,scope=companion-${ARCH}", "type=gha,scope=image-${ARCH}"] : []
+}
+
+target "companion-image" {
+  inherits = ["companion-base"]
+  target   = "companion"
+  cache-to = CACHE == "gha" ? ["type=gha,scope=companion-${ARCH},mode=max,ignore-error=true"] : []
+  output = concat(
+    ["type=oci,dest=${OUT}/companion.tar", "type=docker,name=wrendns-cmdb:smoke-${ARCH}"],
+    PUSH == "true" ? ["type=image,name=${COMPANION_IMAGE},push-by-digest=true,name-canonical=true,push=true"] : []
+  )
+}
+
+target "companion-bin" {
+  inherits = ["companion-base"]
+  target   = "companion-bin"
+  output   = ["type=local,dest=${OUT}/companion-bin"]
 }

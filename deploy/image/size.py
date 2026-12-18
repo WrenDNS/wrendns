@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """REQ: OPS-001 / T0.4 AC — compressed image size per platform must be ≤ 25 MiB in this fork (00 §5; ADR-916, was 15 MiB upstream).
 
+REQ: DSC-918 (T31.11c) — each image has its own gate: `--image node` (the default, 25 MiB) or
+`--image companion` (the CMDB companion, 12 MiB). deploy/image/test_size.py tests the option.
+
 Reads an OCI layout tarball (`docker buildx build --output type=oci,dest=image.tar`) or a
 pushed image (`--remote ghcr.io/...:edge`, via `docker buildx imagetools inspect --raw`) and
 sums the compressed layer sizes for each platform manifest.
@@ -65,7 +68,7 @@ def main():
     ap.add_argument("--image", choices=sorted(IMAGE_LIMITS_MIB), default="node",
                     help="which image's gate applies (default: node)")
     ap.add_argument("--limit-mib", type=float, default=None,
-                    help="override the image's gate (default: %(default)s per --image)")
+                    help="override the image's gate (default: the --image's gate)")
     args = ap.parse_args()
     if args.limit_mib is None:
         args.limit_mib = IMAGE_LIMITS_MIB[args.image]
