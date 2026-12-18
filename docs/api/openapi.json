@@ -7208,6 +7208,89 @@
         }
       }
     },
+    "/api/v1/cmdb/export": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Reads one page of the CMDB export for the CMDB companion's import.",
+        "description": "The page is `wrendns.cmdb-export/1`: JSON lines, a `header` line, the data lines (the devices,\ntheir keys, the records of each source, the links made by hand, the aliases and the port\naliases) and an `end` line whose `next` is the token of the next page, or null on the last one.",
+        "operationId": "cmdb_export",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The `next` token of the previous page; none for the first page.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Data lines per page, 1 to 5000 (default 1000).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of `wrendns.cmdb-export/1`: a `header` line, the data lines and an `end` line (`next` is the next page's token, or null), as `application/x-ndjson`.",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`after` is not an export page token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin, nor a token with the scope `ops:cmdb_export`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`privacy_level`: the node is at privacy level 2 or 3.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The CMDB does not run on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cmdb/proposals": {
       "get": {
         "tags": [

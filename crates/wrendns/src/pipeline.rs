@@ -2761,7 +2761,7 @@ impl Pipeline {
         // trust anchor.
         if let Some(d) = self.dnssec.load_full()
             && !q.header.flags.cd()
-            && d.validator.covers(&q.qname.display().to_string())
+            && d.validator.covers_name(&q.qname)
         {
             return self
                 .resolve_validated(&st, q, key, &group, &question, &d, started)

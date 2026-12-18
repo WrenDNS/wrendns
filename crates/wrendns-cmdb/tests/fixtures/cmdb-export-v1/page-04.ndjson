@@ -1,0 +1,8 @@
+{"cmdb_schema":1,"node":"cluster-a1","schema":"wrendns.cmdb-export/1","type":"header"}
+{"a":"unifi␟cluster-a1/router#devices␟client:never-anywhere","at":1700000230000,"b":"*","by":"admin","kind":"rec_never","reason":"","record":{"source_instance":"cluster-a1/router#devices","source_record_id":"client:never-anywhere","source_system":"unifi"},"type":"pin"}
+{"a":"unifi␟cluster-a1/router#devices␟client:other","at":1700000220000,"b":"ci_00000000000000000000000000000003","by":"alice�","kind":"rec_never","reason":"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr","record":{"source_instance":"cluster-a1/router#devices","source_record_id":"client:other","source_system":"unifi"},"type":"pin"}
+{"new":"ci_00000000000000000000000000000001","old":"ci_00000000000000000000000000000009","type":"alias","until":1800000000000}
+{"new":"ci_00000000000000000000000000000003","old":"ci_0000000000000000000000000000000a","type":"alias","until":1800000100000}
+{"device":"ci_00000000000000000000000000000003","learned":false,"port":"if1","raw":"Gi0/1�x","source":"snmp","type":"port_alias"}
+{"device":"ci_00000000000000000000000000000003","learned":true,"port":"3","raw":"Port 3","source":"unifi:router","type":"port_alias"}
+{"lines":6,"next":null,"omitted":1,"type":"end"}

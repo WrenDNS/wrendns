@@ -1,0 +1,8 @@
+{"cmdb_schema":1,"node":"cluster-a1","schema":"wrendns.cmdb-export/1","type":"header"}
+{"first_seen":1700000001000,"id":"ci_00000000000000000000000000000001","kind":null,"name":"kitchen-tablet","parent":null,"ty":"device","type":"ci"}
+{"first_seen":1700000002000,"id":"ci_00000000000000000000000000000002","kind":"port","name":"Port 3","parent":"ci_00000000000000000000000000000003","ty":"interface","type":"ci"}
+{"first_seen":1700000003000,"id":"ci_00000000000000000000000000000003","kind":null,"name":"core-switch","parent":null,"ty":"device","type":"ci"}
+{"first_seen":1700000004000,"id":"ci_00000000000000000000000000000004","kind":null,"name":"long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-long-name-lo","parent":null,"ty":"device","type":"ci"}
+{"first_seen":1700000005000,"id":"ci_00000000000000000000000000000005","kind":null,"name":"tab�here�newline�unit","parent":null,"ty":"device","type":"ci"}
+{"first_seen":1700000006000,"id":"ci_00000000000000000000000000000006","kind":null,"name":null,"parent":null,"ty":"device","type":"ci"}
+{"lines":6,"next":"0.63695f3030303030303030303030303030303030303030303030303030303030303036","type":"end"}

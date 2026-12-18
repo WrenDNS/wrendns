@@ -3264,6 +3264,15 @@ impl Backend for Federated {
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::cmdb_api::CmdbChange, Problem>> {
         self.local.cmdb_manual(w)
     }
+    // REQ: DSC-918 (T31.9c) — the CMDB export, like the other CMDB reads: answered by the node
+    // `[discovery]` designates, 503 naming it on any other node.
+    fn cmdb_export(
+        &self,
+        after: Option<String>,
+        limit: usize,
+    ) -> wrendns_api::BoxFuture<Result<String, Problem>> {
+        self.local.cmdb_export(after, limit)
+    }
     // REQ: DSC-918 (T31.9b) — the observation feed: the producer's, through any node.
     fn observations(
         &self,

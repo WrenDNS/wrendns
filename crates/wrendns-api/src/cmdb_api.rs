@@ -416,6 +416,93 @@ pub(crate) fn read_routes(backend: Shared) -> Router {
         .with_state(backend)
 }
 
+/// REQ: DSC-918 (T31.9c, ADR-1118 point 10) - `GET /api/v1/cmdb/export`: a page of the CMDB export
+/// (`wrendns.cmdb-export/1`, JSON lines) for the CMDB companion's import.
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ExportQuery {
+    /// The `next` token of the previous page; none for the first page.
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Data lines per page, 1 to 5000 (default 1000).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// The scope an agent token needs to read the export (in no default or wildcard grant; the
+/// companion's token holds it through its `cmdb` entry).
+const EXPORT_SCOPE: &str = "ops:cmdb_export";
+
+/// Who may read the export: an admin's session or token, an agent token holding `ops:cmdb_export`,
+/// or the companion token whose grant holds it.
+fn export_reader(ext: &axum::http::Extensions) -> Result<(), Problem> {
+    let p = principal(ext)?;
+    let granted = p
+        .agent
+        .as_ref()
+        .is_some_and(|a| a.scopes.contains(EXPORT_SCOPE))
+        || p.companion
+            .as_ref()
+            .is_some_and(|c| c.scopes.contains(EXPORT_SCOPE));
+    let admin =
+        p.agent.is_none() && p.companion.is_none() && matches!(p.role, crate::auth::Role::Admin);
+    if granted || admin {
+        return Ok(());
+    }
+    Err(Problem::new(
+        Code::Forbidden,
+        "the CMDB export is read by an administrator or with an API token that holds the scope `ops:cmdb_export`",
+    )
+    .hint("Create a token with the scope `ops:cmdb_export` for the CMDB companion (POST /api/v1/tokens); other tokens and sign-ins can't read the export."))
+}
+
+/// The export route (operator; an admin, or the scope above).
+pub(crate) fn export_routes(backend: Shared) -> Router {
+    Router::new()
+        .route("/api/v1/cmdb/export", get(cmdb_export))
+        .with_state(backend)
+}
+
+/// Reads one page of the CMDB export for the CMDB companion's import.
+///
+/// The page is `wrendns.cmdb-export/1`: JSON lines, a `header` line, the data lines (the devices,
+/// their keys, the records of each source, the links made by hand, the aliases and the port
+/// aliases) and an `end` line whose `next` is the token of the next page, or null on the last one.
+#[utoipa::path(get, path = "/api/v1/cmdb/export", tag = "stats",
+    params(ExportQuery),
+    responses(
+        (status = 200, description = "One page of `wrendns.cmdb-export/1`: a `header` line, the data lines and an `end` line (`next` is the next page's token, or null), as `application/x-ndjson`.", content_type = "application/x-ndjson", body = String),
+        (status = 400, body = Problem, description = "`after` is not an export page token."),
+        (status = 403, body = Problem, description = "Not an admin, nor a token with the scope `ops:cmdb_export`."),
+        (status = 422, body = Problem, description = "`privacy_level`: the node is at privacy level 2 or 3."),
+        (status = 503, body = Problem, description = "The CMDB does not run on this node."),
+    ))]
+pub(crate) async fn cmdb_export(
+    State(b): State<Shared>,
+    Query(q): Query<ExportQuery>,
+    ext: axum::http::Extensions,
+) -> Response {
+    if let Err(p) = export_reader(&ext) {
+        return p.into_response();
+    }
+    let limit = q
+        .limit
+        .unwrap_or(EXPORT_DEFAULT_LINES)
+        .clamp(1, EXPORT_MAX_LINES);
+    match b.cmdb_export(q.after, limit).await {
+        Ok(body) => (
+            [(axum::http::header::CONTENT_TYPE, "application/x-ndjson")],
+            body,
+        )
+            .into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+/// Data lines a page of the export carries by default and at most.
+const EXPORT_DEFAULT_LINES: usize = 1000;
+const EXPORT_MAX_LINES: usize = 5000;
+
 /// The write routes (operator).
 pub(crate) fn write_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()

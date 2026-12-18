@@ -68,6 +68,9 @@ pub(crate) struct Runtime {
     feed: Arc<Feed>,
     /// `[cmdb_feed] enabled`, for the status of a node that does not produce.
     feed_enabled: std::sync::atomic::AtomicBool,
+    /// REQ: DSC-918 (T31.9c) - the export's identity prefix and whether it is the node's name: the
+    /// feed's, so the companion's crosswalk matches what it pulls (set with each apply).
+    export_node: ArcSwap<(String, bool)>,
     generation: AtomicU64,
     applied: Mutex<u64>,
 }
@@ -90,6 +93,7 @@ impl Default for Runtime {
             running: Mutex::new(None),
             feed: Arc::new(Feed::default()),
             feed_enabled: std::sync::atomic::AtomicBool::new(false),
+            export_node: ArcSwap::from_pointee((String::new(), false)),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
         }
@@ -151,6 +155,14 @@ impl Runtime {
         }
         *applied = generation;
         let me: Me<'_> = own.me();
+        // REQ: DSC-918 (T31.9c) - the identity prefix the export names records by (the feed's).
+        self.export_node.store(Arc::new((
+            feeds
+                .prefix
+                .clone()
+                .unwrap_or_else(|| crate::http::node_name(cfg)),
+            feeds.prefix.is_none(),
+        )));
         // The CMDB shares `[discovery]`'s gate: its node, else the primary, never a pod or a witness.
         let designated = gate::designated(&cfg.discovery, me);
         let want_cmdb = cfg.cmdb.enabled && designated;
@@ -310,6 +322,25 @@ impl Runtime {
     /// The database for a request, or the 503 that says where the CMDB is.
     pub(crate) fn db_or_503(&self) -> Result<Arc<CmdbDb>, Problem> {
         self.db().ok_or_else(|| self.not_here())
+    }
+
+    /// REQ: DSC-918 (T31.9c, ADR-1118 point 10) - one page of the CMDB export (`wrendns.cmdb-export/1`)
+    /// on this node: 503 unless the CMDB runs here, 422 at privacy level 2 and above (the feed's rule).
+    pub(crate) fn export(&self, after: Option<&str>, limit: usize) -> Result<String, Problem> {
+        let level = self.level();
+        if level >= 2 {
+            return Err(wrendns_api::observations_api::privacy_refused(level));
+        }
+        let db = self.db_or_503()?;
+        let sources = self.sources();
+        let node = self.export_node.load();
+        let ctx = super::export::Ctx {
+            prefix: &node.0,
+            named_prefix: node.1,
+            level,
+            sources: &sources,
+        };
+        super::export::page(&db, &ctx, after, limit)
     }
 
     /// REQ: DSC-906, DSC-918 (T31.9b sixth review) - the configured sources, for the labels of the

@@ -361,8 +361,10 @@ impl AzureDns {
                 ));
             }
             match v.get("nextLink").and_then(Value::as_str) {
-                // Only a link on the same host is followed: the bearer token goes nowhere else.
-                Some(next) if next.starts_with(&prefix) => next.clone_into(&mut url),
+                // Only a link on the same origin is followed: the bearer token goes nowhere else.
+                // Azure writes the default port into it (`https://management.azure.com:443/...`),
+                // so the origin is compared, not the text.
+                Some(next) if same_origin(&prefix, next) => next.clone_into(&mut url),
                 Some(next) if !next.is_empty() => {
                     return Err(ProviderError::new(
                         ProviderErrorKind::Rejected,
@@ -652,6 +654,20 @@ impl DnsProvider for AzureDns {
             Err(self.failed(&reply, ""))
         })
     }
+}
+
+/// Whether `next` is on the same origin as `base`: scheme, host and port, with a scheme's
+/// default port written or left out alike, and no user info (which could hide another host).
+fn same_origin(base: &str, next: &str) -> bool {
+    let (Ok(b), Ok(n)) = (url::Url::parse(base), url::Url::parse(next)) else {
+        return false;
+    };
+    n.username().is_empty()
+        && n.password().is_none()
+        && b.scheme() == n.scheme()
+        && b.host_str().is_some()
+        && b.host_str() == n.host_str()
+        && b.port_or_known_default() == n.port_or_known_default()
 }
 
 #[cfg(test)]

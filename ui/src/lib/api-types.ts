@@ -2709,6 +2709,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cmdb/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Reads one page of the CMDB export for the CMDB companion's import.
+         * @description The page is `wrendns.cmdb-export/1`: JSON lines, a `header` line, the data lines (the devices,
+         *     their keys, the records of each source, the links made by hand, the aliases and the port
+         *     aliases) and an `end` line whose `next` is the token of the next page, or null on the last one.
+         */
+        get: operations["cmdb_export"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cmdb/proposals": {
         parameters: {
             query?: never;
@@ -24451,6 +24473,67 @@ export interface operations {
                 };
             };
             /** @description The CMDB doesn't run on this node. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cmdb_export: {
+        parameters: {
+            query?: {
+                /** @description The `next` token of the previous page; none for the first page. */
+                after?: string;
+                /** @description Data lines per page, 1 to 5000 (default 1000). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of `wrendns.cmdb-export/1`: a `header` line, the data lines and an `end` line (`next` is the next page's token, or null), as `application/x-ndjson`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            /** @description `after` is not an export page token. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not an admin, nor a token with the scope `ops:cmdb_export`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node is at privacy level 2 or 3. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The CMDB does not run on this node. */
             503: {
                 headers: {
                     [name: string]: unknown;

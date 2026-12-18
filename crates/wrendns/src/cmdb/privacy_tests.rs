@@ -479,6 +479,7 @@ const MODULE: &[(&str, &str)] = &[
     ("compact.rs", include_str!("compact.rs")),
     ("device_ids.rs", include_str!("device_ids.rs")),
     ("engine.rs", include_str!("engine.rs")),
+    ("export.rs", include_str!("export.rs")),
     ("feed.rs", include_str!("feed.rs")),
     ("inbox.rs", include_str!("inbox.rs")),
     ("manual.rs", include_str!("manual.rs")),
