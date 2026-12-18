@@ -14,7 +14,11 @@
   import TuningSettings from '../lib/components/TuningSettings.svelte';
   import QuickRuleForm from '../lib/components/QuickRuleForm.svelte';
   import CacheCard from '../lib/components/CacheCard.svelte';
-  import { can } from '../lib/session.svelte';
+  import RowMenu from '../lib/components/RowMenu.svelte';
+  import Toasts from '../lib/components/Toasts.svelte';
+  import { showToast } from '../lib/toast.svelte';
+  import type { Done } from '../lib/log-actions';
+  import { can, canPerm } from '../lib/session.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { isRouterKey, routerLabelOf } from '../lib/router-name';
   import Picker, { type PickItem } from '../lib/components/Picker.svelte';
@@ -202,6 +206,11 @@
     let pending: S['QueryRow'][] = [];
     es.addEventListener('query', (m) => {
       pending.push(JSON.parse((m as MessageEvent).data) as S['QueryRow']);
+      // Held while a row menu is open: keep the newest MAX_LIVE and count the rest as skipped.
+      if (menu && pending.length > MAX_LIVE) {
+        pending.shift();
+        skipped++;
+      }
     });
     es.addEventListener('dropped', (m) => {
       skipped += (JSON.parse((m as MessageEvent).data) as S['TailDropped']).dropped;
@@ -209,7 +218,8 @@
     es.onopen = () => (liveState = 'open');
     es.onerror = () => (liveState = 'retrying');
     const flush = setInterval(() => {
-      if (pending.length === 0) return;
+      // A row menu open: hold the new rows so the rows under it stay where they are (T58.2).
+      if (pending.length === 0 || menu) return;
       const why = pending.find((r) => r.locationUnavailable)?.locationUnavailable;
       if (why) unplaced = why;
       rows = [...pending.reverse(), ...rows].slice(0, MAX_LIVE);
@@ -274,6 +284,17 @@
     else void load();
   }
 
+  // REQ: FLT-005, OBS-903 (T58.2) — the ⋯ menu of a row, and what its actions say.
+  let menu = $state<{ row: S['QueryRow']; opener: HTMLElement } | null>(null);
+  let actionError = $state<unknown>(null);
+  const hasActions = $derived(
+    (canPerm('rules', 'read') && canPerm('rules', 'create') && canPerm('rules', 'update')) || (canPerm('exclusions', 'read') && canPerm('exclusions', 'update')),
+  );
+  function done(d: Done, viaKeyboard: boolean, opener: HTMLElement) {
+    actionError = null;
+    showToast(d, { focus: viaKeyboard, back: opener });
+  }
+
   async function explain(r: S['QueryRow']) {
     why = r;
     explained = null;
@@ -321,6 +342,17 @@
     d.scrollIntoView({ block: 'center' });
   }
 
+  // REQ: T58.2 — rows keep their identity when new ones arrive above them (an open menu, and the focus a
+  // toast gives back, belong to a row's buttons): the key is the query itself, numbered only for exact twins.
+  const keyed = $derived.by(() => {
+    const seen = new Map<string, number>();
+    return rows.map((r) => {
+      const base = `${r.tsUnixMicros}:${r.client}:${r.name}:${r.qtype}`;
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      return { r, k: { base, n: `${base}:${n}` } };
+    });
+  });
   const maxMs = $derived(Math.max(1, ...rows.map((r) => r.totalMs)));
 </script>
 
@@ -442,6 +474,7 @@
   </form>
 
   <ErrorNote {error} />
+  <ErrorNote error={actionError} />
 
   <section class="card">
     {#if rows.length === 0 && !loading}
@@ -456,7 +489,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each rows as r, i (r.tsUnixMicros + ':' + i)}
+            {#each keyed as { r, k } (k.n)}
               <tr>
                 <td class="nowrap" title={logDate(r.time)}>
                   {logTime(r.time)}
@@ -481,7 +514,12 @@
                     <span class="up" style:width={`${(r.upstreamMs / maxMs) * 100}%`}></span>
                   </div>
                 </td>
-                <td><button class="link" onclick={() => explain(r)}>Why?</button></td>
+                <td class="nowrap">
+                  <button class="link" onclick={() => explain(r)}>Why?</button>
+                  {#if hasActions}
+                    <button type="button" class="icon-btn row-menu-btn" data-testid="row-menu-btn" data-rowkey={k.base} aria-haspopup="menu" aria-expanded={menu?.row === r} aria-label={`Actions for ${r.name} from ${r.clientName ?? r.client}`} onclick={(e) => (menu = { row: r, opener: e.currentTarget })}><span aria-hidden="true">⋯</span></button>
+                  {/if}
+                </td>
               </tr>
             {/each}
           </tbody>
@@ -503,6 +541,12 @@
     </div>
   </section>
 </div>
+
+<!-- An each block, so the menu keeps its own row and button while it closes. -->
+{#each menu ? [menu] : [] as m (m)}
+  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} ondone={done} onerror={(e) => (actionError = e)} />
+{/each}
+<Toasts />
 
 {#if why}
   <Drawer title={`Why: ${why.name}`} onclose={() => (why = null)}>

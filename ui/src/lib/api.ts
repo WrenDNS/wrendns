@@ -616,6 +616,12 @@ export const api = {
   localNames: () => get<S['Items_LocalName']>('/records'),
   forwards: () => get<S['Items_ForwardInfo']>('/forwards'),
   rules: () => get<S['Items_RuleInfo']>('/rules'),
+  /** REQ: API-901 (T58.2) — the rules with the configuration version they were read at (the ETag), for `If-Match`. */
+  rulesVersioned: async () => {
+    let etag: string | undefined;
+    const r = await call<S['Items_RuleInfo']>('GET', '/rules', { onHeaders: (h) => (etag = h.get('etag') ?? undefined) });
+    return { items: r.items, etag };
+  },
   cacheStats: () => get<S['Items_CacheNodeStats']>('/cache/stats'),
   cacheLookup: (name: string) => get<S['CacheLookup']>('/cache/lookup', { name }),
   cacheEntries: (q: { sort?: string; limit?: number; node?: string }) =>
@@ -654,8 +660,8 @@ export const api = {
     putCfg(`/zones/${enc(name)}`, body, dryRun, simulate),
   deleteZone: (name: string) => delCfg(`/zones/${enc(name)}`),
   // REQ: FLT-005 (T6.12) — quick rules.
-  putRule: (id: string, body: S['RuleInput'], dryRun = false, simulate?: string) =>
-    putCfg(`/rules/${enc(id)}`, body, dryRun, simulate),
+  putRule: (id: string, body: S['RuleInput'], dryRun = false, simulate?: string, ifMatch?: string) =>
+    putCfg(`/rules/${enc(id)}`, body, dryRun, simulate, ifMatch ? { 'if-match': ifMatch } : undefined),
   // REQ: API-015 (T23.6, ADR-903 §4) — stored secrets: metadata and the node's store only. A value
   // goes in once (PUT) and is never read back; the answers carry none.
   secrets: () => get<S['SecretsStatus']>('/secrets'),
@@ -667,6 +673,12 @@ export const api = {
     delCfg<S['SecretChange']>(`/secrets/${enc(name)}`, false, { force: force || undefined }, ifMatch ? { 'if-match': `"${ifMatch}"` } : undefined),
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
+  /** REQ: API-901 (T58.2) — the entries with the configuration version they were read at (the ETag), for `If-Match`. */
+  configEntriesVersioned: async (kind: string) => {
+    let etag: string | undefined;
+    const r = await call<S['Items_ConfigEntry']>('GET', '/config/entries', { query: { kind }, onHeaders: (h) => (etag = h.get('etag') ?? undefined) });
+    return { items: r.items, etag };
+  },
   // REQ: DSC-014 (T25.3) — the network inventory's status and its discovery workers.
   discoveryStatus: () => get<S['DiscoveryStatus']>('/discovery/status'),
   // REQ: DSC-906, DSC-902, DSC-903 (T31.2) — the CMDB: its status, a page of CIs, one CI with its records
@@ -767,9 +779,10 @@ export const api = {
     fetch(`/api/v1/companions/${enc(id)}/pass`, { method: 'DELETE', credentials: 'same-origin', keepalive: true, headers: csrf ? { 'X-CSRF-Token': csrf } : {} }).catch(() => {}),
   stepUpCompanionPass: (id: string, body: S['CompanionPassStepUpRequest']) =>
     post<S['CompanionPassStepUpAnswer']>(`/companions/${enc(id)}/pass/step-up`, body),
-  putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string) =>
-    putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate),
-  deleteEntry: (path: EntryPath, name: string, dryRun = false) => delCfg(`/${path}/${enc(name)}`, dryRun),
-  deleteRule: (id: string) => delCfg(`/rules/${enc(id)}`),
+  putEntry: (path: EntryPath, name: string, body: Record<string, unknown>, dryRun = false, simulate?: string, ifMatch?: string) =>
+    putCfg(`/${path}/${enc(name)}`, body, dryRun, simulate, ifMatch ? { 'if-match': ifMatch } : undefined),
+  deleteEntry: (path: EntryPath, name: string, dryRun = false, ifMatch?: string) =>
+    delCfg(`/${path}/${enc(name)}`, dryRun, undefined, ifMatch ? { 'if-match': ifMatch } : undefined),
+  deleteRule: (id: string, ifMatch?: string) => delCfg(`/rules/${enc(id)}`, false, undefined, ifMatch ? { 'if-match': ifMatch } : undefined),
   deleteClient: (name: string) => delCfg<S['ClientChange']>(`/clients/${enc(name)}`),
 };
