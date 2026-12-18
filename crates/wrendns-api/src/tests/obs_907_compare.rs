@@ -51,6 +51,8 @@ struct Log {
     missing: Vec<String>,
     /// A device whose every page takes this long to read.
     slow: Option<(String, Duration)>,
+    /// A device whose first page is empty but has a cursor (a workload filter can answer so).
+    empty_first: Option<String>,
 }
 
 impl Backend for Log {
@@ -82,6 +84,19 @@ impl Backend for Log {
             && want.contains(&who.as_str())
         {
             std::thread::sleep(*d);
+        }
+        if let Some(who) = &self.empty_first
+            && want.contains(&who.as_str())
+            && p.cursor.is_none()
+        {
+            return Ok(QueryPage {
+                items: Vec::new(),
+                next_cursor: Some("0".into()),
+                scanned: ScanStats::default(),
+                missing_nodes: Vec::new(),
+                client_truncated: false,
+                location_unavailable: None,
+            });
         }
         let start: usize = p
             .cursor
@@ -205,6 +220,7 @@ fn log(rows: Vec<QueryRow>) -> Log {
         rows,
         missing: Vec::new(),
         slow: None,
+        empty_first: None,
     }
 }
 
@@ -355,7 +371,7 @@ async fn obs_907_compare_says_when_the_time_bound_stopped_the_read() {
         rows_per_device: 25_000,
         read: Duration::ZERO,
     };
-    let out = crate::queries_compare::run(backend, p, bounds)
+    let out = crate::queries_compare::run(backend, p, bounds, None)
         .await
         .unwrap();
     assert_eq!(out.stopped_early.as_deref(), Some("time"));
@@ -445,7 +461,7 @@ async fn obs_907_compare_gives_a_slow_device_no_more_time_than_the_others() {
         rows_per_device: 25_000,
         read: Duration::from_millis(50),
     };
-    let out = crate::queries_compare::run(backend, p, bounds)
+    let out = crate::queries_compare::run(backend, p, bounds, None)
         .await
         .unwrap();
     assert_eq!(
@@ -646,4 +662,101 @@ async fn obs_907_compare_narrows_a_group_token_to_its_group_and_refuses_one_with
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn obs_907_compare_survives_a_device_that_read_nothing_and_stopped_on_time() {
+    // A's first page is empty but has a cursor, and the time bound ends the rest: A has no oldest row. The
+    // answer must stay sane: B's names counted, no span at the end of time, and A named as unread.
+    let mut l = log(fixture());
+    l.empty_first = Some(A.into());
+    let (_app, backend) = with_log(l);
+    let p = CompareDevicesParams {
+        client: Some(vec![A.into(), B.into()]),
+        ..CompareDevicesParams::default()
+    };
+    let bounds = Bounds {
+        rows_per_device: 25_000,
+        read: Duration::ZERO,
+    };
+    let out = crate::queries_compare::run(backend, p, bounds, None)
+        .await
+        .unwrap();
+    assert_eq!(out.devices[0].rows_read, 0);
+    assert_eq!(out.devices[0].stopped.as_deref(), Some("time"));
+    assert_eq!(out.unread_devices, vec![A.to_owned()]);
+    assert_eq!(
+        out.covered_from_us,
+        out.from * 1_000_000,
+        "the unread device does not move the span"
+    );
+    assert!(
+        out.devices[0].covered_from_us <= out.to * 1_000_000,
+        "{:?}",
+        out.devices[0]
+    );
+    assert!(
+        out.names.iter().any(|n| n.name == "b-only.example"),
+        "B's names are still counted"
+    );
+}
+
+#[tokio::test]
+async fn obs_907_compare_takes_the_newest_of_several_floors_as_the_shared_span() {
+    // A and C both stop on rows, A after 20 minutes of rows and C after 60: the span is A's floor, the newer.
+    let a_step = 1_200_000_000 / 26_000;
+    let c_step = 3_600_000_000 / 26_000;
+    let mut rows: Vec<QueryRow> = (0..26_000)
+        .map(|i| row(A, "noisy.example", at(0) - i * a_step, "ads"))
+        .collect();
+    rows.extend((0..26_000).map(|i| row(C4, "noisy.example", at(0) - i * c_step, "ads")));
+    // B blocked a name 40 minutes ago: between the two floors, older than A's, so it is not counted.
+    rows.push(row(B, "between.example", at(40 * 60), "ads"));
+    rows.push(row(B, "noisy.example", at(30), "ads"));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.ts_unix_micros));
+    let (app, _) = with_log(log(rows));
+    let (st, _, v) = get(
+        &app,
+        &format!("/api/v1/queries/compare?client={A}&client={B}&client={C4}&from=-24h"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (fa, fc) = (
+        v["devices"][0]["coveredFromUs"].as_u64().unwrap(),
+        v["devices"][2]["coveredFromUs"].as_u64().unwrap(),
+    );
+    assert!(fa > fc, "A's floor is newer than C's: {fa} {fc}");
+    assert_eq!(v["coveredFromUs"].as_u64().unwrap(), fa);
+    let names: Vec<&str> = v["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["noisy.example"],
+        "between.example is older than the shared span"
+    );
+}
+
+#[tokio::test]
+async fn obs_907_compare_refuses_a_bad_token_before_reading_and_a_busy_one_with_retry_after() {
+    let (app, _) = with_log(log(fixture()));
+    let (st, _, v) = get(
+        &app,
+        &format!("/api/v1/queries/compare?client={A}&client=not-an-address"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["detail"].as_str().unwrap().contains("not-an-address"),
+        "{v}"
+    );
+    // The busy answer: its own problem type, and when to ask again.
+    let held = crate::queries_compare::permit(1, 7).unwrap();
+    let busy = crate::queries_compare::permit(1, 7).err().unwrap();
+    assert_eq!(busy.code, crate::problem::Code::CompareBusy);
+    assert_eq!(busy.retry_after, Some(8));
+    drop(held);
 }

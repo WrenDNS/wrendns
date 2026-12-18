@@ -44,7 +44,9 @@ const PAGE: usize = 1_000;
 #[into_params(parameter_in = Query)]
 pub struct CompareDevicesParams {
     /// A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or
-    /// several addresses of one device, comma-separated. Repeat it for each device: two to eight.
+    /// several addresses of one device, comma-separated. Repeat it for each device: two to eight. Two
+    /// devices may not name the same address; only addresses written out are compared (a router name or
+    /// workload is not resolved for that check).
     pub client: Option<Vec<String>>,
     /// Start: RFC 3339 or relative. Default: `-1h`. At most 7 days before `to`.
     pub from: Option<String>,
@@ -220,18 +222,20 @@ fn parse(raw: Option<&str>) -> Result<CompareDevicesParams, Problem> {
     responses(
         (status = 200, body = DeviceCompare, description = "The names, with a count for each device."),
         (status = 400, body = Problem, description = "Invalid request: problem+json says which parameter and how to fix it."),
-        (status = 503, body = Problem, description = "The query log is off, or a comparison of yours (or four on this node) is still being read.")))]
+        (status = 503, body = Problem, description = "The query log is off (`unavailable`), or a comparison of yours (or four on this node) is still being read (`compare_busy`, with Retry-After).")))]
 pub(crate) async fn queries_compare(
     State(shared): State<Shared>,
     principal: Option<axum::extract::Extension<crate::auth::Principal>>,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<DeviceCompare>, Problem> {
     let p = parse(raw.as_deref())?;
-    let _place = permit(
+    let place = std::sync::Arc::new(permit(
         principal.map_or(0, |e| e.0.user_id),
         std::sync::Arc::as_ptr(&shared).cast::<()>() as usize,
-    )?;
-    run(shared, p, Bounds::default()).await.map(Json)
+    )?);
+    run(shared, p, Bounds::default(), Some(place))
+        .await
+        .map(Json)
 }
 
 /// The addresses of a `client` value, normalised (an IPv4-mapped one is the IPv4 address); a router name
@@ -268,6 +272,22 @@ fn devices_of(p: &CompareDevicesParams) -> Result<Vec<String>, Problem> {
     }
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for (i, c) in clients.iter().enumerate() {
+        // A token that is no address, router name or workload is refused before any page is read.
+        for raw in c.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            let router = raw.len() > 9
+                && raw
+                    .get(..9)
+                    .is_some_and(|h| h.eq_ignore_ascii_case("hostname:"));
+            let workload = raw.split('/').count() == 3
+                && !raw.contains(':')
+                && raw.split('/').all(|x| !x.is_empty());
+            if !router && !workload && raw.parse::<std::net::IpAddr>().is_err() {
+                return Err(Problem::invalid(format!(
+                    "`client`: `{raw}` is not an IP address, a router name or a Kubernetes workload"
+                ))
+                .hint("Give addresses, `hostname:<label>`, or workloads as namespace/kind/name, comma-separated."));
+            }
+        }
         for t in tokens_of(c) {
             if let Some(&other) = seen.get(&t)
                 && other != i
@@ -377,9 +397,16 @@ impl Tally {
     /// The names newer than `floor` (every device was read at least that far), those every device blocked first.
     fn into_answer(self, reads: &[Read], window: Span, from_us: u64) -> DeviceCompare {
         let n = reads.len();
-        let stopped: Vec<&Read> = reads.iter().filter(|r| r.stopped.is_some()).collect();
-        let floor = stopped.iter().map(|r| r.oldest).max();
+        // A device that stopped before any row was read (`unreadDevices`) says nothing about how far back the
+        // others can be compared, and has no oldest row: it is left out of the span.
+        let floor = reads
+            .iter()
+            .filter(|r| r.stopped.is_some() && r.rows_read > 0)
+            .map(|r| r.oldest)
+            .max()
+            .map(|f| f.max(from_us));
         let covered = floor.unwrap_or(from_us);
+        let end_us = window.1.saturating_mul(1_000_000);
         let mut sums: BTreeMap<usize, Sum> = BTreeMap::new();
         for h in self.hits.iter().filter(|h| floor.is_none_or(|f| h.ts > f)) {
             let e = sums
@@ -432,10 +459,11 @@ impl Tally {
                 client: r.client.clone(),
                 rows_read: r.rows_read,
                 stopped: r.stopped.clone(),
-                covered_from_us: if r.stopped.is_some() {
-                    r.oldest
-                } else {
-                    from_us
+                covered_from_us: match (r.stopped.is_some(), r.rows_read) {
+                    (false, _) => from_us,
+                    // Nothing read: nothing is covered, so the end of the window.
+                    (true, 0) => end_us,
+                    (true, _) => r.oldest.max(from_us),
                 },
             })
             .collect();
@@ -487,10 +515,12 @@ pub(crate) fn permit(who: i64, node: usize) -> Result<Permit, Problem> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if b.iter().filter(|(_, n)| *n == node).count() >= MAX_CONCURRENT || b.contains(&(who, node)) {
-        return Err(Problem::unavailable(
+        return Err(Problem::new(
+            crate::problem::Code::CompareBusy,
             "a comparison of yours, or as many as this node allows, is still being read",
         )
-        .hint("Wait for the other comparison to finish, then ask again. DNS is unaffected."));
+        .hint("Wait for the other comparison to finish, then ask again. DNS is unaffected.")
+        .retry_after(MAX_READ.as_secs()));
     }
     b.push((who, node));
     Ok(Permit(who, node))
@@ -517,6 +547,7 @@ pub(crate) async fn run(
     shared: Shared,
     p: CompareDevicesParams,
     bounds: Bounds,
+    place: Option<std::sync::Arc<Permit>>,
 ) -> Result<DeviceCompare, Problem> {
     let backend = pick(&crate::request_backend(&shared), p.scope.as_deref())?;
     let clients = devices_of(&p)?;
@@ -554,7 +585,13 @@ pub(crate) async fn run(
                 ..QueryParams::default()
             };
             let bk = std::sync::Arc::clone(&backend);
-            let page = blocking(move || bk.queries(&q, from_us, to_us, PAGE)).await?;
+            // The place is held until the page being read is done, even if the client has gone.
+            let held = place.clone();
+            let page = blocking(move || {
+                let _held = held;
+                bk.queries(&q, from_us, to_us, PAGE)
+            })
+            .await?;
             tally.scanned.segments += page.scanned.segments;
             tally.scanned.blocks_read += page.scanned.blocks_read;
             tally.scanned.blocks_total += page.scanned.blocks_total;

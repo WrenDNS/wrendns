@@ -15992,7 +15992,7 @@
           {
             "name": "client",
             "in": "query",
-            "description": "A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or\nseveral addresses of one device, comma-separated. Repeat it for each device: two to eight.",
+            "description": "A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or\nseveral addresses of one device, comma-separated. Repeat it for each device: two to eight. Two\ndevices may not name the same address; only addresses written out are compared (a router name or\nworkload is not resolved for that check).",
             "required": false,
             "schema": {
               "type": "array",
@@ -16060,7 +16060,7 @@
             }
           },
           "503": {
-            "description": "The query log is off, or a comparison of yours (or four on this node) is still being read.",
+            "description": "The query log is off (`unavailable`), or a comparison of yours (or four on this node) is still being read (`compare_busy`, with Retry-After).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27736,7 +27736,8 @@
           "upgrade_unsupported",
           "redirect_off_companion",
           "companion_timeout",
-          "companion_busy"
+          "companion_busy",
+          "compare_busy"
         ]
       },
       "CompanionCertInfo": {

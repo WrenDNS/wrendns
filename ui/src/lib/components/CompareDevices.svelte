@@ -36,7 +36,12 @@
       .catch(() => {})
       .finally(() => (ready = true));
   });
-  const resolve = (v: string) => (known.some((k) => k.value === v) || typedClient(v) ? v : (known.find((k) => k.label.toLowerCase() === v.toLowerCase())?.value ?? v));
+  // A value in the address is a device the picker knows, an address or a router name (written in its usual form), or
+  // the name of a configured device (only that: a name a device sets for itself never stands for it).
+  const resolve = (v: string) =>
+    known.some((k) => k.value === v)
+      ? v
+      : (typedClient(v)?.value ?? known.find((k) => k.configured && k.configured.toLowerCase() === v.toLowerCase())?.value ?? v);
   const urlDevices = $derived(ready ? [...new Set(route.params.getAll('device').filter(Boolean).map(resolve))] : []);
   const urlFrom = $derived(route.params.get('from') ?? '-1h');
   let sel = $state<string[]>([]);
@@ -108,6 +113,13 @@
       actionError = err;
     }
   }
+  // The start of the shared span, when it is later than the window's: never a date out of range.
+  const spanSince = $derived.by(() => {
+    const r = result;
+    if (!r || !(r.coveredFromUs > r.from * 1_000_000) || r.coveredFromUs > r.to * 1_000_000) return '';
+    const d = new Date(r.coveredFromUs / 1000);
+    return Number.isNaN(d.getTime()) ? '' : logDate(d.toISOString());
+  });
   const why = $derived(
     result?.stoppedEarly === 'rows'
       ? 'a device had more blocked queries than are read for one comparison'
@@ -155,9 +167,9 @@
     {#if result.unreadDevices?.length}
       <div class="notice warn small" data-testid="compare-unread">Nothing was read for {result.unreadDevices.map(label).join(', ')} before the time ran out, so its counts are 0 for no reason.</div>
     {/if}
-    {#if result.coveredFromUs > result.from * 1_000_000}
+    {#if spanSince}
       <div class="notice small" data-testid="compare-span">
-        Every device is counted over the same span: queries since {logDate(new Date(result.coveredFromUs / 1000).toISOString())}. A device that had more blocked queries than are read was read back only that far, so older queries of the others are left out.
+        Every device is counted over the same span: queries since {spanSince}. A device that had more blocked queries than are read was read back only that far, so older queries of the others are left out.
       </div>
     {/if}
     {#if result.missingNodes?.length}

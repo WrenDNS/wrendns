@@ -42,7 +42,7 @@ export async function ruleKeys(devs: CompareDev[]): Promise<string[]> {
     for (const t of tokens) {
       if (isRouterKey(t)) {
         leases ??= (await api.dhcpLeases().catch(() => ({ items: [] as S['DhcpLease'][] }))).items;
-        const want = routerLabelOf(t);
+        const want = routerLabel(routerLabelOf(t));
         const ips = [...new Set(liveRouterLeases(leases).filter((l) => routerLabel(l.hostname!) === want).map((l) => l.ip))];
         if (ips.length !== 1) {
           throw new ActionError(
