@@ -353,7 +353,7 @@ test('obs_017 an exemplar opens its query in the log', async () => {
 
 test('live view streams new queries', async () => {
   await page.goto('/#/queries?status=blocked');
-  await page.getByLabel('Live').check();
+  await page.getByLabel('Live', { exact: true }).check();
   await expect(page.locator('.live-toggle .badge')).toHaveText('streaming');
   await expect(page.locator('table.log tbody tr')).toHaveCount(0);
   await expect(async () => {
@@ -364,7 +364,7 @@ test('live view streams new queries', async () => {
   expect(await query('nas.e2e.test')).toBe(0);
   await page.waitForTimeout(800);
   await expect(page.locator('table.log tbody tr', { hasText: 'nas.e2e.test' })).toHaveCount(0);
-  await page.getByLabel('Live').uncheck();
+  await page.getByLabel('Live', { exact: true }).uncheck();
 });
 
 // REQ: OBS-008 — Live starts empty: a page of the query log that was still loading when Live was
@@ -382,7 +382,7 @@ test('obs_008 a late query-log answer does not fill the live view', async () => 
   });
   try {
     await page.goto('/#/queries?status=blocked');
-    await page.getByLabel('Live').check();
+    await page.getByLabel('Live', { exact: true }).check();
     await expect(page.locator('.live-toggle .badge')).toHaveText('streaming');
     release(); // the older answer arrives now: blocked queries from earlier tests are in it
     await page.waitForTimeout(1000);
@@ -390,7 +390,7 @@ test('obs_008 a late query-log answer does not fill the live view', async () => 
   } finally {
     release();
     await page.unroute(pageLoads);
-    await page.getByLabel('Live').uncheck();
+    await page.getByLabel('Live', { exact: true }).uncheck();
   }
 });
 
@@ -2195,12 +2195,12 @@ test('api_010 name a device from the dashboard', async () => {
   await page.goto('/#/queries');
   await expect(page.locator('table.log tbody tr').first()).toContainText('Test laptop');
   // New queries in the live tail carry the name too.
-  await page.getByLabel('Live').check();
+  await page.getByLabel('Live', { exact: true }).check();
   await expect(page.locator('.live-toggle .badge')).toContainText('streaming');
   await query('api010.nas.e2e.test').catch(() => -1); // no upstream: logged as servfail
   const liveRow = page.locator('table.log tbody tr', { hasText: 'api010.nas.e2e.test' });
   await expect(liveRow).toContainText('Test laptop');
-  await page.getByLabel('Live').uncheck();
+  await page.getByLabel('Live', { exact: true }).uncheck();
 });
 
 // REQ: API-010 (T24.9, ADR-973) — a device its router named ("Kitchen Tablet" in DHCP) is matched
