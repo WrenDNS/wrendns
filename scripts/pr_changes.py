@@ -23,8 +23,9 @@ UNKNOWN PATHS RUN EVERYTHING. CODE is the default for any path no explicit rule 
 directory or file the lists do not know runs every job. `code` is true when any path is CODE; `ui` is
 true when `code` is true or any path is UI; `native` is true when `code` is true or any path is NATIVE;
 `cmdb` is true when `code` is true or any path is CMDB; `companion` is true when any path is COMPANION
-(the tools are not in the node's tiers, so a code change does not run them and a tools change does not
-run the node's tiers). The cmdb job formats, lints and tests the
+or under docs/companions/ (the contract, schemas, vectors and helper that tools/companion-conformance
+reads; those paths are also CODE). The tools are not in the node's tiers, so a code change does not run
+them and a tools change does not run the node's tiers. The cmdb job formats, lints and tests the
 companion's crate alone, so a change inside it does not run the node's whole tier; the shared crates it
 links (`wrendns-observation`, `wrendns-sqlite`), the crate's manifest and the lockfile are CODE.
 
@@ -55,7 +56,12 @@ CODE_RULES = (
     "scripts/pr_ok.py",  # the pr-ok verdict, likewise
     "crates/wrendns-cmdb/Cargo.toml",  # a new dependency runs cargo-deny and the whole tier
     "crates/wrendns-cmdb/tests/deps.rs",  # reads Cargo.lock, which only CODE paths change
+    "docs/companions/",  # the contract, schemas, vectors and helper: UI and Rust interop tests read them
 )
+
+# Also read by the companion job (tools/companion-conformance/test.mjs reads these). They stay CODE;
+# decide() additionally turns the companion output on for them.
+COMPANION_CONTRACT_RULES = ("docs/companions/",)
 
 # Read only by the cmdb job: the companion's own sources and tests (T31.11a; its Cargo.toml is CODE).
 CMDB_RULES = ("crates/wrendns-cmdb/",)
@@ -133,7 +139,7 @@ def decide(paths: list[str]) -> dict[str, bool]:
         "ui": code or "UI" in classes,
         "native": code or "NATIVE" in classes,
         "cmdb": code or "CMDB" in classes,
-        "companion": "COMPANION" in classes,
+        "companion": "COMPANION" in classes or any(_under(p, COMPANION_CONTRACT_RULES) for p in paths),
     }
 
 

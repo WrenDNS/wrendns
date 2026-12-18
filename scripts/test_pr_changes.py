@@ -143,6 +143,23 @@ class Decide(unittest.TestCase):
             pr_changes.decide(["crates/a/src/lib.rs", "tools/companion-gate/package.json"])["companion"], True
         )
 
+    def test_t31_24_companion_contract_runs_the_companion_job(self):
+        # tools/companion-conformance/test.mjs reads docs/companions/ (the helper, vectors, schemas, contract).
+        for p in (
+            "docs/companions/wrendns-companion.js",
+            "docs/companions/contract-v1.md",
+            "docs/companions/vectors/assertion-vectors.json",
+            "docs/companions/schemas/self.schema.json",
+        ):
+            self.assertEqual(pr_changes.classify(p), "CODE", p)
+            self.assertEqual(
+                pr_changes.decide([p, "README.md"]),
+                {"code": True, "ui": True, "native": True, "cmdb": True, "companion": True},
+                p,
+            )
+        self.assertEqual(pr_changes.decide(["docs/companions/vectors/assertion-vectors.json"])["companion"], True)
+        self.assertEqual(pr_changes.decide(["docs/design/x.md", "README.md"])["companion"], False)
+
     def test_dsc_918_companion_manifest_and_shared_crates_run_everything(self):
         for p in (
             "crates/wrendns-cmdb/Cargo.toml",
