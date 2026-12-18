@@ -10,8 +10,11 @@
 //! `{"error", "code"}`. The cookies are `__Host-` cookies: `Secure`, `HttpOnly`,
 //! `SameSite=Strict`, `Path=/`, host-only. A ticket, a nonce or a cookie is never logged.
 //!
-//! The other contract endpoints (`manifest`, `health`, `revoke`, `embed`, `launch`, `callback`,
-//! `frame-origins`) are T31.24's.
+//! `GET frame-origins` (T31.11c: the companion's own sign-in page needs the list to post `hello`
+//! to its parent) answers `{"frame_origins": [...]}` with `Cache-Control: max-age=60`, an empty
+//! list while the companion is not paired; `GET embed` is the companion's own page
+//! ([`crate::ui::embed`]). The other contract endpoints (`manifest`, `revoke`, `launch`,
+//! `callback`) are T31.24's.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -39,6 +42,24 @@ pub fn router() -> Router<App> {
         .route(&format!("{PREFIX}/handoff"), post(handoff))
         .route(&format!("{PREFIX}/session"), get(session))
         .route(&format!("{PREFIX}/end"), post(end))
+        .route(&format!("{PREFIX}/frame-origins"), get(frame_origins))
+}
+
+/// REQ: DSC-918 (T31.11c; contract section 7.14.7, table row `GET frame-origins`) - the node
+/// origins this companion's pages may be framed by and post `hello` to. It reveals nothing the
+/// pages' own `frame-ancestors` header does not, so it checks no `Origin`.
+async fn frame_origins(State(app): State<App>) -> Response {
+    let list = app
+        .signin
+        .as_ref()
+        .map(|s| s.frame_origins())
+        .unwrap_or_default();
+    let mut r = axum::Json(json!({ "frame_origins": list })).into_response();
+    r.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("max-age=60"),
+    );
+    r
 }
 
 /// The value of a cookie in the request; only the exact name counts.

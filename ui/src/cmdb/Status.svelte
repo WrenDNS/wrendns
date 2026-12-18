@@ -1,0 +1,78 @@
+<script lang="ts">
+  // REQ: DSC-918, DSC-920 (T31.11c) - the status page: `GET /api/v1/status` as a person reads it.
+  // The action comes first; the store's longer counts fold away.
+  import { bytes, when, type Status } from './api';
+  import HelpButton from './HelpButton.svelte';
+
+  let { status, onrefresh, busy }: { status: Status; onrefresh: () => void; busy: boolean } = $props();
+  const ni = $derived(status.node_import);
+  const s = $derived(status.settings);
+</script>
+
+<section class="page" data-testid="cmdb-status">
+  <div class="title-row">
+    <h1>Status</h1>
+    <HelpButton id="cmdb-companion-status" />
+  </div>
+  <div class="actions">
+    <button type="button" onclick={onrefresh} disabled={busy} data-testid="cmdb-refresh">Refresh</button>
+    <span class="muted">Signed in as {status.you.name} ({status.you.role})</span>
+  </div>
+
+  <div class="card">
+    <h2>Configuration items</h2>
+    <dl class="kv">
+      <dt>Configuration items</dt><dd data-testid="cmdb-cis">{status.cis}</dd>
+      <dt>Source records</dt><dd data-testid="cmdb-records">{status.source_records}</dd>
+      <dt>Records not linked to an item</dt><dd>{status.unlinked_records}</dd>
+    </dl>
+  </div>
+
+  <div class="card" data-testid="cmdb-pull">
+    <h2>The pull from WrenDNS</h2>
+    {#if !s.node_url}
+      <p class="muted">No WrenDNS node is set (<code>WRENDNS_CMDB_NODE_URL</code>): the CMDB takes records through its own API only.</p>
+    {:else if !s.pull}
+      <p class="notice warn" role="status" data-testid="cmdb-pull-off">
+        The pull is off: {s.node_token_problem ?? 'there is no node token.'}
+      </p>
+    {:else}
+      <dl class="kv">
+        <dt>Node</dt><dd><code>{s.node_url}</code></dd>
+        <dt>Last pull</dt><dd>{when(status.pull.last_ms)}</dd>
+        <dt>Last good pull</dt><dd>{when(status.pull.last_ok_ms)}</dd>
+        <dt>Snapshots taken</dt><dd>{status.pull.snapshots}</dd>
+      </dl>
+      {#if status.pull.error}<p class="notice bad" role="alert">{status.pull.error}</p>{/if}
+    {/if}
+  </div>
+
+  <div class="card" data-testid="cmdb-node-import">
+    <div class="title-row">
+      <h2>Import of the node's CMDB</h2>
+      <HelpButton id="cmdb-companion-node-import" />
+    </div>
+    {#if ni.waiting}
+      <p class="notice warn" role="status" data-testid="cmdb-node-import-waiting">
+        The pull waits for the import ({ni.waiting.state}): {ni.waiting.error ?? ni.waiting.reason}
+      </p>
+    {/if}
+    <dl class="kv">
+      <dt>Imported</dt><dd data-testid="cmdb-node-import-last">{when(ni.last_ms)}</dd>
+      <dt>Skipped</dt><dd data-testid="cmdb-node-import-skipped">{ni.skipped_ms ? when(ni.skipped_ms) : 'no'}</dd>
+    </dl>
+  </div>
+
+  <details class="card">
+    <summary>The store</summary>
+    <dl class="kv">
+      <dt>Disk used</dt><dd>{bytes(status.used_bytes)} of {status.max_disk_mib} MiB</dd>
+      <dt>Crosswalk rows</dt><dd>{status.crosswalk_rows}</dd>
+      <dt>Aliases</dt><dd>{status.aliases}</dd>
+      <dt>Window rows</dt><dd>{status.window_rows}</dd>
+      <dt>Runs</dt><dd>{status.runs}</dd>
+      <dt>Bodies</dt><dd>{status.bodies}</dd>
+      <dt>Outbound rows over the cap</dt><dd>{status.outbound_capped}</dd>
+    </dl>
+  </details>
+</section>

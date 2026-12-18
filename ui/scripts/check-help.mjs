@@ -21,6 +21,8 @@ function walk(dir) {
     }
   }
 }
+// REQ: DSC-918 (T31.11c) - src/ includes the companion's pages (src/cmdb/); their topics are the
+// `cmdb-companion-*` ones, bundled by vite.cmdb.config.ts.
 walk(resolve(here, '../src'));
 
 const errors = [];

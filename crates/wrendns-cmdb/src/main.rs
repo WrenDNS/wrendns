@@ -16,6 +16,8 @@
 //!                     WRENDNS_CMDB_BACKUP_PASSPHRASE, or asked at the terminal; never an argument)
 //! wrendns-cmdb pair --bundle F          store the node's pairing bundle (the real sign-in)
 //! wrendns-cmdb accept-tenant --iss ISS (--tenant T | --none)
+//! wrendns-cmdb health [--url http://127.0.0.1:8090/healthz]   exit 0 when the companion
+//!                     answers (the image's HEALTHCHECK, the compose healthcheck)
 //! ```
 //!
 //! Settings: `--data-dir`, `--listen`, `--node-url`, `--node-token-file`, `--node-ca`,
@@ -61,6 +63,25 @@ async fn main() {
         out(concat!("wrendns-cmdb ", env!("CARGO_PKG_VERSION")));
         return;
     }
+    // REQ: DSC-918 (T31.11c) - the health check needs no data directory and no store: a
+    // container's HEALTHCHECK runs it beside the serving process.
+    if cmd == "health" {
+        let url = value_of(rest, "--url").unwrap_or_else(|| {
+            let listen = value_of(rest, "--listen")
+                .or_else(|| std::env::var("WRENDNS_CMDB_LISTEN").ok())
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| wrendns_cmdb::config::DEFAULT_LISTEN.into());
+            match listen.trim().parse() {
+                Ok(a) => wrendns_cmdb::health::url_of(a),
+                Err(e) => fail(&format!("--listen `{listen}`: {e}")),
+            }
+        });
+        match wrendns_cmdb::health::probe(&url, std::time::Duration::from_secs(5)) {
+            Ok(()) => out("ok"),
+            Err(e) => fail(&format!("health: {e}")),
+        }
+        return;
+    }
     let cfg = Config::from_args(rest, |k| std::env::var(k).ok(), !cfg!(debug_assertions))
         .unwrap_or_else(|e| fail(&e));
     if let Err(e) = std::fs::create_dir_all(&cfg.data_dir) {
@@ -85,7 +106,7 @@ async fn main() {
         "accept-tenant" => accept_tenant(&db, rest),
         "serve" => serve(db, cfg).await,
         other => fail(&format!(
-            "`{other}` is not a command: serve, rebuild, import, import-node, skip-node-import, backup, restore, pair, accept-tenant, version"
+            "`{other}` is not a command: serve, rebuild, import, import-node, skip-node-import, backup, restore, pair, accept-tenant, health, version"
         )),
     }
 }
@@ -189,7 +210,13 @@ async fn import_node(db: &Db, cfg: &Config, args: &[String]) {
         node_import::from_text(&text).and_then(|ex| node_import::apply(db, &ex, now_ms()))
     } else {
         let Some(feed) = feed_of(cfg) else {
-            fail("import-node needs --node-url and a node token (or --file with a saved export)")
+            fail(&format!(
+                "import-node needs --node-url and a node token (or --file with a saved export){}",
+                cfg.node_token_problem
+                    .as_deref()
+                    .map(|p| format!(": {p}"))
+                    .unwrap_or_default()
+            ))
         };
         node_import::import(db, &feed, now_ms()).await
     };
@@ -369,7 +396,18 @@ async fn serve(db: Db, cfg: Config) {
         dev_token: cfg.dev_token.as_deref().map(Arc::from),
         max_disk_mib: cfg.max_disk_mib,
         signin: signin.clone(),
+        settings: Arc::new(cfg.settings()),
     };
+    // REQ: DSC-918 (T31.11c) - a missing or unreadable token file is said once, here and in the
+    // status; the companion still starts (a first start comes before the token exists).
+    if let Some(p) = &cfg.node_token_problem {
+        tracing::warn!("{p}");
+    }
+    if cfg.node_token_file_open {
+        tracing::warn!(
+            "the node token file can be read by other users: make it mode 0400, owned by the companion's user"
+        );
+    }
     match &signin {
         Some(s) => {
             tracing::info!(origin = s.origin(), "the sign-in through WrenDNS is on");
@@ -408,6 +446,10 @@ async fn serve(db: Db, cfg: Config) {
             }
             pull::run(db2, feed, peer).await;
         });
+    } else if cfg.node_url.is_some() {
+        tracing::warn!(
+            "a node is configured but there is no node token: the pull is off until the token file exists and the companion restarts"
+        );
     } else {
         tracing::info!("no node is configured: the companion takes records through its API only");
     }

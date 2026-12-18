@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* REQ: DSC-918 (T31.11c) - the companion's pages: brand tokens only (src/brand.css), flat, sentence case. */
+:root {
+  --bg: var(--brand-surface);
+  --surface: var(--brand-surface-raised);
+  --line: var(--brand-line);
+  --ink: var(--brand-ink);
+  --muted: var(--brand-ink-muted);
+  --accent: var(--brand-sky-strong);
+  --on-accent: var(--brand-on-sky-strong);
+  --focus: var(--brand-focus-ring);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--type-body-font);
+  font-size: var(--type-body-sm-size);
+  line-height: var(--type-body-sm-line);
+}
+.shell { max-width: 960px; margin: 0 auto; padding: var(--space-4); }
+.shell.embedded { padding: var(--space-3); }
+.top { display: flex; align-items: center; gap: var(--space-6); padding-bottom: var(--space-4); border-bottom: 1px solid var(--line); margin-bottom: var(--space-4); }
+.brand { font-weight: var(--type-h3-weight); font-size: var(--type-h3-size); }
+nav { display: flex; gap: var(--space-2); }
+nav.compact { margin-bottom: var(--space-3); }
+nav a { color: var(--ink); text-decoration: none; padding: var(--space-1) var(--space-3); border-radius: var(--radius-sm); }
+nav a[aria-current='page'] { background: var(--brand-sky-soft); color: var(--accent); }
+a { color: var(--accent); }
+h1 { font-size: var(--type-h2-size); line-height: var(--type-h2-line); font-weight: var(--type-h2-weight); margin: 0; }
+h2 { font-size: var(--type-h3-size); line-height: var(--type-h3-line); font-weight: var(--type-h3-weight); margin: 0 0 var(--space-2); }
+h3 { font-size: var(--type-body-size); margin: 0; }
+.title-row { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); }
+.title-row h2 { margin: 0; }
+.page > .card, .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-4); margin-bottom: var(--space-4); }
+details.card > summary { cursor: pointer; font-weight: var(--type-label-weight); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.kv { display: grid; grid-template-columns: minmax(12rem, max-content) 1fr; gap: var(--space-1) var(--space-4); margin: 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; }
+code { font-family: var(--type-mono-font); font-size: var(--type-mono-sm-size); }
+.muted { color: var(--muted); }
+.notice { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); }
+.notice.warn { background: var(--brand-warn-soft); color: var(--brand-warn); }
+.notice.bad { background: var(--brand-alert-soft); color: var(--brand-alert); }
+.notice.ok { background: var(--brand-ok-soft); color: var(--brand-ok); }
+.steps li { margin-bottom: var(--space-2); }
+button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--brand-line-strong);
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-3);
+  cursor: pointer;
+}
+button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+button:disabled { color: var(--muted); background: var(--brand-surface-sunken); border-color: var(--line); cursor: not-allowed; }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; }
+button:focus-visible, a:focus-visible, summary:focus-visible, .help-panel:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.help-btn { width: 1.5rem; height: 1.5rem; padding: 0; border-radius: var(--radius-full); font-size: var(--type-label-size); }
+.help-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(24rem, 100%);
+  background: var(--surface);
+  border-left: 1px solid var(--brand-line);
+  box-shadow: var(--shadow-float);
+  padding: var(--space-4);
+  overflow: auto;
+  z-index: 10;
+}
+.help-panel header { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-3); }
+.help-panel .lead { font-size: var(--type-body-size); line-height: var(--type-body-line); }
+.help-panel .caution { color: var(--brand-warn); }
+.origins { padding-left: var(--space-6); }
