@@ -43,6 +43,16 @@ pub(crate) fn books() -> &'static std::sync::Mutex<call::Books> {
     BOOKS.get_or_init(Default::default)
 }
 
+/// REQ: AGT-904 (design section 5 item 4) - the Anthropic key for the model client: the one
+/// reader of the secret (`SecretStore::get_assistant_key`); every `*_ref` credential field is
+/// refused it, so it goes only to the Anthropic API through [`client::Client`].
+pub(crate) fn api_key(store: &crate::secrets::SecretStore) -> Option<client::ApiKey> {
+    store
+        .get_assistant_key()
+        .ok()
+        .map(|v| client::ApiKey::new(zeroize::Zeroizing::new(v.expose().to_owned())))
+}
+
 /// Nano-dollars to US dollars, for the API's views.
 fn dollars(n: u64) -> f64 {
     // REQ: AGT-904 - a display value; the ledgers count in exact nano-dollars.
@@ -53,7 +63,10 @@ fn dollars(n: u64) -> f64 {
 
 /// REQ: AGT-904 (T59.2, design section 9) - the price table and the ledgers as the settings card
 /// and the usage view show them.
-pub(crate) fn status(now: i64) -> wrendns_api::assistant_api::AssistantStatus {
+pub(crate) fn status(
+    now: i64,
+    cfg: &wrendns_config::Config,
+) -> wrendns_api::assistant_api::AssistantStatus {
     use wrendns_api::assistant_api::{
         AssistantPersonDay, AssistantPrice, AssistantStatus, AssistantUsage,
     };
@@ -94,5 +107,13 @@ pub(crate) fn status(now: i64) -> wrendns_api::assistant_api::AssistantStatus {
             allowance_in_use: b.primary_unreachable,
             allowance_spent_usd: dollars(a.month_spent),
         },
+        call_floor_usd: wrendns_config::assistant::call_floor_usd(
+            wrendns_config::assistant::CEILING_RATES_USD_PER_MTOK,
+        ),
+        conversation_floor_usd: wrendns_config::assistant::call_floor_usd(
+            wrendns_config::assistant::DEAREST_MODEL_RATES_USD_PER_MTOK,
+        ),
+        remote_chat: cfg.api.assistant_remote_chat,
+        remote_approve: cfg.api.assistant_remote_approve,
     }
 }

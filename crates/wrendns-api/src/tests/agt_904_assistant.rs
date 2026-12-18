@@ -45,3 +45,58 @@ async fn agt_904_assistant_writes_are_refused_relayed() {
         }
     }
 }
+
+/// REQ: AGT-904, API-913 (T59.2 AC3) - through the relay the card is read-only, not refused:
+/// `GET` settings answers with `canEdit` false and `GET` usage answers, for an admin's hosted
+/// session; the relay guard stops only the writes.
+#[tokio::test]
+async fn agt_904_relayed_reads_are_allowed_read_only() {
+    let (app, _fake) = app();
+    let (cookie, csrf) = app.relayed_hosted_session(Role::Admin);
+    for uri in ["/api/v1/assistant/settings", "/api/v1/assistant/usage"] {
+        let mut r = with_session(&cookie, &csrf, "GET", uri, serde_json::Value::Null);
+        r.extensions_mut().insert(ThroughTunnel);
+        let (s, _, v) = send(&app, r).await;
+        assert_eq!(s, StatusCode::OK, "{uri}: {v}");
+        if uri.ends_with("settings") {
+            assert_eq!(v["canEdit"], false, "{v}");
+            assert_eq!(v["settings"]["monthly_cap_usd"], 5.0, "{v}");
+        } else {
+            assert!(v.get("usage").is_some(), "{v}");
+        }
+    }
+}
+
+/// REQ: AGT-904, API-913 (T59.2 AC8) - the node-local opt-ins for using the assistant through the
+/// relay (`assistant-remote`) are a guarded change: refused through the relay (403
+/// `remote_not_allowed`), preview and apply alike, even with `allow_remote_guarded` on.
+#[tokio::test]
+async fn agt_904_assistant_remote_opt_ins_are_refused_relayed() {
+    let (app, fake) = app();
+    *fake.cloud_state.lock().unwrap() = Some(crate::cloud_api::CloudStatus {
+        allow_remote_guarded: true,
+        allow_remote_admin: true,
+        ..crate::cloud_api::CloudStatus::unlinked()
+    });
+    let (cookie, csrf) = app.relayed_hosted_session(Role::Admin);
+    let value = serde_json::json!({"remote_chat": true, "remote_approve": true});
+    for (uri, body) in [
+        (
+            "/api/v1/guarded/assistant-remote/preview",
+            serde_json::json!({"value": value}),
+        ),
+        (
+            "/api/v1/guarded/assistant-remote",
+            serde_json::json!({"value": value, "previewId": "p", "confirm": "node assistant-remote"}),
+        ),
+    ] {
+        let mut r = with_session(&cookie, &csrf, "POST", uri, body);
+        r.extensions_mut().insert(ThroughTunnel);
+        let (s, _, v) = send(&app, r).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("remote_not_allowed")),
+            "{uri}: {v}"
+        );
+    }
+}

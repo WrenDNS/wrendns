@@ -5,8 +5,14 @@
   // monthly cap (raising it needs a fresh sign-in), the per-person daily budget, the conversation
   // budget, retention, placeholders by default and viewers; this month's usage and the price table.
   // Admins change it from the node's own network; operators and relayed sessions see it read-only.
+  // While it is on, every budget must hold one call's largest reservation (the floors the node reports);
+  // the card says which value is too small before the server refuses it. This node's two opt-ins for the
+  // cloud relay (chat, approve) are a guarded change (`assistant-remote`), never made through the relay.
+  import { onMount } from 'svelte';
   import { api, ApiError, type S } from '../api';
+  import { refreshGuarded } from '../guarded.svelte';
   import ErrorNote from './ErrorNote.svelte';
+  import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
   import SecretField from './SecretField.svelte';
 
@@ -29,6 +35,8 @@
   let error = $state<unknown>(null);
   let saved = $state('');
   let busy = $state(false);
+  let remoteChat = $state(false);
+  let remoteApprove = $state(false);
 
   const num = (v: unknown) => (typeof v === 'number' ? String(v) : '');
   const txt = (v: string | number | null | undefined) => String(v ?? '').trim();
@@ -50,6 +58,8 @@
         pseudonymize: s.pseudonymize !== false,
         viewers: s.viewers === true,
       };
+      remoteChat = v.status.remoteChat;
+      remoteApprove = v.status.remoteApprove;
       loadError = null;
     } catch (e) {
       loadError = e;
@@ -58,6 +68,25 @@
   $effect(() => {
     void load();
   });
+  onMount(() => void refreshGuarded());
+
+  /** REQ: AGT-904 — the values below one call's largest reservation, while the assistant is on. */
+  const floorProblems = $derived.by(() => {
+    if (!view || !draft || !draft.enabled) return [] as string[];
+    const out: string[] = [];
+    const floor = view.status.callFloorUsd;
+    const cap = txt(draft.monthly_cap_usd) ? Number(draft.monthly_cap_usd) : null;
+    const daily = txt(draft.daily_budget_usd) ? Number(draft.daily_budget_usd) : cap != null ? cap * 0.2 : null;
+    if (cap != null && cap < floor) out.push(`the monthly cap is below one call's reservation of $${floor.toFixed(3)}`);
+    else if (daily != null && daily < floor)
+      out.push(txt(draft.daily_budget_usd)
+        ? `each person's daily budget is below one call's reservation of $${floor.toFixed(3)}`
+        : `the default daily budget (20 % of the cap, $${daily.toFixed(2)}) is below one call's reservation of $${floor.toFixed(3)}: set a daily budget, or a cap of at least $${(floor * 5).toFixed(3)}`);
+    if (Number(draft.conversation_budget_usd) < view.status.conversationFloorUsd)
+      out.push(`one conversation's budget is below one call on Claude Opus 5.5 ($${view.status.conversationFloorUsd.toFixed(2)})`);
+    return out;
+  });
+  const remoteDirty = $derived(!!view && (remoteChat !== view.status.remoteChat || remoteApprove !== view.status.remoteApprove));
 
   const editable = $derived(view?.canEdit === true);
   const fileSet = (k: string) => view?.setByFile.includes(k) === true;
@@ -164,6 +193,16 @@
         Viewers may ask questions (they never approve changes)
       </label>
     </fieldset>
+    <p class="small muted" data-testid="assistant-floor">
+      One call reserves up to {usd(view.status.callFloorUsd)} (16,000 output tokens at the dearest rate): while it is on, the
+      monthly cap and each person's daily budget must hold at least that, and a conversation budget at least
+      {usd(view.status.conversationFloorUsd)}.
+    </p>
+    {#if floorProblems.length}
+      <div class="notice warn small" role="status" data-testid="assistant-floor-warning">
+        Every call would be refused: {floorProblems.join('; ')}.
+      </div>
+    {/if}
     {#if view.setByFile.length}
       <p class="small muted">Set by the configuration file: {view.setByFile.join(', ')}.</p>
     {/if}
@@ -177,6 +216,28 @@
     {/if}
     {#if error}<ErrorNote {error} />{/if}
     {#if saved}<p class="small" data-testid="assistant-saved">{saved}</p>{/if}
+
+    <h4>Through the remote connection</h4>
+    <div data-testid="assistant-remote">
+      <p class="small muted">
+        This node's own switches for using the assistant when you are signed in through WrenDNS Cloud. Both are off until
+        you turn them on here, from the node's own network, after a fresh sign-in; they can never be turned on through the
+        remote connection itself.
+      </p>
+      <label class="small" data-setting="api.assistant_remote_chat">
+        <input type="checkbox" bind:checked={remoteChat} disabled={!editable} data-testid="assistant-remote-chat"
+          onchange={() => { if (!remoteChat) remoteApprove = false; }} />
+        Chat with the assistant through the remote connection
+      </label>
+      <label class="small" data-setting="api.assistant_remote_approve">
+        <input type="checkbox" bind:checked={remoteApprove} disabled={!editable || !remoteChat} data-testid="assistant-remote-approve" />
+        Approve its proposals through the remote connection (needs chat)
+      </label>
+      {#if editable}
+        <GuardedChange id="assistant-remote" label="Assistant through the remote connection"
+          value={{ remote_chat: remoteChat, remote_approve: remoteApprove }} disabled={!remoteDirty} onDone={load} />
+      {/if}
+    </div>
 
     <h4>Usage</h4>
     <p class="small" data-testid="assistant-usage">

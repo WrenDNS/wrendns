@@ -3564,6 +3564,8 @@ impl Default for QlogConfig {
 /// only to clients in `[access] allowed_networks` (ADR-029).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
+// REQ: AGT-904 - independent switches, each its own setting.
+#[allow(clippy::struct_excessive_bools)]
 pub struct ApiConfig {
     pub enabled: bool,
     /// Where the API listens (default `0.0.0.0:8053`).
@@ -3629,6 +3631,18 @@ pub struct ApiConfig {
     /// certificate key (`tls_pins`). Node-local. Default: empty (the node derives its origins).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub companion_origins: Vec<SafeString>,
+    /// REQ: AGT-904, API-913 (T59.2; ADR-1149 decision 5 as amended 2026-12-17; design section
+    /// 6.7) - whether a person signed in through the WrenDNS Cloud relay may chat with the
+    /// troubleshooting assistant on this node. Node-local and guarded (`assistant-remote`): turned
+    /// on only from the node's own network after a fresh sign-in, never through the relay, whatever
+    /// `allow_remote_guarded` says. Default: off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub assistant_remote_chat: bool,
+    /// REQ: AGT-904, API-913 (T59.2; ADR-1149 decision 3 as amended) - whether a proposal may be
+    /// approved through the relay on this node (needs `assistant_remote_chat`). Node-local and
+    /// guarded (`assistant-remote`), like it. Default: off.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub assistant_remote_approve: bool,
 }
 
 /// REQ: API-902 — `[api] confirm_window_secs` when not set (ADR-956 §3).
@@ -3646,6 +3660,8 @@ impl Default for ApiConfig {
             confirm_window_secs: DEFAULT_CONFIRM_WINDOW_SECS,
             public_url: None,
             companion_origins: Vec::new(),
+            assistant_remote_chat: false,
+            assistant_remote_approve: false,
         }
     }
 }

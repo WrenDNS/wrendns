@@ -23093,9 +23093,23 @@
           "prices",
           "pricesChecked",
           "pricesStale",
-          "usage"
+          "usage",
+          "callFloorUsd",
+          "conversationFloorUsd",
+          "remoteChat",
+          "remoteApprove"
         ],
         "properties": {
+          "callFloorUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "One call's largest reservation at the table's ceiling, in US dollars: the monthly cap and\neach person's daily budget must hold at least this much while the assistant is on."
+          },
+          "conversationFloorUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "One call's largest reservation on the dearest model a conversation may ask for: the\nconversation budget must hold at least this much while the assistant is on."
+          },
           "prices": {
             "type": "array",
             "items": {
@@ -23109,6 +23123,14 @@
           "pricesStale": {
             "type": "boolean",
             "description": "The table is older than 180 days: the Anthropic Console's spend limit is the backstop."
+          },
+          "remoteApprove": {
+            "type": "boolean",
+            "description": "This node's guarded opt-in (`[api] assistant_remote_approve`): proposals may be approved\nthrough the relay here."
+          },
+          "remoteChat": {
+            "type": "boolean",
+            "description": "This node's guarded opt-in (`[api] assistant_remote_chat`, row `assistant-remote`): people\nsigned in through the WrenDNS Cloud relay may chat with the assistant here."
           },
           "usage": {
             "$ref": "#/components/schemas/AssistantUsage"

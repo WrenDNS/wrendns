@@ -84,6 +84,18 @@ pub struct AssistantStatus {
     /// The table is older than 180 days: the Anthropic Console's spend limit is the backstop.
     pub prices_stale: bool,
     pub usage: AssistantUsage,
+    /// One call's largest reservation at the table's ceiling, in US dollars: the monthly cap and
+    /// each person's daily budget must hold at least this much while the assistant is on.
+    pub call_floor_usd: f64,
+    /// One call's largest reservation on the dearest model a conversation may ask for: the
+    /// conversation budget must hold at least this much while the assistant is on.
+    pub conversation_floor_usd: f64,
+    /// This node's guarded opt-in (`[api] assistant_remote_chat`, row `assistant-remote`): people
+    /// signed in through the WrenDNS Cloud relay may chat with the assistant here.
+    pub remote_chat: bool,
+    /// This node's guarded opt-in (`[api] assistant_remote_approve`): proposals may be approved
+    /// through the relay here.
+    pub remote_approve: bool,
 }
 
 /// `GET /api/v1/assistant/settings`.

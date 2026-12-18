@@ -7629,11 +7629,33 @@ export interface components {
         };
         /** @description What the node reports besides the settings: its price table and the ledgers. */
         AssistantStatus: {
+            /**
+             * Format: double
+             * @description One call's largest reservation at the table's ceiling, in US dollars: the monthly cap and
+             *     each person's daily budget must hold at least this much while the assistant is on.
+             */
+            callFloorUsd: number;
+            /**
+             * Format: double
+             * @description One call's largest reservation on the dearest model a conversation may ask for: the
+             *     conversation budget must hold at least this much while the assistant is on.
+             */
+            conversationFloorUsd: number;
             prices: components["schemas"]["AssistantPrice"][];
             /** @description The day the price table was checked (`YYYY-MM-DD`). */
             pricesChecked: string;
             /** @description The table is older than 180 days: the Anthropic Console's spend limit is the backstop. */
             pricesStale: boolean;
+            /**
+             * @description This node's guarded opt-in (`[api] assistant_remote_approve`): proposals may be approved
+             *     through the relay here.
+             */
+            remoteApprove: boolean;
+            /**
+             * @description This node's guarded opt-in (`[api] assistant_remote_chat`, row `assistant-remote`): people
+             *     signed in through the WrenDNS Cloud relay may chat with the assistant here.
+             */
+            remoteChat: boolean;
             usage: components["schemas"]["AssistantUsage"];
         };
         /** @description What has been spent (design section 9, the usage view). */

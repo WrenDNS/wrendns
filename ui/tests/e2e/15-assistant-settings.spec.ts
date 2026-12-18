@@ -94,6 +94,70 @@ test('agt_904 the routes refuse an API token', async () => {
   }
 });
 
+test('agt_904 budgets below one call are flagged and refused with the reason', async () => {
+  await page.goto('/#/');
+  await page.goto('/#/settings?tab=assistant');
+  await expect(card().getByTestId('assistant-floor')).toContainText('$0.4250');
+  await expect(card().getByTestId('assistant-enabled')).toBeChecked();
+  await expect(card().getByTestId('assistant-floor-warning')).toHaveCount(0);
+  // A $2 cap leaves a default daily budget of $0.40, under one call's $0.425.
+  await card().getByTestId('assistant-cap').fill('2');
+  await expect(card().getByTestId('assistant-floor-warning')).toContainText('20 % of the cap');
+  await card().getByTestId('assistant-save').click();
+  await expect(card().getByRole('alert')).toContainText('daily_budget_usd');
+  await expect(card().getByRole('alert')).toContainText('20 %');
+  // A $0.10 conversation budget holds no call on Claude Opus 5.5.
+  await card().getByTestId('assistant-cap').fill('12');
+  await card().getByTestId('assistant-conversation').fill('0.1');
+  await expect(card().getByTestId('assistant-floor-warning')).toContainText('Claude Opus 5.5');
+  await card().getByTestId('assistant-save').click();
+  await expect(card().getByRole('alert')).toContainText('conversation_budget_usd');
+  const v = await (await page.request.get('/api/v1/assistant/settings')).json();
+  expect(v.settings.monthly_cap_usd).toBe(12);
+  expect(v.settings.conversation_budget_usd).toBe(0.5);
+});
+
+test('agt_904 the remote opt-ins are a guarded change on this node', async () => {
+  await page.goto('/#/');
+  await page.goto('/#/settings?tab=assistant');
+  const box = card().getByTestId('assistant-remote');
+  for (const k of ['assistant_remote_chat', 'assistant_remote_approve']) await expect(box.locator(`[data-setting="api.${k}"]`), k).toHaveCount(1);
+  await expect(box.getByTestId('assistant-remote-approve')).toBeDisabled();
+  await expect(box.getByTestId('guarded-start-assistant-remote')).toBeDisabled();
+  const apply = async () => {
+    await box.getByTestId('guarded-start-assistant-remote').click();
+    await expect(box.getByTestId('guarded-preview')).toBeVisible();
+    const phrase = (await box.getByTestId('guarded-phrase').textContent()) ?? '';
+    await box.getByTestId('guarded-phrase-input').fill(phrase);
+    await box.getByTestId('guarded-apply').click();
+    const reauth = box.getByTestId('guarded-reauth');
+    if (await reauth.isVisible().catch(() => false)) {
+      await box.getByTestId('guarded-reauth-password').fill(ADMIN.pass);
+      await box.getByTestId('guarded-reauth-go').click();
+    }
+    await expect(box.getByTestId('guarded-done')).toBeVisible({ timeout: 30_000 });
+  };
+  // On: chat and approval through the relay; the review marks it as weakening security.
+  await box.getByTestId('assistant-remote-chat').check();
+  await box.getByTestId('assistant-remote-approve').check();
+  await box.getByTestId('guarded-start-assistant-remote').click();
+  await expect(box.getByTestId('guarded-weakens')).toBeVisible();
+  await expect(box.getByTestId('guarded-effect')).toContainText('approve its proposals');
+  await box.getByTestId('guarded-back').click();
+  await apply();
+  let v = await (await page.request.get('/api/v1/assistant/settings')).json();
+  expect([v.status.remoteChat, v.status.remoteApprove]).toEqual([true, true]);
+  // Off again: unchecking chat unchecks approval.
+  await page.goto('/#/');
+  await page.goto('/#/settings?tab=assistant');
+  await expect(box.getByTestId('assistant-remote-chat')).toBeChecked();
+  await box.getByTestId('assistant-remote-chat').uncheck();
+  await expect(box.getByTestId('assistant-remote-approve')).not.toBeChecked();
+  await apply();
+  v = await (await page.request.get('/api/v1/assistant/settings')).json();
+  expect([v.status.remoteChat, v.status.remoteApprove]).toEqual([false, false]);
+});
+
 /** A settings view as the server answers it, with `over` laid on top. */
 function view(over: Record<string, unknown> = {}) {
   return {
@@ -109,6 +173,10 @@ function view(over: Record<string, unknown> = {}) {
       pricesChecked: '2026-12-18',
       pricesStale: false,
       usage: { month: '2026-12', monthSpentUsd: 1.25, monthReservedUsd: 0, today: [], allowanceInUse: false, allowanceSpentUsd: 0 },
+      callFloorUsd: 0.425,
+      conversationFloorUsd: 0.34,
+      remoteChat: false,
+      remoteApprove: false,
     },
     ...over,
   };
