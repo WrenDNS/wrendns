@@ -904,18 +904,20 @@ async fn ds_signed(
     let mut s = handle.send(request(apex, RecordType::DS));
     let r = match tokio::time::timeout(budget, s.next()).await {
         Ok(Some(Ok(r))) => r,
-        // hickory returns a negative answer whose proof isn't secure as an error carrying
-        // the proof: for a DS, `Insecure` is NSEC3 opt-out (an unsigned delegation; a signed
-        // one needs its own NSEC3 record, so an opt-out span can't cover it).
+        // REQ: DNS-011 (fork #346 review) — hickory returns a negative answer whose proof isn't
+        // secure as an error carrying the proof, and never one that is (`!is_secure()` is the
+        // condition). In hickory 0.26.4 an `Insecure` proof here comes from one place only:
+        // NSEC3 records hashed with more iterations than the soft limit (`verify_nsec3`; an
+        // opt-out DS denial is a secure NODATA, judged below). RFC 9276 §3.2 lets a validator
+        // answer *that response* insecure; it doesn't prove the delegation unsigned (§6: a
+        // denial nobody checked proves nothing). Taken as a proof, a signed zone hashing with
+        // 51 to 500 iterations would let a forged SOA probe plus its genuine DS NODATA make
+        // the whole zone unsigned for `INSECURE_FOR`. So no denial in an error proves anything.
         Ok(Some(Err(NetError::Dns(hickory_net::DnsError::Nsec {
             proof, response, ..
         })))) => {
-            let has_ds = response
-                .answers
-                .iter()
-                .any(|a| a.record_type() == RecordType::DS);
-            tracing::debug!(%apex, ?proof, has_ds, "DNSSEC: unsigned-zone proof: DS denial");
-            return (!has_ds && matches!(proof, Proof::Secure | Proof::Insecure)).then_some(false);
+            tracing::debug!(%apex, ?proof, iterations = nsec3_max_iterations(&response), "DNSSEC: unsigned-zone proof: DS denial not secure, no proof");
+            return None;
         }
         other => {
             tracing::debug!(%apex, ?other, "DNSSEC: unsigned-zone proof: no DS answer");
