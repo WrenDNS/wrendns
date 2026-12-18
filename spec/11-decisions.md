@@ -7882,7 +7882,7 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 
 **Second amendment (owner, 2026-12-17, through the question tool, after a Fable recheck).** Filter settings in version 1 are on and off only (no list or RPZ source added by URL). Upstreams, forwarding and local records are restricted in version 1: upstreams only switched among those configured and the built-in presets; forward and local-record targets only private or LAN addresses; local records only for names under the local domains, enforced by the assistant's validator on the server at proposal and at Approve (the records route itself accepts any full name); anything else becomes a link. The recheck's other findings (boundaries for the placeholder pass, the opt-ins refused over the relay whatever `allow_remote_guarded` says, low impact limited to expiries of at most 24 hours and to devices not matched by host name, `trace_recursion` limited to whole names, an enum `qtype` and a configured upstream, the per-person daily ledger on the primary, a single writer of `[assistant]`, and CI checks for these) are in the design note's section 16.1.
 
-## ADR-1150 — How the match kinds of T58.3 behave: ranking, the log exclusions' `names`, the gate, the preview route (Proposed 2026-12-17; FLT-005, OBS-903, CLU-010; M58, T58.3; fills gaps in ADR-1148 point 4)
+## ADR-1150 — How the match kinds of T58.3 behave: ranking, the log exclusions' `names`, the gate, the preview route (Proposed 2026-12-17, Accepted 2026-12-18 with T58.3's benchmark; FLT-005, OBS-903, CLU-010; M58, T58.3; fills gaps in ADR-1148 point 4)
 
 **Context.** ADR-1148 point 4 says what a match kind is, not how the rest of the system treats it. T58.3 had to choose.
 
