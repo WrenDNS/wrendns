@@ -34,6 +34,12 @@
   import TelemetryOutputs from '../lib/components/TelemetryOutputs.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { iconPrefs, setIconPrefs } from '../lib/icons/prefs.svelte';
+  // Owner rule 2026-12-18: the Changes list sits below the actions and folds; open or closed is remembered.
+  const CHANGES_OPEN_KEY = 'wrendns.settings.changesOpen';
+  let changesOpen = $state(typeof localStorage !== 'undefined' && localStorage.getItem(CHANGES_OPEN_KEY) === '1');
+  $effect(() => {
+    try { localStorage.setItem(CHANGES_OPEN_KEY, changesOpen ? '1' : '0'); } catch { /* private mode */ }
+  });
   // REQ: API-910, API-901 (T43.7; ADR-1124 point 20) — Update cluster (or this node) and the step by hand
   // with its command in a copy box; the dialog is a lazy chunk opened by the button.
   import CopyBox from '../lib/components/CopyBox.svelte';
@@ -47,6 +53,7 @@
   import GeoipCard from '../lib/components/GeoipCard.svelte';
   // REQ: DSC-918 (T31.9b) — the CMDB companion card: the observation feed's settings and status.
   import CmdbFeedCard from '../lib/components/CmdbFeedCard.svelte';
+  import { navigate, route } from '../lib/router.svelte';
   // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud status and guarded LAN-only admin controls.
   import CloudCard from '../lib/components/CloudCard.svelte';
   // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
@@ -70,12 +77,12 @@
       // REQ: API-007 (T24.18) — importing a Pi-hole export is an admin's (never an agent's); REQ: API-005
       // (T24.10) — so is the Pi-hole compatible API (statistics and blocking on/off for Pi-hole clients).
       ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole' }] : []),
-      // REQ: DSC-918 (T31.9b) — the CMDB companion: operators see the feed's status, an admin changes it.
-      ...(can('operator') ? [{ id: 'cmdb-companion', label: 'CMDB companion' }] : []),
       // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud: everyone sees status; LAN admins control linking and settings.
       { id: 'cloud', label: 'WrenDNS Cloud' },
-      // REQ: API-906 (T31.20, ADR-1121) — companion pages registry (admins).
-      ...(can('admin') ? [{ id: 'companions', label: 'Companions' }] : []),
+      // REQ: API-906 (T31.20, ADR-1121) — companion pages registry (admins); REQ: DSC-918 (T31.9b) — the
+      // CMDB companion's feed lives here too (owner 2026-12-18: every companion in one tab), so operators,
+      // who see the feed's status, see the tab.
+      ...(can('operator') ? [{ id: 'companions', label: 'Companions' }] : []),
       { id: 'system', label: 'System' },
       // REQ: API-005 (ADR-121) — how queries are handled (cache, rate limit, what's kept out of
       // the log, simulation), apart from the node's own housekeeping.
@@ -163,6 +170,10 @@
   }
   const ddrNote = (v: Record<string, unknown>) => ddrHint(String(v.ddr_name ?? '').trim(), probes);
   const tab = $derived(activeTab(tabs));
+  // The CMDB companion's own tab moved into Companions (owner 2026-12-18): an old link forwards.
+  $effect(() => {
+    if (route.params.get('tab') === 'cmdb-companion') navigate(route.path, { tab: 'companions' }, true);
+  });
 
   // ---- account
   let current = $state('');
@@ -932,12 +943,11 @@
         baking, the guard's readings, and the versions you can pin back to.
       </p>
     {/if}
-  {:else if tab === 'cmdb-companion' && can('operator')}
-    <CmdbFeedCard />
   {:else if tab === 'cloud'}
     <CloudCard />
-  {:else if tab === 'companions' && can('admin')}
-    <CompanionsCard />
+  {:else if tab === 'companions' && can('operator')}
+    {#if can('admin')}<CompanionsCard />{/if}
+    <CmdbFeedCard />
   {:else if tab === 'system'}
     <NodeSwitches />
     <section class="card">
@@ -958,148 +968,7 @@
       {/if}
       <p class="muted small">API reference: <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">/api/v1/openapi.json</a> (OpenAPI 3.1).</p>
     </section>
-    <!-- REQ: OBS-020 (ADR-107) — can clients reach each listener? -->
-    <!-- REQ: OBS-005 (T27.5, ADR-1007) — the per-client series, an admin's setting. -->
-    <TuningSettings which="metrics" />
-    <!-- REQ: OBS-007, API-905 (T40.13) — the dnstap output, an admin's setting, read at start. -->
-    <TuningSettings which="dnstap" />
-    <section class="card" data-testid="probes">
-      <h2>Listener checks<HelpButton id="probes" /></h2>
-      <!-- REQ: OBS-020 (T27.5, ADR-1007) — the probes' interval and targets. -->
-      <TuningSettings which="probe" />
-      {#if probes == null}
-        <p class="empty">Loading…</p>
-      {:else if probes.length === 0}
-        <p class="empty">No results yet (the first round runs a few seconds after start), or probes are off (<code>[probe] enabled = false</code>).</p>
-      {:else}
-        <div class="table-wrap">
-          <table class="compact">
-            <thead><tr>{#if probes.some((p) => p.node)}<th>Node</th>{/if}<th>Asked</th><th>Result</th><th class="num">Time</th><th>Notes</th></tr></thead>
-            <tbody>
-              {#each probes as p (`${p.node ?? ''}|${p.target}`)}
-                <tr>
-                  {#if probes.some((x) => x.node)}<td>{p.node ?? ''}</td>{/if}
-                  <td>{#if p.proto === 'api'}<div class="web-ui">Web UI and API</div>{/if}<span class="mono">{p.target}</span>{#if !p.listener}<span class="muted small"> (extra target)</span>{/if}</td>
-                  <td>
-                    {#if p.skipped}<span class="badge">skipped</span>
-                    {:else if p.ok}<span class="badge ok">answers</span>
-                    {:else if p.consecutiveFailures >= 2}<span class="badge bad">not answering</span>
-                    {:else}<span class="badge warn">missed once</span>{/if}
-                  </td>
-                  <td class="num">{p.latencyMs != null ? `${p.latencyMs.toFixed(1)} ms` : '–'}</td>
-                  <td class="small">
-                    {p.skipped ?? p.error ?? ''}
-                    {#if certText(p)}<span class:cert-soon={(p.certDaysLeft ?? 99) < 14}>{certText(p)}</span>{/if}
-                    <!-- REQ: API-003 (ADR-149) — what the certificate covers, and its fingerprint to compare with the browser's. -->
-                    {#if p.certNames?.length}<div class="muted" data-testid="cert-names">for {p.certNames.join(', ')}</div>{/if}
-                    {#if p.certSha256}<div class="muted fingerprint" data-testid="cert-sha256">SHA-256 <span class="mono">{p.certSha256}</span></div>{/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-      <p class="muted small">Every 30 s each node asks each of its listeners a question through the listener's own protocol, the way a device would. With HTTPS on the web UI (<code>[api] tls</code>), it's checked too: compare its SHA-256 fingerprint with the one your browser shows before trusting a self-signed certificate.</p>
-    </section>
-    <!-- REQ: API-902, DNS-001 (T27.14c) — the node's DNS listeners (admins edit through the guarded window), with the cluster's allowed networks read-only below. -->
-    {#if info}
-      <Listeners rows={info.listenerAccess ?? []} probes={probes ?? []} editable={can('admin')} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
-    {/if}
-    <!-- REQ: DNS-901 (T36.2, ADR-1090) — which listeners need a device key, and a warning for a public one that does not. -->
-    {#if info && info.listenerAccess?.length}
-      <section class="card" data-testid="listener-access">
-        <h2>Listener access<HelpButton id="listener-keys" /></h2>
-        <div class="table-wrap">
-          <table class="compact">
-            <thead><tr><th>Listener</th><th>Device key</th><th>Notes</th></tr></thead>
-            <tbody>
-              {#each info.listenerAccess as l (l.listener)}
-                <tr data-testid="listener-access-row">
-                  <td class="mono">{l.listener}</td>
-                  <td>
-                    {#if l.requireClientId}<span class="badge ok">required</span>{#if l.gatedByDefault} <span class="badge warn" data-testid="listener-default-notice">on by default</span>{/if}
-                    {:else if l.canCarryKey}<span class="badge">not required</span>
-                    {:else}<span class="badge">not available</span>{/if}
-                  </td>
-                  <td class="small">
-                    {#if l.gatedByDefault}
-                      Refuses queries without a known device key because <code>require_client_id</code> is not set and the default is {l.defaultReason} (new in 1.1.0). Set it to <code>true</code> to keep this, or <code>false</code> to open the listener.
-                    {:else if l.requireClientId}
-                      Answers only a known device key, from any address.
-                    {:else if l.publicExposure && l.canCarryKey}
-                      <span class="badge warn" data-testid="listener-open-warning">public address</span>
-                      <code>require_client_id</code> is off here, so only the allowed networks keep this listener from being an open resolver.
-                    {:else if l.publicAddress}
-                      <span class="badge warn" data-testid="listener-open-warning">public address</span>
-                      Only the allowed networks keep this listener from being an open resolver. A plain UDP or TCP query carries no device key, so use DoT, DoH, DoH3 or DoQ for devices away from home.
-                    {:else if l.wildcardBind && l.canCarryKey && l.setting === 'unset'}
-                      <span class="badge warn" data-testid="listener-wildcard-notice">every address</span>
-                      The device key is {l.defaultReason}. If it is reachable from the internet (an address added later, IPv6, a forwarded port), set <code>require_client_id = true</code>.
-                    {/if}
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-        <p class="muted small">Unset, <code>require_client_id</code> is on for a public address and off otherwise, and for a listener that binds every address it is on when this host has a public IPv4 address (a change of the host's addresses is picked up at the next reload); turning it on for a listener your LAN uses refuses the devices that carry no key. In the configuration file it is <code>require_client_id = true</code> or <code>false</code> on a <code>[[listen]]</code> entry (DoT, DoH, DoH3 or DoQ), and a reload applies it.</p>
-        {#if can('admin')}
-          <!-- REQ: DNS-901, API-902 (T27.14) — the gate's three states, changed through the guarded framework. -->
-          <ListenerGate rows={info.listenerAccess} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
-        {/if}
-      </section>
-    {/if}
-    <!-- REQ: DNS-014, API-901 (T27.14h) — the one cluster-wide list of allowed networks (admins change it). -->
-    <AllowedNetworks />
-    {#if can('admin')}
-      <WebApi web={info?.api} probes={probes ?? []} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
-    {/if}
-    <section class="card" data-testid="changes-list">
-      <h2>Changes<HelpButton id="change-markers" /></h2>
-      <div class="change-filters">
-        <label class="pill-field">
-          Kind
-          <select bind:value={changeKind} aria-label="Kind of change">
-            <option value="">every kind</option>
-            <option value="config.applied">configuration applied</option>
-            <option value="note">notes</option>
-            <option value="lists.refreshed">list refreshes</option>
-            <option value="rollout.stage">rollouts</option>
-            <option value="build.started,node.restarted">builds and restarts</option>
-            <option value="maintenance.entered,maintenance.left">maintenance</option>
-            <option value="blocking.paused,blocking.resumed">pauses</option>
-            <option value="cache.flushed">cache flushes</option>
-            <option value="upstream.breaker">upstreams benched or recovered</option>
-          </select>
-        </label>
-        <input class="small" type="search" placeholder="Filter" bind:value={changeText} aria-label="Filter changes" />
-      </div>
-      <ErrorNote error={changeError} />
-      {#if changeList == null}
-        <p class="empty">Loading…</p>
-      {:else if shownChanges.length === 0}
-        <p class="empty">No changes recorded{changeKind || changeText ? ' that match' : ''} in the last 90 days.</p>
-      {:else}
-        <div class="table-wrap">
-          <table class="compact">
-            <thead><tr><th>When</th>{#if shownChanges.some((a) => a.node)}<th>Node</th>{/if}<th>What</th><th>Who</th></tr></thead>
-            <tbody>
-              {#each shownChanges as a, i (i)}
-                <tr>
-                  <td class="nowrap">{dateTime(a.tUnixMs / 1000)}</td>
-                  {#if shownChanges.some((x) => x.node)}<td>{a.node ?? ''}</td>{/if}
-                  <td>{#if a.href}<a href={a.href}>{a.summary}</a>{:else}{a.summary}{/if}</td>
-                  <td class="small">{a.actor ?? a.source ?? ''}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-      {#if changeList?.missingNodes?.length}<p class="muted small">Not answering: {changeList.missingNodes.join(', ')}.</p>{/if}
-      <p class="muted small">The last 200 configuration versions, builds, restarts, list refreshes, rollouts, maintenance, pauses, cache flushes, upstreams benched or recovered, and notes, from every node. Each node keeps 90 days.</p>
-    </section>
+    <!-- Owner rule 2026-12-18: actions first; long lists below them, collapsible. -->
     {#if info}
       <!-- REQ: OPS-004 (ADR-046) -->
       <section class="card" data-testid="updates">
@@ -1197,6 +1066,103 @@
         {/if}
       </section>
     {/if}
+    <!-- REQ: OBS-020 (ADR-107) — can clients reach each listener? -->
+    <!-- REQ: OBS-005 (T27.5, ADR-1007) — the per-client series, an admin's setting. -->
+    <TuningSettings which="metrics" />
+    <!-- REQ: OBS-007, API-905 (T40.13) — the dnstap output, an admin's setting, read at start. -->
+    <TuningSettings which="dnstap" />
+    <section class="card" data-testid="probes">
+      <h2>Listener checks<HelpButton id="probes" /></h2>
+      <!-- REQ: OBS-020 (T27.5, ADR-1007) — the probes' interval and targets. -->
+      <TuningSettings which="probe" />
+      {#if probes == null}
+        <p class="empty">Loading…</p>
+      {:else if probes.length === 0}
+        <p class="empty">No results yet (the first round runs a few seconds after start), or probes are off (<code>[probe] enabled = false</code>).</p>
+      {:else}
+        <div class="table-wrap">
+          <table class="compact">
+            <thead><tr>{#if probes.some((p) => p.node)}<th>Node</th>{/if}<th>Asked</th><th>Result</th><th class="num">Time</th><th>Notes</th></tr></thead>
+            <tbody>
+              {#each probes as p (`${p.node ?? ''}|${p.target}`)}
+                <tr>
+                  {#if probes.some((x) => x.node)}<td>{p.node ?? ''}</td>{/if}
+                  <td>{#if p.proto === 'api'}<div class="web-ui">Web UI and API</div>{/if}<span class="mono">{p.target}</span>{#if !p.listener}<span class="muted small"> (extra target)</span>{/if}</td>
+                  <td>
+                    {#if p.skipped}<span class="badge">skipped</span>
+                    {:else if p.ok}<span class="badge ok">answers</span>
+                    {:else if p.consecutiveFailures >= 2}<span class="badge bad">not answering</span>
+                    {:else}<span class="badge warn">missed once</span>{/if}
+                  </td>
+                  <td class="num">{p.latencyMs != null ? `${p.latencyMs.toFixed(1)} ms` : '–'}</td>
+                  <td class="small">
+                    {p.skipped ?? p.error ?? ''}
+                    {#if certText(p)}<span class:cert-soon={(p.certDaysLeft ?? 99) < 14}>{certText(p)}</span>{/if}
+                    <!-- REQ: API-003 (ADR-149) — what the certificate covers, and its fingerprint to compare with the browser's. -->
+                    {#if p.certNames?.length}<div class="muted" data-testid="cert-names">for {p.certNames.join(', ')}</div>{/if}
+                    {#if p.certSha256}<div class="muted fingerprint" data-testid="cert-sha256">SHA-256 <span class="mono">{p.certSha256}</span></div>{/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      <p class="muted small">Every 30 s each node asks each of its listeners a question through the listener's own protocol, the way a device would. With HTTPS on the web UI (<code>[api] tls</code>), it's checked too: compare its SHA-256 fingerprint with the one your browser shows before trusting a self-signed certificate.</p>
+    </section>
+    <!-- REQ: API-902, DNS-001 (T27.14c) — the node's DNS listeners (admins edit through the guarded window), with the cluster's allowed networks read-only below. -->
+    {#if info}
+      <Listeners rows={info.listenerAccess ?? []} probes={probes ?? []} editable={can('admin')} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
+    {/if}
+    <!-- REQ: DNS-901 (T36.2, ADR-1090) — which listeners need a device key, and a warning for a public one that does not. -->
+    {#if info && info.listenerAccess?.length}
+      <section class="card" data-testid="listener-access">
+        <h2>Listener access<HelpButton id="listener-keys" /></h2>
+        <div class="table-wrap">
+          <table class="compact">
+            <thead><tr><th>Listener</th><th>Device key</th><th>Notes</th></tr></thead>
+            <tbody>
+              {#each info.listenerAccess as l (l.listener)}
+                <tr data-testid="listener-access-row">
+                  <td class="mono">{l.listener}</td>
+                  <td>
+                    {#if l.requireClientId}<span class="badge ok">required</span>{#if l.gatedByDefault} <span class="badge warn" data-testid="listener-default-notice">on by default</span>{/if}
+                    {:else if l.canCarryKey}<span class="badge">not required</span>
+                    {:else}<span class="badge">not available</span>{/if}
+                  </td>
+                  <td class="small">
+                    {#if l.gatedByDefault}
+                      Refuses queries without a known device key because <code>require_client_id</code> is not set and the default is {l.defaultReason} (new in 1.1.0). Set it to <code>true</code> to keep this, or <code>false</code> to open the listener.
+                    {:else if l.requireClientId}
+                      Answers only a known device key, from any address.
+                    {:else if l.publicExposure && l.canCarryKey}
+                      <span class="badge warn" data-testid="listener-open-warning">public address</span>
+                      <code>require_client_id</code> is off here, so only the allowed networks keep this listener from being an open resolver.
+                    {:else if l.publicAddress}
+                      <span class="badge warn" data-testid="listener-open-warning">public address</span>
+                      Only the allowed networks keep this listener from being an open resolver. A plain UDP or TCP query carries no device key, so use DoT, DoH, DoH3 or DoQ for devices away from home.
+                    {:else if l.wildcardBind && l.canCarryKey && l.setting === 'unset'}
+                      <span class="badge warn" data-testid="listener-wildcard-notice">every address</span>
+                      The device key is {l.defaultReason}. If it is reachable from the internet (an address added later, IPv6, a forwarded port), set <code>require_client_id = true</code>.
+                    {/if}
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <p class="muted small">Unset, <code>require_client_id</code> is on for a public address and off otherwise, and for a listener that binds every address it is on when this host has a public IPv4 address (a change of the host's addresses is picked up at the next reload); turning it on for a listener your LAN uses refuses the devices that carry no key. In the configuration file it is <code>require_client_id = true</code> or <code>false</code> on a <code>[[listen]]</code> entry (DoT, DoH, DoH3 or DoQ), and a reload applies it.</p>
+        {#if can('admin')}
+          <!-- REQ: DNS-901, API-902 (T27.14) — the gate's three states, changed through the guarded framework. -->
+          <ListenerGate rows={info.listenerAccess} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
+        {/if}
+      </section>
+    {/if}
+    <!-- REQ: DNS-014, API-901 (T27.14h) — the one cluster-wide list of allowed networks (admins change it). -->
+    <AllowedNetworks />
+    {#if can('admin')}
+      <WebApi web={info?.api} probes={probes ?? []} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
+    {/if}
     {#if can('admin')}
       <!-- REQ: API-902 (T27.13, ADR-956) - the guarded settings' state, the restart, and the recovery steps. -->
       <GuardedCard />
@@ -1205,6 +1171,51 @@
       <!-- REQ: OPS-011 (ADR-156) — one redacted file for a bug report. -->
       <SupportPackage />
     {/if}
+    <details class="card fold" data-testid="changes-list" bind:open={changesOpen}>
+      <summary><h2>Changes<span role="presentation" onclick={(e) => e.preventDefault()}><HelpButton id="change-markers" /></span></h2>{#if changeList}<span class="muted small">{shownChanges.length} in the last 90 days</span>{/if}</summary>
+      <div class="change-filters">
+        <label class="pill-field">
+          Kind
+          <select bind:value={changeKind} aria-label="Kind of change">
+            <option value="">every kind</option>
+            <option value="config.applied">configuration applied</option>
+            <option value="note">notes</option>
+            <option value="lists.refreshed">list refreshes</option>
+            <option value="rollout.stage">rollouts</option>
+            <option value="build.started,node.restarted">builds and restarts</option>
+            <option value="maintenance.entered,maintenance.left">maintenance</option>
+            <option value="blocking.paused,blocking.resumed">pauses</option>
+            <option value="cache.flushed">cache flushes</option>
+            <option value="upstream.breaker">upstreams benched or recovered</option>
+          </select>
+        </label>
+        <input class="small" type="search" placeholder="Filter" bind:value={changeText} aria-label="Filter changes" />
+      </div>
+      <ErrorNote error={changeError} />
+      {#if changeList == null}
+        <p class="empty">Loading…</p>
+      {:else if shownChanges.length === 0}
+        <p class="empty">No changes recorded{changeKind || changeText ? ' that match' : ''} in the last 90 days.</p>
+      {:else}
+        <div class="table-wrap">
+          <table class="compact">
+            <thead><tr><th>When</th>{#if shownChanges.some((a) => a.node)}<th>Node</th>{/if}<th>What</th><th>Who</th></tr></thead>
+            <tbody>
+              {#each shownChanges as a, i (i)}
+                <tr>
+                  <td class="nowrap">{dateTime(a.tUnixMs / 1000)}</td>
+                  {#if shownChanges.some((x) => x.node)}<td>{a.node ?? ''}</td>{/if}
+                  <td>{#if a.href}<a href={a.href}>{a.summary}</a>{:else}{a.summary}{/if}</td>
+                  <td class="small">{a.actor ?? a.source ?? ''}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      {#if changeList?.missingNodes?.length}<p class="muted small">Not answering: {changeList.missingNodes.join(', ')}.</p>{/if}
+      <p class="muted small">The last 200 configuration versions, builds, restarts, list refreshes, rollouts, maintenance, pauses, cache flushes, upstreams benched or recovered, and notes, from every node. Each node keeps 90 days.</p>
+    </details>
   {:else if tab === 'queries'}
     <DnssecCard />
     <!-- REQ: DNS-006 (T6.15) — the cache has its own page now. -->
@@ -1272,3 +1283,10 @@
   {/if}
   </TabPanel>
 </div>
+
+<style>
+  /* Owner rule 2026-12-18: a long list folds below the actions. */
+  details.fold > summary { display: flex; align-items: baseline; gap: 0.75rem; cursor: pointer; }
+  details.fold > summary h2 { display: inline-flex; margin: 0; }
+  details.fold[open] > summary { margin-bottom: 0.75rem; }
+</style>
