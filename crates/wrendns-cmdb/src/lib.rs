@@ -39,6 +39,6 @@ mod tests_11b;
 #[cfg(test)]
 mod tests_11b_signin;
 #[cfg(test)]
-mod tests_9c;
-#[cfg(test)]
 mod tests_11c;
+#[cfg(test)]
+mod tests_9c;
