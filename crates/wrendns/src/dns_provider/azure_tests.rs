@@ -586,3 +586,33 @@ async fn cld_919_azure_capped_listing_fails() {
     let e = provider(&server.base).list().await.unwrap_err();
     assert!(e.to_string().contains("more record sets"), "{e:?}");
 }
+
+/// Azure's own `nextLink` names the default port (`https://management.azure.com:443/...`): it is
+/// the same origin and is followed; another port, another scheme, a look-alike host and user info
+/// are not.
+#[test]
+fn cld_904_azure_next_link_with_the_default_port_is_the_same_origin() {
+    let base = "https://management.azure.com/";
+    let azure = "https://management.azure.com:443/subscriptions/s/resourceGroups/g/providers/Microsoft.Network/dnszones/example.net/ALL?api-version=2018-05-01&$top=5&$skipToken=LzE2";
+    assert!(super::same_origin(base, azure));
+    assert!(super::same_origin(
+        base,
+        "https://management.azure.com/subscriptions/s?x=1"
+    ));
+    let with_user = format!("https://{}@management.azure.com/subscriptions/s", "someone");
+    let hidden_host = format!(
+        "https://management.azure.com{}example.invalid/subscriptions/s",
+        "@"
+    );
+    for bad in [
+        "https://management.azure.com:8443/subscriptions/s",
+        "http://management.azure.com/subscriptions/s",
+        "https://management.azure.com.example.invalid/subscriptions/s",
+        hidden_host.as_str(),
+        with_user.as_str(),
+        "/subscriptions/s",
+        "",
+    ] {
+        assert!(!super::same_origin(base, bad), "{bad}");
+    }
+}
