@@ -13,6 +13,8 @@ mod api_backend;
 mod api_tls;
 mod api_url;
 mod archive;
+// REQ: AGT-904 (T59.2, ADR-1149) - the troubleshooting assistant's model client and ledgers.
+mod assistant;
 mod auth_setup;
 mod authoritative;
 mod backup;

@@ -523,6 +523,29 @@ fn refuse_relayed_secret(ext: &axum::http::Extensions) -> Result<(), Problem> {
     Ok(())
 }
 
+/// REQ: AGT-904 (T59.2; ADR-1149 decision 2; design section 5 items 1 to 3) - the assistant's
+/// Anthropic key is set or cleared only from a session signed in within the last 10 minutes (403
+/// `reauth_required`; a token, Basic credential or companion never has one). The name is compared
+/// trimmed and case-folded, so `assistant.anthropic_key ` or a case variant gets the same gate.
+/// The relay refusal of every secret write ([`refuse_relayed_secret`]) runs before this.
+async fn assistant_key_gate(
+    auth: &Arc<Auth>,
+    backend: &Shared,
+    p: &Principal,
+    name: &str,
+) -> Result<(), Problem> {
+    if !wrendns_config::assistant::is_anthropic_key_name(name) {
+        return Ok(());
+    }
+    let (a2, p2, now) = (Arc::clone(auth), p.clone(), backend.now_unix_seconds());
+    tokio::task::spawn_blocking(move || a2.recent_sign_in(&p2, now))
+        .await
+        .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
+        .map_err(|e| {
+            e.hint("The assistant's API key is set from Settings → Assistant after a fresh sign-in (within 10 minutes), or with `wrendns secrets set` on the node.")
+        })
+}
+
 /// Who may write: admins, never agent tokens.
 fn may_write(p: &Principal) -> Result<(), Problem> {
     if let Some(a) = &p.agent {
@@ -645,6 +668,9 @@ pub(crate) async fn put_secret(
     };
     drop(raw);
     let kind = body.kind.unwrap_or_else(|| "text".to_owned());
+    if let Err(e) = assistant_key_gate(&auth, &backend, &p, &name).await {
+        return no_store(e.into_response(), None);
+    }
     let op = SecretOp::Put {
         kind,
         value: body.value,
@@ -694,6 +720,9 @@ pub(crate) async fn delete_secret(
         .and_then(|()| refuse_relayed_secret(&ext))
         .and_then(|()| transport_ok(&auth, &backend, &ext, &headers))
     {
+        return no_store(e.into_response(), None);
+    }
+    if let Err(e) = assistant_key_gate(&auth, &backend, &p, &name).await {
         return no_store(e.into_response(), None);
     }
     let op = SecretOp::Delete {

@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: AGT-904 (T59.2 AC1, AC5, AC6) - the client and the call against the fake model server:
+//! headers and the key only to it, a call past a cap refused before it is sent, 429 retried after
+//! `retry-after` with a new reservation, 401 not retried, a cut or stalled stream keeping its
+//! reservation, a costlier fallback priced at its model, an oversized event, a redirect not
+//! followed.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::json;
+use tokio::time::Instant;
+use wrendns_config::{AssistantConfig, AssistantEffort, AssistantModel};
+use zeroize::Zeroizing;
+
+use super::call::{Books, Done, Failure, Plan, call};
+use super::client::{ApiKey, CallError, Client, Endpoint};
+use super::fake::{Fake, Reply, ev, text_reply};
+use super::ledger::{Caps, Refusal};
+use super::price::{self, NANO};
+use super::request::{self, Prefix};
+
+/// The key planted in the fake server: it must reach only the fake server's header.
+const KEY: &str = "planted-model-key-5a1f";
+const NOW: i64 = 1_797_595_200;
+
+fn client(f: &Fake) -> Client {
+    Client::new(
+        Endpoint::from_base(&f.base()).unwrap(),
+        crate::node_resolver::shared(),
+    )
+    .unwrap()
+}
+
+fn key() -> ApiKey {
+    ApiKey::new(Zeroizing::new(KEY.to_owned()))
+}
+
+fn plan(caps: Caps) -> Plan {
+    let prefix = Prefix::new(
+        vec![
+            json!({"name": "ask_user", "description": "Ask.", "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}}),
+        ],
+        "You help with DNS.",
+    );
+    Plan {
+        person: "1".into(),
+        model: "claude-sonnet-5-5".into(),
+        max_tokens: request::MAX_TOKENS,
+        body: request::body(
+            &prefix,
+            AssistantModel::Sonnet55,
+            AssistantEffort::Medium,
+            &[json!({"role": "user", "content": "Phone Link can't see my phone"})],
+        ),
+        conversation_spent: 0,
+        conversation_budget: NANO / 2,
+        caps,
+        deadline: Instant::now() + Duration::from_secs(60),
+    }
+}
+
+fn roomy() -> Caps {
+    Caps {
+        month: 100 * NANO,
+        day: 20 * NANO,
+    }
+}
+
+async fn run(f: &Fake, books: &Mutex<Books>, p: &Plan) -> Result<Done, Failure> {
+    let c = client(f);
+    let mut on = |_: &super::sse::Event| {};
+    call(&c, &key(), books, p, &|| NOW, &mut on).await
+}
+
+fn spent(books: &Mutex<Books>) -> (u64, u64) {
+    let s = books.lock().unwrap().ledger.snapshot(NOW);
+    (s.month_spent, s.month_reserved)
+}
+
+fn status_reply(code: u16, retry_after: Option<&str>, kind: &str, extra: &str) -> Reply {
+    Reply::Status(
+        code,
+        retry_after
+            .map(|r| vec![("retry-after", r.to_owned())])
+            .unwrap_or_default(),
+        format!(r#"{{"type":"error","error":{{"type":"{kind}","message":"m"{extra}}}}}"#),
+    )
+}
+
+#[test]
+fn agt_904_off_or_without_key_or_cap_runs_nothing() {
+    let on = AssistantConfig {
+        enabled: true,
+        monthly_cap_usd: Some(5.0),
+        ..AssistantConfig::default()
+    };
+    assert!(super::runtime_needed(&on, true));
+    assert!(!super::runtime_needed(&on, false), "no key");
+    assert!(
+        !super::runtime_needed(
+            &AssistantConfig {
+                enabled: false,
+                ..on.clone()
+            },
+            true
+        ),
+        "off"
+    );
+    assert!(
+        !super::runtime_needed(
+            &AssistantConfig {
+                monthly_cap_usd: None,
+                ..on.clone()
+            },
+            true
+        ),
+        "no cap"
+    );
+    assert!(
+        !super::runtime_needed(
+            &AssistantConfig {
+                monthly_cap_usd: Some(0.0),
+                ..on
+            },
+            true
+        ),
+        "a zero cap"
+    );
+}
+
+#[tokio::test]
+async fn agt_904_a_streamed_reply_is_assembled_and_settled_at_its_cost() {
+    let f = Fake::start(
+        KEY,
+        vec![Reply::Sse(text_reply(
+            "claude-sonnet-5-5",
+            "Check the firewall.",
+            1_200,
+            40,
+        ))],
+    )
+    .await;
+    let books = Mutex::new(Books::default());
+    let d = run(&f, &books, &plan(roomy())).await.unwrap();
+    assert_eq!(d.message.content[0]["text"], "Check the firewall.");
+    assert_eq!(d.message.stop_reason.as_deref(), Some("end_turn"));
+    // message_delta's usage is cumulative: 40 output tokens, not 41.
+    assert_eq!(d.message.usage.output_tokens, 40);
+    assert_eq!(d.cost.nanos, 1_200 * 2_000 + 40 * 10_000);
+    assert_eq!(
+        spent(&books),
+        (d.cost.nanos, 0),
+        "the difference was released"
+    );
+    // The request: the key in x-api-key, the pinned version, the fallback beta, a stream.
+    let r = f.request(0);
+    assert_eq!(r.headers["x-api-key"], KEY);
+    assert_eq!(r.headers["anthropic-version"], "2026-10-21");
+    assert_eq!(
+        r.headers["anthropic-beta"],
+        "server-side-fallback-2026-07-01"
+    );
+    assert_eq!(r.headers["accept"], "text/event-stream");
+    let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(body["stream"], true);
+    assert!(
+        !String::from_utf8_lossy(&r.body).contains(KEY),
+        "the key is never in the body"
+    );
+}
+
+#[tokio::test]
+async fn agt_904_tool_calls_and_thinking_are_kept_as_sent() {
+    let s = vec![
+        ev(
+            "message_start",
+            &json!({"type": "message_start", "message": {"id": "m", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 10, "output_tokens": 1}}}),
+        ),
+        ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+        ),
+        ev(
+            "content_block_delta",
+            &json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Look at the log."}}),
+        ),
+        ev(
+            "content_block_delta",
+            &json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig=="}}),
+        ),
+        ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": 0}),
+        ),
+        ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "search_queries", "input": {}}}),
+        ),
+        ev(
+            "content_block_delta",
+            &json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"client\":"}}),
+        ),
+        ev(
+            "content_block_delta",
+            &json!({"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": " \"DEVICE_1\"}"}}),
+        ),
+        ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": 1}),
+        ),
+        ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_2", "name": "health", "input": {}}}),
+        ),
+        ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": 2}),
+        ),
+        ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": 3, "content_block": {"type": "tool_use", "id": "toolu_3", "name": "top_items", "input": {}}}),
+        ),
+        ev(
+            "content_block_delta",
+            &json!({"type": "content_block_delta", "index": 3, "delta": {"type": "input_json_delta", "partial_json": "{\"kind\": tru"}}),
+        ),
+        ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": 3}),
+        ),
+        ev(
+            "message_delta",
+            &json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 30}}),
+        ),
+        ev("message_stop", &json!({"type": "message_stop"})),
+    ];
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let books = Mutex::new(Books::default());
+    let d = run(&f, &books, &plan(roomy())).await.unwrap();
+    let c = &d.message.content;
+    assert_eq!(c[0]["thinking"], "Look at the log.");
+    assert_eq!(c[0]["signature"], "sig==", "passed back unchanged");
+    assert_eq!(c[1]["input"], json!({"client": "DEVICE_1"}));
+    assert_eq!(
+        c[2]["input"],
+        json!({}),
+        "an empty input is an empty object"
+    );
+    assert_eq!(
+        d.message.bad_tool_input,
+        vec![3],
+        "a broken input is never run"
+    );
+    assert_eq!(d.message.stop_reason.as_deref(), Some("tool_use"));
+}
+
+#[tokio::test]
+async fn agt_904_a_call_past_a_cap_is_refused_before_it_is_sent() {
+    let f = Fake::start(
+        KEY,
+        vec![Reply::Sse(text_reply("claude-sonnet-5-5", "x", 1, 1))],
+    )
+    .await;
+    let books = Mutex::new(Books::default());
+    // The month cap is under one call's worst case at the ceiling (16,000 output at $25/MTok).
+    let r = run(
+        &f,
+        &books,
+        &plan(Caps {
+            month: NANO / 10,
+            day: NANO,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(r, Failure::Refused(Refusal::Month { .. })),
+        "{r:?}"
+    );
+    // The daily budget.
+    let r = run(
+        &f,
+        &books,
+        &plan(Caps {
+            month: 100 * NANO,
+            day: NANO / 10,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(r, Failure::Refused(Refusal::Day { .. })), "{r:?}");
+    // The conversation budget, at the requested model's price.
+    let mut p = plan(roomy());
+    p.conversation_spent = NANO / 2 - NANO / 100;
+    let r = run(&f, &books, &p).await.unwrap_err();
+    assert!(
+        matches!(r, Failure::Refused(Refusal::Conversation { .. })),
+        "{r:?}"
+    );
+    assert_eq!(f.count(), 0, "nothing was sent");
+    assert_eq!(spent(&books), (0, 0));
+}
+
+#[tokio::test]
+async fn agt_904_429_is_retried_after_retry_after_with_a_new_reservation() {
+    let f = Fake::start(
+        KEY,
+        vec![
+            status_reply(429, Some("1"), "rate_limit_error", ""),
+            Reply::Sse(text_reply("claude-sonnet-5-5", "ok", 10, 10)),
+        ],
+    )
+    .await;
+    let books = Mutex::new(Books::default());
+    let t = std::time::Instant::now();
+    let d = run(&f, &books, &plan(roomy())).await.unwrap();
+    assert!(
+        t.elapsed() >= Duration::from_secs(1),
+        "waited for retry-after"
+    );
+    assert_eq!(d.attempts, 2);
+    assert_eq!(f.count(), 2);
+    // The 429 was released, the success charged its cost: nothing is left reserved.
+    assert_eq!(spent(&books), (d.cost.nanos, 0));
+}
+
+#[tokio::test]
+async fn agt_904_529_retried_twice_only_and_spend_cap_429_never() {
+    let busy = || status_reply(529, Some("0"), "overloaded_error", "");
+    let f = Fake::start(KEY, vec![busy(), busy(), busy(), busy()]).await;
+    let books = Mutex::new(Books::default());
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    assert!(
+        matches!(
+            r,
+            Failure::Call {
+                error: CallError::Status { status: 529, .. },
+                charged: 0
+            }
+        ),
+        "{r:?}"
+    );
+    assert_eq!(f.count(), 3, "the first attempt and two retries");
+    assert_eq!(spent(&books), (0, 0));
+    let cap = status_reply(
+        429,
+        None,
+        "rate_limit_error",
+        r#","details":{"error_code":"enforced_spend_limit_reached"}"#,
+    );
+    let f = Fake::start(KEY, vec![cap]).await;
+    assert!(run(&f, &books, &plan(roomy())).await.is_err());
+    assert_eq!(f.count(), 1, "Anthropic's spend cap is not retried");
+}
+
+#[tokio::test]
+async fn agt_904_401_is_not_retried_and_the_key_is_in_no_error() {
+    let f = Fake::start("another-model-key", vec![]).await;
+    let books = Mutex::new(Books::default());
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    let Failure::Call {
+        error: CallError::Status { status, kind, .. },
+        charged,
+    } = &r
+    else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        (*status, kind.as_str(), *charged),
+        (401, "authentication_error", 0)
+    );
+    assert_eq!(f.count(), 1);
+    assert!(!format!("{r:?}").contains(KEY), "the key is in no error");
+}
+
+#[tokio::test]
+async fn agt_904_a_cut_stream_keeps_its_reservation() {
+    let mut s = text_reply("claude-sonnet-5-5", "partial", 10, 10);
+    s.truncate(4); // no content_block_stop, message_delta or message_stop
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let books = Mutex::new(Books::default());
+    let p = plan(roomy());
+    let r = run(&f, &books, &p).await.unwrap_err();
+    let worst = price::worst_case(
+        price::estimate_tokens(p.body.len()),
+        p.max_tokens,
+        &price::ceiling(),
+    );
+    let Failure::Call {
+        error: CallError::Cut { partial, .. },
+        charged,
+    } = &r
+    else {
+        panic!("{r:?}")
+    };
+    assert_eq!(partial.content[0]["text"], "partial");
+    assert_eq!(*charged, worst, "the whole reservation is kept");
+    assert_eq!(spent(&books), (worst, 0));
+    assert_eq!(f.count(), 1, "a cut stream is not retried");
+}
+
+#[tokio::test]
+async fn agt_904_an_error_event_mid_stream_is_a_cut() {
+    let mut s = text_reply("claude-sonnet-5-5", "partial", 10, 10);
+    s.truncate(3);
+    s.push(ev(
+        "error",
+        &json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+    ));
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let books = Mutex::new(Books::default());
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    assert!(
+        matches!(&r, Failure::Call { error: CallError::Cut { why, .. }, .. } if why.contains("overloaded_error")),
+        "{r:?}"
+    );
+}
+
+#[tokio::test]
+async fn agt_904_a_stalled_stream_ends_at_the_idle_limit_or_the_deadline() {
+    let mut s = text_reply("claude-sonnet-5-5", "partial", 10, 10);
+    s.truncate(2);
+    let f = Fake::start(KEY, vec![Reply::Stall(s)]).await;
+    let c = client(&f).with_idle(Duration::from_millis(300));
+    let books = Mutex::new(Books::default());
+    let mut on = |_: &super::sse::Event| {};
+    let r = call(&c, &key(), &books, &plan(roomy()), &|| NOW, &mut on)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(r, Failure::Call { error: CallError::Idle { .. }, charged } if charged > 0),
+        "{r:?}"
+    );
+    // The turn's deadline ends it too, whatever the idle limit.
+    let f = Fake::start(KEY, vec![Reply::Stall(vec![])]).await;
+    let mut p = plan(roomy());
+    p.deadline = Instant::now() + Duration::from_millis(300);
+    let r = call(&client(&f), &key(), &books, &p, &|| NOW, &mut on)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            r,
+            Failure::Call {
+                error: CallError::Deadline { .. },
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+}
+
+#[tokio::test]
+async fn agt_904_an_event_over_one_mib_ends_the_call() {
+    let big = "a".repeat(super::sse::MAX_EVENT + 10);
+    let mut s = text_reply("claude-sonnet-5-5", "x", 10, 10);
+    s.insert(2, format!("event: content_block_delta\ndata: {big}\n\n"));
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let books = Mutex::new(Books::default());
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    assert!(
+        matches!(
+            r,
+            Failure::Call {
+                error: CallError::TooLarge { .. },
+                ..
+            }
+        ),
+        "{r:?}"
+    );
+}
+
+#[tokio::test]
+async fn agt_904_a_redirect_is_not_followed() {
+    let elsewhere = Fake::start(
+        KEY,
+        vec![Reply::Sse(text_reply("claude-sonnet-5-5", "x", 1, 1))],
+    )
+    .await;
+    let to = format!("{}/v1/messages", elsewhere.base());
+    let f = Fake::start(
+        KEY,
+        vec![Reply::Status(307, vec![("location", to)], String::new())],
+    )
+    .await;
+    let books = Mutex::new(Books::default());
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    assert!(
+        matches!(
+            r,
+            Failure::Call {
+                error: CallError::Redirect(307),
+                charged: 0
+            }
+        ),
+        "{r:?}"
+    );
+    assert_eq!(elsewhere.count(), 0, "the key went nowhere else");
+}
+
+#[tokio::test]
+async fn agt_904_a_costlier_fallback_is_reserved_at_the_ceiling_and_priced_at_its_model() {
+    // A refusal on Sonnet 5.5 before any output, then Opus 4.8 answers (design section 4).
+    let s = vec![
+        ev(
+            "message_start",
+            &json!({"type": "message_start", "message": {"id": "m", "model": "claude-opus-4-8", "usage": {"input_tokens": 1000, "output_tokens": 1}}}),
+        ),
+        ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": 0, "content_block": {"type": "fallback", "from": {"model": "claude-sonnet-5-5"}, "to": {"model": "claude-opus-4-8"}, "trigger": {"type": "refusal", "category": "cyber"}}}),
+        ),
+        ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": 0}),
+        ),
+        ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
+        ),
+        ev(
+            "content_block_delta",
+            &json!({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Here is why."}}),
+        ),
+        ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": 1}),
+        ),
+        ev(
+            "message_delta",
+            &json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 200, "iterations": [
+                {"type": "message", "model": "claude-sonnet-5-5", "input_tokens": 1000, "output_tokens": 0},
+                {"type": "fallback_message", "model": "claude-opus-4-8", "input_tokens": 1000, "output_tokens": 200}
+            ]}}),
+        ),
+        ev("message_stop", &json!({"type": "message_stop"})),
+    ];
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let books = Mutex::new(Books::default());
+    let p = plan(roomy());
+    // The month cap must hold the reservation at the ceiling: one nano-dollar under it refuses.
+    let worst = price::worst_case(
+        price::estimate_tokens(p.body.len()),
+        p.max_tokens,
+        &price::ceiling(),
+    );
+    let mut q = p.clone();
+    q.caps = Caps {
+        month: worst - 1,
+        day: 20 * NANO,
+    };
+    assert!(matches!(
+        run(&f, &books, &q).await,
+        Err(Failure::Refused(Refusal::Month { .. }))
+    ));
+    let d = run(&f, &books, &p).await.unwrap();
+    assert_eq!(
+        d.message.content[0]["type"], "fallback",
+        "kept where it appeared"
+    );
+    assert_eq!(d.message.model, "claude-opus-4-8");
+    assert!(d.cost.fallback && !d.cost.unknown_model);
+    assert_eq!(d.cost.nanos, 1000 * 2_000 + 1000 * 5_000 + 200 * 25_000);
+    assert_eq!(spent(&books), (d.cost.nanos, 0));
+}
+
+#[tokio::test]
+async fn agt_904_local_allowance_when_the_primary_is_unreachable() {
+    let f = Fake::start(
+        KEY,
+        vec![Reply::Sse(text_reply("claude-sonnet-5-5", "x", 10, 10))],
+    )
+    .await;
+    let books = Mutex::new(Books {
+        primary_unreachable: true,
+        ..Books::default()
+    });
+    // 10 % of a $1 month cap is $0.10: under one call's worst case, so refused as the allowance.
+    let r = run(
+        &f,
+        &books,
+        &plan(Caps {
+            month: NANO,
+            day: NANO,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(r, Failure::Refused(Refusal::Allowance { .. })),
+        "{r:?}"
+    );
+    let d = run(&f, &books, &plan(roomy())).await.unwrap();
+    let b = books.lock().unwrap();
+    assert_eq!(b.allowance.snapshot(NOW).month_spent, d.cost.nanos);
+    assert_eq!(
+        b.ledger.snapshot(NOW).month_spent,
+        0,
+        "the primary's ledger was not touched"
+    );
+}

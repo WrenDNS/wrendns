@@ -79,6 +79,10 @@ pub(crate) fn validate(
         );
     }
     upstream_check(cfg, &mut r);
+    // REQ: AGT-904 (T59.2) - `[assistant]`: on only with a cap; ranges; a test build's loopback.
+    for (field, why) in cfg.assistant.problems() {
+        r.err(field, why);
+    }
     sinks(cfg, &mut r);
     routers(cfg, &mut r);
     device_names(cfg, &mut r);

@@ -145,6 +145,10 @@ pub struct Config {
     /// AI agents and automation using agent tokens (AGT-004, AGT-009). Shared across a
     /// cluster, so `enabled = false` switches every agent off everywhere.
     pub agents: AgentsConfig,
+    /// REQ: AGT-904 (T59.2, ADR-1149) - the troubleshooting assistant: off by default, on only
+    /// with a monthly cap; shared across a cluster. The key is the secret
+    /// `assistant.anthropic_key`, never a field here.
+    pub assistant: crate::assistant::AssistantConfig,
     /// Whether to check for newer builds (OPS-004, ADR-046).
     pub updates: UpdatesConfig,
     /// Telemetry, query log, and metrics.
@@ -240,6 +244,7 @@ impl Default for Config {
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),
+            assistant: crate::assistant::AssistantConfig::default(),
             updates: UpdatesConfig::default(),
             telemetry: TelemetryConfig::default(),
             slo: SloConfig::default(),
