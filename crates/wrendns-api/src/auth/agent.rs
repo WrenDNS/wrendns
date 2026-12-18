@@ -456,6 +456,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             // REQ: OBS-030 — an exemplar's trace ID names one query.
             "/api/v1/queries"
             | "/api/v1/queries/stream"
+            // REQ: FLT-005, OBS-903 (T58.3) — which recent logged names a match would catch.
+            | "/api/v1/queries/match-preview"
             | "/api/v1/analytics/vqlog"
             | "/api/v1/stats/latency/exemplars" => {
                 return Need::Scope("querylog:read");

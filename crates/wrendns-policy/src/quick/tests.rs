@@ -259,6 +259,72 @@ fn flt_005_quick_cost() {
     }
 }
 
+/// REQ: FLT-005 (T58.3, AC 6) — the hot-path cost of 200 regex rules: nanoseconds per decision
+/// for names that match none of them, against no rules at all and against 200 name rules. Run on
+/// demand: `cargo test --release -p wrendns-policy regex_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing measurement, not a check"]
+#[allow(clippy::cast_precision_loss)] // nanoseconds, for display
+fn flt_005_regex_cost() {
+    use std::fmt::Write as _;
+    let mut regex_rules = String::new();
+    let mut name_rules = String::new();
+    for i in 0..200 {
+        let scope = match i % 3 {
+            0 => format!("devices = [\"192.0.2.{}\"]", i % 250 + 1),
+            1 => "groups = [\"kids\"]".to_owned(),
+            _ => String::new(),
+        };
+        let _ = writeln!(
+            regex_rules,
+            "[[rule]]\nid = \"r{i}\"\naction = \"block\"\ndomain = '^([a-z0-9-]+\\.)*(events|telemetry|metrics){i}\\.vendor{}\\.example$'\nmatch = \"regex\"\n{scope}",
+            i % 20
+        );
+        let _ = writeln!(
+            name_rules,
+            "[[rule]]\nid = \"r{i}\"\naction = \"block\"\ndomain = \"r{i}.bench.invalid\"\n{scope}"
+        );
+    }
+    let names: Vec<Vec<u8>> = [
+        "www.example.com",
+        "a.b.cdn.example.net",
+        "api.service.region.cloud.example.org",
+        "x.com",
+        "mobile.events7.vendor7.example",
+    ]
+    .iter()
+    .map(|n| q(n))
+    .collect();
+    for (label, s) in [
+        ("none", setup("")),
+        ("200 names", setup(&name_rules)),
+        ("200 regex", setup(&regex_rules)),
+    ] {
+        let peer: IpAddr = KID.parse().unwrap();
+        let who = s
+            .table
+            .identify(peer, None, None, &s.neighbors, crate::Workloads::none());
+        let groups = s.table.group_ids(who).to_vec();
+        let n = 2_000_000u32;
+        // The first four names match no rule (every query that is not blocked); the last matches.
+        for (what, set) in [("miss", &names[..4]), ("hit", &names[4..])] {
+            let t = std::time::Instant::now();
+            let mut hits = 0u32;
+            for i in 0..n {
+                let name = &set[(i as usize) % set.len()];
+                if s.rules
+                    .decide(std::hint::black_box(name), who, peer, &groups, 0)
+                    .is_some()
+                {
+                    hits += 1;
+                }
+            }
+            let ns = t.elapsed().as_nanos() as f64 / f64::from(n);
+            println!("quick rules {label:>9} {what:>4}: {ns:7.1} ns per decision ({hits} hits)");
+        }
+    }
+}
+
 // REQ: FLT-006 (T24.9, ADR-973) — a quick rule for a router name applies to the address that name
 // is given now, to no other, and stops once the name is gone.
 #[test]
@@ -318,4 +384,164 @@ domain = "all.example"
         Some(false),
         "everyone still applies"
     );
+}
+
+// REQ: FLT-005 (T58.3, ADR-1148 point 4) — the match kinds.
+const MS_REGEX: &str = r"^([a-z0-9-]+\.)*events\.data\.microsoft\.com$";
+
+#[test]
+fn flt_005_regex_blocks_subdomains_of_the_pattern_and_not_a_longer_name() {
+    let s = setup(&format!(
+        r#"
+[[rule]]
+id = "ms-telemetry"
+action = "block"
+domain = '{MS_REGEX}'
+match = "regex"
+"#
+    ));
+    assert_eq!(
+        s.ask(MOM, "mobile.events.data.microsoft.com", 0),
+        Some(false)
+    );
+    assert_eq!(s.ask(MOM, "events.data.microsoft.com", 0), Some(false));
+    assert_eq!(s.ask(MOM, "A.B.Events.Data.Microsoft.COM", 0), Some(false));
+    assert_eq!(s.ask(MOM, "events.data.microsoft.com.example", 0), None);
+    assert_eq!(s.ask(MOM, "example.com", 0), None);
+}
+
+#[test]
+fn flt_005_regex_rule_without_a_kind_is_a_name_and_its_subdomains() {
+    let s = setup(
+        r#"
+[[rule]]
+id = "plain"
+action = "block"
+domain = "example.com"
+"#,
+    );
+    assert_eq!(s.rules.rules()[0].kind, MatchKind::Subdomains);
+    assert_eq!(s.ask(MOM, "example.com", 0), Some(false));
+    assert_eq!(s.ask(MOM, "www.example.com", 0), Some(false));
+}
+
+#[test]
+fn flt_005_exact_matches_the_name_only_and_beats_subdomains_at_its_length() {
+    let s = setup(
+        r#"
+[[rule]]
+id = "exact"
+action = "allow"
+domain = "example.com"
+match = "exact"
+[[rule]]
+id = "tree"
+action = "block"
+domain = "example.com"
+"#,
+    );
+    assert_eq!(
+        s.ask(MOM, "example.com", 0),
+        Some(true),
+        "exact beats the tree"
+    );
+    assert_eq!(
+        s.ask(MOM, "www.example.com", 0),
+        Some(false),
+        "the tree rule"
+    );
+    let only = setup(
+        r#"
+[[rule]]
+id = "exact"
+action = "block"
+domain = "example.com"
+match = "exact"
+"#,
+    );
+    assert_eq!(only.ask(MOM, "www.example.com", 0), None);
+}
+
+#[test]
+fn flt_005_regex_follows_scope_expiry_and_loses_to_a_name_rule() {
+    let s = setup(
+        r#"
+[[rule]]
+id = "re-everyone"
+action = "block"
+domain = '.*\.tracker\.test'
+match = "regex"
+[[rule]]
+id = "re-mom"
+action = "allow"
+domain = '.*\.tracker\.test'
+match = "regex"
+devices = ["Mom phone"]
+[[rule]]
+id = "re-timed"
+action = "block"
+domain = 'timed\.test'
+match = "regex"
+expires = "2026-01-01T00:00:00Z"
+[[rule]]
+id = "name"
+action = "allow"
+domain = "ok.tracker.test"
+"#,
+    );
+    assert_eq!(s.ask(KID, "a.tracker.test", 0), Some(false));
+    assert_eq!(
+        s.ask(MOM, "a.tracker.test", 0),
+        Some(true),
+        "device beats everyone"
+    );
+    assert_eq!(
+        s.ask(KID, "ok.tracker.test", 0),
+        Some(true),
+        "a name rule beats a regex"
+    );
+    assert_eq!(s.ask(KID, "timed.test", 0), Some(false));
+    assert_eq!(s.ask(KID, "timed.test", 4_000_000_000), None, "expired");
+    let m = s.rules.rules();
+    assert_eq!(m[0].label(), r"regex .*\.tracker\.test");
+}
+
+#[test]
+fn flt_005_regex_pattern_is_not_lowercased() {
+    let s = setup(
+        r#"
+[[rule]]
+id = "digits"
+action = "block"
+domain = '\D+\.test'
+match = "regex"
+"#,
+    );
+    assert_eq!(s.ask(MOM, "abc.test", 0), Some(false));
+    assert_eq!(s.ask(MOM, "123.test", 0), None, "`\\D` stays `\\D`");
+}
+
+#[test]
+fn flt_005_regex_misses_do_not_allocate() {
+    let s = setup(
+        r#"
+[[rule]]
+id = "re"
+action = "block"
+domain = '.*\.tracker\.test'
+match = "regex"
+"#,
+    );
+    let peer: IpAddr = KID.parse().unwrap();
+    let who = s
+        .table
+        .identify(peer, None, None, &s.neighbors, crate::Workloads::none());
+    let groups = s.table.group_ids(who);
+    let name = q("www.example.com");
+    // Warm the engine's per-thread cache first: its first use builds it.
+    let _ = s.rules.decide(&name, who, peer, groups, 0);
+    let info = allocation_counter::measure(|| {
+        assert!(s.rules.decide(&name, who, peer, groups, 0).is_none());
+    });
+    assert_eq!(info.count_total, 0, "{info:?}");
 }

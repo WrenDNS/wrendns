@@ -905,6 +905,19 @@ impl Backend for Fake {
         };
         let items = if q.trace.is_some() {
             vec![row("ads.example.com"), row("cdn.example.com")]
+        } else if limit == crate::match_preview::PREVIEW_ROWS && q.name.is_none() {
+            // REQ: FLT-005 (T58.3) - the newest logged names the match preview reads.
+            [
+                "mobile.events.data.microsoft.com",
+                "Mobile.Events.Data.Microsoft.COM.",
+                "events.data.microsoft.com",
+                "events.data.microsoft.com.example",
+                "example.org",
+                "www.example.org",
+            ]
+            .into_iter()
+            .map(row)
+            .collect()
         } else {
             Vec::new()
         };
@@ -2932,7 +2945,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // approval, hosted settings, and CT-alert routes (T36.6).
     // 276 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
     // 278 with API-004's /roles and /roles/{name} (T36.3).
-    assert_eq!(paths.len(), 278);
+    // 279 with FLT-005/OBS-903's /queries/match-preview (T58.3).
+    assert_eq!(paths.len(), 279);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -7506,5 +7520,55 @@ fn dsc_919_a_write_by_an_id_unknown_here_still_carries_the_id() {
     assert_eq!(
         device_key_of_write(&fake, "tv".to_owned()),
         ("tv".to_owned(), None)
+    );
+}
+
+/// REQ: FLT-005, OBS-903 (T58.3, ADR-1148 point 4) - the preview lists which of the newest logged
+/// names a pattern matches, for each match kind, and refuses what a write refuses.
+#[tokio::test]
+async fn flt_005_regex_preview_lists_the_matching_logged_names() {
+    let (app, _) = app();
+    let ms = "%5E(%5Ba-z0-9-%5D%2B%5C.)*events%5C.data%5C.microsoft%5C.com%24";
+    let (s, _, v) = get(
+        &app,
+        &format!("/api/v1/queries/match-preview?match=regex&pattern={ms}"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["scanned"], 6, "{v}");
+    assert_eq!(v["matchedQueries"], 3, "{v}");
+    let names: Vec<&str> = v["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    // The two spellings of one name count together; the longer name is not matched.
+    assert_eq!(
+        names,
+        [
+            "mobile.events.data.microsoft.com",
+            "events.data.microsoft.com"
+        ],
+        "{v}"
+    );
+    assert_eq!(v["names"][0]["queries"], 2, "{v}");
+    let (_, _, v) = get(&app, "/api/v1/queries/match-preview?pattern=example.org").await;
+    assert_eq!(v["matchedQueries"], 2, "{v}");
+    let (_, _, v) = get(
+        &app,
+        "/api/v1/queries/match-preview?match=exact&pattern=example.org",
+    )
+    .await;
+    assert_eq!(v["matchedQueries"], 1, "{v}");
+    let (s, _, v) = get(
+        &app,
+        "/api/v1/queries/match-preview?match=regex&pattern=a(b",
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(
+        v["detail"].as_str().unwrap().contains("unclosed group"),
+        "{v}"
     );
 }

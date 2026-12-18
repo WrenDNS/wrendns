@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::name_match::MatchKind;
 use crate::types::{ByteSize, Cidr, SafeString};
 
 /// Current config schema version. Bump with a migration when the schema changes incompatibly.
@@ -1909,8 +1910,19 @@ pub struct RuleConfig {
     /// A unique ID (the API assigns one; in a file, any unique name).
     pub id: SafeString,
     pub action: RuleAction,
-    /// The domain; its subdomains are included (`example.com` covers `www.example.com`).
+    /// The domain; with the default `match` its subdomains are included (`example.com` covers
+    /// `www.example.com`). With `match = "regex"`, a regular expression instead.
     pub domain: SafeString,
+    /// REQ: FLT-005 (T58.3, ADR-1148 point 4) — what `domain` matches: `subdomains` (the name and
+    /// everything under it; the default, and left out of stored rules), `exact` (only that name),
+    /// or `regex` (a regular expression matched against the whole lower-case name: at most 256
+    /// characters, no backreferences or look-around).
+    #[serde(
+        default,
+        rename = "match",
+        skip_serializing_if = "MatchKind::is_default"
+    )]
+    pub match_kind: MatchKind,
     /// Devices it applies to: device names (`[[client]] name`), IPs, or CIDRs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<SafeString>,
@@ -2357,9 +2369,29 @@ pub struct LogExclusions {
     /// Domains left out of the log: `localhost` is that name only; `*.lan` is every name under it
     /// (not `lan` itself).
     pub domains: Vec<SafeString>,
+    /// REQ: OBS-903 (T58.3, ADR-1148 point 4) — names left out of the log with a match kind: each
+    /// entry is a `name` and a `match` (`subdomains`, the default: the name and everything under
+    /// it; `exact`; or `regex`: a regular expression matched against the whole lower-case name).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<LogName>,
     /// This node's own lookups (loopback and the node's own addresses: a health check, a
     /// watchdog, programs on the host) stay out of the log.
     pub own_lookups: bool,
+}
+
+/// REQ: OBS-903 (T58.3, ADR-1148 point 4) — one name kept out of the query log, and how it matches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogName {
+    /// The name, or with `match = "regex"` the regular expression.
+    pub name: SafeString,
+    /// What `name` matches; the default is the name and its subdomains.
+    #[serde(
+        default,
+        rename = "match",
+        skip_serializing_if = "MatchKind::is_default"
+    )]
+    pub match_kind: MatchKind,
 }
 
 impl LogExclusions {

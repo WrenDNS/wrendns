@@ -405,6 +405,56 @@ groups = ["kids"]
     );
 }
 
+/// REQ: FLT-005, FLT-013 (T58.3, ADR-1148 point 4) — a regex block rule blocks the name and its
+/// subdomains the expression covers, not a longer name that merely contains it; explain names the
+/// regular expression, and the pipeline agrees. A rule without a kind is a name and its subdomains.
+#[test]
+fn flt_005_regex_rule_blocks_and_explain_names_the_expression() {
+    let (p, sources) = setup_with(
+        r#"
+[[rule]]
+id = "ms-telemetry"
+action = "block"
+domain = '^([a-z0-9-]+\.)*events\.data\.microsoft\.com$'
+match = "regex"
+
+[[rule]]
+id = "plain"
+action = "block"
+domain = "example.org"
+"#,
+    );
+    for name in [
+        "mobile.events.data.microsoft.com",
+        "events.data.microsoft.com",
+    ] {
+        let e = ask(&p, &sources, name, "10.0.0.5");
+        assert_eq!(e.outcome, Outcome::Blocked, "{name}: {}", e.summary);
+        let list = &e.block.as_ref().unwrap().list;
+        assert!(
+            list.contains(r"regex ^([a-z0-9-]+\.)*events\.data\.microsoft\.com$"),
+            "{list}"
+        );
+        assert!(
+            served(&p, name, "10.0.0.5").is_some(),
+            "the pipeline blocks {name} too"
+        );
+    }
+    let e = ask(
+        &p,
+        &sources,
+        "events.data.microsoft.com.example",
+        "10.0.0.5",
+    );
+    assert_eq!(e.outcome, Outcome::Resolved, "{}", e.summary);
+    assert!(served(&p, "events.data.microsoft.com.example", "10.0.0.5").is_none());
+    // No kind: the name and its subdomains, as before.
+    assert_eq!(
+        ask(&p, &sources, "www.example.org", "10.0.0.5").outcome,
+        Outcome::Blocked
+    );
+}
+
 /// REQ: FLT-010, FLT-013 — a block-everything schedule that's on shows up in the
 /// explanation, as the pipeline applies it.
 #[test]

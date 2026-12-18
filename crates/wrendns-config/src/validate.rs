@@ -559,8 +559,29 @@ fn exclusions(cfg: &Config, r: &mut Report<'_>) {
             );
         }
     }
+    // REQ: OBS-903 (T58.3, ADR-1148 point 4) — names with a match kind: a domain name, or a
+    // regular expression that compiles under the limits.
+    let mut log_regex: Vec<&str> = Vec::new();
+    for (i, n) in x.log.names.iter().enumerate() {
+        let p = format!("exclusions.log.names[{i}].name");
+        if n.match_kind == crate::MatchKind::Regex {
+            match crate::check_pattern(&n.name) {
+                Ok(()) => log_regex.push(n.name.as_str()),
+                Err(why) => r.err(p, why),
+            }
+        } else if n.name.contains('*') || !suffix_name_ok(&n.name) {
+            r.err(
+                p,
+                format!("`{}` isn't a domain name (e.g. localhost)", n.name),
+            );
+        }
+    }
+    if let Err(why) = crate::NameSet::build(log_regex.iter().copied()) {
+        r.err("exclusions.log.names", why);
+    }
     for (what, n) in [
         ("domains", x.log.domains.len()),
+        ("names", x.log.names.len()),
         ("clients", x.log.clients.len()),
     ] {
         if n > 1000 {
@@ -1556,6 +1577,7 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
         .map(|c| c.name.to_ascii_lowercase())
         .collect();
     let mut ids = HashSet::new();
+    let mut regex_domains: Vec<&str> = Vec::new();
     for (i, rule) in cfg.rule.iter().enumerate() {
         let p = format!("rule[{i}]");
         if rule.id.is_empty() || !ids.insert(rule.id.as_str()) {
@@ -1565,7 +1587,13 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
             );
         }
         let d = rule.domain.trim_end_matches('.');
-        if d.is_empty()
+        if rule.match_kind == crate::MatchKind::Regex {
+            // REQ: FLT-005 (T58.3, ADR-1148 point 4) — a regular expression, refused with the reason.
+            match crate::check_pattern(&rule.domain) {
+                Ok(()) => regex_domains.push(rule.domain.as_str()),
+                Err(why) => r.err(format!("{p}.domain"), why),
+            }
+        } else if d.is_empty()
             || d.len() > 253
             || d.split('.').any(|l| l.is_empty() || l.len() > 63)
             || d.contains(['*', '/', ' '])
@@ -1603,6 +1631,10 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
                 format!("`{e}` isn't an RFC 3339 time like 2026-10-05T21:30:00Z"),
             );
         }
+    }
+    // The regular expressions of all the rules compile as one set when the configuration loads.
+    if let Err(why) = crate::NameSet::build(regex_domains.iter().copied()) {
+        r.err("rule", why);
     }
 }
 

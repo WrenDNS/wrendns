@@ -252,6 +252,27 @@ pub(crate) fn enforce_companions(
     enforce(cluster, Feature::Companions)
 }
 
+/// REQ: FLT-005, OBS-903, CLU-010 (T58.3; ADR-1148 point 4) - whether a configuration uses a match
+/// kind an older member refuses to read: a quick rule with `match` other than the default, or
+/// `names` in the log exclusions.
+pub(crate) fn uses_match_kinds(cfg: &wrendns_config::Config) -> bool {
+    cfg.rule.iter().any(|r| !r.match_kind.is_default()) || !cfg.exclusions.log.names.is_empty()
+}
+
+/// REQ: FLT-005, OBS-903, CLU-010 (T58.3) - `Ok` unless `after` starts using match kinds (`before`
+/// did not) while a member's build does not announce `match_kinds`. Used by the file loader on
+/// reload; the API write path judges the entry it is given.
+pub(crate) fn enforce_match_kinds(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_match_kinds(after) || uses_match_kinds(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::MatchKinds)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
 /// them its configuration uses.

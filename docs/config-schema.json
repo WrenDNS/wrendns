@@ -3828,6 +3828,13 @@
             "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
           }
         },
+        "names": {
+          "description": "REQ: OBS-903 (T58.3, ADR-1148 point 4) — names left out of the log with a match kind: each\nentry is a `name` and a `match` (`subdomains`, the default: the name and everything under\nit; `exact`; or `regex`: a regular expression matched against the whole lower-case name).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LogName"
+          }
+        },
         "own_lookups": {
           "description": "This node's own lookups (loopback and the node's own addresses: a health check, a\nwatchdog, programs on the host) stay out of the log.",
           "type": "boolean",
@@ -3835,6 +3842,25 @@
         }
       },
       "additionalProperties": false
+    },
+    "LogName": {
+      "description": "REQ: OBS-903 (T58.3, ADR-1148 point 4) — one name kept out of the query log, and how it matches.",
+      "type": "object",
+      "properties": {
+        "match": {
+          "description": "What `name` matches; the default is the name and its subdomains.",
+          "$ref": "#/$defs/MatchKind"
+        },
+        "name": {
+          "description": "The name, or with `match = \"regex\"` the regular expression.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
     },
     "MapConfig": {
       "description": "REQ: OBS-901 (T26.2, ADR-958 section 4) — the live network map: a sampler on the aggregator\nthread (never on the DNS path) and the thresholds that colour the map green, yellow or red.\nShared by the whole cluster; also in Settings -> Monitoring.",
@@ -4010,6 +4036,26 @@
         }
       },
       "additionalProperties": false
+    },
+    "MatchKind": {
+      "description": "What a name in a quick rule or a log exclusion matches.",
+      "oneOf": [
+        {
+          "description": "Only this name.",
+          "type": "string",
+          "const": "exact"
+        },
+        {
+          "description": "This name and everything under it. What a rule meant before the kind existed.",
+          "type": "string",
+          "const": "subdomains"
+        },
+        {
+          "description": "A regular expression, matched against the whole lower-case name (no final dot).",
+          "type": "string",
+          "const": "regex"
+        }
+      ]
     },
     "MetricsConfig": {
       "description": "Prometheus endpoint (OBS-005).",
@@ -4962,7 +5008,7 @@
           }
         },
         "domain": {
-          "description": "The domain; its subdomains are included (`example.com` covers `www.example.com`).",
+          "description": "The domain; with the default `match` its subdomains are included (`example.com` covers\n`www.example.com`). With `match = \"regex\"`, a regular expression instead.",
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
@@ -4986,6 +5032,10 @@
           "description": "A unique ID (the API assigns one; in a file, any unique name).",
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "match": {
+          "description": "REQ: FLT-005 (T58.3, ADR-1148 point 4) — what `domain` matches: `subdomains` (the name and\neverything under it; the default, and left out of stored rules), `exact` (only that name),\nor `regex` (a regular expression matched against the whole lower-case name: at most 256\ncharacters, no backreferences or look-around).",
+          "$ref": "#/$defs/MatchKind"
         },
         "note": {
           "description": "Why it exists (\"Mom's game\"), shown with every decision it makes.",

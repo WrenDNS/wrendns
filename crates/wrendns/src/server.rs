@@ -1104,6 +1104,7 @@ pub(crate) fn log_exclusions_with(
     cfg: &Config,
     own: &[std::net::IpAddr],
 ) -> Option<wrendns_telemetry::exclude::LogExclusions> {
+    use wrendns_config::MatchKind;
     let x = &cfg.exclusions;
     if !x.log_active() {
         return None;
@@ -1114,18 +1115,41 @@ pub(crate) fn log_exclusions_with(
             .ok()
             .map(|b| b.as_wire().to_vec())
     };
-    let exact = x
+    // REQ: OBS-903 (T58.3, ADR-1148 point 4) — `names` carry a match kind: `exact` the name,
+    // `subdomains` (the default) the name and everything under it, `regex` a pattern.
+    let kinded = |k: MatchKind| {
+        x.log
+            .names
+            .iter()
+            .filter(move |n| n.match_kind == k)
+            .filter_map(|n| wire(&n.name))
+    };
+    let exact: Vec<Vec<u8>> = x
         .log
         .domains
         .iter()
         .filter(|d| !d.trim().starts_with("*."))
-        .filter_map(|d| wire(d));
-    let under = x
+        .filter_map(|d| wire(d))
+        .chain(kinded(MatchKind::Exact))
+        .chain(kinded(MatchKind::Subdomains))
+        .collect();
+    let under: Vec<Vec<u8>> = x
         .log
         .domains
         .iter()
         .filter(|d| d.trim().starts_with("*."))
-        .filter_map(|d| wire(d));
+        .filter_map(|d| wire(d))
+        .chain(kinded(MatchKind::Subdomains))
+        .collect();
+    let patterns = wrendns_config::NameSet::build(
+        x.log
+            .names
+            .iter()
+            .filter(|n| n.match_kind == MatchKind::Regex)
+            .map(|n| n.name.as_str()),
+    )
+    .ok()
+    .flatten();
     let mut nets: Vec<(std::net::IpAddr, u8)> = Vec::new();
     let mut refs: Vec<u32> = Vec::new();
     for c in &x.log.clients {
@@ -1150,9 +1174,13 @@ pub(crate) fn log_exclusions_with(
                 .map(|ip| (*ip, if ip.is_ipv4() { 32 } else { 128 })),
         );
     }
-    Some(wrendns_telemetry::exclude::LogExclusions::new(
-        exact, under, &nets, refs,
-    ))
+    let out = wrendns_telemetry::exclude::LogExclusions::new(exact, under, &nets, refs);
+    Some(match patterns {
+        Some(set) => out.with_matcher(wrendns_telemetry::exclude::NameMatcher::new(move |w| {
+            set.is_match_wire(w)
+        })),
+        None => out,
+    })
 }
 
 /// This node's own addresses, as far as it can know them without asking the network: the
@@ -2165,6 +2193,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
+        crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)

@@ -32,6 +32,11 @@ wrendns-observation = { path = "../wrendns-observation" }
 wrendns-snmp = { path = "../wrendns-snmp" }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
+# REQ: FLT-005, OBS-903 (T58.3, ADR-1148 point 4) — regular-expression match kind for quick rules and
+# log exclusions. Linear time, no look-around. Already in the lock file (criterion); the Unicode
+# classes are the Perl ones (`\w`, `\d`, `\b`) and case folding.
+regex = { version = "1.13.1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+
 [features]
 # REQ: API-902 (T27.13, ADR-956 §3) — the guarded registry's test rows (`e2e-immediate`,
 # `e2e-window`, `e2e-staged`). Never in a release build: only the end-to-end server is built

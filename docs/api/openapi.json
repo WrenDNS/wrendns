@@ -15980,6 +15980,77 @@
         }
       }
     },
+    "/api/v1/queries/match-preview": {
+      "get": {
+        "tags": [
+          "queries"
+        ],
+        "summary": "Preview what a match would catch.",
+        "description": "Reads the newest 1,000 logged queries and says which names `pattern` matches, with the kind\nof match a quick rule or a log exclusion takes: `exact` (that name), `subdomains` (the name\nand everything under it) or `regex` (a regular expression matched against the whole\nlower-case name). A pattern that a write would refuse is a 400 with the same reason. Nothing\nis changed. Needs the viewer role (agents: `querylog:read`; not a token restricted to a group).",
+        "operationId": "match_preview",
+        "parameters": [
+          {
+            "name": "match",
+            "in": "query",
+            "description": "What `pattern` matches: `subdomains` (the name and everything under it; the default),\n`exact`, or `regex`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pattern",
+            "in": "query",
+            "description": "The domain, or with `match=regex` the regular expression (at most 256 characters).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "`cluster` (default) or `node:local`, as for the query log.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The matching names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The pattern is not valid, with the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query log is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/queries/stream": {
       "get": {
         "tags": [
@@ -37867,6 +37938,7 @@
                 "id",
                 "action",
                 "domain",
+                "match",
                 "devices",
                 "groups",
                 "source"
@@ -37921,6 +37993,10 @@
                 },
                 "id": {
                   "type": "string"
+                },
+                "match": {
+                  "type": "string",
+                  "description": "`exact`, `subdomains` or `regex`: what `domain` matches."
                 },
                 "note": {
                   "type": [
@@ -40793,6 +40869,55 @@
           }
         }
       },
+      "MatchPreview": {
+        "type": "object",
+        "description": "What a pattern would match among the newest logged queries.",
+        "required": [
+          "scanned",
+          "distinctNames",
+          "matchedQueries",
+          "names",
+          "more"
+        ],
+        "properties": {
+          "distinctNames": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct names among them.",
+            "minimum": 0
+          },
+          "matchedQueries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Queries whose name the pattern matches.",
+            "minimum": 0
+          },
+          "missingNodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cluster nodes that couldn't be read."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "More matching names than the list holds."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchedName"
+            },
+            "description": "The matching names, most asked first (at most 100)."
+          },
+          "scanned": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Logged queries read (at most 1,000, newest first).",
+            "minimum": 0
+          }
+        }
+      },
       "MatchedDomain": {
         "type": "object",
         "required": [
@@ -40806,6 +40931,25 @@
           "weight": {
             "type": "number",
             "format": "float"
+          }
+        }
+      },
+      "MatchedName": {
+        "type": "object",
+        "description": "One logged name a pattern matches.",
+        "required": [
+          "name",
+          "queries"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many of the scanned queries asked for it.",
+            "minimum": 0
           }
         }
       },
@@ -44547,6 +44691,7 @@
           "id",
           "action",
           "domain",
+          "match",
           "devices",
           "groups",
           "source"
@@ -44602,6 +44747,10 @@
           "id": {
             "type": "string"
           },
+          "match": {
+            "type": "string",
+            "description": "`exact`, `subdomains` or `regex`: what `domain` matches."
+          },
           "note": {
             "type": [
               "string",
@@ -44636,7 +44785,7 @@
           },
           "domain": {
             "type": "string",
-            "description": "The domain; its subdomains are included.",
+            "description": "The domain; with the default `match` its subdomains are included. With `match` `regex`,\na regular expression for the whole lower-case name (at most 256 characters; no\nbackreferences or look-around).",
             "example": "game.example.com"
           },
           "expires": {
@@ -44661,6 +44810,14 @@
               "type": "string"
             },
             "description": "Groups it applies to. With neither devices nor groups: everyone."
+          },
+          "match": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What `domain` matches: `subdomains` (the name and everything under it; the default),\n`exact` (only the name) or `regex`.",
+            "example": "subdomains"
           },
           "note": {
             "type": [

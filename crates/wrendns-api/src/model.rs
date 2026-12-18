@@ -2923,9 +2923,16 @@ pub struct RuleInput {
     /// `allow` or `block`.
     #[schema(example = "allow")]
     pub action: String,
-    /// The domain; its subdomains are included.
+    /// The domain; with the default `match` its subdomains are included. With `match` `regex`,
+    /// a regular expression for the whole lower-case name (at most 256 characters; no
+    /// backreferences or look-around).
     #[schema(example = "game.example.com")]
     pub domain: String,
+    /// What `domain` matches: `subdomains` (the name and everything under it; the default),
+    /// `exact` (only the name) or `regex`.
+    #[serde(default, rename = "match")]
+    #[schema(example = "subdomains")]
+    pub match_kind: Option<String>,
     /// Device names, IPs, or CIDRs it applies to.
     #[serde(default)]
     pub devices: Vec<String>,
@@ -2951,6 +2958,9 @@ pub struct RuleInfo {
     /// `allow` or `block`.
     pub action: String,
     pub domain: String,
+    /// `exact`, `subdomains` or `regex`: what `domain` matches.
+    #[serde(rename = "match")]
+    pub match_kind: String,
     pub devices: Vec<String>,
     pub groups: Vec<String>,
     /// RFC 3339, when it stops applying.

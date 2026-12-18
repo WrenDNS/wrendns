@@ -1482,7 +1482,7 @@
           "type": "array"
         },
         "domain": {
-          "description": "The domain to block; its subdomains are included.",
+          "description": "The domain to block; with the default match its subdomains are included. With match `regex`, a regular expression for the whole lower-case name instead (at most 256 characters; no backreferences or look-around).",
           "type": "string"
         },
         "forMinutes": {
@@ -1496,6 +1496,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "match": {
+          "description": "What `domain` matches: `subdomains` (the name and everything under it; the default), `exact` (only that name) or `regex`. An older cluster member refuses exact and regex until it is upgraded.",
+          "enum": [
+            "subdomains",
+            "exact",
+            "regex"
+          ],
+          "type": "string"
         },
         "reason": {
           "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
@@ -1533,7 +1542,7 @@
           "type": "array"
         },
         "domain": {
-          "description": "The domain to allow; its subdomains are included.",
+          "description": "The domain to allow; with the default match its subdomains are included. With match `regex`, a regular expression for the whole lower-case name instead (at most 256 characters; no backreferences or look-around).",
           "type": "string"
         },
         "forMinutes": {
@@ -1547,6 +1556,15 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "match": {
+          "description": "What `domain` matches: `subdomains` (the name and everything under it; the default), `exact` (only that name) or `regex`. An older cluster member refuses exact and regex until it is upgraded.",
+          "enum": [
+            "subdomains",
+            "exact",
+            "regex"
+          ],
+          "type": "string"
         },
         "reason": {
           "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
@@ -2391,7 +2409,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Plans a change (nothing changes until apply_plan). Changes which names and devices are kept out of the query log, the live view, the dashboard and top lists, anomalies, and exports (noise like connectivity checks or a monitoring probe). Their queries are still answered and still counted in /metrics. `names` covers each name and its subdomains; `clients` takes addresses or networks; both replace the current lists. `enabled` turns the exclusions off without losing the lists. Fields left out keep their current values. `log` keeps queries out of the query log (and the live view and event sinks) only: they are still counted in the dashboard, top lists and anomalies. It has `clients` (addresses, networks or device names), `domains` (`localhost` is exactly that name, `*.lan` is every name under lan), and `own_lookups` (this node's own loopback and addresses); it replaces the current `log` settings as a whole. Applies to every node from the next query. Needs config:write:exclusions (and config:read to read the current ones).",
+    "description": "Plans a change (nothing changes until apply_plan). Changes which names and devices are kept out of the query log, the live view, the dashboard and top lists, anomalies, and exports (noise like connectivity checks or a monitoring probe). Their queries are still answered and still counted in /metrics. `names` covers each name and its subdomains; `clients` takes addresses or networks; both replace the current lists. `enabled` turns the exclusions off without losing the lists. Fields left out keep their current values. `log` keeps queries out of the query log (and the live view and event sinks) only: they are still counted in the dashboard, top lists and anomalies. It has `clients` (addresses, networks or device names), `domains` (`localhost` is exactly that name, `*.lan` is every name under lan), `names` (each `{name, match}`: `match` is `subdomains`, the default, for the name and everything under it, `exact`, or `regex` for a regular expression matched against the whole lower-case name, at most 256 characters, no backreferences or look-around; an older cluster member refuses `names` until it is upgraded), and `own_lookups` (this node's own loopback and addresses); it replaces the current `log` settings as a whole. Applies to every node from the next query. Needs config:write:exclusions (and config:read to read the current ones).",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2419,6 +2437,30 @@
             "domains": {
               "items": {
                 "type": "string"
+              },
+              "type": "array"
+            },
+            "names": {
+              "description": "Names kept out of the log with a match kind.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "match": {
+                    "enum": [
+                      "subdomains",
+                      "exact",
+                      "regex"
+                    ],
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
               },
               "type": "array"
             },

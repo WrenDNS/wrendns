@@ -503,7 +503,7 @@ fn quick_decision(
         return None;
     }
     let r = policy.quick.rules().get(m.rule as usize)?;
-    let mut desc = r.note.as_deref().unwrap_or(&r.domain).to_owned();
+    let mut desc = r.label();
     if !r.targets.is_empty() {
         let _ = write!(desc, ", for {}", r.targets.join(", "));
     }

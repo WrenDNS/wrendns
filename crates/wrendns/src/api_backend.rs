@@ -621,7 +621,7 @@ pub(crate) fn rule_labels(
         let list = quick.by_ref(x.list).map_or_else(
             || "a quick rule (since removed)".to_owned(),
             |q| {
-                let what = q.note.as_deref().unwrap_or(&q.domain);
+                let what = q.label();
                 if q.targets.is_empty() {
                     format!("quick rule: {what}")
                 } else {
@@ -5920,6 +5920,7 @@ impl Backend for ApiBackend {
                     }
                     .to_owned(),
                     domain: r.domain.to_string(),
+                    match_kind: r.match_kind.as_str().to_owned(),
                     devices: r.devices.iter().map(ToString::to_string).collect(),
                     groups: r.groups.iter().map(ToString::to_string).collect(),
                     expires: r.expires.as_ref().map(ToString::to_string),
@@ -7001,10 +7002,29 @@ fn rule_of(
         }
         (None, None) => None,
     };
+    // REQ: FLT-005 (T58.3, ADR-1148 point 4) - what the domain matches. A regular expression is
+    // kept as written (lower-casing would change `\S`) and refused here with the reason.
+    let match_kind = match input.match_kind.as_deref().map(str::trim) {
+        None | Some("") => wrendns_config::MatchKind::Subdomains,
+        Some(k) => wrendns_config::MatchKind::parse(k).ok_or_else(|| {
+            Problem::invalid(format!(
+                "`match`: `{k}` (use `exact`, `subdomains` or `regex`)"
+            ))
+        })?,
+    };
+    let domain = if match_kind == wrendns_config::MatchKind::Regex {
+        let pattern = input.domain.trim();
+        wrendns_config::check_pattern(pattern)
+            .map_err(|why| Problem::invalid(format!("`domain`: {why}")))?;
+        safe("domain", pattern)?
+    } else {
+        safe("domain", &norm(&input.domain))?
+    };
     Ok(RuleConfig {
         id: safe("id", id)?,
         action,
-        domain: safe("domain", &norm(&input.domain))?,
+        domain,
+        match_kind,
         devices: input
             .devices
             .iter()
@@ -7040,15 +7060,31 @@ fn rule_of(
 /// AGT-002 impact of a quick rule: recent queries for its domain (or names under it) and a
 /// sentence saying for whom it changes.
 fn rule_impact(src: &Sources, rule: &wrendns_config::RuleConfig, setting: bool) -> (u64, String) {
+    use wrendns_config::MatchKind;
     let domain = rule.domain.as_str();
     let under = format!(".{domain}");
+    // REQ: FLT-005 (T58.3) - what the rule matches: a regular expression is run over the names.
+    let regex = (rule.match_kind == MatchKind::Regex)
+        .then(|| wrendns_config::NameSet::build([domain]).ok().flatten())
+        .flatten();
     let agg = src.pipeline.telemetry.aggregates();
     let recent_queries: u64 = [HourSel::Current, HourSel::Previous]
         .into_iter()
         .flat_map(|h| agg.top_names(wrendns_telemetry::agg::TopKind::Domains, h, 1000))
-        .filter(|t| t.key == domain || t.key.ends_with(&under))
+        .filter(|t| match rule.match_kind {
+            MatchKind::Regex => regex
+                .as_ref()
+                .is_some_and(|set| set.is_match(wrendns_config::lower_name(&t.key).as_bytes())),
+            MatchKind::Exact => t.key == domain,
+            MatchKind::Subdomains => t.key == domain || t.key.ends_with(&under),
+        })
         .map(|t| t.count)
         .sum();
+    let (what, plural) = match rule.match_kind {
+        MatchKind::Regex => (format!("names matching `{domain}`"), "are"),
+        MatchKind::Exact => (format!("`{domain}` (that name only)"), "is"),
+        MatchKind::Subdomains => (format!("`{domain}` and its subdomains"), "are"),
+    };
     drop(agg);
     let whom = if !rule.devices.is_empty() {
         format!(
@@ -7082,11 +7118,16 @@ fn rule_impact(src: &Sources, rule: &wrendns_config::RuleConfig, setting: bool) 
         .map_or(String::new(), |e| format!(" until {e}"));
     let impact = if setting {
         format!(
-            "`{domain}` and its subdomains are {action} {whom}{until}, before any list; {recent_queries} queries for them in the last two hours (at least)."
+            "{what} {plural} {action} {whom}{until}, before any list; {recent_queries} queries for them in the last two hours (at least)."
         )
     } else {
         format!(
-            "`{domain}` goes back to the lists {whom}; {recent_queries} queries for it in the last two hours (at least)."
+            "{} back to the lists {whom}; {recent_queries} queries for it in the last two hours (at least).",
+            match rule.match_kind {
+                MatchKind::Regex => format!("names matching `{domain}` go"),
+                MatchKind::Exact => format!("`{domain}` (that name only) goes"),
+                MatchKind::Subdomains => format!("`{domain}` goes"),
+            }
         )
     };
     (recent_queries, impact)
@@ -7903,6 +7944,19 @@ fn plan_managed(
     if w.kind == ManagedKind::Location {
         locations_gate(src, &merged)?;
     }
+    // REQ: FLT-005, CLU-010 (T58.3, ADR-1148 point 4) - a rule that matches `exact` or by `regex`
+    // waits for every member's build to read the key (409 `upgrade_required`, naming the member;
+    // dry runs too). A removal, and a rule that keeps the default, are never held.
+    if w.kind == ManagedKind::Rule
+        && after.as_ref().is_some_and(|a| a.get("match").is_some())
+        && let Err(why) = crate::upgrade_gate::enforce(
+            src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::MatchKinds,
+        )
+    {
+        return Err(Problem::new(Code::UpgradeRequired, why)
+            .hint("Upgrade the member named, then save the rule again. DNS is unaffected."));
+    }
     let warnings = wrendns_config::validate_config(&merged).unwrap_or_default();
     let body = match (w.kind, &after) {
         (_, None) => None,
@@ -8191,6 +8245,17 @@ fn plan_settings(
 pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(), Problem> {
     let gated_feature = match w.kind {
         ManagedKind::Access => Some(wrendns_cluster::gate::Feature::Access),
+        // REQ: OBS-903, CLU-010 (T58.3, ADR-1148 point 4) - `names` (with a match kind) in the log
+        // exclusions is a key an older member's section refuses.
+        ManagedKind::Exclusions
+            if w.body
+                .as_ref()
+                .and_then(|b| b.pointer("/log/names"))
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|a| !a.is_empty()) =>
+        {
+            Some(wrendns_cluster::gate::Feature::MatchKinds)
+        }
         ManagedKind::TelemetryDnstap => Some(wrendns_cluster::gate::Feature::Dnstap),
         // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers = false` is the one
         // value stored (on is the default and is left out of the stored entry), and an older member
