@@ -16,6 +16,8 @@
 //!                     WRENDNS_CMDB_BACKUP_PASSPHRASE, or asked at the terminal; never an argument)
 //! wrendns-cmdb pair --bundle F          store the node's pairing bundle (the real sign-in)
 //! wrendns-cmdb accept-tenant --iss ISS (--tenant T | --none)
+//! wrendns-cmdb health [--url http://127.0.0.1:8090/healthz]   exit 0 when the companion
+//!                     answers (the image's HEALTHCHECK, the compose healthcheck)
 //! ```
 //!
 //! Settings: `--data-dir`, `--listen`, `--node-url`, `--node-token-file`, `--node-ca`,
@@ -57,8 +59,31 @@ async fn main() {
         Some((c, r)) if !c.starts_with('-') => (c.as_str(), r),
         _ => ("serve", args.as_slice()),
     };
-    if matches!(cmd, "version" | "--version") {
+    // `--version` starts with `-`, so the split above reads it as an option of the default `serve`:
+    // look at the first argument itself, so it prints the version and never opens the data directory.
+    if matches!(cmd, "version")
+        || matches!(args.first().map(String::as_str), Some("--version" | "-V"))
+    {
         out(concat!("wrendns-cmdb ", env!("CARGO_PKG_VERSION")));
+        return;
+    }
+    // REQ: DSC-918 (T31.11c) - the health check needs no data directory and no store: a
+    // container's HEALTHCHECK runs it beside the serving process.
+    if cmd == "health" {
+        let url = value_of(rest, "--url").unwrap_or_else(|| {
+            let listen = value_of(rest, "--listen")
+                .or_else(|| std::env::var("WRENDNS_CMDB_LISTEN").ok())
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| wrendns_cmdb::config::DEFAULT_LISTEN.into());
+            match listen.trim().parse() {
+                Ok(a) => wrendns_cmdb::health::url_of(a),
+                Err(e) => fail(&format!("--listen `{listen}`: {e}")),
+            }
+        });
+        match wrendns_cmdb::health::probe(&url, std::time::Duration::from_secs(5)) {
+            Ok(()) => out("ok"),
+            Err(e) => fail(&format!("health: {e}")),
+        }
         return;
     }
     let cfg = Config::from_args(rest, |k| std::env::var(k).ok(), !cfg!(debug_assertions))
@@ -85,7 +110,7 @@ async fn main() {
         "accept-tenant" => accept_tenant(&db, rest),
         "serve" => serve(db, cfg).await,
         other => fail(&format!(
-            "`{other}` is not a command: serve, rebuild, import, import-node, skip-node-import, backup, restore, pair, accept-tenant, version"
+            "`{other}` is not a command: serve, rebuild, import, import-node, skip-node-import, backup, restore, pair, accept-tenant, health, version"
         )),
     }
 }
@@ -189,7 +214,13 @@ async fn import_node(db: &Db, cfg: &Config, args: &[String]) {
         node_import::from_text(&text).and_then(|ex| node_import::apply(db, &ex, now_ms()))
     } else {
         let Some(feed) = feed_of(cfg) else {
-            fail("import-node needs --node-url and a node token (or --file with a saved export)")
+            fail(&format!(
+                "import-node needs --node-url and a node token (or --file with a saved export){}",
+                cfg.node_token_problem
+                    .as_deref()
+                    .map(|p| format!(": {p}"))
+                    .unwrap_or_default()
+            ))
         };
         node_import::import(db, &feed, now_ms()).await
     };
@@ -351,6 +382,22 @@ fn accept_tenant(db: &Db, args: &[String]) {
     out("accepted; restart the companion for it to take effect");
 }
 
+/// The daily upkeep: compaction, retention and the disk cap, at start and then every hour.
+async fn upkeep(db: Arc<Db>, cap: u64) {
+    loop {
+        let d = db.clone();
+        let r =
+            tokio::task::spawn_blocking(move || d.write(|tx| store::maintain(tx, now_ms(), cap)))
+                .await;
+        match r {
+            Ok(Ok(m)) if m != store::Maintained::default() => tracing::info!(?m, "upkeep"),
+            Ok(Err(e)) => tracing::warn!(error = %e, "upkeep failed"),
+            _ => {}
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    }
+}
+
 async fn serve(db: Db, cfg: Config) {
     let db = Arc::new(db);
     let extra_ca = cfg
@@ -369,7 +416,18 @@ async fn serve(db: Db, cfg: Config) {
         dev_token: cfg.dev_token.as_deref().map(Arc::from),
         max_disk_mib: cfg.max_disk_mib,
         signin: signin.clone(),
+        settings: Arc::new(cfg.settings()),
     };
+    // REQ: DSC-918 (T31.11c) - a missing or unreadable token file is said once, here and in the
+    // status; the companion still starts (a first start comes before the token exists).
+    if let Some(p) = &cfg.node_token_problem {
+        tracing::warn!("{p}");
+    }
+    if cfg.node_token_file_open {
+        tracing::warn!(
+            "the node token file can be read by other users: make it mode 0400, owned by the companion's user"
+        );
+    }
     match &signin {
         Some(s) => {
             tracing::info!(origin = s.origin(), "the sign-in through WrenDNS is on");
@@ -413,27 +471,14 @@ async fn serve(db: Db, cfg: Config) {
             }
             pull::run(db2, feed, peer).await;
         });
+    } else if cfg.node_url.is_some() {
+        tracing::warn!(
+            "a node is configured but there is no node token: the pull is off until the token file exists and the companion restarts"
+        );
     } else {
         tracing::info!("no node is configured: the companion takes records through its API only");
     }
-    // The daily upkeep: compaction, retention and the disk cap, at start and then every hour.
-    let upkeep = db.clone();
-    let cap = cfg.max_disk_mib;
-    tokio::spawn(async move {
-        loop {
-            let d = upkeep.clone();
-            let r = tokio::task::spawn_blocking(move || {
-                d.write(|tx| store::maintain(tx, now_ms(), cap))
-            })
-            .await;
-            match r {
-                Ok(Ok(m)) if m != store::Maintained::default() => tracing::info!(?m, "upkeep"),
-                Ok(Err(e)) => tracing::warn!(error = %e, "upkeep failed"),
-                _ => {}
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-        }
-    });
+    tokio::spawn(upkeep(db.clone(), cfg.max_disk_mib));
     let listener = tokio::net::TcpListener::bind(cfg.listen)
         .await
         .unwrap_or_else(|e| fail(&format!("{}: {e}", cfg.listen)));

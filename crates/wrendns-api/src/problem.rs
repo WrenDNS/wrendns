@@ -230,6 +230,10 @@ pub enum Code {
     /// REQ: API-004, API-016, CLD-902 (T36.6 AC 11, ADR-1049) — this action requires an
     /// interactive session created directly on the local network (`session_made_on_lan`).
     LanSessionRequired,
+    /// REQ: AGT-904, API-913 (T59.2, ADR-1149, design section 11.1) — the assistant's routes are
+    /// for signed-in sessions only: an agent token, a companion, an API token or Basic credentials
+    /// cannot stand in for the person.
+    SessionRequired,
     /// REQ: API-906 (T31.20, ADR-1121 point 7) — more than one session cookie arrived on the
     /// request; every session cookie name is cleared on the response.
     DuplicateSessionCookie,
@@ -435,6 +439,7 @@ impl Code {
             Self::CtAlertActive => "https://wrendns.com/problems/ct_alert_active",
             Self::SigningRequired => "https://wrendns.com/problems/signing_required",
             Self::LanSessionRequired => "https://wrendns.com/problems/lan_session_required",
+            Self::SessionRequired => "https://wrendns.com/problems/session_required",
             Self::DuplicateSessionCookie => "https://wrendns.com/problems/duplicate_session_cookie",
             Self::CrossSiteRefused => "https://wrendns.com/problems/cross_site_refused",
             Self::OriginRefused => "https://wrendns.com/problems/origin_refused",
@@ -569,6 +574,7 @@ impl Code {
             Self::CtAlertActive => "Certificate Transparency alert active",
             Self::SigningRequired => "Signing required for synced configuration",
             Self::LanSessionRequired => "Local network session required",
+            Self::SessionRequired => "Signed-in session required",
             Self::DuplicateSessionCookie => "Multiple session cookies sent",
             Self::CrossSiteRefused => "Cross-site request refused",
             Self::OriginRefused => "Origin not allowed",
@@ -657,6 +663,7 @@ impl Code {
             | Self::CtAlertActive
             | Self::SigningRequired
             | Self::LanSessionRequired
+            | Self::SessionRequired
             | Self::CrossSiteRefused
             | Self::OriginRefused
             | Self::OriginNull

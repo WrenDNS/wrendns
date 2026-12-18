@@ -128,6 +128,9 @@ wedge-test = []
 # (`TT_E2E_RESTART_HOOK`). Never in a release build: only the end-to-end server is built with it
 # (`ui/tests/e2e/server.mjs`); the registry rows and the hook are compiled out without it.
 e2e = ["wrendns-config/e2e"]
+# REQ: AGT-904 (T59.2, design section 5 item 4) - `[assistant] api_base` for the fake model server.
+# Never in a release build: `agt_904_release_never_enables_assistant_test` checks every build file.
+assistant-test = ["wrendns-config/assistant-test"]
 # REQ: OBS-902, NFR-001 (ADR-1008 addendum (h)) - a bench hook, never in a release build: a
 # release-profile binary built with it trusts `WRENDNS_GEOIP_TEST_CA` (the fake source's
 # certificate, as a debug build does), so `bench/geoipbuild.py` can measure a real download and

@@ -3,8 +3,8 @@
 //! companion's core: the store, the ingest with the window rule, the pull loop, the identity
 //! tables, the rebuild, and the API's first routes (T31.11a); the import of a node's CMDB, the
 //! encrypted backup and the real sign-in through the node (T31.11b). Matching beyond the
-//! crosswalk hit, the review queue and the pages are T31.12's; the image and the UI entry are
-//! T31.11c's.
+//! crosswalk hit, the review queue and the pages are T31.12's; the image, the health check and
+//! the first pages (the UI's second entry, [`ui`]) are T31.11c's.
 //!
 //! The companion links `wrendns-observation` and `wrendns-sqlite` and nothing of the node's DNS
 //! path or runtime (`tests/deps.rs`).
@@ -13,6 +13,7 @@ pub mod api;
 pub mod backup;
 pub mod client;
 pub mod config;
+pub mod health;
 pub mod http;
 pub mod identity;
 pub mod import;
@@ -22,6 +23,7 @@ pub mod pull;
 pub mod rebuild;
 pub mod signin;
 pub mod store;
+pub mod ui;
 
 /// Unix milliseconds now.
 pub fn now_ms() -> i64 {
@@ -36,5 +38,7 @@ mod tests;
 mod tests_11b;
 #[cfg(test)]
 mod tests_11b_signin;
+#[cfg(test)]
+mod tests_11c;
 #[cfg(test)]
 mod tests_9c;

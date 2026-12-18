@@ -57,6 +57,19 @@
         "trusted_proxies": []
       }
     },
+    "assistant": {
+      "description": "REQ: AGT-904 (T59.2, ADR-1149) - the troubleshooting assistant: off by default, on only\nwith a monthly cap; shared across a cluster. The key is the secret\n`assistant.anthropic_key`, never a field here.",
+      "$ref": "#/$defs/AssistantConfig",
+      "default": {
+        "conversation_budget_usd": 0.5,
+        "effort": "medium",
+        "enabled": false,
+        "model": "claude-sonnet-5-5",
+        "pseudonymize": true,
+        "retention_days": 30,
+        "viewers": false
+      }
+    },
     "auth": {
       "description": "Sign-in: sessions, HTTP Basic, two-factor policy (API-003).",
       "$ref": "#/$defs/AuthConfig",
@@ -1185,6 +1198,14 @@
           "description": "REQ: API-015 (ADR-903 §4) — accept stored secrets' values (`PUT /api/v1/secrets`) over\nplain HTTP from other hosts. Off (the default): a value is taken only over HTTPS (`tls`\nabove, or a proxy in `trusted_proxies` saying `X-Forwarded-Proto: https`) or from the node\nitself (loopback, with no `X-Forwarded-For`/`Forwarded`/`X-Real-IP`), since over plain\nHTTP it would cross the network in clear. A forwarded request's `X-Forwarded-Proto` counts\nonly from `trusted_proxies` here, loopback included: list `127.0.0.1/32` for a TLS proxy\non the same host. Read from this node's own files; the API can't set it.",
           "type": "boolean"
         },
+        "assistant_remote_approve": {
+          "description": "REQ: AGT-904, API-913 (T59.2; ADR-1149 decision 3 as amended) - whether a proposal may be\napproved through the relay on this node (needs `assistant_remote_chat`). Node-local and\nguarded (`assistant-remote`), like it. Default: off.",
+          "type": "boolean"
+        },
+        "assistant_remote_chat": {
+          "description": "REQ: AGT-904, API-913 (T59.2; ADR-1149 decision 5 as amended 2026-12-17; design section\n6.7) - whether a person signed in through the WrenDNS Cloud relay may chat with the\ntroubleshooting assistant on this node. Node-local and guarded (`assistant-remote`): turned\non only from the node's own network after a fresh sign-in, never through the relay, whatever\n`allow_remote_guarded` says. Default: off.",
+          "type": "boolean"
+        },
         "companion_origins": {
           "description": "REQ: API-906, API-902 (owner decision 2026-12-08, issue 310) - the `https` origins a paired\ncompanion should call this node's API at, for a node whose derived names do not resolve from\nthe companion's network (a wildcard certificate, a companion in a container, another\nresolver): a name or an address (an IPv6 address in brackets) and an optional port, for\nexample `[\"https://192.0.2.11\", \"https://node-a.example.com:8443\"]`. One to four entries,\nno path, user name, password or query, none twice once written in the normal form (lower\ncase, port 443 left out). They come first in the pairing bundle's `members[].api`, in this\norder. They are API-call origins only: never the web UI's launch or shell origins, the\n`frame-ancestors` list or the confirm link. Every origin must reach this node's API\ncertificate key (`tls_pins`). Node-local. Default: empty (the node derives its origins).",
           "type": "array",
@@ -1274,6 +1295,99 @@
         }
       },
       "additionalProperties": false
+    },
+    "AssistantConfig": {
+      "description": "`[assistant]` (REQ: AGT-904; ADR-1149). Shared across a cluster; written only by the\nconfiguration file and `PUT /api/v1/assistant/settings` (design section 11.1).",
+      "type": "object",
+      "properties": {
+        "conversation_budget_usd": {
+          "description": "One conversation's budget in US dollars (0.05 to 10, default 0.50).",
+          "type": "number",
+          "format": "double",
+          "default": 0.5
+        },
+        "daily_budget_usd": {
+          "description": "One person's spending per day in US dollars. Unset: 20 % of the monthly cap (Q7).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "effort": {
+          "description": "The default effort of a new conversation.",
+          "$ref": "#/$defs/AssistantEffort",
+          "default": "medium"
+        },
+        "enabled": {
+          "description": "On or off. It can be on only with `monthly_cap_usd` set; without the key it stays idle.",
+          "type": "boolean",
+          "default": false
+        },
+        "model": {
+          "description": "The default model of a new conversation.",
+          "$ref": "#/$defs/AssistantModel",
+          "default": "claude-sonnet-5-5"
+        },
+        "monthly_cap_usd": {
+          "description": "The cluster's monthly spending cap in US dollars (no default: an admin sets one to switch\nthe assistant on, Q10). Warning at 80 %, new calls refused at 100 %.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "pseudonymize": {
+          "description": "Placeholders for device names and addresses by default (design section 7.3).",
+          "type": "boolean",
+          "default": true
+        },
+        "retention_days": {
+          "description": "Days a conversation is kept (0 to 90, default 30; never longer than the query log, Q4).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
+        },
+        "viewers": {
+          "description": "Viewers may ask questions (never approve). Off by default (Q7).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AssistantEffort": {
+      "description": "`output_config.effort`, always sent explicitly (design section 4, Q9).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "low",
+            "high"
+          ]
+        },
+        {
+          "description": "The default (Q9).",
+          "type": "string",
+          "const": "medium"
+        }
+      ]
+    },
+    "AssistantModel": {
+      "description": "The models the node can ask for (design section 4; prices in the node's price table).",
+      "oneOf": [
+        {
+          "description": "Claude Sonnet 5.5, the default.",
+          "type": "string",
+          "const": "claude-sonnet-5-5"
+        },
+        {
+          "description": "Claude Opus 5.5, for hard cases.",
+          "type": "string",
+          "const": "claude-opus-5-5"
+        }
+      ]
     },
     "AuthConfig": {
       "description": "Sign-in settings (API-003, `spec/08` §6). Users, sessions, and tokens live in\n`<data_dir>/state.db`. The first admin comes from the one-time setup token (in\n`<data_dir>/setup-token`; the log names the file) or from `WRENDNS_BOOTSTRAP_ADMIN_USER` with\n`WRENDNS_BOOTSTRAP_ADMIN_PASSWORD` or `WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH`.",

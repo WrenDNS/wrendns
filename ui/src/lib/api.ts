@@ -678,6 +678,11 @@ export const api = {
     putCfg<S['SecretChange']>(`/secrets/${enc(name)}`, { value, kind }, dryRun, undefined, ifMatch ? { 'if-match': `"${ifMatch}"` } : undefined),
   deleteSecret: (name: string, force = false, ifMatch?: string) =>
     delCfg<S['SecretChange']>(`/secrets/${enc(name)}`, false, { force: force || undefined }, ifMatch ? { 'if-match': `"${ifMatch}"` } : undefined),
+  // REQ: AGT-904 (T59.2, ADR-1149) — the assistant's settings (admins write, operators read; signed-in
+  // sessions only), its price table and usage. The key is the secret `assistant.anthropic_key`.
+  assistantSettings: () => get<S['AssistantSettingsView']>('/assistant/settings'),
+  putAssistantSettings: (b: Record<string, unknown>, dryRun = false) => putCfg('/assistant/settings', b, dryRun),
+  assistantUsage: () => get<S['AssistantStatus']>('/assistant/usage'),
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
   /** REQ: API-901 (T58.2) — the entries with the configuration version they were read at (the ETag), for `If-Match`. */

@@ -24,6 +24,8 @@ export const OFFSETS = {
   guardedRoll: 14, // the guarded rollback test's new address
   geoipSource: 15, // the fake HTTPS source the GeoIP tests (obs_902) download the country database from
   catalog: 16, // the fake host the category lists come from (the categories test serves it; REQ: FLT-901)
+  cmdb: 17, // the CMDB companion the companion UI test starts (REQ: DSC-918, T31.11c)
+  cmdbNode: 18, // the node address that companion is given, never listened on (its pull stays off)
 } as const;
 
 export type PortName = keyof typeof OFFSETS;

@@ -62,6 +62,12 @@ thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "signal", "macros", "time", "io-util", "sync"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
+# REQ: DSC-918 (T31.11c; ADR-1118 note (e)) - the companion's pages (`ui/dist-cmdb`, the UI's
+# second entry) compiled in, served as the node serves its own: the stored gzip to a browser that
+# accepts it, inflated for any other client. Both are already in the tree through the node's API,
+# so the lockfile gains no package.
+rust-embed = { version = "8.12.0", default-features = false }
+miniz_oxide = "0.8.9"
 
 [dev-dependencies]
 wrendns-cmdb = { path = ".", features = ["dev-signin"] }

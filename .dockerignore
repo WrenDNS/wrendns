@@ -9,6 +9,7 @@ bench/lists/
 site/_site/
 ui/node_modules/
 ui/dist/
+ui/dist-cmdb/
 ui/.e2e/
 ui/test-results/
 ui/playwright-report/

@@ -1,0 +1,61 @@
+# The WrenDNS CMDB companion as a native service (REQ: DSC-918, T31.11c; ADR-1118 point 9).
+# Installed by deploy/systemd/install.sh --with-cmdb (opt-in). Its settings are in
+# /etc/wrendns-cmdb/wrendns-cmdb.env (WRENDNS_CMDB_*); its node token is the file that names
+# (/etc/wrendns-cmdb/node-token: mode 0400, owned by wrendns-cmdb, outside the data directory). Until
+# the token exists the companion runs with the pull off and says so; restart it once it is there.
+[Unit]
+Description=WrenDNS CMDB companion
+Documentation=https://github.com/nbacheller/wrendns/blob/main/docs/running.md
+Wants=network-online.target
+After=network-online.target wrendns.service
+
+[Service]
+Type=simple
+User=wrendns-cmdb
+Group=wrendns-cmdb
+EnvironmentFile=-/etc/wrendns-cmdb/wrendns-cmdb.env
+Environment=WRENDNS_LOG=info
+Environment=WRENDNS_INSTALL=native
+Environment=WRENDNS_CMDB_DATA_DIR=/var/lib/wrendns-cmdb
+ExecStart=/usr/local/bin/wrendns-cmdb serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=30
+
+# No privileges at all: the listener is an unprivileged port, and nothing else is needed.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# Sandboxing: everything read-only except the data directory.
+StateDirectory=wrendns-cmdb
+StateDirectoryMode=0750
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+# The companion's gates are 24 MiB idle and 96 MiB at 2,000 devices; this leaves room above them.
+MemoryMax=192M
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

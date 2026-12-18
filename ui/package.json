@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node scripts/postbuild.mjs",
+    "dev:cmdb": "vite -c vite.cmdb.config.ts",
+    "build:cmdb": "vite build -c vite.cmdb.config.ts && node scripts/postbuild.mjs dist-cmdb 256",
     "brand": "node scripts/brand-css.mjs && node scripts/brand-assets.mjs",
     "check": "node scripts/check-quantifiers.mjs && node scripts/check-no-html.mjs && node scripts/brand-css.mjs --check && node scripts/brand-assets.mjs --check && node scripts/check-brand.mjs && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "types": "openapi-typescript ../docs/api/openapi.json -o src/lib/api-types.ts",
@@ -14,6 +16,7 @@
     "check:help": "node scripts/check-help.mjs",
     "measure:compression": "node scripts/measure-compression.mjs",
     "test:e2e": "playwright test",
+    "test:e2e:cmdb": "playwright test -c playwright.cmdb.config.ts",
     "test:e2e:oidc": "playwright test --grep @oidc tests/e2e/1-ui.spec.ts tests/e2e/3-oidc.spec.ts"
   },
   "devDependencies": {

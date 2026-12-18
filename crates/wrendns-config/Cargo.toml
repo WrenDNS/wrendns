@@ -43,3 +43,6 @@ regex-syntax = "0.8.11"
 # `e2e-window`, `e2e-staged`). Never in a release build: only the end-to-end server is built
 # with it (`ui/tests/e2e/server.mjs`).
 e2e = []
+# REQ: AGT-904 (T59.2, design section 5 item 4) - `[assistant] api_base`, the fake model server's
+# literal loopback address. Never in a release build (`agt_904_release_never_enables_assistant_test`).
+assistant-test = []

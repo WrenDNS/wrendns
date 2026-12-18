@@ -412,6 +412,7 @@ async fn rig() -> Rig {
         dev_token: None,
         max_disk_mib: 1024,
         signin: Some(signin.clone()),
+        settings: std::sync::Arc::default(),
     };
     let addr = serve(crate::api::router(app)).await;
     Rig {

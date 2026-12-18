@@ -50,6 +50,7 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
         }
         guarded::DHCP_RECORD_NEW => Some(Arc::new(super::dhcp::DhcpRecordNew)),
         guarded::COMPANIONS => Some(Arc::new(super::companions::Companions)),
+        guarded::ASSISTANT_REMOTE => Some(Arc::new(AssistantRemote)),
         #[cfg(feature = "e2e")]
         "e2e-immediate" | "e2e-file" => Some(Arc::new(test::Immediate)),
         #[cfg(feature = "e2e")]
@@ -59,6 +60,87 @@ fn applier_for(id: &str) -> Option<Arc<dyn Applier>> {
         #[cfg(feature = "e2e")]
         "e2e-staged" => Some(Arc::new(test::StagedRow)),
         _ => None,
+    }
+}
+
+/// REQ: AGT-904, API-913 (T59.2; ADR-1149 amendment; design section 6.7) - `assistant-remote`:
+/// `{"remote_chat", "remote_approve"}`, this node's two opt-ins for using the assistant through
+/// the WrenDNS Cloud relay (`[api] assistant_remote_chat`, `assistant_remote_approve`). Node-local,
+/// `immediate`. Remote approval needs remote chat. Turning either on weakens safety (a recent
+/// sign-in); the guarded routes are refused through the relay whatever `allow_remote_guarded`
+/// says, so the opt-ins are only ever turned on from the node's own network.
+pub(crate) struct AssistantRemote;
+
+impl AssistantRemote {
+    fn parse(v: &Value) -> Result<(bool, bool), Problem> {
+        let bad = |why: &str| Problem::new(Code::InvalidConfig, why.to_owned());
+        let Value::Object(m) = v else {
+            return Err(bad(
+                "the value must be an object with `remote_chat` and `remote_approve`",
+            ));
+        };
+        if let Some(k) = m
+            .keys()
+            .find(|k| !matches!(k.as_str(), "remote_chat" | "remote_approve"))
+        {
+            return Err(bad(&format!("unknown field `{k}`")));
+        }
+        let flag = |k: &str| match m.get(k) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(_) => Err(bad(&format!("`{k}` must be true or false"))),
+        };
+        let (chat, approve) = (flag("remote_chat")?, flag("remote_approve")?);
+        if approve && !chat {
+            return Err(bad(
+                "`remote_approve` needs `remote_chat`: approving through the relay is only possible in a conversation held through it",
+            ));
+        }
+        Ok((chat, approve))
+    }
+}
+
+impl Applier for AssistantRemote {
+    fn current(&self, cfg: &Config) -> Value {
+        serde_json::json!({
+            "remote_chat": cfg.api.assistant_remote_chat,
+            "remote_approve": cfg.api.assistant_remote_approve,
+        })
+    }
+    fn check(&self, cx: &CheckCx<'_>) -> Result<Checked, Problem> {
+        let (chat, approve) = Self::parse(cx.value)?;
+        let effect = match (chat, approve) {
+            (false, _) => format!(
+                "The assistant can't be used through the WrenDNS Cloud relay on {}: only from its own network.",
+                cx.node
+            ),
+            (true, false) => format!(
+                "People signed in through the WrenDNS Cloud relay may chat with the assistant on {}; approving its proposals still needs the node's own network.",
+                cx.node
+            ),
+            (true, true) => format!(
+                "People signed in through the WrenDNS Cloud relay may chat with the assistant on {} and approve its proposals there.",
+                cx.node
+            ),
+        };
+        let mut warnings = Vec::new();
+        if chat {
+            warnings.push("Through the relay, the conversation and what the assistant read pass through WrenDNS Cloud's tunnel (encrypted end to end to this node). Turn this on only if you sign in remotely.".to_owned());
+        }
+        if approve {
+            warnings.push("An approved proposal changes this node's settings: anyone who can sign in through the relay as the conversation's starter can approve one.".to_owned());
+        }
+        Ok(Checked {
+            effect,
+            warnings,
+            ..Checked::default()
+        })
+    }
+    fn overlay(&self, cfg: &mut Config, value: &Value) {
+        if let Ok((chat, approve)) = Self::parse(value) {
+            cfg.api.assistant_remote_chat = chat;
+            cfg.api.assistant_remote_approve = approve;
+        }
     }
 }
 
@@ -1217,5 +1299,85 @@ pub(crate) mod listen_access_tests {
         assert_eq!(d.listen[1].require_client_id, None);
         ListenAccess.overlay(&mut d, &json!({"listeners": 3}));
         assert_eq!(d.listen[0].require_client_id, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod assistant_remote_tests {
+    use serde_json::json;
+    use wrendns_api::auth::Actor;
+    use wrendns_api::guarded::GuardedCaller;
+
+    use super::*;
+
+    fn check(value: &Value) -> Result<Checked, Problem> {
+        let c = GuardedCaller {
+            actor: Actor {
+                name: "admin".to_owned(),
+                kind: "session",
+                remote: None,
+                reason: None,
+                relay: None,
+            },
+            username: "admin".to_owned(),
+            session: None,
+            signed_in_at: None,
+            arrived_on: None,
+            remote: None,
+            remote_under_pending: None,
+            peer: None,
+            tls: false,
+        };
+        let (cfg, options) = (Config::default(), Value::Null);
+        AssistantRemote.check(&CheckCx {
+            cfg: &cfg,
+            node: "pi-a",
+            value,
+            options: &options,
+            caller: &c,
+            host: &super::super::host::StubHost::default(),
+            access: None,
+        })
+    }
+
+    // REQ: AGT-904 (T59.2) - the dry run says what each opt-in allows; approval needs chat; anything
+    // but the two switches is refused; the stored value enters the merged configuration.
+    #[test]
+    fn agt_904_assistant_remote_dry_run_and_overlay() {
+        let off = check(&json!({"remote_chat": false, "remote_approve": false})).unwrap();
+        assert!(
+            off.effect.contains("only from its own network"),
+            "{}",
+            off.effect
+        );
+        assert_eq!(off.warnings, Vec::<String>::new());
+        let chat = check(&json!({"remote_chat": true})).unwrap();
+        assert!(chat.effect.contains("may chat"), "{}", chat.effect);
+        assert_eq!(chat.warnings.len(), 1);
+        let both = check(&json!({"remote_chat": true, "remote_approve": true})).unwrap();
+        assert_eq!(both.warnings.len(), 2);
+        for bad in [
+            json!({"remote_approve": true}),
+            json!({"remote_chat": "yes"}),
+            json!({"remote_chat": true, "allow_remote_guarded": true}),
+            json!(true),
+        ] {
+            assert!(check(&bad).is_err(), "{bad}");
+        }
+        let mut cfg = Config::default();
+        assert_eq!(
+            AssistantRemote.current(&cfg),
+            json!({"remote_chat": false, "remote_approve": false})
+        );
+        AssistantRemote.overlay(
+            &mut cfg,
+            &json!({"remote_chat": true, "remote_approve": true}),
+        );
+        assert!(cfg.api.assistant_remote_chat && cfg.api.assistant_remote_approve);
+        // A value the check would refuse changes nothing.
+        AssistantRemote.overlay(&mut cfg, &json!({"remote_approve": true}));
+        assert!(cfg.api.assistant_remote_chat && cfg.api.assistant_remote_approve);
+        AssistantRemote.overlay(&mut cfg, &json!({}));
+        assert!(!cfg.api.assistant_remote_chat && !cfg.api.assistant_remote_approve);
     }
 }

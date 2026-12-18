@@ -642,6 +642,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assistant/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The assistant's settings, the key's state (never its value), the price table and the usage.
+         * @description REQ: AGT-904, API-913 (T59.2). Signed-in sessions only (403 `session_required` otherwise);
+         *     operators and admins. Operators see the card read-only (`canEdit` false).
+         */
+        get: operations["get_assistant_settings"];
+        /**
+         * Change the assistant's settings (`[assistant]`): on or off, the default model and effort, the
+         *     monthly cap, the per-person daily budget, the conversation budget, retention, placeholders by
+         *     default, and whether viewers may ask.
+         * @description REQ: AGT-904, API-913 (T59.2; design sections 9 and 11.1). Admins only, from a signed-in
+         *     session (403 `session_required` for tokens, companions and Basic), never through the cloud
+         *     relay (403 `remote_not_allowed`). Raising the monthly cap (or setting the first one) needs a
+         *     sign-in within the last 10 minutes (403 `reauth_required`). The assistant can be on only with a
+         *     monthly cap. Fields left out take their defaults; the configuration files win field by field
+         *     (409 `set_by_file`). The only route that writes `[assistant]`.
+         */
+        put: operations["put_assistant_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What the assistant has spent: this month, today by person, the reservations of running calls
+         *     and the local allowance.
+         * @description REQ: AGT-904 (T59.2; design section 9). Signed-in sessions only; operators and admins.
+         */
+        get: operations["get_assistant_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit": {
         parameters: {
             query?: never;
@@ -7576,6 +7629,103 @@ export interface components {
             /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
             role: string;
         };
+        /** @description One person's spending today. */
+        AssistantPersonDay: {
+            /** @description The person's user ID. */
+            person: string;
+            /** Format: double */
+            spentUsd: number;
+        };
+        /** @description One model's rates in US dollars per million tokens (the node's price table). */
+        AssistantPrice: {
+            /** Format: double */
+            cacheRead: number;
+            /** Format: double */
+            cacheWrite: number;
+            /** Format: double */
+            input: number;
+            model: string;
+            /** Format: double */
+            output: number;
+        };
+        /** @description `GET /api/v1/assistant/settings`. */
+        AssistantSettingsView: {
+            /** @description The caller may change the settings (an admin, not through the relay). */
+            canEdit: boolean;
+            /**
+             * Format: double
+             * @description The per-person daily budget in effect (the setting, or 20 % of the monthly cap).
+             */
+            dailyBudgetEffectiveUsd?: number | null;
+            /** @description Where the stored key came from (`file` when a configuration file sets it), when known. */
+            keyOrigin?: string | null;
+            /** @description A key is stored as the secret `assistant.anthropic_key` (its value is never returned). */
+            keyStored: boolean;
+            /** @description Fields the configuration files set: read-only here. */
+            setByFile: string[];
+            /**
+             * @description The `[assistant]` fields in effect (`enabled`, `model`, `effort`, `monthly_cap_usd`,
+             *     `daily_budget_usd`, `conversation_budget_usd`, `retention_days`, `pseudonymize`,
+             *     `viewers`).
+             */
+            settings: unknown;
+            /** @description `file` or `override` (the API set the section). */
+            source: string;
+            status: components["schemas"]["AssistantStatus"];
+            termsUrl: string;
+        };
+        /** @description What the node reports besides the settings: its price table and the ledgers. */
+        AssistantStatus: {
+            /**
+             * Format: double
+             * @description One call's largest reservation at the table's ceiling, in US dollars: the monthly cap and
+             *     each person's daily budget must hold at least this much while the assistant is on.
+             */
+            callFloorUsd: number;
+            /**
+             * Format: double
+             * @description One call's largest reservation on the dearest model a conversation may ask for: the
+             *     conversation budget must hold at least this much while the assistant is on.
+             */
+            conversationFloorUsd: number;
+            prices: components["schemas"]["AssistantPrice"][];
+            /** @description The day the price table was checked (`YYYY-MM-DD`). */
+            pricesChecked: string;
+            /** @description The table is older than 180 days: the Anthropic Console's spend limit is the backstop. */
+            pricesStale: boolean;
+            /**
+             * @description This node's guarded opt-in (`[api] assistant_remote_approve`): proposals may be approved
+             *     through the relay here.
+             */
+            remoteApprove: boolean;
+            /**
+             * @description This node's guarded opt-in (`[api] assistant_remote_chat`, row `assistant-remote`): people
+             *     signed in through the WrenDNS Cloud relay may chat with the assistant here.
+             */
+            remoteChat: boolean;
+            usage: components["schemas"]["AssistantUsage"];
+        };
+        /** @description What has been spent (design section 9, the usage view). */
+        AssistantUsage: {
+            /** @description This node cannot reach the primary and is spending its local allowance. */
+            allowanceInUse: boolean;
+            /**
+             * Format: double
+             * @description What this node has spent of its local allowance this month.
+             */
+            allowanceSpentUsd: number;
+            /** @description The UTC month counted (`YYYY-MM`). */
+            month: string;
+            /**
+             * Format: double
+             * @description Reserved by calls still running.
+             */
+            monthReservedUsd: number;
+            /** Format: double */
+            monthSpentUsd: number;
+            /** @description Each person's spending today (UTC). */
+            today: components["schemas"]["AssistantPersonDay"][];
+        };
         /** @description REQ: OBS-027 — the budget over the window. */
         AttributionBudget: {
             /**
@@ -9730,7 +9880,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy";
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -20176,6 +20326,130 @@ export interface operations {
             };
             /** @description Nothing was changed through the API: the file's settings are in effect already. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_assistant_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings in effect. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantSettingsView"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`), or a viewer. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_assistant_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Not an admin's signed-in session, relayed, or a raised cap without a recent sign-in. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: a field the configuration files set. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is unknown or out of range (`api_base` is never accepted here). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_assistant_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The price table and the ledgers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantStatus"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`), or a viewer. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

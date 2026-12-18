@@ -17,10 +17,20 @@
 # leg builds with no cache and says so, as a local build or a runner without the variables does.
 # Writes: $OUT/image.tar, $OUT/bin/{wrendns,wrendns.debug}, the image wrendns:smoke-$ARCH in the
 # local daemon, and (PUSH=true) $OUT/digest holding the pushed platform image's digest.
+#
+# REQ: DSC-918 (T31.11c) - LEG=companion builds the CMDB companion's leg instead (the bake group
+# `companion`; PUSH=true needs COMPANION_IMAGE): $OUT/companion.tar,
+# $OUT/companion-bin/{wrendns-cmdb,wrendns-cmdb.debug}, the image wrendns-cmdb:smoke-$ARCH and
+# (PUSH=true) $OUT/digest. Its own job, so its failure never fails the node's leg.
 set -euo pipefail
 
 : "${PLATFORM:?}" "${ARCH:?}" "${OUT:?}" "${PUSH:?}"
-if [[ "$PUSH" == true ]]; then : "${IMAGE:?}"; fi
+LEG="${LEG:-node}"
+case "$LEG" in
+  node) if [[ "$PUSH" == true ]]; then : "${IMAGE:?}"; fi ;;
+  companion) if [[ "$PUSH" == true ]]; then : "${COMPANION_IMAGE:?}"; fi; export COMPANION_IMAGE ;;
+  *) echo "::error::LEG is node or companion, not $LEG"; exit 2 ;;
+esac
 CACHE="${CACHE:-none}"
 if [[ "$CACHE" == gha ]]; then
     if [[ -z "${ACTIONS_RUNTIME_TOKEN:-}" || ( -z "${ACTIONS_RESULTS_URL:-}" && -z "${ACTIONS_CACHE_URL:-}" ) ]]; then
@@ -29,13 +39,37 @@ if [[ "$CACHE" == gha ]]; then
     fi
 fi
 export PLATFORM ARCH OUT PUSH CACHE
-echo "image leg $ARCH: cache=$CACHE, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-unset}, DEPS_DATE_EPOCH=${DEPS_DATE_EPOCH:-unset}"
+echo "image leg $LEG $ARCH: cache=$CACHE, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-unset}, DEPS_DATE_EPOCH=${DEPS_DATE_EPOCH:-unset}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT"
 log="$OUT/bake.log"
 meta="$OUT/metadata.json"
 
-docker buildx bake -f "$here/docker-bake.hcl" --progress=plain --metadata-file "$meta" 2>&1 | tee "$log"
+group=default
+[[ "$LEG" == companion ]] && group=companion
+docker buildx bake -f "$here/docker-bake.hcl" --progress=plain --metadata-file "$meta" "$group" 2>&1 | tee "$log"
+
+if [[ "$LEG" == companion ]]; then
+    # The same guard for the companion's own crate.
+    n="$(grep -c 'Compiling wrendns-cmdb v' "$log" || true)"
+    echo "companion compile steps in the log for $ARCH: $n (at most 2)"
+    if [[ "$n" -gt 2 ]]; then
+        echo "::error::$ARCH compiled the companion more than once in one leg"
+        exit 1
+    fi
+    test -s "$OUT/companion-bin/wrendns-cmdb" || { echo "::error::no wrendns-cmdb binary for $ARCH"; exit 1; }
+    test -s "$OUT/companion-bin/wrendns-cmdb.debug" || { echo "::error::no companion debug file for $ARCH"; exit 1; }
+    if [[ "$PUSH" == true ]]; then
+        python3 - "$meta" "$OUT/digest" <<'PY'
+import json, sys
+digest = json.load(open(sys.argv[1]))["companion-image"]["containerimage.digest"]
+assert digest.startswith("sha256:"), digest
+open(sys.argv[2], "w").write(digest + "\n")
+PY
+        echo "pushed $COMPANION_IMAGE@$(cat "$OUT/digest")"
+    fi
+    exit 0
+fi
 
 # The guard: the leg's log shows the compile once. (`Compiling wrendns v` is the workspace's own
 # crate, which always compiles when anything does; `wrendns-core v` and the rest do not match.)
