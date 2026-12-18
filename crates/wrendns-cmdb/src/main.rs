@@ -6,10 +6,20 @@
 //! wrendns-cmdb rebuild   rebuild the derived tables from the retained observations
 //! wrendns-cmdb import --file F [--format jsonl|csv] [--source external_x|import]
 //!                     [--instance NAME] [--map field:column,...]
+//! wrendns-cmdb import-node [--file F]   import the node's CMDB (GET /api/v1/cmdb/export), or a
+//!                     saved export; run again, it changes nothing
+//! wrendns-cmdb skip-node-import [--undo]   start pulling without the import of the node's CMDB
+//!                     (a running companion sees it within 5 s); --undo forgets the choice
+//! wrendns-cmdb backup --output F [--with-observations] [--force]
+//! wrendns-cmdb restore --file F [--force] [--snapshot]
+//!                     (passphrase: --passphrase-file F, --passphrase-stdin,
+//!                     WRENDNS_CMDB_BACKUP_PASSPHRASE, or asked at the terminal; never an argument)
+//! wrendns-cmdb pair --bundle F          store the node's pairing bundle (the real sign-in)
+//! wrendns-cmdb accept-tenant --iss ISS (--tenant T | --none)
 //! ```
 //!
 //! Settings: `--data-dir`, `--listen`, `--node-url`, `--node-token-file`, `--node-ca`,
-//! `--max-disk-mib` (each also `WRENDNS_CMDB_*` in the environment).
+//! `--max-disk-mib`, `--skip-node-import` (each also `WRENDNS_CMDB_*` in the environment).
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -20,6 +30,7 @@ use wrendns_cmdb::config::Config;
 use wrendns_cmdb::import::{ColumnMap, Options};
 use wrendns_cmdb::ingest::{self, Batch, Channel};
 use wrendns_cmdb::store::{self, Db};
+use wrendns_cmdb::{backup, node_import, signin};
 use wrendns_cmdb::{now_ms, pull, rebuild};
 
 fn out(line: &str) {
@@ -66,9 +77,15 @@ async fn main() {
             Err(e) => fail(&e.to_string()),
         },
         "import" => import(&db, rest),
+        "import-node" => import_node(&db, &cfg, rest).await,
+        "skip-node-import" => skip_node_import(&db, rest),
+        "backup" => backup(&db, rest),
+        "restore" => restore(&db, &cfg, rest).await,
+        "pair" => pair(&cfg, rest),
+        "accept-tenant" => accept_tenant(&db, rest),
         "serve" => serve(db, cfg).await,
         other => fail(&format!(
-            "`{other}` is not a command: serve, rebuild, import, version"
+            "`{other}` is not a command: serve, rebuild, import, import-node, skip-node-import, backup, restore, pair, accept-tenant, version"
         )),
     }
 }
@@ -133,28 +150,264 @@ fn import(db: &Db, args: &[String]) {
     }
 }
 
+/// The node's feed client from the settings, if a node is configured.
+fn feed_of(cfg: &Config) -> Option<HttpFeed> {
+    let (Some(url), Some(token)) = (&cfg.node_url, &cfg.node_token) else {
+        return None;
+    };
+    let ca = cfg.node_ca.as_ref().map(|p| {
+        std::fs::read_to_string(p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())))
+    });
+    Some(HttpFeed::new(url, token, ca.as_deref()).unwrap_or_else(|e| fail(&e.to_string())))
+}
+
+fn print_import(r: &node_import::Imported) {
+    out(&format!(
+        "imported {} pages, {} lines: {} CIs, {} identity values, {} crosswalk rows, {} decisions, {} aliases; {} already present, {} conflicts, {} skipped",
+        r.pages,
+        r.lines,
+        r.cis,
+        r.idents,
+        r.crosswalk_rows,
+        r.decisions,
+        r.aliases,
+        r.unchanged,
+        r.conflicts,
+        r.skipped
+    ));
+    if r.conflicts > 0 {
+        out(
+            "  a conflict is a record the companion already links to another CI: it was left alone (resolve it in the review queue)",
+        );
+    }
+}
+
+/// REQ: DSC-920 (T31.11b) - `wrendns-cmdb import-node [--file F]`.
+async fn import_node(db: &Db, cfg: &Config, args: &[String]) {
+    let r = if let Some(file) = value_of(args, "--file") {
+        let text = std::fs::read_to_string(&file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
+        node_import::from_text(&text).and_then(|ex| node_import::apply(db, &ex, now_ms()))
+    } else {
+        let Some(feed) = feed_of(cfg) else {
+            fail("import-node needs --node-url and a node token (or --file with a saved export)")
+        };
+        node_import::import(db, &feed, now_ms()).await
+    };
+    match r {
+        Ok(r) => print_import(&r),
+        Err(e) => fail(&e.to_string()),
+    }
+}
+
+/// REQ: DSC-920 (T31.11b review, item 1) - `wrendns-cmdb skip-node-import [--undo]`.
+fn skip_node_import(db: &Db, args: &[String]) {
+    if let Some(a) = args.iter().find(|a| a.as_str() != "--undo") {
+        fail(&format!(
+            "skip-node-import: unknown argument {a:?} (only --undo)"
+        ));
+    }
+    let undo = args.iter().any(|a| a == "--undo");
+    node_import::skip(db, undo, now_ms()).unwrap_or_else(|e| fail(&e.to_string()));
+    if undo {
+        out(
+            "the choice is forgotten: a companion that has not imported the node's CMDB yet imports it before it pulls (restart it if it is already pulling)",
+        );
+    } else {
+        out(
+            "recorded: the companion pulls the node's records without importing the node's CMDB first (a running companion starts within 5 s); records the node's CMDB names may get new uids. `wrendns-cmdb import-node` still imports it later.",
+        );
+    }
+}
+
+fn passphrase(args: &[String], confirm: bool) -> zeroize::Zeroizing<String> {
+    let env = |k: &str| std::env::var(k).ok();
+    backup::source_of(args, env)
+        .and_then(|s| backup::read_passphrase(&s, confirm, env))
+        .unwrap_or_else(|e| fail(&e.to_string()))
+}
+
+/// REQ: DSC-920 (T31.11b) - `wrendns-cmdb backup --output F [--with-observations] [--force]`.
+fn backup(db: &Db, args: &[String]) {
+    let Some(file) = value_of(args, "--output") else {
+        fail("backup needs --output FILE")
+    };
+    let pass = passphrase(args, true);
+    let with = args.iter().any(|a| a == "--with-observations");
+    let (bytes, counts) =
+        backup::create(db, &pass, with, now_ms()).unwrap_or_else(|e| fail(&e.to_string()));
+    backup::write_private(
+        std::path::Path::new(&file),
+        &bytes,
+        args.iter().any(|a| a == "--force"),
+    )
+    .unwrap_or_else(|e| fail(&e.to_string()));
+    out(&format!(
+        "wrote {file} ({} bytes, encrypted{}): {}",
+        bytes.len(),
+        if with { ", with observations" } else { "" },
+        counts
+            .tables
+            .iter()
+            .map(|(t, n)| format!("{t} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+}
+
+/// REQ: DSC-920 (T31.11b) - `wrendns-cmdb restore --file F [--force] [--snapshot]`.
+async fn restore(db: &Db, cfg: &Config, args: &[String]) {
+    let Some(file) = value_of(args, "--file") else {
+        fail("restore needs --file FILE")
+    };
+    let bytes = std::fs::read(&file).unwrap_or_else(|e| fail(&format!("{file}: {e}")));
+    let pass = passphrase(args, false);
+    let counts = backup::restore(
+        db,
+        &bytes,
+        &pass,
+        args.iter().any(|a| a == "--force"),
+        now_ms(),
+    )
+    .unwrap_or_else(|e| fail(&e.to_string()));
+    out(&format!(
+        "restored {file}{}: {}",
+        if counts.with_observations {
+            " with its observations"
+        } else {
+            ""
+        },
+        counts
+            .tables
+            .iter()
+            .map(|(t, n)| format!("{t} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    // REQ: DSC-920 (design section 6.4) - restore always leaves the pull cursor empty: the next
+    // pull (or `--snapshot`, now) takes a fresh snapshot from the node, with or without the
+    // backup's observations.
+    if args.iter().any(|a| a == "--snapshot") {
+        let Some(feed) = feed_of(cfg) else {
+            fail("--snapshot needs --node-url and a node token")
+        };
+        match pull::pull_once(db, &feed, &cfg.peer, now_ms()).await {
+            Ok(p) => out(&format!(
+                "took a fresh snapshot from the node: {} stored, {} pages",
+                p.summary.stored, p.pages
+            )),
+            Err(e) => fail(&format!("the snapshot: {e}")),
+        }
+    } else {
+        out("the next pull takes a fresh snapshot from the node");
+    }
+}
+
+/// REQ: DSC-918 (T31.11b, ADR-1121) - `wrendns-cmdb pair --bundle F`.
+fn pair(cfg: &Config, args: &[String]) {
+    let Some(file) = value_of(args, "--bundle") else {
+        fail(
+            "pair needs --bundle FILE (the pairing bundle WrenDNS showed when the companion was registered)",
+        )
+    };
+    let text = zeroize::Zeroizing::new(
+        std::fs::read_to_string(&file).unwrap_or_else(|e| fail(&format!("{file}: {e}"))),
+    );
+    match signin::pair(&cfg.data_dir, &text) {
+        Ok(b) => out(&format!(
+            "paired with {} ({} members); the sign-in through WrenDNS is on at {}. Delete {file}: the companion keeps its own copy.",
+            b.issuer,
+            b.members.len(),
+            b.upstream
+        )),
+        Err(e) => fail(&e),
+    }
+}
+
+/// REQ: DSC-918 (T31.11b, P4) - `wrendns-cmdb accept-tenant --iss ISS (--tenant T | --none)`:
+/// an admin accepts that the cluster linked to another cloud account, or unlinked.
+fn accept_tenant(db: &Db, args: &[String]) {
+    let Some(iss) =
+        value_of(args, "--iss").filter(|i| i.starts_with("wrendns:reg:") && i.len() <= 80)
+    else {
+        fail("accept-tenant needs --iss wrendns:reg:<id>")
+    };
+    let key = format!("signin.tenant.{iss}");
+    let r = if args.iter().any(|a| a == "--none") {
+        db.write(|tx| {
+            tx.c.execute("DELETE FROM meta WHERE key = ?1", [&key])?;
+            Ok(())
+        })
+    } else if let Some(t) = value_of(args, "--tenant").filter(|t| {
+        !t.is_empty()
+            && t.len() <= 64
+            && t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    }) {
+        db.write(|tx| tx.set_meta(&key, &t))
+    } else {
+        fail("accept-tenant needs --tenant T or --none")
+    };
+    r.unwrap_or_else(|e| fail(&e.to_string()));
+    out("accepted; restart the companion for it to take effect");
+}
+
 async fn serve(db: Db, cfg: Config) {
     let db = Arc::new(db);
+    let extra_ca = cfg
+        .node_ca
+        .as_ref()
+        .map(|p| {
+            let pem = std::fs::read_to_string(p)
+                .unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())));
+            wrendns_cmdb::client::pem_certs(&pem).unwrap_or_else(|e| fail(&e.to_string()))
+        })
+        .unwrap_or_default();
+    let signin =
+        signin::Signin::load(&cfg.data_dir, db.clone(), extra_ca).unwrap_or_else(|e| fail(&e));
     let app = App {
         db: db.clone(),
         dev_token: cfg.dev_token.as_deref().map(Arc::from),
         max_disk_mib: cfg.max_disk_mib,
+        signin: signin.clone(),
     };
-    if cfg.dev_token.is_none() {
-        tracing::warn!(
-            "no sign-in is configured: every API call answers 401 (the sign-in through the node follows ADR-1121)"
-        );
-    }
-    if let (Some(url), Some(token)) = (&cfg.node_url, &cfg.node_token) {
-        let ca = cfg.node_ca.as_ref().map(|p| {
-            std::fs::read_to_string(p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())))
-        });
-        match HttpFeed::new(url, token, ca.as_deref()) {
-            Ok(feed) => {
-                tokio::spawn(pull::run(db.clone(), feed, cfg.peer.clone()));
-            }
-            Err(e) => fail(&e.to_string()),
+    match &signin {
+        Some(s) => {
+            tracing::info!(origin = s.origin(), "the sign-in through WrenDNS is on");
+            tokio::spawn(s.clone().run());
         }
+        None if cfg.dev_token.is_none() => tracing::warn!(
+            "the companion is not paired with WrenDNS: every API call answers 401 until `wrendns-cmdb pair --bundle <file>`"
+        ),
+        None => {}
+    }
+    if let Some(feed) = feed_of(&cfg) {
+        // REQ: DSC-920 (T31.11b; design section 2.4) - the first start against a node imports its
+        // CMDB before the pull loop mints anything. A failed import is tried again (30 s, then
+        // twice as long each time, at most an hour apart) and the pull waits for it; it starts
+        // once the import succeeds or the node answers that it has no CMDB (404).
+        //
+        // A refusal (401 or 403) is shown in the status and the health answer; an operator who
+        // will not grant `ops:cmdb_export` skips the import (`skip-node-import`, or the setting).
+        if cfg.skip_node_import
+            && node_import::import_pending(&db).unwrap_or(true)
+            && let Err(e) = node_import::skip(&db, false, now_ms())
+        {
+            fail(&format!("--skip-node-import: {e}"));
+        }
+        let needs_import = node_import::import_pending(&db).unwrap_or(true);
+        let (db2, peer) = (db.clone(), cfg.peer.clone());
+        tokio::spawn(async move {
+            if needs_import {
+                node_import::first_import(
+                    &db2,
+                    &feed,
+                    std::time::Duration::from_secs(30),
+                    std::time::Duration::from_secs(3600),
+                )
+                .await;
+            }
+            pull::run(db2, feed, peer).await;
+        });
     } else {
         tracing::info!("no node is configured: the companion takes records through its API only");
     }
@@ -183,9 +436,12 @@ async fn serve(db: Db, cfg: Config) {
     let stop = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    if let Err(e) = axum::serve(listener, api::router(app))
-        .with_graceful_shutdown(stop)
-        .await
+    if let Err(e) = axum::serve(
+        listener,
+        api::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop)
+    .await
     {
         fail(&e.to_string());
     }

@@ -987,7 +987,7 @@ async fn dsc_918_a_seen_of_an_unknown_body_asks_for_a_snapshot() {
 // -- the HTTP client and the API ---------------------------------------------------------------------------
 
 /// A raw HTTP/1.1 request to `addr`: the status and the JSON body of the answer.
-async fn http(
+pub(crate) async fn http(
     addr: std::net::SocketAddr,
     method: &str,
     path: &str,
@@ -1086,6 +1086,7 @@ async fn dsc_918_the_api_takes_observations_and_refuses_outbound() {
         db: std::sync::Arc::new(db),
         dev_token: Some(tok.into()),
         max_disk_mib: 1024,
+        signin: None,
     };
     let addr = serve(crate::api::router(app)).await;
     let ext = rec(
@@ -1588,6 +1589,7 @@ async fn dsc_918_the_body_is_read_only_after_the_sign_in() {
         db: std::sync::Arc::new(db),
         dev_token: Some(key.into()),
         max_disk_mib: 1024,
+        signin: None,
     };
     let addr = serve(crate::api::router(app)).await;
     let big = "x".repeat(crate::api::MAX_BODY + 1);

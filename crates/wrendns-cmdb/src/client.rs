@@ -103,6 +103,15 @@ impl HttpFeed {
         })
     }
 
+    /// A GET of `path_and_query` under the node's address: the status and the body (at most
+    /// 4 MiB), whatever the status.
+    pub async fn get_raw(
+        &self,
+        path_and_query: &str,
+    ) -> Result<(StatusCode, bytes::Bytes), FeedError> {
+        self.get(path_and_query).await
+    }
+
     async fn get(&self, path_and_query: &str) -> Result<(StatusCode, bytes::Bytes), FeedError> {
         let t = |e: &dyn std::fmt::Display| FeedError::Transport(e.to_string());
         let work = async {
@@ -187,7 +196,8 @@ where
     Ok((status, body))
 }
 
-fn enc(s: &str) -> String {
+/// Percent-encodes a query value.
+pub(crate) fn enc(s: &str) -> String {
     // The cursor and page token are ASCII `[0-9a-f.:_-]`; anything else is percent-encoded.
     s.bytes().fold(String::new(), |mut o, b| {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
@@ -214,7 +224,7 @@ impl Feed for HttpFeed {
 }
 
 /// The certificates of a PEM file.
-fn pem_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>, ConfigError> {
+pub fn pem_certs(pem: &str) -> Result<Vec<CertificateDer<'static>>, ConfigError> {
     let mut out = Vec::new();
     let mut rest = pem;
     while let Some(start) = rest.find("-----BEGIN CERTIFICATE-----") {
