@@ -4325,6 +4325,17 @@ impl Backend for ApiBackend {
         Box::pin(async move { rt.manual(w).await })
     }
 
+    /// REQ: DSC-918 (T31.9c, ADR-1118 point 10) — one page of this node's CMDB export (503 unless the
+    /// CMDB runs here, 422 at privacy level 2 and above).
+    fn cmdb_export(
+        &self,
+        after: Option<String>,
+        limit: usize,
+    ) -> BoxFuture<Result<String, Problem>> {
+        let rt = Arc::clone(&self.src.cmdb);
+        Box::pin(async move { blocking_cmdb(move || rt.export(after.as_deref(), limit)).await })
+    }
+
     /// REQ: DSC-918 (T31.9b) — a page of this node's observation feed (503 unless it produces).
     fn observations(
         &self,
