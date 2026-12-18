@@ -528,6 +528,7 @@ struct CapturedReq {
 async fn spawn_mock_companion(
     captured: Arc<Mutex<Vec<CapturedReq>>>,
     hold_notify: Arc<tokio::sync::Notify>,
+    cut_notify: Arc<tokio::sync::Notify>,
 ) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -538,15 +539,40 @@ async fn spawn_mock_companion(
             };
             let captured = Arc::clone(&captured);
             let hold = Arc::clone(&hold_notify);
+            let cut = Arc::clone(&cut_notify);
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 32 * 1024];
-                let Ok(n) = sock.read(&mut buf).await else {
-                    return;
+                // #340: read the whole request (head, then any body by Content-Length) before answering.
+                // One `read` may return only the first segment; closing the socket with the rest
+                // unread resets the proxy's connection, which showed up as IncompleteMessage.
+                let mut bytes = Vec::new();
+                let head_end = loop {
+                    if let Some(p) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break p + 4;
+                    }
+                    let mut chunk = [0u8; 4096];
+                    match sock.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                    }
                 };
-                if n == 0 {
-                    return;
+                let body_len = String::from_utf8_lossy(&bytes[..head_end])
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while bytes.len() < head_end + body_len {
+                    let mut chunk = [0u8; 4096];
+                    match sock.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                    }
                 }
-                let raw = String::from_utf8_lossy(&buf[..n]);
+                let raw = String::from_utf8_lossy(&bytes[..head_end]);
                 let mut lines = raw.split("\r\n");
                 let first = lines.next().unwrap_or("");
                 let mut parts = first.split_whitespace();
@@ -574,11 +600,13 @@ async fn spawn_mock_companion(
                 } else if target.starts_with("/range") {
                     "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Range: bytes 0-9/100\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789".to_owned()
                 } else if target.starts_with("/cut") {
-                    // Declares 4096 bytes, writes only 100 and closes abruptly (cut-as-error!).
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n{}",
-                        "a".repeat(100)
-                    )
+                    // Declares 4096 bytes, writes only 100 and closes abruptly (cut-as-error!). #340: the
+                    // head goes out first, and the 100 bytes only once the client has the head (the test
+                    // signals it), so the cut never races the head's flush.
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    cut.notified().await;
+                    "a".repeat(100)
                 } else if target.starts_with("/hold") {
                     hold.notified().await;
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone".to_owned()
@@ -630,6 +658,7 @@ async fn setup_proxy_fixture(
     SocketAddr,
     Arc<Mutex<Vec<CapturedReq>>>,
     Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
     tokio::sync::watch::Sender<bool>,
 ) {
     let dir = tempfile::tempdir().unwrap();
@@ -652,7 +681,9 @@ async fn setup_proxy_fixture(
 
     let captured = Arc::new(Mutex::new(Vec::new()));
     let hold = Arc::new(tokio::sync::Notify::new());
-    let mock_addr = spawn_mock_companion(Arc::clone(&captured), Arc::clone(&hold)).await;
+    let cut = Arc::new(tokio::sync::Notify::new());
+    let mock_addr =
+        spawn_mock_companion(Arc::clone(&captured), Arc::clone(&hold), Arc::clone(&cut)).await;
     src.companions.proxy.set_test_upstream("xdr", mock_addr);
 
     let app = crate::http::api_router(Arc::clone(&src), Arc::clone(&auth));
@@ -667,7 +698,7 @@ async fn setup_proxy_fixture(
     )
     .await
     .unwrap();
-    (dir, src, auth, api_addr, captured, hold, stop_tx)
+    (dir, src, auth, api_addr, captured, hold, cut, stop_tx)
 }
 
 /// REQ: API-906 (T31.27 AC 1, 2, 3, 4; T31.28 AC 1, 2, 3) — End-to-end test over the built
@@ -682,7 +713,8 @@ async fn setup_proxy_fixture(
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn api_906_seal_end_to_end() {
-    let (_dir, src, auth, api_addr, captured, hold, stop_tx) = setup_proxy_fixture(false).await;
+    let (_dir, src, auth, api_addr, captured, hold, cut, stop_tx) =
+        setup_proxy_fixture(false).await;
     let host = format!("127.0.0.1:{}", api_addr.port());
     let shell_origin = format!("http://{host}");
     let now = now_secs();
@@ -1105,7 +1137,9 @@ async fn api_906_seal_end_to_end() {
         .header("sec-fetch-dest", "empty")
         .body(Body::empty())
         .unwrap();
+    // The head arrives first; only then does the mock send the 100 bytes and close (#340).
     let resp_cut = sender.send_request(req_cut).await.unwrap();
+    cut.notify_one();
     let body_res = resp_cut.into_body().collect().await;
     assert!(
         body_res.is_err(),
