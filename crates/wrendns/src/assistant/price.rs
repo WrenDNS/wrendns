@@ -172,10 +172,15 @@ pub(crate) fn response_cost(
     c
 }
 
+/// How many times one call's input may be billed: the first attempt, and a refusal fallback's
+/// own pass over the same input (design section 4: the cost is summed over `usage.iterations`).
+pub(crate) const INPUT_PASSES: u64 = 2;
+
 /// The worst case of one call: every input token written to the cache (the dearest input rate)
-/// and `max_tokens` of output, at `p`.
+/// on each of [`INPUT_PASSES`] passes, and `max_tokens` of output, at `p`.
 pub(crate) fn worst_case(input_tokens: u64, max_tokens: u64, p: &Price) -> u64 {
     input_tokens
+        .saturating_mul(INPUT_PASSES)
         .saturating_mul(p.cache_write.max(p.input))
         .saturating_add(max_tokens.saturating_mul(p.output))
 }
@@ -275,11 +280,48 @@ mod tests {
         );
     }
 
+    /// REQ: AGT-904 - the settings' floor (`wrendns_config::assistant::call_floor_usd`) is the
+    /// worst case of a minimal call at this table's ceiling and at the dearest model a
+    /// conversation asks for, so a budget the settings accept holds at least one call.
+    #[test]
+    fn agt_904_call_floor_matches_the_price_table() {
+        use wrendns_config::assistant as a;
+        let usd = |n: u64| {
+            #[allow(clippy::cast_precision_loss)]
+            let d = n as f64 / NANO as f64;
+            d
+        };
+        let c = ceiling();
+        let per_mtok = |n: u64| {
+            #[allow(clippy::cast_precision_loss)]
+            let d = n as f64 / 1_000.0;
+            d
+        };
+        assert_eq!(
+            (per_mtok(c.cache_write), per_mtok(c.output)),
+            a::CEILING_RATES_USD_PER_MTOK
+        );
+        let o = price_of("claude-opus-5-5").0;
+        assert_eq!(
+            (per_mtok(o.cache_write), per_mtok(o.output)),
+            a::DEAREST_MODEL_RATES_USD_PER_MTOK
+        );
+        for m in wrendns_config::assistant::ALL_MODELS {
+            assert!(price_of(m.id()).0.output <= o.output, "{}", m.id());
+        }
+        assert_eq!(a::CALL_MAX_TOKENS, super::super::request::MAX_TOKENS);
+        let floor = worst_case(a::FLOOR_PROMPT_TOKENS, a::CALL_MAX_TOKENS, &c);
+        assert!((usd(floor) - a::call_floor_usd(a::CEILING_RATES_USD_PER_MTOK)).abs() < 1e-9);
+        let conv = worst_case(a::FLOOR_PROMPT_TOKENS, a::CALL_MAX_TOKENS, &o);
+        assert!((usd(conv) - a::call_floor_usd(a::DEAREST_MODEL_RATES_USD_PER_MTOK)).abs() < 1e-9);
+    }
+
     #[test]
     fn agt_904_worst_case_and_staleness() {
         let s = price_of("claude-sonnet-5-5").0;
-        // 15,000 input at the cache-write rate and 16,000 output: $0.0375 + $0.16.
-        assert_eq!(worst_case(15_000, 16_000, &s), 37_500_000 + 160_000_000);
+        // 15,000 input at the cache-write rate, twice (a refusal fallback reads it again), and
+        // 16,000 output: 2 x $0.0375 + $0.16.
+        assert_eq!(worst_case(15_000, 16_000, &s), 2 * 37_500_000 + 160_000_000);
         assert_eq!(worst_case(u64::MAX, 2, &s), u64::MAX);
         assert_eq!(estimate_tokens(10), 4);
         assert_eq!(days_from_civil(1970, 1, 1), 0);

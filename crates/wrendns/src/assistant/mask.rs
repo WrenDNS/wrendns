@@ -24,6 +24,18 @@ pub(crate) fn mask(text: &str) -> String {
     out
 }
 
+/// REQ: AGT-904 (design section 5 item 5) - [`mask`], after replacing every occurrence of the
+/// key that was sent (a key shorter than 8 characters is not searched for: it would match
+/// ordinary words). An API error body that echoes the key, in any shape, comes back masked.
+pub(crate) fn mask_key(text: &str, key: &str) -> String {
+    let key = key.trim();
+    if key.len() >= 8 && text.contains(key) {
+        mask(&text.replace(key, "[masked]"))
+    } else {
+        mask(text)
+    }
+}
+
 fn mask_keys(text: &str, out: &mut String) {
     let mut rest = text;
     while let Some(at) = rest.find("sk-ant-") {

@@ -102,6 +102,7 @@ pub(crate) fn validate(
     auth(cfg, &mut r);
     cluster(cfg, &mut r);
     secret_references(cfg, &mut r);
+    assistant_secret_references(cfg, &mut r);
     discovery(cfg, &mut r);
     cmdb(cfg, &mut r);
     cmdb_feed(cfg, &mut r);
@@ -3364,6 +3365,52 @@ fn cache_and_telemetry(cfg: &Config, r: &mut Report<'_>) {
 /// value, `_file` and `_ref`; the names a secret may have; a header in `headers` or `header_refs`,
 /// not both. And (REQ: API-014) no credential in the files reads `<redacted>`: that is what a
 /// redacted copy shows (`config check --print`, the TOML to keep in Git), never a value.
+/// REQ: AGT-904 (T59.2; ADR-1149 decision 2; design section 5 item 4) - no `*_ref` or `*_refs`
+/// field anywhere in the configuration may name a secret reserved for the assistant (its
+/// Anthropic key): such a field sends its value to the entry's own host (a webhook, a router),
+/// and the key goes only to the Anthropic API. The whole configuration is walked, so a credential
+/// field added later is covered without being listed. The secrets store refuses the same names
+/// to every reader but the assistant's client.
+fn assistant_secret_references(cfg: &Config, r: &mut Report<'_>) {
+    fn walk(v: &serde_json::Value, at: &str, in_ref: bool, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) if in_ref => {
+                if crate::assistant::is_assistant_secret_name(s) {
+                    out.push(at.to_owned());
+                }
+            }
+            serde_json::Value::Array(a) => {
+                for (i, x) in a.iter().enumerate() {
+                    walk(x, &format!("{at}[{i}]"), in_ref, out);
+                }
+            }
+            serde_json::Value::Object(m) => {
+                for (k, x) in m {
+                    let here = if at.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{at}.{k}")
+                    };
+                    let reference = in_ref || k.ends_with("_ref") || k.ends_with("_refs");
+                    walk(x, &here, reference, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let Ok(v) = serde_json::to_value(cfg) else {
+        return;
+    };
+    let mut found = Vec::new();
+    walk(&v, "", false, &mut found);
+    for at in found {
+        r.err(
+            at,
+            "this secret is reserved for the assistant, which sends it only to the Anthropic API; a credential field can't name it (store this service's own credential under another name)",
+        );
+    }
+}
+
 fn secret_references(cfg: &Config, r: &mut Report<'_>) {
     use crate::credentials::MARKER;
     use crate::secret_refs::{fields_of, valid_name};

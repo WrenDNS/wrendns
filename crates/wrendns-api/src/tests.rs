@@ -291,6 +291,21 @@ impl Backend for Fake {
         if kind == Some("group") {
             return self.cat_entries.lock().unwrap().clone();
         }
+        // REQ: AGT-904 - the assistant's settings, off with a cap, as a file sets them.
+        if kind == Some("assistant") {
+            return vec![crate::model::ConfigEntry {
+                kind: "assistant".into(),
+                name: "default".into(),
+                source: "file".into(),
+                definition: Some(serde_json::json!({
+                    "enabled": false, "monthly_cap_usd": 5.0, "conversation_budget_usd": 0.5
+                })),
+                redacted: Vec::new(),
+                credential_issues: Vec::new(),
+                set_by_file: Vec::new(),
+                answering: None,
+            }];
+        }
         if kind != Some("map") {
             return Vec::new();
         }

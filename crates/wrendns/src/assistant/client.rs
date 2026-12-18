@@ -49,8 +49,11 @@ pub(crate) const HOST: &str = "api.anthropic.com";
 pub(crate) const IDLE: Duration = Duration::from_secs(60);
 /// Connecting (resolving, TCP and TLS) takes at most this long.
 const CONNECT: Duration = Duration::from_secs(10);
-/// The text one response may carry, all blocks together.
+/// What one response may carry, all blocks together: every byte the assembler keeps (each
+/// block's start, each delta's text, the usage) counts.
 pub(crate) const MAX_RESPONSE: usize = 2 << 20;
+/// The content blocks one response may carry.
+pub(crate) const MAX_BLOCKS: usize = 512;
 /// The part of an error body read.
 const MAX_ERROR_BODY: usize = 64 << 10;
 
@@ -271,7 +274,7 @@ impl Client {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .map(Duration::from_secs);
             let body = read_capped(resp.into_body(), MAX_ERROR_BODY, deadline).await;
-            return Err(status_error(status.as_u16(), &body, retry_after));
+            return Err(status_error(status.as_u16(), &body, retry_after, key));
         }
         let mut body = resp.into_body();
         let mut reader = sse::Reader::default();
@@ -324,7 +327,7 @@ impl Client {
                     Step::Error(why) => {
                         return Err(CallError::Cut {
                             partial: Box::new(acc.msg),
-                            why,
+                            why: super::mask::mask_key(&why, key.0.as_str()),
                         });
                     }
                     Step::TooLarge => {
@@ -419,13 +422,20 @@ async fn read_capped(mut body: hyper::body::Incoming, cap: usize, deadline: Inst
     out
 }
 
-/// The API's error body (`{"type":"error","error":{"type":...,"message":...}}`), masked.
-fn status_error(status: u16, body: &[u8], retry_after: Option<Duration>) -> CallError {
+/// The API's error body (`{"type":"error","error":{"type":...,"message":...}}`), masked: key
+/// shapes, `x-api-key` lines, and the very key that was sent, wherever it appears.
+fn status_error(
+    status: u16,
+    body: &[u8],
+    retry_after: Option<Duration>,
+    key: &ApiKey,
+) -> CallError {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let e = &v["error"];
-    let kind = e["type"].as_str().unwrap_or("").to_owned();
-    let code = e["details"]["error_code"].as_str().map(str::to_owned);
-    let message = super::mask::mask(e["message"].as_str().unwrap_or(""));
+    let masked = |t: &str| super::mask::mask_key(t, key.0.as_str());
+    let kind = masked(e["type"].as_str().unwrap_or(""));
+    let code = e["details"]["error_code"].as_str().map(masked);
+    let message = masked(e["message"].as_str().unwrap_or(""));
     CallError::Status {
         status,
         kind,
@@ -462,6 +472,17 @@ impl Assembler {
             };
         };
         let kind = v["type"].as_str().unwrap_or(ev.event.as_str());
+        // REQ: AGT-904 - every event the assembler keeps part of counts towards the bound (a
+        // block's start, the message's start and its usage); deltas count their text below.
+        if matches!(
+            kind,
+            "message_start" | "content_block_start" | "message_delta"
+        ) {
+            self.size += ev.data.len();
+            if self.size > MAX_RESPONSE {
+                return Step::TooLarge;
+            }
+        }
         match kind {
             "message_start" => {
                 let m = &v["message"];
@@ -478,6 +499,9 @@ impl Assembler {
                 };
                 if i != self.msg.content.len() {
                     return Step::Error(format!("block {i} out of order"));
+                }
+                if i >= MAX_BLOCKS {
+                    return Step::TooLarge;
                 }
                 self.msg.content.push(v["content_block"].clone());
                 if v["content_block"]["type"] == "tool_use" {
@@ -676,6 +700,7 @@ mod tests {
             401,
             br#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key: sk-ant-abc"}}"#,
             None,
+            &ApiKey::new(Zeroizing::new("unused-key-value".into())),
         );
         let CallError::Status { kind, message, .. } = e else {
             panic!()
@@ -686,6 +711,7 @@ mod tests {
             429,
             br#"{"type":"error","error":{"type":"rate_limit_error","message":"cap","details":{"error_code":"enforced_spend_limit_reached"}}}"#,
             Some(Duration::from_secs(3)),
+            &ApiKey::new(Zeroizing::new("unused-key-value".into())),
         );
         assert!(!e.retryable());
     }

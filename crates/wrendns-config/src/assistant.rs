@@ -20,6 +20,44 @@ pub fn is_anthropic_key_name(name: &str) -> bool {
     name.trim().eq_ignore_ascii_case(ANTHROPIC_KEY_SECRET)
 }
 
+/// The prefix of the secret names reserved for the assistant (the key, and any later one).
+pub const ASSISTANT_SECRET_PREFIX: &str = "assistant.";
+
+/// REQ: AGT-904 (T59.2; design section 5 item 4) - a secret reserved for the assistant: its key
+/// (and any name under `assistant.`), compared trimmed and case-folded. No `*_ref` credential
+/// field may name one, and the secrets store gives one only to the assistant's own client, so the
+/// key is only ever sent to the Anthropic API.
+pub fn is_assistant_secret_name(name: &str) -> bool {
+    let n = name.trim();
+    is_anthropic_key_name(n)
+        || n.get(..ASSISTANT_SECRET_PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(ASSISTANT_SECRET_PREFIX))
+}
+
+/// REQ: AGT-904 (T59.2; design section 9) - the floor of one call's worst-case reservation, in US
+/// dollars, at a model's rates: a minimal prompt of [`FLOOR_PROMPT_TOKENS`] read twice (the
+/// refusal fallback's second input pass) at the cache-write rate, and [`CALL_MAX_TOKENS`] of
+/// output. A budget or cap below it refuses every call, so the settings refuse it. The node's
+/// price table must agree (`agt_904_call_floor_matches_the_price_table` in the node crate).
+pub const CALL_MAX_TOKENS: u64 = 16_000;
+/// The smallest prompt a call carries (tool list, system prompt and a short message).
+pub const FLOOR_PROMPT_TOKENS: u64 = 2_000;
+
+/// The dearest rates the node may be billed, in US dollars per million tokens: the price table's
+/// ceiling (cache write, output), at which the month and the day are reserved.
+pub const CEILING_RATES_USD_PER_MTOK: (f64, f64) = (6.25, 25.0);
+/// The dearest model a conversation may ask for (Claude Opus 5.5): its rates (cache write,
+/// output), at which the conversation budget is checked.
+pub const DEAREST_MODEL_RATES_USD_PER_MTOK: (f64, f64) = (5.0, 20.0);
+
+/// One call's worst case at `(cache_write, output)` dollars per million tokens.
+pub fn call_floor_usd(rates: (f64, f64)) -> f64 {
+    // REQ: AGT-904 - token counts far below 2^52, exact in f64.
+    #[allow(clippy::cast_precision_loss)]
+    let (input, output) = ((2 * FLOOR_PROMPT_TOKENS) as f64, CALL_MAX_TOKENS as f64);
+    (input * rates.0 + output * rates.1) / 1_000_000.0
+}
+
 /// The models the node can ask for (design section 4; prices in the node's price table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub enum AssistantModel {
@@ -31,6 +69,9 @@ pub enum AssistantModel {
     #[serde(rename = "claude-opus-5-5")]
     Opus55,
 }
+
+/// Every model a conversation may ask for.
+pub const ALL_MODELS: [AssistantModel; 2] = [AssistantModel::Sonnet55, AssistantModel::Opus55];
 
 impl AssistantModel {
     /// The model id the API takes.
@@ -168,6 +209,17 @@ impl AssistantConfig {
                 "from 0.05 to 10 US dollars".to_owned(),
             ));
         }
+        // REQ: AGT-904 (T59.2; design section 9) - with the assistant on, every budget must hold
+        // at least one call's worst-case reservation, or every call would be refused.
+        if self.enabled {
+            let mut floors = Vec::new();
+            self.floor_problems(&mut floors);
+            for f in floors {
+                if !out.iter().any(|(k, _)| *k == f.0) {
+                    out.push(f);
+                }
+            }
+        }
         if self.retention_days > 90 {
             out.push(("assistant.retention_days", "from 0 to 90".to_owned()));
         }
@@ -178,6 +230,47 @@ impl AssistantConfig {
             out.push(("assistant.api_base", e));
         }
         out
+    }
+}
+
+impl AssistantConfig {
+    fn floor_problems(&self, out: &mut Vec<(&'static str, String)>) {
+        let at_ceiling = call_floor_usd(CEILING_RATES_USD_PER_MTOK);
+        let per_conversation = call_floor_usd(DEAREST_MODEL_RATES_USD_PER_MTOK);
+        if let Some(c) = self.monthly_cap_usd
+            && c < at_ceiling
+        {
+            out.push((
+                "assistant.monthly_cap_usd",
+                format!(
+                    "at least ${at_ceiling:.3}: one call reserves up to that (16,000 output tokens at the dearest rate), so a smaller cap refuses every call"
+                ),
+            ));
+        }
+        if let Some(d) = self.daily_budget()
+            && d < at_ceiling
+            && self.monthly_cap_usd.is_some_and(|c| c >= at_ceiling)
+        {
+            let why = if self.daily_budget_usd.is_some() {
+                format!(
+                    "at least ${at_ceiling:.3}: one call reserves up to that, so a smaller daily budget refuses every call"
+                )
+            } else {
+                format!(
+                    "the default daily budget (20 % of the monthly cap, ${d:.2}) is below one call's reservation of ${at_ceiling:.3}: set a daily budget of at least that, or a monthly cap of at least ${:.3}",
+                    at_ceiling * 5.0
+                )
+            };
+            out.push(("assistant.daily_budget_usd", why));
+        }
+        if self.conversation_budget_usd < per_conversation {
+            out.push((
+                "assistant.conversation_budget_usd",
+                format!(
+                    "at least ${per_conversation:.2}: one call on claude-opus-5-5 reserves up to that, so a smaller budget refuses every call"
+                ),
+            ));
+        }
     }
 }
 
@@ -245,6 +338,69 @@ mod tests {
             ..AssistantConfig::default()
         };
         assert_eq!(over.problems()[0].0, "assistant.daily_budget_usd");
+    }
+
+    #[test]
+    fn agt_904_budgets_below_one_call_are_refused_when_on() {
+        let on = |cap: f64, day: Option<f64>, conv: f64| AssistantConfig {
+            enabled: true,
+            monthly_cap_usd: Some(cap),
+            daily_budget_usd: day,
+            conversation_budget_usd: conv,
+            ..AssistantConfig::default()
+        };
+        let fields =
+            |c: AssistantConfig| -> Vec<&str> { c.problems().into_iter().map(|p| p.0).collect() };
+        // One call: 4,000 input tokens at $6.25 and 16,000 output at $25 per million = $0.425.
+        assert!((call_floor_usd(CEILING_RATES_USD_PER_MTOK) - 0.425).abs() < 1e-9);
+        assert!((call_floor_usd(DEAREST_MODEL_RATES_USD_PER_MTOK) - 0.34).abs() < 1e-9);
+        // The review's cases: a $0.10 conversation budget, a $2 cap (daily default $0.40).
+        assert_eq!(
+            fields(on(20.0, None, 0.10)),
+            ["assistant.conversation_budget_usd"]
+        );
+        let two = on(2.0, None, 0.5).problems();
+        assert_eq!(two.len(), 1);
+        assert_eq!(two[0].0, "assistant.daily_budget_usd");
+        assert!(two[0].1.contains("20 %"), "{}", two[0].1);
+        assert_eq!(fields(on(0.30, None, 0.5)), ["assistant.monthly_cap_usd"]);
+        assert_eq!(
+            fields(on(20.0, Some(0.2), 0.5)),
+            ["assistant.daily_budget_usd"]
+        );
+        // Enough for one call everywhere: accepted (the default $0.50 conversation budget too).
+        assert_eq!(on(2.2, None, 0.5).problems(), Vec::<(&str, String)>::new());
+        assert_eq!(
+            on(1.0, Some(0.5), 0.34).problems(),
+            Vec::<(&str, String)>::new()
+        );
+        // Off, the floors don't apply (the stored values do nothing).
+        let off = AssistantConfig {
+            enabled: false,
+            ..on(0.3, None, 0.1)
+        };
+        assert_eq!(off.problems(), Vec::<(&str, String)>::new());
+    }
+
+    #[test]
+    fn agt_904_assistant_secret_names_are_reserved() {
+        for n in [
+            "assistant.anthropic_key",
+            " Assistant.Anthropic_KEY ",
+            "assistant.other",
+            "ASSISTANT.x",
+        ] {
+            assert!(is_assistant_secret_name(n), "{n}");
+        }
+        for n in [
+            "assistant",
+            "assistants.key",
+            "unifi",
+            "my.assistant.key",
+            "",
+        ] {
+            assert!(!is_assistant_secret_name(n), "{n}");
+        }
     }
 
     #[test]

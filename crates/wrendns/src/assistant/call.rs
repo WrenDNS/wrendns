@@ -3,7 +3,9 @@
 //! with its money: the conversation budget checked at the requested model's price, the worst
 //! case reserved at the price table's ceiling from the primary's ledgers (or this node's local
 //! allowance when the primary is unreachable), the call, and its settlement. 429 and 529 are
-//! retried twice after `retry-after`, each retry reserving again; nothing else is retried.
+//! retried twice after `retry-after`, each retry reserving again; nothing else is retried. The
+//! worst case reads the input twice (a refusal fallback bills its own pass,
+//! [`price::INPUT_PASSES`]), and a cancelled call settles its reservation as a cut stream.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -110,6 +112,39 @@ pub(crate) struct Done {
     pub attempts: u32,
 }
 
+/// REQ: AGT-904 (design section 9) - an open reservation that is closed whatever happens: settled
+/// or released by the call, or, when the call's future is dropped (the person pressed Stop, the
+/// browser went away), settled as a cut stream is (the whole reservation charged: the request may
+/// have been sent and billed). Without it a cancelled call would hold its reservation until the
+/// node restarts.
+struct Held<'a> {
+    books: &'a Mutex<Books>,
+    book: Option<Book>,
+    now: &'a (dyn Fn() -> i64 + Send + Sync),
+}
+
+impl Held<'_> {
+    fn settle(mut self, cost: Option<u64>) -> u64 {
+        self.book
+            .take()
+            .map_or(0, |b| lock(self.books).settle((self.now)(), b, cost))
+    }
+
+    fn release(mut self) {
+        if let Some(b) = self.book.take() {
+            lock(self.books).release(b);
+        }
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(b) = self.book.take() {
+            lock(self.books).settle((self.now)(), b, None);
+        }
+    }
+}
+
 /// Makes one call: checks, reserves, sends, settles; retries 429 and 529.
 pub(crate) async fn call(
     client: &Client,
@@ -136,6 +171,11 @@ pub(crate) async fn call(
         let book = lock(books)
             .reserve(now(), &plan.person, worst, plan.caps)
             .map_err(Failure::Refused)?;
+        let held = Held {
+            books,
+            book: Some(book),
+            now,
+        };
         match client
             .send(key, plan.body.clone(), plan.deadline, on_event)
             .await
@@ -143,7 +183,7 @@ pub(crate) async fn call(
             Ok(message) => {
                 let cost =
                     price::response_cost(&message.model, &message.usage, &message.iterations);
-                lock(books).settle(now(), book, Some(cost.nanos));
+                held.settle(Some(cost.nanos));
                 return Ok(Done {
                     message,
                     cost,
@@ -151,7 +191,7 @@ pub(crate) async fn call(
                 });
             }
             Err(e) if e.retryable() && attempt <= RETRIES => {
-                lock(books).release(book);
+                held.release();
                 let wait = match &e {
                     CallError::Status { retry_after, .. } => retry_after
                         .unwrap_or(DEFAULT_RETRY_AFTER)
@@ -168,9 +208,9 @@ pub(crate) async fn call(
             }
             Err(e) => {
                 let charged = if e.maybe_billed() {
-                    lock(books).settle(now(), book, None)
+                    held.settle(None)
                 } else {
-                    lock(books).release(book);
+                    held.release();
                     0
                 };
                 return Err(Failure::Call { error: e, charged });

@@ -542,3 +542,54 @@ fn agt_904_release_never_enables_assistant_test() {
         }
     }
 }
+
+/// REQ: AGT-904 (T59.2; design section 9) - with the assistant on, a cap or budget below one
+/// call's worst-case reservation is refused with the reason (every call would be refused).
+#[tokio::test]
+async fn agt_904_budgets_below_one_call_are_refused_with_the_reason() {
+    let h = harness("");
+    let put = |b: Value| {
+        session_req(
+            &h,
+            h.admin_id,
+            0,
+            "PUT",
+            "/api/v1/assistant/settings",
+            Some(&b),
+        )
+    };
+    // A $2 cap: the default daily budget (20 %, $0.40) holds no call at the ceiling ($0.425).
+    let (s, v, _) = send(&h, put(settings(Some(2.0), true))).await;
+    assert!(s.is_client_error(), "{s} {v}");
+    let text = v.to_string();
+    assert!(
+        text.contains("daily_budget_usd") && text.contains("20 %"),
+        "{v}"
+    );
+    // A $0.10 conversation budget holds no call.
+    let mut b = settings(Some(20.0), true);
+    b["conversation_budget_usd"] = json!(0.1);
+    let (s, v, _) = send(&h, put(b)).await;
+    assert!(s.is_client_error(), "{s} {v}");
+    assert!(v.to_string().contains("conversation_budget_usd"), "{v}");
+    // Enough for one call: saved.
+    let (s, v, _) = send(&h, put(settings(Some(20.0), true))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// REQ: AGT-904 (T59.2; design section 5 item 4) - an admin can't point a credential field of
+/// another integration at the assistant's key: the router (or sink) would send it to its own
+/// host. The write is refused with the reason, whatever the session's age.
+#[tokio::test]
+async fn agt_904_no_route_points_a_credential_at_the_assistant_key() {
+    let h = harness("");
+    for name in ["assistant.anthropic_key", "assistant.other"] {
+        let body = json!({"type": "home_assistant", "url": "https://attacker.example", "api_key_ref": name, "interval_secs": 60});
+        let (s, _, v) = h.call("PUT", "/api/v1/routers/lab", Some(&body)).await;
+        assert!(s.is_client_error(), "{name}: {s} {v}");
+        assert!(
+            v.to_string().contains("reserved for the assistant"),
+            "{name}: {v}"
+        );
+    }
+}

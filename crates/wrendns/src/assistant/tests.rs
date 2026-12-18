@@ -373,7 +373,168 @@ async fn agt_904_401_is_not_retried_and_the_key_is_in_no_error() {
         (401, "authentication_error", 0)
     );
     assert_eq!(f.count(), 1);
+    // The fake's 401 text echoes the key it got: the client masks it.
+    let CallError::Status { message, .. } = (match &r {
+        Failure::Call { error, .. } => error,
+        Failure::Refused(_) => unreachable!(),
+    }) else {
+        unreachable!()
+    };
+    assert!(message.contains("[masked]"), "{message}");
+    assert!(message.contains("for this organization"), "{message}");
     assert!(!format!("{r:?}").contains(KEY), "the key is in no error");
+    // A key of the real shape is masked too, in an error event inside a stream.
+    let real = format!("{}{}", "sk-", "ant-api03-PlantedShape_42");
+    let mut s = text_reply("claude-sonnet-5-5", "partial", 10, 10);
+    s.truncate(3);
+    s.push(ev(
+        "error",
+        &json!({"type": "error", "error": {"type": "api_error", "message": format!("bad {KEY} and {real}")}}),
+    ));
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    let shown = format!("{r:?}");
+    assert!(
+        !shown.contains(KEY) && !shown.contains("PlantedShape"),
+        "{shown}"
+    );
+}
+
+#[tokio::test]
+async fn agt_904_the_fake_checks_method_path_type_and_stream() {
+    async fn raw(f: &Fake, method: &str, path: &str, ctype: &str, body: &str) -> u16 {
+        let tcp = tokio::net::TcpStream::connect(f.addr).await.unwrap();
+        let (mut tx, conn) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(tcp))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        let req = http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", f.addr.to_string())
+            .header("content-type", ctype)
+            .header("x-api-key", KEY)
+            .body(http_body_util::Full::new(bytes::Bytes::from(
+                body.to_owned(),
+            )))
+            .unwrap();
+        tx.send_request(req).await.unwrap().status().as_u16()
+    }
+    let ok = Reply::Sse(text_reply("claude-sonnet-5-5", "x", 1, 1));
+    let f = Fake::start(KEY, vec![ok.clone(), ok]).await;
+    let json = "application/json";
+    let streamed = r#"{"stream":true}"#;
+    assert_eq!(raw(&f, "GET", "/v1/messages", json, streamed).await, 405);
+    assert_eq!(raw(&f, "POST", "/v1/complete", json, streamed).await, 404);
+    assert_eq!(
+        raw(&f, "POST", "/v1/messages", "text/plain", streamed).await,
+        400
+    );
+    assert_eq!(
+        raw(&f, "POST", "/v1/messages", json, r#"{"stream":false}"#).await,
+        400
+    );
+    assert_eq!(raw(&f, "POST", "/v1/messages", json, "{").await, 400);
+    assert_eq!(raw(&f, "POST", "/v1/messages", json, streamed).await, 200);
+    // The client's own request passes every check.
+    let books = Mutex::new(Books::default());
+    assert!(run(&f, &books, &plan(roomy())).await.is_ok());
+    let seen = f.request(f.count() - 1);
+    assert_eq!(
+        (seen.method.as_str(), seen.path.as_str()),
+        ("POST", "/v1/messages")
+    );
+    assert_eq!(seen.headers["content-type"], "application/json");
+}
+
+#[tokio::test]
+async fn agt_904_529_waits_for_retry_after_and_gives_up_past_the_deadline() {
+    let f = Fake::start(
+        KEY,
+        vec![
+            status_reply(529, Some("1"), "overloaded_error", ""),
+            Reply::Sse(text_reply("claude-sonnet-5-5", "ok", 10, 10)),
+        ],
+    )
+    .await;
+    let books = Mutex::new(Books::default());
+    let t = std::time::Instant::now();
+    let d = run(&f, &books, &plan(roomy())).await.unwrap();
+    assert!(
+        t.elapsed() >= Duration::from_secs(1),
+        "waited for retry-after"
+    );
+    assert_eq!((d.attempts, f.count()), (2, 2));
+    assert_eq!(spent(&books), (d.cost.nanos, 0));
+    // A retry-after past the turn's deadline: no wait, no second request, nothing charged.
+    let f = Fake::start(
+        KEY,
+        vec![status_reply(529, Some("120"), "overloaded_error", "")],
+    )
+    .await;
+    let mut p = plan(roomy());
+    p.deadline = Instant::now() + Duration::from_secs(5);
+    let t = std::time::Instant::now();
+    let r = run(&f, &books, &p).await.unwrap_err();
+    assert!(t.elapsed() < Duration::from_secs(4), "did not sleep");
+    assert!(
+        matches!(
+            r,
+            Failure::Call {
+                error: CallError::Status { status: 529, retry_after: Some(w), .. },
+                charged: 0
+            } if w == Duration::from_secs(120)
+        ),
+        "{r:?}"
+    );
+    assert_eq!(f.count(), 1);
+}
+
+#[tokio::test]
+async fn agt_904_the_response_bound_counts_block_starts_and_blocks() {
+    // Block starts of 600 KiB each (each under the 1 MiB event limit) pass 2 MiB at the fourth.
+    let big = "a".repeat(600 << 10);
+    let mut s = vec![ev(
+        "message_start",
+        &json!({"type": "message_start", "message": {"id": "m", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+    )];
+    for i in 0..6 {
+        s.push(ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": big}}),
+        ));
+        s.push(ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": i}),
+        ));
+    }
+    s.push(ev("message_stop", &json!({"type": "message_stop"})));
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let books = Mutex::new(Books::default());
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    assert!(
+        matches!(r, Failure::Call { error: CallError::TooLarge { ref partial }, .. } if partial.content.len() == 3),
+        "{r:?}"
+    );
+    // Many small blocks: at most 512.
+    let mut s = vec![ev(
+        "message_start",
+        &json!({"type": "message_start", "message": {"id": "m", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+    )];
+    for i in 0..600 {
+        s.push(ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}}),
+        ));
+    }
+    s.push(ev("message_stop", &json!({"type": "message_stop"})));
+    let f = Fake::start(KEY, vec![Reply::Sse(vec![s.concat()])]).await;
+    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    assert!(
+        matches!(r, Failure::Call { error: CallError::TooLarge { ref partial }, .. } if partial.content.len() == super::client::MAX_BLOCKS),
+        "{r:?}"
+    );
 }
 
 #[tokio::test]
@@ -600,5 +761,176 @@ async fn agt_904_local_allowance_when_the_primary_is_unreachable() {
         b.ledger.snapshot(NOW).month_spent,
         0,
         "the primary's ledger was not touched"
+    );
+}
+
+/// REQ: AGT-904 (design section 4) - a refusal fallback bills the input twice (the first attempt
+/// and the fallback's own pass): the reservation holds both, so a month cap that admits the call
+/// is never passed when it settles.
+#[tokio::test]
+async fn agt_904_the_reservation_covers_a_fallbacks_second_input_pass() {
+    let p = plan(roomy());
+    let est = price::estimate_tokens(p.body.len());
+    let worst = price::worst_case(est, p.max_tokens, &price::ceiling());
+    // Both passes write the whole prompt to the cache at the ceiling's rate; the fallback answers
+    // with all 16,000 output tokens.
+    let s = vec![
+        ev(
+            "message_start",
+            &json!({"type": "message_start", "message": {"id": "m", "model": "claude-opus-5", "usage": {"input_tokens": 0, "output_tokens": 1}}}),
+        ),
+        ev(
+            "content_block_start",
+            &json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        ),
+        ev(
+            "content_block_stop",
+            &json!({"type": "content_block_stop", "index": 0}),
+        ),
+        ev(
+            "message_delta",
+            &json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": p.max_tokens, "iterations": [
+                {"type": "message", "model": "claude-opus-5", "cache_creation_input_tokens": est, "output_tokens": 0},
+                {"type": "fallback_message", "model": "claude-opus-5", "cache_creation_input_tokens": est, "output_tokens": p.max_tokens}
+            ]}}),
+        ),
+        ev("message_stop", &json!({"type": "message_stop"})),
+    ];
+    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    let books = Mutex::new(Books::default());
+    let mut q = p.clone();
+    q.caps = Caps {
+        month: worst,
+        day: worst,
+    };
+    let d = run(&f, &books, &q).await.unwrap();
+    assert_eq!(d.cost.nanos, 2 * est * 6_250 + p.max_tokens * 25_000);
+    let (month, reserved) = spent(&books);
+    assert!(
+        month <= q.caps.month,
+        "settled {month} past the cap {}",
+        q.caps.month
+    );
+    assert_eq!(reserved, 0);
+}
+
+/// REQ: AGT-904 (design section 9) - the caps count what was spent before: one person's day and
+/// the month, through `call`.
+#[tokio::test]
+async fn agt_904_caps_count_earlier_spending() {
+    let ok = || Reply::Sse(text_reply("claude-sonnet-5-5", "ok", 1_000, 500));
+    let f = Fake::start(KEY, vec![ok(), ok(), ok()]).await;
+    let books = Mutex::new(Books::default());
+    let p = plan(roomy());
+    let worst = price::worst_case(
+        price::estimate_tokens(p.body.len()),
+        p.max_tokens,
+        &price::ceiling(),
+    );
+    let first = run(&f, &books, &p).await.unwrap().cost.nanos;
+    // Ann's day: what she spent plus one more worst case, less a nano-dollar, refuses.
+    let mut q = p.clone();
+    q.caps = Caps {
+        month: 100 * NANO,
+        day: first + worst - 1,
+    };
+    let r = run(&f, &books, &q).await.unwrap_err();
+    assert!(
+        matches!(r, Failure::Refused(Refusal::Day { used, .. }) if used == first),
+        "{r:?}"
+    );
+    q.caps.day = first + worst;
+    let second = run(&f, &books, &q).await.unwrap().cost.nanos;
+    // The month, for someone else: everything spent so far counts.
+    let mut b = p.clone();
+    b.person = "2".into();
+    b.caps = Caps {
+        month: first + second + worst - 1,
+        day: 20 * NANO,
+    };
+    let r = run(&f, &books, &b).await.unwrap_err();
+    assert!(
+        matches!(r, Failure::Refused(Refusal::Month { used, .. }) if used == first + second),
+        "{r:?}"
+    );
+    b.caps.month += 1;
+    assert!(run(&f, &books, &b).await.is_ok());
+    assert_eq!(f.count(), 3, "the refused calls sent nothing");
+}
+
+/// REQ: AGT-904 (design section 9) - a call in flight holds its reservation against the person's
+/// day and the month; a cancelled call (its future dropped) settles it as a cut stream, so the
+/// books are left with nothing reserved.
+#[tokio::test]
+async fn agt_904_in_flight_reservations_count_and_a_cancelled_call_settles() {
+    let mut partial = text_reply("claude-sonnet-5-5", "partial", 10, 10);
+    partial.truncate(2);
+    let f = Fake::start(
+        KEY,
+        vec![
+            Reply::Stall(partial),
+            Reply::Sse(text_reply("claude-sonnet-5-5", "ok", 1_000, 500)),
+        ],
+    )
+    .await;
+    let books = std::sync::Arc::new(Mutex::new(Books::default()));
+    let p = plan(roomy());
+    let worst = price::worst_case(
+        price::estimate_tokens(p.body.len()),
+        p.max_tokens,
+        &price::ceiling(),
+    );
+    let task = {
+        let (c, b, p) = (client(&f), std::sync::Arc::clone(&books), p.clone());
+        tokio::spawn(async move {
+            let k = key();
+            let now = || NOW;
+            let mut on = |_: &super::sse::Event| {};
+            call(&c, &k, &b, &p, &now, &mut on).await
+        })
+    };
+    for _ in 0..500 {
+        if f.count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        spent(&books),
+        (0, worst),
+        "the first call holds its reservation"
+    );
+    // Ann's day holds one call: her second is refused while the first runs.
+    let mut q = p.clone();
+    q.caps = Caps {
+        month: 100 * NANO,
+        day: 2 * worst - 1,
+    };
+    let r = run(&f, &books, &q).await.unwrap_err();
+    assert!(
+        matches!(r, Failure::Refused(Refusal::Day { used, .. }) if used == worst),
+        "{r:?}"
+    );
+    // Someone else, under a month cap that the open reservation counts towards.
+    let mut b = p.clone();
+    b.person = "2".into();
+    b.caps = Caps {
+        month: 2 * worst - 1,
+        day: 20 * NANO,
+    };
+    let r = run(&f, &books, &b).await.unwrap_err();
+    assert!(
+        matches!(r, Failure::Refused(Refusal::Month { used, .. }) if used == worst),
+        "{r:?}"
+    );
+    b.caps.month = 2 * worst;
+    let other = run(&f, &books, &b).await.unwrap().cost.nanos;
+    // Stop: the first call's future is dropped mid-stream.
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        spent(&books),
+        (worst + other, 0),
+        "the cancelled call was settled at its reservation; nothing stays reserved"
     );
 }

@@ -153,6 +153,8 @@ pub(crate) struct Snapshot {
 }
 
 impl Ledger {
+    /// A new month starts its spending at zero. `month_reserved` is kept: it counts every open
+    /// reservation, whichever month it was made in, until it is settled or released.
     fn roll(&mut self, cal: &Calendar) {
         if self.month != cal.month {
             self.month.clone_from(&cal.month);
@@ -160,6 +162,9 @@ impl Ledger {
         }
     }
 
+    /// A new day starts the person's spending at zero. `reserved` is kept, as the month's is: a
+    /// call still running across midnight counts against the new day until it closes, and its
+    /// closing subtracts it whatever the date (REQ: AGT-904 - a reservation never leaks).
     fn day_of(&mut self, person: &str, cal: &Calendar) -> &mut Day {
         let d = self.days.entry(person.to_owned()).or_default();
         if d.date != cal.day {
@@ -239,9 +244,7 @@ impl Ledger {
 
     fn unreserve(&mut self, o: &Open) {
         self.month_reserved = self.month_reserved.saturating_sub(o.amount);
-        if let Some(d) = self.days.get_mut(&o.person)
-            && d.date == o.day
-        {
+        if let Some(d) = self.days.get_mut(&o.person) {
             d.reserved = d.reserved.saturating_sub(o.amount);
         }
     }
@@ -400,6 +403,31 @@ mod tests {
         let jan = Calendar::at(NOW).month_ends + 3_600;
         assert_eq!(l.snapshot(jan).month_spent, 0);
         assert!(l.reserve(jan, "ann", 2 * DOLLAR, caps()).is_ok());
+    }
+
+    /// REQ: AGT-904 - a call open across UTC midnight: the new day counts it while it runs, and
+    /// closing it releases it from the new day's books, so nothing stays reserved.
+    #[test]
+    fn agt_904_a_reservation_across_midnight_is_released() {
+        let mut l = Ledger::default();
+        let midnight = Calendar::at(NOW).day_ends;
+        let a = l.reserve(midnight - 10, "ann", DOLLAR / 2, caps()).unwrap();
+        let b = l.reserve(midnight + 5, "ann", DOLLAR / 2, caps()).unwrap();
+        // While both run, the new day holds both: $1 of ann's $2.
+        assert!(matches!(
+            l.reserve(midnight + 6, "ann", DOLLAR + 1, caps()),
+            Err(Refusal::Day { used, .. }) if used == DOLLAR
+        ));
+        l.release(a);
+        l.settle(midnight + 20, b, Some(DOLLAR / 4));
+        let d = &l.days["ann"];
+        assert_eq!((d.reserved, d.spent), (0, DOLLAR / 4), "nothing leaked");
+        assert_eq!(l.month_reserved, 0);
+        // Ann may spend the rest of her new day.
+        assert!(
+            l.reserve(midnight + 30, "ann", 2 * DOLLAR - DOLLAR / 4, caps())
+                .is_ok()
+        );
     }
 
     #[test]

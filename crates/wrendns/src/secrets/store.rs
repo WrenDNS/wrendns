@@ -68,6 +68,15 @@ struct Cached {
 }
 
 /// Whether a row of `kind` is the wrong kind for a reader that wants `pem` (or, not, a credential).
+/// REQ: AGT-904 (T59.2) - a name reserved for the assistant is refused to every reader but
+/// [`SecretStore::get_assistant_key`], so a `*_ref` field can't send the key to another host.
+fn reserved(name: &str) -> Result<(), Unavailable> {
+    if wrendns_config::assistant::is_assistant_secret_name(name) {
+        return Err(Unavailable::Reserved);
+    }
+    Ok(())
+}
+
 fn kind_mismatch(kind: &str, want_pem: bool) -> Option<Unavailable> {
     match (kind == "pem", want_pem) {
         (true, false) => Some(Unavailable::WrongKind),
@@ -91,6 +100,10 @@ pub(crate) enum Unavailable {
     WrongKind,
     /// REQ: OBS-006 (T41.2) — a `text` secret named where a `pem` one is needed (a CA).
     NotPem,
+    /// REQ: AGT-904 (T59.2) - a secret reserved for the assistant (`assistant.*`, the Anthropic
+    /// key) named by a credential field: only the assistant's client reads it, and sends it only
+    /// to the Anthropic API.
+    Reserved,
 }
 
 impl fmt::Display for Unavailable {
@@ -101,6 +114,9 @@ impl fmt::Display for Unavailable {
             ),
             Self::NotPem => f.write_str(
                 "it is a `text` secret; a certificate is stored as a secret of the `pem` kind",
+            ),
+            Self::Reserved => f.write_str(
+                "it is reserved for the assistant, which sends it only to the Anthropic API; a credential field can't name it",
             ),
             Self::NotSet => f.write_str("no secret of that name is stored"),
             Self::Locked(why) => write!(f, "the secrets store is locked: {why}"),
@@ -729,13 +745,22 @@ impl SecretStore {
 
     /// REQ: OPS-014 — a stored secret's value, decrypted now.
     pub(crate) fn get(&self, name: &str) -> Result<SecretValue, Unavailable> {
+        reserved(name)?;
         self.get_kind(name, false)
+    }
+
+    /// REQ: AGT-904 (T59.2; ADR-1149 decision 2; design section 5) - the Anthropic key, for the
+    /// assistant's model client only, which sends it to the Anthropic API and nowhere else. Every
+    /// other reader ([`Self::get`], so every `*_ref` credential field) is refused it.
+    pub(crate) fn get_assistant_key(&self) -> Result<SecretValue, Unavailable> {
+        self.get_kind(wrendns_config::assistant::ANTHROPIC_KEY_SECRET, false)
     }
 
     /// REQ: OBS-006 (T41.2) — the value of a `pem` secret, for the one reader that only parses
     /// certificates out of it and sends nothing (the OTLP export's private CA). A `text` secret
     /// is refused here as a `pem` one is by [`Self::get`].
     pub(crate) fn get_pem(&self, name: &str) -> Result<SecretValue, Unavailable> {
+        reserved(name)?;
         self.get_kind(name, true)
     }
 
@@ -770,11 +795,13 @@ impl SecretStore {
     /// REQ: OPS-014 (ADR-903 §4) — whether this node can read the secret `name`, judged from the
     /// row's state (nothing is decrypted for it).
     pub(crate) fn readable(&self, name: &str) -> Result<(), Unavailable> {
+        reserved(name)?;
         self.readable_kind(name, false)
     }
 
     /// REQ: OBS-006 (T41.2) — as [`Self::readable`] for a `pem` secret (see [`Self::get_pem`]).
     pub(crate) fn readable_pem(&self, name: &str) -> Result<(), Unavailable> {
+        reserved(name)?;
         self.readable_kind(name, true)
     }
 

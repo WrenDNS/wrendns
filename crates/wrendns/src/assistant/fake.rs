@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: AGT-904 (T59.2; design section 13) - the fake model server, a test helper: hyper on
 //! loopback, replaying scripted replies in order (event streams, statuses, a redirect, a stall)
-//! and recording every request it gets. It answers 401 to any key but the one it was given
-//! (compared in constant time) and 400 to a body holding `temperature`, `top_p` or `top_k`, as
-//! API version 2026-10-21 does. No real API call runs in CI.
+//! and recording every request it gets. Like the real API it answers 405 to a method but `POST`,
+//! 404 to a path but `/v1/messages`, 400 to a body that is not `application/json`, not JSON, or
+//! not `"stream": true` (the client only streams), 401 to any key but the one it was given
+//! (compared in constant time; its error text echoes the key it got, so a test proves the client
+//! masks it), and 400 to a body holding `temperature`, `top_p` or `top_k`, as API version
+//! 2026-10-21 does. No real API call runs in CI.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -35,6 +38,8 @@ pub(crate) enum Reply {
 /// A request the fake server got.
 #[derive(Debug, Clone)]
 pub(crate) struct Seen {
+    pub method: String,
+    pub path: String,
     pub headers: HeaderMap,
     pub body: Vec<u8>,
 }
@@ -101,6 +106,8 @@ async fn answer(
     key: &str,
 ) -> Response<Chan> {
     let headers = req.headers().clone();
+    let method = req.method().as_str().to_owned();
+    let path = req.uri().path().to_owned();
     let body = req
         .into_body()
         .collect()
@@ -108,21 +115,52 @@ async fn answer(
         .map(|b| b.to_bytes().to_vec())
         .unwrap_or_default();
     seen.lock().unwrap().push(Seen {
+        method: method.clone(),
+        path: path.clone(),
         headers: headers.clone(),
         body: body.clone(),
     });
+    let error = |code: u16, kind: &str, message: &str| {
+        let text =
+            serde_json::json!({"type": "error", "error": {"type": kind, "message": message}});
+        status(code, &[], &text.to_string())
+    };
+    if method != "POST" {
+        return error(405, "invalid_request_error", "method not allowed");
+    }
+    if path != "/v1/messages" {
+        return error(404, "not_found_error", "not found");
+    }
+    let json_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().starts_with("application/json"));
+    if !json_type {
+        return error(
+            400,
+            "invalid_request_error",
+            "content-type must be application/json",
+        );
+    }
     let given = headers
         .get("x-api-key")
         .map(|v| v.as_bytes().to_vec())
         .unwrap_or_default();
     if !wrendns_api::auth::crypto::ct_eq(&given, key.as_bytes()) {
-        return status(
+        // Echoes the key it got, so a test proves the client masks it in any error it keeps.
+        let got = String::from_utf8_lossy(&given);
+        return error(
             401,
-            &[],
-            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
+            "authentication_error",
+            &format!("invalid key {got} for this organization"),
         );
     }
-    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return error(400, "invalid_request_error", "the body is not JSON");
+    };
+    if v["stream"] != serde_json::Value::Bool(true) {
+        return error(400, "invalid_request_error", "this fake only streams");
+    }
     if ["temperature", "top_p", "top_k"]
         .iter()
         .any(|k| v.get(*k).is_some())
