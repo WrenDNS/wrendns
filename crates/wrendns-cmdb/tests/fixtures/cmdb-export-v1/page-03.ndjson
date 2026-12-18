@@ -1,0 +1,8 @@
+{"cmdb_schema":1,"node":"cluster-a1","schema":"wrendns.cmdb-export/1","type":"header"}
+{"ci":"ci_00000000000000000000000000000003","kind":"serial","type":"key","value":"FOC12345678"}
+{"ci":"ci_00000000000000000000000000000001","first_seen":1700000300000,"last_seen":1700000300000,"source_instance":"cluster-a1/router#devices","source_record_id":"client:kitchen","source_system":"unifi","type":"record"}
+{"ci":"ci_00000000000000000000000000000007","first_seen":1700000310000,"last_seen":1700000310000,"source_instance":"cluster-a1/router#devices","source_record_id":"client:keyless","source_system":"unifi","type":"record"}
+{"ci":"ci_00000000000000000000000000000003","first_seen":1700000320000,"last_seen":1700000320000,"source_instance":"cluster-a1/unconfigured","source_record_id":"dev|1","source_system":"external_ha","type":"record"}
+{"a":"aa:bb:cc:dd:ee:01","at":1700000200000,"b":"ci_00000000000000000000000000000001","by":"admin","kind":"nic_device","reason":"moved","type":"pin"}
+{"a":"unifi␟cluster-a1/router#devices␟client:kitchen","at":1700000210000,"b":"ci_00000000000000000000000000000001","by":"admin","kind":"rec_device","reason":"same box","record":{"source_instance":"cluster-a1/router#devices","source_record_id":"client:kitchen","source_system":"unifi"},"type":"pin"}
+{"lines":6,"next":"3.7265635f646576696365.756e6966693a726f7574657223646576696365731f636c69656e743a6b69746368656e.63695f3030303030303030303030303030303030303030303030303030303030303031","type":"end"}

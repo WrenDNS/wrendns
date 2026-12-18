@@ -1206,3 +1206,54 @@ async fn dsc_918_a_standalone_node_is_one_label() {
         }
     }
 }
+
+/// REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the export's refusals through the route: with the
+/// CMDB off on the node it is 503, at privacy level 2 and above 422 (`privacy_level`), and at
+/// level 1 and 0 the same node answers 200 with the format's header line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dsc_918_the_export_is_503_without_the_cmdb_and_422_at_privacy_level_2() {
+    let _key = crate::privacy::test_key_lock();
+    // The CMDB is off (the default): 503 with the hint, for an administrator.
+    let off = harness_with(
+        "",
+        None,
+        vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+        wrendns_api::auth::Settings::default(),
+    );
+    let (s, _, v) = off.call("GET", "/api/v1/cmdb/export", None).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    for level in [3u8, 2, 1, 0] {
+        let h = harness_with(
+            // The configuration refuses the CMDB at level 2 and 3: those nodes have it off.
+            &format!(
+                "[node]\nname = \"export-node\"\n{}[telemetry.qlog]\nprivacy_level = {level}\n",
+                if level < 2 {
+                    "[cmdb]\nenabled = true\n"
+                } else {
+                    ""
+                }
+            ),
+            None,
+            vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+            wrendns_api::auth::Settings::default(),
+        );
+        let cfg = h.src.config.load_full();
+        let own = crate::discovery::runtime::own_of(None, &cfg);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::clone(&h.src.cmdb);
+        let g = rt.next_generation();
+        rt.reconcile(g, &cfg, dir.path(), &own, Feeds::default());
+        if level < 2 {
+            wait("the CMDB", || rt.status().running).await;
+        }
+        let (s, _, v) = h.call("GET", "/api/v1/cmdb/export", None).await;
+        if level >= 2 {
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "level {level}: {v}");
+            assert_eq!(v["code"], "privacy_level", "level {level}: {v}");
+        } else {
+            assert_eq!(s, StatusCode::OK, "level {level}: {v}");
+            assert!(v.to_string().contains("wrendns.cmdb-export/1"), "{v}");
+        }
+        rt.stop();
+    }
+}

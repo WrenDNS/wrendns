@@ -2640,7 +2640,7 @@
       "summary": "The export is the node's CMDB as JSON lines, one object a line: the devices (CIs) and their keys (MAC addresses, serial numbers), the records each source said about them, the links you made by hand, the aliases of renamed items and the port aliases. The CMDB companion imports it once, when it first starts against a node that has one, and reads it page by page.",
       "when": "Use it to move a CMDB that runs on this node to a CMDB companion, or to keep a copy of it. The button saves every page as one file. An API token can read it too, with the scope ops:cmdb_export.",
       "example": "The node held a CMDB for a year and a companion now runs beside it: the companion imports the export at its first start, so the devices, the links made by hand and the port aliases are there when its first pull comes.",
-      "caution": "The export holds device names, addresses and keys. At privacy level 1 the names are hashed, as on the feed. It isn't offered at privacy level 2 or 3. It needs the CMDB to run on this node (a node that doesn't run it answers 503). Nothing here changes the CMDB.",
+      "caution": "The export holds device names, addresses and keys. At privacy level 1 the names are hashed, as on the feed. It isn't offered at privacy level 2 or 3. It needs the CMDB to run on this node (a node that doesn't run it answers 503). Odd text is made safe (control characters replaced, long text cut) and a key over 255 bytes is left out and counted on the last page. Nothing here changes the CMDB.",
       "docs": "the-cmdb-companions-observation-feed"
     },
     {

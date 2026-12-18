@@ -42,6 +42,10 @@ pub const MAX_PAGES: usize = 10_000;
 pub const MAX_LINE: usize = 64 * 1024;
 /// The most bytes a text field holds.
 const MAX_TEXT: usize = 512;
+/// The longest page token (ASCII): a keyset token holds the hex of a row's key (design section 2.4).
+const MAX_TOKEN: usize = 2048;
+/// A `rec_never` pin's `b` for a record that is never to join any device.
+const WILDCARD: &str = "*";
 /// The decision log's `by` for everything the import writes.
 pub const BY: &str = "migrated";
 
@@ -189,12 +193,6 @@ fn text_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_TEXT && !s.chars().any(char::is_control)
 }
 
-/// A pin's key: the node joins a record's source and key with U+001F, so that one control
-/// character is allowed there and no other.
-fn pin_text_ok(s: &str) -> bool {
-    !s.is_empty() && s.len() <= MAX_TEXT && !s.chars().any(|c| c.is_control() && c != '\u{1f}')
-}
-
 fn token_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -267,7 +265,7 @@ impl Export {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
                     if let Some(t) = &t
-                        && (t.len() > MAX_TEXT || !t.is_ascii())
+                        && (t.len() > MAX_TOKEN || !t.is_ascii())
                     {
                         return Err(bad(n, "the next page's token is not short ASCII"));
                     }
@@ -307,8 +305,8 @@ impl Export {
                 "pin" => {
                     let p: PinLine = de(v, n)?;
                     if !token_ok(&p.kind)
-                        || !pin_text_ok(&p.a)
-                        || !pin_text_ok(&p.b)
+                        || !text_ok(&p.a)
+                        || !text_ok(&p.b)
                         || p.by.len() > MAX_TEXT
                         || p.reason.len() > MAX_TEXT
                     {
@@ -317,10 +315,12 @@ impl Export {
                     if let Some(r) = &p.record {
                         r.check().map_err(|e: String| bad(n, &e))?;
                     }
+                    // A `rec_never` pin may name no device (`*`): the record never joins any.
+                    let wildcard = p.kind == "rec_never" && p.b == WILDCARD;
                     if matches!(p.kind.as_str(), "rec_device" | "rec_never")
-                        && (p.record.is_none() || !is_uid(&p.b))
+                        && (p.record.is_none() || !(is_uid(&p.b) || wildcard))
                     {
-                        return Err(bad(n, "a record pin carries its record and a uid"));
+                        return Err(bad(n, "a record pin carries its record and a uid (or `*`)"));
                     }
                     self.pins.push(p);
                 }
@@ -596,7 +596,8 @@ fn apply_in(tx: &Tx<'_>, ex: &Export, now_ms: i64) -> StoreResult<Imported> {
             "rec_never" => "unlink",
             _ => "pin",
         };
-        if kind != "pin" && !known.contains(p.b.as_str()) {
+        let wildcard = p.kind == "rec_never" && p.b == WILDCARD;
+        if kind != "pin" && !wildcard && !known.contains(p.b.as_str()) {
             out.skipped += 1;
             continue;
         }
