@@ -8,7 +8,7 @@
   // Operators read the plan; only an admin starts.
   import { api, ApiError, type S } from '../../api';
   import { can } from '../../session.svelte';
-  import { howFor, say, updates } from '../../updates.svelte';
+  import { howFor, noteStarted, say, updates } from '../../updates.svelte';
   import CopyBox from '../CopyBox.svelte';
   import HelpButton from '../HelpButton.svelte';
   import ProofBlock from './ProofBlock.svelte';
@@ -58,7 +58,7 @@
 
   async function start(proof: S['UpdateProofRequest']) {
     if (!plan) return;
-    await api.updateStart({ ...fields(), ...proof });
+    noteStarted(await api.updateStart({ ...fields(), ...proof }));
     onstarted();
   }
 

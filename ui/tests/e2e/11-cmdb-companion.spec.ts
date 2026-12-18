@@ -181,6 +181,65 @@ test('dsc_918 a down companion keeps the CMDB: its notice opens the built-in pag
   await expect(page.getByTestId('cmdb-move').first()).toBeVisible();
 });
 
+// REQ: DSC-918 (#361) - the companion owns the CMDB's settings too: the built-in settings card reads them and
+// offers no change while it is registered.
+test('dsc_918 the CMDB settings are read-only while the companion owns the CMDB', async () => {
+  await mockCmdb();
+  await setCompanions([cmdb('available', 'tab')]);
+  await page.goto('/#/cmdb?readonly=1');
+  const card = page.getByTestId('cmdb-settings');
+  await expect(card).toBeVisible();
+  await expect(card.getByRole('switch', { name: 'Turn the CMDB on' })).toBeDisabled();
+  await expect(card.getByLabel('Days before a device is reported gone')).toBeDisabled();
+  await expect(card.getByTestId('cmdb-settings-companion')).toBeVisible();
+});
+
+// REQ: DSC-918 (#361) - a health notice about the CMDB goes where the CMDB's links go: the companion while it is
+// registered.
+test('dsc_918 a health notice about the CMDB opens the companion while it is registered', async () => {
+  await page.route('**/api/v1/system/health', (route) =>
+    route.fulfill(
+      json({
+        level: 'degraded',
+        checkedAt: '2026-12-18T12:00:00.000Z',
+        reasons: [{ level: 'degraded', code: 'cmdb_failing', summary: "the CMDB's last error: test. DNS is unaffected", node: 'e2e-node', link: '#/cmdb' }],
+      }),
+    ),
+  );
+  try {
+    await setCompanions([cmdb('available', 'tab')]);
+    await page.reload();
+    await page.getByTestId('health-icon').click();
+    await expect(page.getByTestId('health-panel').getByRole('link', { name: 'Look' }).first()).toHaveAttribute('href', '#/c/cmdb');
+  } finally {
+    await page.unroute('**/api/v1/system/health');
+  }
+});
+
+// REQ: DSC-918 (#361) - a CMDB companion registered in another section (not Devices) leaves the Devices slot
+// empty: no built-in CMDB entry, and the companion's entry sits where its section puts it.
+test('dsc_918 a CMDB companion in another section leaves the Devices CMDB slot empty', async () => {
+  await setCompanions([{ ...cmdb('available', 'tab'), section: 'Monitor' }]);
+  await expect(page.getByTestId('nav-companion-cmdb-home')).toHaveCount(1);
+  await expect(page.locator('a.nav[href="#/cmdb"]')).toHaveCount(0);
+  await setCompanions([]);
+});
+
+// REQ: DSC-918 (#361) - a merge picker open on the built-in CMDB closes when the companion is registered: the node
+// would refuse its submit (409).
+test('dsc_918 a form open on the built-in CMDB closes when the companion is registered', async () => {
+  await mockCmdb();
+  await setCompanions([]);
+  await page.goto(`/#/cmdb?ci=${CI}`);
+  await page.getByTestId('cmdb-merge').click();
+  await expect(page.getByText('into which device?')).toBeVisible();
+  await page.unroute('**/api/v1/companions');
+  await page.route('**/api/v1/companions', (route) => route.fulfill(json({ homeDomain: 'home.example.net', companions: [cmdb('available', 'tab')] })));
+  await page.evaluate(() => window.dispatchEvent(new Event('wrendns:companions-changed')));
+  await expect(page.getByText('into which device?')).toHaveCount(0);
+  await setCompanions([]);
+});
+
 test('dsc_918 the CMDB preset note shows only while the id is cmdb', async () => {
   await setCompanions([]);
   await page.goto('/#/settings?tab=companions');

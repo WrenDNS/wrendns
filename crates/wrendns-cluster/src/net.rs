@@ -2737,6 +2737,20 @@ impl Cluster {
         out
     }
 
+    /// REQ: CLU-001 (#356) — writes where the primary is believed to be into `cluster.json` (empty
+    /// on the primary), so the offline `cluster status` shows what this node uses. Called from the
+    /// periodic sweep; a failed write is logged and tried again at the next sweep.
+    pub fn record_primary_urls(&self) {
+        let urls = if self.is_primary() {
+            Vec::new()
+        } else {
+            self.primary_urls()
+        };
+        if let Err(e) = self.identity.save_primary_urls(&urls) {
+            warn!("cluster: can't record the primary in cluster.json: {e}");
+        }
+    }
+
     /// Whether a stream to the node that's primary is open right now.
     pub fn connected_to_primary(&self) -> bool {
         self.members().iter().any(|m| m.primary && m.connected)
