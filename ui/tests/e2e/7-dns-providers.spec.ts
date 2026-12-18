@@ -384,3 +384,59 @@ test.describe('cld_904 DNS providers in the UI', () => {
     }
   });
 });
+
+test.describe('cld_919 release in the DNS providers UI', () => {
+  test.describe.configure({ mode: 'serial' });
+
+  // REQ: CLD-919 (release) - adopt a record set, then release it through the confirm: the provider is
+  // untouched, the row shows unowned again, and nothing is changed at the provider.
+  test('cld_919 release hands an adopted record set back, with a confirm', async ({ browser }) => {
+    const page = await signIn(browser, ADMIN);
+    try {
+      await page.getByTestId('dnsproviders-add').click();
+      await page.getByRole('textbox', { name: 'Name', exact: true }).fill('fake-release');
+      await page.getByRole('textbox', { name: 'Zone', exact: true }).fill('example.net');
+      const secret = page.getByTestId('dnsproviders-secret');
+      await secret.getByLabel('Credential', { exact: true }).fill(SECRET);
+      await secret.getByRole('button', { name: 'Save secret' }).click();
+      await expect(secret).toHaveAttribute('data-mode', 'set', { timeout: 10_000 });
+      await page.getByTestId('dnsproviders-save').click();
+      const card = page.getByTestId('dnsproviders-card').filter({ hasText: 'fake-release' });
+      await expect(card).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId('dnsproviders-notice')).toContainText('starts in dry run', { timeout: 10_000 });
+      // The first successful test ends dry run; the records are read after it (as the other spec does).
+      await card.getByTestId('dnsproviders-test').click();
+      await expect(card.getByTestId('dnsproviders-test-result')).toContainText('The credential was accepted', { timeout: 10_000 });
+      await expect(card.getByTestId('dnsproviders-dry')).toHaveCount(0, { timeout: 15_000 });
+      await card.getByTestId('dnsproviders-records').click();
+      const row = card.getByTestId('dnsproviders-record').filter({ hasText: 'legacy.example.net' });
+      await expect(row).toContainText('Not owned', { timeout: 15_000 });
+      await row.getByTestId('dnsproviders-adopt').click();
+      await expect(row).toContainText('Adopted by', { timeout: 10_000 });
+      // Release asks first, and says that nothing changes at the provider.
+      await row.getByTestId('dnsproviders-release').click();
+      const box = row.getByTestId('dnsproviders-release-confirm-box');
+      await expect(box).toContainText('Nothing is changed at the provider');
+      await expect(box).toContainText('until you adopt it again');
+      await box.getByRole('button', { name: 'Keep it' }).click();
+      await expect(row.getByTestId('dnsproviders-release-confirm-box')).toHaveCount(0);
+      await expect(row).toContainText('Adopted by');
+      // Confirmed: the row is unowned again and the notice says so.
+      await row.getByTestId('dnsproviders-release').click();
+      await row.getByTestId('dnsproviders-release-confirm').click();
+      await expect(card.getByTestId('dnsproviders-record').filter({ hasText: 'legacy.example.net' })).toContainText('Not owned', { timeout: 10_000 });
+      await expect(card.getByTestId('dnsproviders-release')).toHaveCount(0);
+      await expect(card.getByTestId('dnsproviders-adopt')).toBeVisible();
+      await expect(page.locator('body')).toContainText('Nothing changed at the provider');
+    } finally {
+      const card = page.getByTestId('dnsproviders-card').filter({ hasText: 'fake-release' });
+      if (await card.count()) {
+        await card.getByTestId('dnsproviders-delete').click();
+        await page.getByTestId('dnsproviders-delete-confirm').click();
+        await expect(page.getByTestId('dnsproviders-card').filter({ hasText: 'fake-release' })).toHaveCount(0, { timeout: 10_000 });
+      }
+      await dropSecret(page, 'dns.fake-release.credential');
+      await page.close();
+    }
+  });
+});

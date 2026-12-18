@@ -132,6 +132,9 @@ test('dsc_918 old CMDB addresses forward to the companion, and stay put without 
   await expect.poll(() => page.url()).toMatch(new RegExp(`#/c/cmdb/ci/${CI}$`));
 
   await setCompanions([]);
+  // A hash-only navigation keeps the page and its companion list from before: load the app afresh,
+  // so it reads the (now empty) list, as a browser opening the old link would.
+  await page.goto('about:blank');
   await page.goto('/#/cmdb');
   await expect.poll(() => page.url()).toMatch(/#\/cmdb$/);
   await expect(page.locator('.pg-cmdb h1')).toBeVisible();

@@ -114,6 +114,9 @@ pub(crate) const SINK: &str = "sink";
 pub(crate) const SLO: &str = "slo";
 pub(crate) const PROBE: &str = "probe";
 pub(crate) const UPSTREAM_CHECK: &str = "upstream_check";
+/// REQ: AGT-904 (T59.2, ADR-1149) — `[assistant]`: a shared singleton (one entry, `default`), admins
+/// only, written only by `PUT /api/v1/assistant/settings`; the files win field by field.
+pub(crate) const ASSISTANT: &str = "assistant";
 /// REQ: OBS-013, OBS-003, OBS-005 (T27.5, ADR-1007) — `[telemetry.anomaly]`, `[telemetry.qlog]` and
 /// `[telemetry.metrics]`: node-managed singletons (`node-managed.json`), admin-only.
 pub(crate) const ANOMALY_SETTINGS: &str = "anomaly_settings";
@@ -323,6 +326,8 @@ pub(crate) struct Entries {
     pub(crate) slo: Option<serde_json::Value>,
     pub(crate) probe: Option<serde_json::Value>,
     pub(crate) upstream_check: Option<serde_json::Value>,
+    /// REQ: AGT-904 (T59.2) — the stored `[assistant]` section, likewise.
+    pub(crate) assistant: Option<serde_json::Value>,
     /// REQ: OBS-013, OBS-003, OBS-005 (T27.5) — the stored `[telemetry.*]` sections, likewise.
     pub(crate) telemetry_anomaly: Option<serde_json::Value>,
     pub(crate) telemetry_qlog: Option<serde_json::Value>,
@@ -592,6 +597,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         slo: single(state, SLO),
         probe: single(state, PROBE),
         upstream_check: single(state, UPSTREAM_CHECK),
+        assistant: single(state, ASSISTANT),
         telemetry_anomaly: single(state, ANOMALY_SETTINGS),
         telemetry_qlog: single(state, QLOG_SETTINGS),
         telemetry_metrics: single(state, METRICS_SETTINGS),

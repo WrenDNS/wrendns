@@ -47,6 +47,19 @@ async function applyReview(page: Page, box: ReturnType<Page['getByTestId']>, don
   await expect(box.getByTestId(done)).toBeVisible();
 }
 
+// A start the server's dry run refuses: its alert names `want`. A "too many" from the limiter is
+// waited out and the start tried again, as in startReview.
+async function refusedStart(page: Page, box: ReturnType<Page['getByTestId']>, id: string, want: string) {
+  const alert = box.getByRole('alert');
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await box.getByTestId(`guarded-start-${id}`).click();
+    await expect(alert).toBeVisible();
+    if (!(await alert.textContent())?.includes('too many guarded requests')) break;
+    await page.waitForTimeout(15_000);
+  }
+  await expect(alert).toContainText(want);
+}
+
 test.describe('api_003 http redirect setting', () => {
   test('api_003 http redirect dry run', async ({ browser }) => {
     const page = await adminPage(browser);
@@ -60,7 +73,8 @@ test.describe('api_003 http redirect setting', () => {
       await expect(page.getByTestId('help-panel')).toHaveCount(0);
       // A good address: what it opens, the port warning, and that nothing is applied yet.
       await box.getByLabel('HTTP redirect address').fill('0.0.0.0:80');
-      await box.getByTestId('guarded-start-api-http-redirect').click();
+      // The limiter is shared with the guarded specs before this one: wait it out if it says "too many".
+      await startReview(page, box, 'api-http-redirect');
       await expect(box.getByTestId('guarded-effect')).toContainText('0.0.0.0:80');
       await expect(box.getByTestId('guarded-effect')).toContainText('308');
       await expect(box.getByTestId('guarded-preview')).toContainText('CAP_NET_BIND_SERVICE');
@@ -69,12 +83,11 @@ test.describe('api_003 http redirect setting', () => {
       await box.getByTestId('guarded-back').click();
       // A bad address is refused by the server's dry run.
       await box.getByLabel('HTTP redirect address').fill('not-an-address');
-      await box.getByTestId('guarded-start-api-http-redirect').click();
-      await expect(box.getByRole('alert')).toContainText('0.0.0.0:80');
+      await refusedStart(page, box, 'api-http-redirect', '0.0.0.0:80');
       await expect(box.getByTestId('guarded-preview')).toHaveCount(0);
       // Empty is off.
       await box.getByLabel('HTTP redirect address').fill('');
-      await box.getByTestId('guarded-start-api-http-redirect').click();
+      await startReview(page, box, 'api-http-redirect');
       await expect(box.getByTestId('guarded-effect')).toContainText('off');
       await box.getByTestId('guarded-back').click();
     } finally {

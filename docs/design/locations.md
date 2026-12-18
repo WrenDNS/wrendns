@@ -262,7 +262,7 @@ Nothing leaves the node to a public DNS host unless an operator configured that 
 
 - `GET/POST /api/v1/locations`, `GET/PUT/DELETE /api/v1/locations/{slug}`: the table, plus for each location the resolved networks, its devices with their composed names, collisions, flat-name use and certificate state. Scope `config:read` to read; writes need Operator, except `certificate` and `public_name`, which are admin only (they cause writes outside the node).
 - `GET /api/v1/clients/{id}` gains `location` and `locationName`.
-- `GET/POST /api/v1/dns-providers`, `GET/PUT/DELETE /api/v1/dns-providers/{name}`, `POST /api/v1/dns-providers/{name}/test` (scope report), `GET /api/v1/dns-providers/{name}/records` (the ledger), `POST .../records/adopt`. Admin only; secrets never in a response.
+- `GET/POST /api/v1/dns-providers`, `GET/PUT/DELETE /api/v1/dns-providers/{name}`, `POST /api/v1/dns-providers/{name}/test` (scope report), `GET /api/v1/dns-providers/{name}/records` (the ledger), `POST .../records/adopt`, `POST .../records/release` (takes a record set out of the ledger and sends nothing to the provider; gated by `dns_provider_release`, 2026-12-18). Admin only; secrets never in a response.
 - `GET /api/v1/certificates`, `POST /api/v1/certificates/{name}/renew` (a guarded write with dry run, CLD-903).
 - `GET /api/v1/locations/{slug}/public-name`: last update, current address, refusal reason.
 

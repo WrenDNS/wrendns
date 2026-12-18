@@ -1238,3 +1238,42 @@ fn cld_920_pem_row_replicates_to_a_replica() {
         "the replica holds what the primary does"
     );
 }
+
+/// REQ: AGT-904 (T59.2; design section 5 item 4) - the assistant's key is stored like any text
+/// secret, but no credential field (`*_ref`, resolved through `get` and `readable`) is given it,
+/// in any spelling or under any `assistant.` name: only the assistant's client reads it, so a
+/// webhook sink or a router can't send it to another host.
+#[test]
+fn agt_904_the_assistant_key_is_never_handed_to_a_credential_field() {
+    use super::credential::Credential;
+    const PLANTED: &str = "planted-anthropic-value-0042";
+    let tmp = tempfile::tempdir().unwrap();
+    let s = store(&cfg_in(tmp.path()), &env(&[]));
+    put(&s, "assistant.anthropic_key", PLANTED);
+    put(&s, "assistant.other", "other-reserved");
+    put(&s, "hook", "hook-token");
+    for name in ["assistant.anthropic_key", "assistant.other"] {
+        assert_eq!(
+            s.get(name).unwrap_err(),
+            super::store::Unavailable::Reserved
+        );
+        assert_eq!(
+            s.readable(name).unwrap_err(),
+            super::store::Unavailable::Reserved
+        );
+        assert_eq!(
+            s.get_pem(name).unwrap_err(),
+            super::store::Unavailable::Reserved
+        );
+        let c = Credential {
+            inline: None,
+            file: None,
+            reference: Some(name),
+        };
+        let e = c.resolve(Some(&s)).unwrap_err();
+        assert!(e.contains("reserved for the assistant"), "{e}");
+        assert!(!e.contains(PLANTED), "{e}");
+    }
+    assert_eq!(read(&s, "hook"), "hook-token");
+    assert_eq!(s.get_assistant_key().unwrap().expose(), PLANTED);
+}

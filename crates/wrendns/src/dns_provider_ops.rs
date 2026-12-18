@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use wrendns_api::auth::Role;
 use wrendns_api::model::{
     DnsProviderAdopted, DnsProviderDelegationRecord, DnsProviderRecord, DnsProviderRecords,
-    DnsProviderScope, DnsProviderTestResult, DnsProviderVerifyResult,
+    DnsProviderReleased, DnsProviderScope, DnsProviderTestResult, DnsProviderVerifyResult,
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_api::{Backend, DnsProviderAction, DnsProviderOp, ManagedKind, ManagedWrite};
@@ -34,6 +34,9 @@ pub(crate) fn problem(e: &EngineError) -> Problem {
         EngineError::Refused(why) => Problem::new(Code::InvalidConfig, why.clone()),
         EngineError::NotOwned(why) => Problem::new(Code::Conflict, why.clone()).hint(
             "Adopt the record set (Settings, DNS providers, Records) if the node should manage it.",
+        ),
+        EngineError::NotInLedger(why) => Problem::new(Code::Conflict, why.clone()).hint(
+            "Only a record set the node made or an admin adopted can be released. Nothing was changed.",
         ),
         EngineError::Limited { retry_after, .. } | EngineError::Backoff(retry_after) => {
             Problem::new(Code::RateLimited, e.to_string()).retry_after(retry_after.as_secs().max(1))
@@ -161,6 +164,9 @@ pub(crate) async fn run(src: &Arc<Sources>, op: DnsProviderOp) -> Result<Value, 
         Problem::new(Code::UpgradeRequired, why)
             .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
     })?;
+    if matches!(op.action, DnsProviderAction::Release { .. }) {
+        release_gate(src)?;
+    }
     let cfg = find(src, &op.name)?;
     let auth = src
         .auth
@@ -193,6 +199,29 @@ pub(crate) async fn run(src: &Arc<Sources>, op: DnsProviderOp) -> Result<Value, 
                     .collect(),
             })
         }
+        DnsProviderAction::Release {
+            record,
+            record_type,
+        } => {
+            let rtype = RecordType::parse(record_type).ok_or_else(|| {
+                Problem::new(
+                    Code::InvalidConfig,
+                    "`recordType`: only A, AAAA and TXT record sets are managed",
+                )
+            })?;
+            // Ledger only: nothing is sent to the provider, so no credential is read.
+            let r = engine()
+                .release(&auth, &cfg, &who, record, rtype)
+                .await
+                .map_err(|e| problem(&e))?;
+            json_of(&DnsProviderReleased {
+                name: r.name,
+                record_type: r.rtype.as_str().to_owned(),
+                previous_owner: r.previous.as_str().to_owned(),
+                by: r.by,
+                at: r.at,
+            })
+        }
         DnsProviderAction::Adopt {
             record,
             record_type,
@@ -217,6 +246,19 @@ pub(crate) async fn run(src: &Arc<Sources>, op: DnsProviderOp) -> Result<Value, 
             })
         }
     }
+}
+
+/// REQ: CLD-919 (release) - a release waits until every member's build knows the `release` action (an
+/// older primary refuses the forwarded op it does not know).
+pub(crate) fn release_gate(src: &Sources) -> Result<(), Problem> {
+    crate::upgrade_gate::enforce(
+        src.cluster.as_deref(),
+        wrendns_cluster::gate::Feature::DnsProviderRelease,
+    )
+    .map_err(|why| {
+        Problem::new(Code::UpgradeRequired, why)
+            .hint("Upgrade the member named, then release again. DNS is unaffected.")
+    })
 }
 
 /// The Test action: the scope the credential has, and the end of dry run on the first success.

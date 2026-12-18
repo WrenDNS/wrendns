@@ -43,6 +43,9 @@
   let tests = $state<Record<string, S['DnsProviderTestResult'] | { failed: string }>>({});
   let recordsOf = $state<Record<string, S['DnsProviderRecords'] | { failed: string }>>({});
   let recordsBusy = $state<string | null>(null);
+  // REQ: CLD-919 (release) - the record set whose Release is waiting for the admin's confirmation.
+  let releaseConfirm = $state<string | null>(null);
+  const recordKey = (name: string, r: S['DnsProviderRecord']) => `${name}/${r.name}/${r.recordType}`;
   // REQ: CLD-904 (step b5) — the latest Verify of each delegated provider.
   let verifying = $state<string | null>(null);
   let verifies = $state<Record<string, S['DnsProviderVerifyResult'] | { failed: string }>>({});
@@ -100,6 +103,20 @@
       notice = `Adopted ${r.name} (${r.recordType}). The node may now change and delete it.`;
     } catch (e) {
       notice = e instanceof ApiError ? e.message : 'The record set could not be adopted.';
+    }
+    await loadRecords(name);
+  }
+
+  // REQ: CLD-919 (release) - the inverse of Adopt: the node stops changing or deleting the record set. Nothing
+  // is sent to the provider, so the record stays as it is there.
+  async function release(name: string, r: S['DnsProviderRecord']) {
+    recordsBusy = name;
+    releaseConfirm = null;
+    try {
+      await api.releaseDnsRecord(name, { name: r.name, recordType: r.recordType });
+      notice = `Released ${r.name} (${r.recordType}). Nothing changed at the provider; the node no longer manages it until you adopt it again.`;
+    } catch (e) {
+      notice = e instanceof ApiError ? e.message : 'The record set could not be released.';
     }
     await loadRecords(name);
   }
@@ -630,6 +647,9 @@ allow-transfer { key ${f.key_name.trim() || '<key name>'}; };`;
             {#if rec.items.length === 0}
               <p class="muted">No TXT, A or AAAA record sets in the zone.</p>
             {:else}
+              <!-- REQ: CLD-919 (release) - the table folds like the page's other long lists. -->
+              <details open data-testid="dnsproviders-records-fold">
+              <summary class="small">Records ({rec.items.length})</summary>
               <table>
                 <thead><tr><th>Name</th><th>Type</th><th>TTL</th><th>Values</th><th>Owner</th><th></th></tr></thead>
                 <tbody>
@@ -645,12 +665,21 @@ allow-transfer { key ${f.key_name.trim() || '<key name>'}; };`;
                       <td>
                         {#if !r.owner}
                           <button type="button" class="btn" data-testid="dnsproviders-adopt" onclick={() => adopt(e.name, r)} disabled={recordsBusy !== null}>Adopt</button>
+                        {:else if releaseConfirm === recordKey(e.name, r)}
+                          <span class="row" role="group" aria-label={`Confirm releasing ${r.name}`} data-testid="dnsproviders-release-confirm-box">
+                            <span class="small">Nothing is changed at the provider. The node will no longer manage this record until you adopt it again.</span>
+                            <button type="button" class="btn danger" data-testid="dnsproviders-release-confirm" onclick={() => release(e.name, r)} disabled={recordsBusy !== null}>Yes, release</button>
+                            <button type="button" class="btn" onclick={() => (releaseConfirm = null)}>Keep it</button>
+                          </span>
+                        {:else}
+                          <button type="button" class="btn" data-testid="dnsproviders-release" onclick={() => (releaseConfirm = recordKey(e.name, r))} disabled={recordsBusy !== null}>Release</button>
                         {/if}
                       </td>
                     </tr>
                   {/each}
                 </tbody>
               </table>
+              </details>
             {/if}
           {/if}
         </div>

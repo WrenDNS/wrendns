@@ -13,6 +13,7 @@
 // REQ: NFR-003 — no unsafe outside wrendns-net.
 #![forbid(unsafe_code)]
 
+pub mod assistant;
 pub mod categories;
 pub mod cmdb;
 pub mod cmdb_feed;
@@ -41,6 +42,7 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
+pub use assistant::{AssistantConfig, AssistantEffort, AssistantModel};
 pub use cmdb::CmdbConfig;
 pub use cmdb_feed::CmdbFeedConfig;
 pub use companion::{

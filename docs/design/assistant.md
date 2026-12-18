@@ -3,7 +3,7 @@
 **Requirements:** AGT-901 to AGT-904, API-913. **ADR:** ADR-1149 (Proposed; amended 2026-12-17). **Milestone:** M59 in `spec/10`.
 **Owner request:** 2026-12-17, while debugging Microsoft Phone Link from the query log: "an AI agent where I can explain what I am experiencing like we are here ... it could return the root cause with the ability to approve the recommended actions."
 
-Status: **Proposed, third version.** The owner answered the open questions on 2026-12-17 (section 14). A Fable security review of the first version followed, and four answers changed after it; a recheck of the second version followed that, with two more owner decisions. Findings and outcomes are in section 16. ADR-1149 stays Proposed until the Fable review of the code at T59.6. No node code before T59.1 closes.
+Status: **Proposed, third version; design closed at T59.1 (2026-12-18).** The owner answered the open questions on 2026-12-17 (section 14). A Fable security review of the first version followed, and four answers changed after it; a recheck of the second version followed that, with two more owner decisions. Findings and outcomes are in section 16. ADR-1149 stays Proposed until the Fable review of the code at T59.6. No node code before T59.1 closes.
 
 Where this note says *decision*, build it that way; if a builder finds a reason not to, amend ADR-1149 and say why in the task report.
 
@@ -39,21 +39,36 @@ What keeps the node's cost small:
 | Image (25 MiB per architecture, ADR-916) | +150 to 300 KiB compressed |
 | Memory when off (32/128 MiB, ADR-1031) | 0 |
 | Memory per running conversation | at most 4 MiB (a 1 MiB transcript cap, stream and TLS buffers); at most 2 at once per node, so at most 8 MiB |
-| UI bundle (ADR-1147) | +16 to 22 KiB gzipped; the budget rises to 560 KiB in a new ADR at T59.1 (Q8) |
+| UI bundle (ADR-1147, ADR-1151) | +16 to 22 KiB gzipped; the budget is 560 KiB (ADR-1151, T59.1, Q8) |
 
 ## 4. The model API, as used (decision 2)
 
-Facts from Anthropic's current API documentation, checked on 2026-12-17. T59.1 checks them again.
+Facts from Anthropic's API documentation, first checked on 2026-12-17 and **checked again on 2026-12-18 for T59.1** against the Claude platform documentation (pages *API versions*, *Pricing*, *Streaming messages*, *Refusals and fallback*, *Claude API errors*, *Prompt caching*) and the bundled Claude API reference. Where the 2026-12-17 text was wrong or incomplete, the correction is marked *(T59.1)*. Model ids, prices and headers come from those pages, not from memory.
 
-- **One endpoint:** `POST https://api.anthropic.com/v1/messages`, headers `x-api-key` and `anthropic-version`, streamed (`"stream": true`). *Open point for T59.1:* which `anthropic-version` value to pin; a newer API version exists (`2026-10-21`).
-- **Models:** `claude-sonnet-5-5` ($2 input, $10 output per million tokens, cache reads $0.10) by default; `claude-opus-5-5` ($4 / $20, cache reads $0.20) per conversation.
-- **Thinking:** `thinking: {type: "adaptive"}` on both; neither accepts disabled thinking or `budget_tokens`. The node sends `output_config: {effort: ...}` explicitly: `medium` by default (Q9), `low` and `high` selectable. Thinking is shown as a short summary when opened (`display: "summarized"`); thinking blocks are passed back unchanged.
-- **Tools:** client tools with JSON Schemas, `strict: true`, `additionalProperties: false`, `tool_choice: {type: "auto"}` (forced tool choice returns 400 on both models). The node still validates every input against its schema, because a streamed input can be cut off. No server tools (web search, web fetch, code execution), no MCP connector.
-- **Stop reasons:** checked before content is read: `end_turn`, `tool_use`, `max_tokens`, `pause_turn`, and `refusal`, whose `stop_details.category` and `explanation` are shown as such.
-- **Refusal fallback** on (Q12): `fallbacks: "default"` with the beta header `server-side-fallback-2026-07-01`. A response holding a `fallback` block has the thinking and tool calls before it dropped and the block kept, as the API requires. Fallbacks are reserved and priced at the price table's highest rate (section 9).
-- **Prompt caching:** the tool list and the system prompt are fixed text in the binary, in a fixed order, with no timestamp, version or per-person value, and carry the cache breakpoint; the conversation uses top-level automatic caching. Per-conversation facts go in the first user message. `cache_read_input_tokens` is recorded per call.
-- **History is append-only.** The node never edits or removes an earlier message; placeholders are applied before a message is first sent.
-- **Not used:** message threads, compaction (a conversation ends at its budget instead), Batches, task budgets, fast mode.
+- **One endpoint:** `POST https://api.anthropic.com/v1/messages`, streamed (`"stream": true`), headers `x-api-key`, `anthropic-version` and `content-type: application/json`.
+- **`anthropic-version` pinned to `2026-10-21`** *(T59.1, closes the open point)*. It is the latest version, recommended by the versions page and available on the Claude API. What it changes does not touch this client: `temperature`, `top_p` and `top_k` are removed (a request that sends one is a 400 on every model; the node sends none, and the fake model server refuses a request that does), a `document` block in an `assistant` message is a 400 and a `text` block with `citations` in a `user` message is a 400 (the node sends neither). The key stays in `x-api-key`, which the API still accepts; the SDK releases for this version send `authorization: Bearer`, which the node does not need. The version is a constant in the binary; a later version is a reviewed change.
+- **Models and prices** *(confirmed 2026-12-18, Pricing page; cache-write prices added at T59.1)*, US dollars per million tokens:
+
+| Model id | Input | Cache write (5 min) | Cache read | Output |
+|---|---|---|---|---|
+| `claude-sonnet-5-5` (default) | 2.00 | 2.50 | 0.10 | 10.00 |
+| `claude-opus-5-5` (per conversation) | 4.00 | 5.00 | 0.20 | 20.00 |
+
+  Cache writes are 1.25 times the input price on the 5-minute cache (the only one the node uses); cache reads are 0.05 times the input price on both models. The node's price table also holds the models a refusal fallback may answer with (below), so that their cost is known rather than guessed.
+- **Thinking:** `thinking: {type: "adaptive", display: "summarized"}`. Neither model accepts `{type: "disabled"}` or `budget_tokens` (both 400). `output_config: {effort: ...}` is sent explicitly: `medium` by default (Q9), `low` and `high` selectable. *(T59.1)* The defaults differ (Opus 5.5 `medium`, Sonnet 5.5 `high`), so leaving effort out would change cost by model; the node always sends it. Thinking blocks are bound to the model and the conversation ("preserved thinking"): they are passed back unchanged and history is never edited, which is what the API checks.
+- **Tools:** client tools with JSON Schemas, `strict: true` as a top-level field of each tool definition, `additionalProperties: false` and `required`, `tool_choice: {type: "auto"}` (forced `any` or `tool` is a 400 on both models). *(T59.1)* `eager_input_streaming` is **not** set: with it the API stops validating tool input, and the node wants both the API's strict validation and its own. The node still validates every input against its schema, because a stream can be cut inside a tool call. No server tools (web search, web fetch, code execution), no MCP connector.
+- **Stream events** *(T59.1)*: `message_start`, then per content block `content_block_start`, `content_block_delta` (`text_delta`, `input_json_delta`, `thinking_delta`, `signature_delta`) and `content_block_stop`, then `message_delta` (stop reason and usage; **its usage counts are cumulative**, so the last one is taken, never summed) and `message_stop`. `ping` events are ignored; an unknown event type is ignored, as the versioning policy requires. An `event: error` inside the stream (for example `overloaded_error`) ends the call as a cut stream (section 12).
+- **Stop reasons:** checked before content is read: `end_turn`, `tool_use`, `max_tokens`, `pause_turn`, and `refusal`, whose `stop_details.category` and `explanation` are shown as such (both may be `null`; the explanation is shown, never parsed). `stop_details` is `null` for every other stop reason.
+- **Refusal fallback** on (Q12): `fallbacks: "default"` with the beta header `anthropic-beta: server-side-fallback-2026-07-01` (that exact date; another value makes `fallbacks` a 400). *(T59.1)* Facts confirmed and added:
+  - Only a classifier refusal triggers the fallback; a 429, 529 or server error on the requested model comes back as is.
+  - The default routing picks Anthropic's recommended model for the refusal category and **is not published**; the response's top-level `model`, the `fallback` content block (`from`, `to`, `trigger`) and a `fallback_message` entry in `usage.iterations` say who answered. A later turn may go straight to the fallback model ("sticky routing", about an hour) with no `fallback` block; the `usage.iterations` entry still shows it.
+  - **Cost:** the top-level `usage` covers only the attempt that produced the message. Every attempt is billed at its own model's rates and listed in `usage.iterations`, so the node prices each iteration at its model's row and sums them; a model not in the table is priced at the table's highest rate and flagged (section 9). A refusal before any output is billed only in the categories `bio`, `frontier_llm` and `reasoning_extraction`; the node charges whatever `usage` reports.
+  - **Streaming:** a refusal before any output makes `message_start` name the fallback model and the `fallback` block the first block. A refusal mid-output closes the open block and sends a `fallback` block (start and stop, no deltas); the fallback model continues. On the next turn the node keeps the `fallback` block in place, keeps text and everything after the last `fallback` block, and drops `thinking`, `redacted_thinking` and client `tool_use` blocks before it. A refusal that fires while a `tool_use` block is open on the stream is returned as the refusal, with no fallback.
+  - Fallback credit (the repriced cache write on the fallback model) is applied by the API for server-side fallback; the node does nothing for it.
+- **Prompt caching:** the tool list and the system prompt are fixed text in the binary, in a fixed order, with no timestamp, version or per-person value, and carry one explicit breakpoint (`cache_control: {type: "ephemeral"}` on the last system block); the conversation uses top-level automatic caching (`cache_control` on the request), which moves its breakpoint forward as the conversation grows. Per-conversation facts go in the first user message. `cache_read_input_tokens` and `cache_creation_input_tokens` are recorded per call. *(T59.1)* The minimum cacheable prefix on both models is 512 tokens, well under the fixed prefix.
+- **History is append-only.** The node never edits or removes an earlier message; placeholders are applied before a message is first sent. *(T59.1)* There is no assistant prefill on these models (a 400): "Continue" after a cut turn is a new user message saying the answer was cut off, never a partial assistant message sent back as a prefill.
+- **Errors** *(T59.1)*: 401 `authentication_error`, 402 `billing_error` and 403 `permission_error` are not retried; 429 `rate_limit_error` is retried after `retry-after` unless its `error.details.error_code` is `enforced_spend_limit_reached` (the Anthropic spend cap, retried never); 529 `overloaded_error` is retried; 500 and 504 are not retried (no retry storm, section 12). The error body's `error.message` is masked before it is stored or shown (section 5).
+- **Not used:** message threads, compaction (a conversation ends at its budget instead), Batches, task budgets, fast mode, mid-conversation system messages, context editing.
 
 What is sent is processed under the owner's own agreement with Anthropic, including its retention terms; the settings card links to them.
 
@@ -179,6 +194,29 @@ Each evidence item is checked against the stored result of that earlier call; on
 
 A conversation holds at most 5 open proposals.
 
+### 8.5 The version 1 allowlist, as route templates (T59.1, 2026-12-18)
+
+These are the only route templates that T59.4 marks `x-assistant-proposable`. Each row names the method and template exactly as in `docs/api/openapi.json`, the impact class (section 10.3), the validator that runs on the server at proposal time and again at Approve on the stored object, and what the validator allows. A body field the row does not list is refused (`not_proposable`) and the person gets a link card to the page instead. Every row also gets the path checks of section 8.4 item 3 and the role check of item 4; no row is a guarded route.
+
+| # | Method and template | Impact | Validator | What the validator allows (version 1) | Link card for the rest |
+|---|---|---|---|---|---|
+| 1 | `PUT /api/v1/rules/{id}` | low only for an `allow` or `block` rule whose scope is named devices, none of them matched by host name, with an expiry at most 24 hours ahead; otherwise high | `quick_rule` | `action` allow or block, `domain`, `match` (`exact`, `subdomains` or `regex`; a regex is always high impact, with its breadth in words), scope (devices, groups or everyone), expiry, comment. `{id}` is a new ID the node makes, or the ID of a rule this conversation read | `#/rules` |
+| 2 | `DELETE /api/v1/rules/{id}` | high | `quick_rule_remove` | only a rule made through the API that a read of this conversation returned | `#/rules` |
+| 3 | `PUT /api/v1/exclusions/default` | high | `log_exclusions` | adds to or removes from the log exclusions only (`log.domains`, `log.names`, `log.clients`); the statistics exclusions and every other field stay as read | `#/settings?tab=system` |
+| 4 | `POST /api/v1/cache/flush` | high (section 10.3 has no low-impact flush) | `cache_flush` | one name, a subtree, one type or everything; nothing else in the body | `#/cache` |
+| 5 | `PUT /api/v1/clients/{id}` | low for a rename or a change of groups, unless the device is matched by host name; high for a new device, a change of `match` or `kind` | `client` | `name`, `groups` (existing groups only); `match` only as MAC addresses, addresses or `id:` values the conversation read for that device | `#/clients` |
+| 6 | `PUT /api/v1/records/{name}` | high | `local_record` | `{name}`, lower-cased with any trailing dot removed, under a local domain (`[local] device_domain`, `home.arpa`, the cluster's home domain, `local`, a configured local zone); types A, AAAA, PTR and CNAME only; A and AAAA values private or LAN (RFC 1918, RFC 6598, IPv6 ULA and link-local, or inside a network of the inventory); a CNAME target under a local domain | `#/local-dns` |
+| 7 | `DELETE /api/v1/records/{name}` | high | `local_record_remove` | a name under a local domain, made through the API | `#/local-dns` |
+| 8 | `PUT /api/v1/forwards/{domain}` | high | `forward` | `{domain}` under a local domain or a reverse zone of a private range; every target a private or LAN address as in row 6 | `#/local-dns` |
+| 9 | `DELETE /api/v1/forwards/{domain}` | high | `forward_remove` | a forward made through the API, for a domain allowed by row 8 | `#/local-dns` |
+| 10 | `PUT /api/v1/upstream-groups/{name}` | high | `upstream_group` | `members` only among upstreams already configured and the presets of `presets/upstreams.toml` (by name), and `strategy`; no `url`, address or host name anywhere in the body | `#/upstreams` |
+| 11 | `PUT /api/v1/lists/{name}` | high | `list_toggle` | `enabled` true or false on an existing list, every other field unchanged from the read; never a new list, never a `url` or `path` | `#/lists` |
+| 12 | `PUT /api/v1/groups/{name}` | high | `group_filter_toggle` | on an existing group only: `blockedServices` (IDs from `GET /api/v1/services`), `safeSearch` on or off, `youtubeRestrict`, `schedules` (existing schedule names), `lists` (existing list names), and `upstreams` (an existing upstream group); every other field unchanged from the read | `#/groups` |
+
+**Never marked** (CI check, section 8.4 item 3): `PUT /api/v1/upstreams/{name}` (it takes a URL), `DELETE` of groups, lists, upstreams, upstream groups and schedules, `PUT /api/v1/schedules/{name}` (it defines windows; turning a schedule on or off for a group is row 12), `PUT /api/v1/groups/{name}/content` and `/sources` (category and source changes are links in version 1), `PUT /api/v1/filter-settings/default` (refresh settings, not on and off), `DELETE /api/v1/exclusions/default` (resets every exclusion), `POST /api/v1/lists/refresh` and `/api/v1/blocking/pause` (immediate effects), `/api/v1/plans/*`, `/api/v1/assistant/*`, `/api/v1/secrets/*` and `/api/v1/guarded/*`.
+
+The impact column is the starting class; section 10.3 can only raise it (a host-name match, an "everyone" or group scope, a regex), never lower it.
+
 ## 9. Cost controls (decision 2)
 
 **Decision.**
@@ -187,7 +225,7 @@ A conversation holds at most 5 open proposals.
 - **Per-person daily budget** (Q7, changed after the review): 20 % of the monthly cap by default, set on the card, so one person cannot spend the month in a day. The primary keeps the daily ledger with the monthly one (section 6.6).
 - **Who may use it** (Q7): operators and admins. Viewers are off by default; with the setting on, viewers can ask questions and never get approval cards.
 - **Price table in the binary**, per model. Cost is computed from `usage` and the model the response reports. A model not in the table is flagged on the usage view and priced at the table's highest rate. A table older than 180 days shows a notice and points to the Console spend limit.
-- **Reservation before each call** of the worst case: estimated input plus `max_tokens` of output, at the price of the highest-priced model in the table when fallbacks are on. A retry reserves again. A cut stream keeps its full reservation (the tokens may have been billed); only a complete response releases the difference.
+- **Reservation before each call** of the worst case: estimated input plus `max_tokens` of output, at the price of the highest-priced model in the table when fallbacks are on. A retry reserves again. A cut stream keeps its full reservation (the tokens may have been billed); only a complete response releases the difference. *(T59.2 review)* The month's and the day's reservation counts the input twice and the output twice: a refusal part-way through an answer bills the first model's output, and the fallback model may write `max_tokens` more, so a call the caps admit settles within them. A connection that fails after the request was sent (before any status arrives) keeps its full reservation too; only a failure before anything is sent is released. *(T59.1)* The table holds the two models of section 4 and the models a refusal fallback may plausibly answer with (`claude-sonnet-5` at 2 / 2.50 / 0.20 / 10, `claude-opus-5` and `claude-opus-4-8` at 5 / 6.25 / 0.50 / 25, from the Pricing page on 2026-12-18), so the ceiling is 5 and 25 dollars per million input and output tokens. The month's and the day's ledgers are reserved at that ceiling. The conversation budget is checked at the requested model's price: at the ceiling, the default $0.50 would hold a single call of 16,000 output tokens; an overrun from a fallback still lands in the month's and the day's ledgers, which were reserved for it. The actual cost is the sum over `usage.iterations` (section 4).
 - **Per conversation:** $0.50 by default (0.05 to 10), a 1 MiB transcript cap, at most 25 tool calls per person message, `max_tokens` 16,000 per call.
 - **Effort** `medium` by default (Q9); Opus is chosen per conversation, never by the model.
 - **Typical cost** (to check in T59.2): an investigation of 8 to 12 calls with a cached 15,000-token prefix is about $0.10 to $0.50 on Sonnet 5.5 and about twice that on Opus 5.5.
@@ -320,7 +358,7 @@ All thirteen recommendations were accepted ("Accept all recs"). After the Fable 
 - **Q12. Refusal fallback:** on.
 - **Q13. Typed confirmation on high-impact proposals:** yes.
 
-**Answered after the recheck (2026-12-17):** filter settings are on and off only; upstreams, forwarding and local records are restricted as in section 8.4 item 2. **Still open:** the `anthropic-version` to pin (T59.1).
+**Answered after the recheck (2026-12-17):** filter settings are on and off only; upstreams, forwarding and local records are restricted as in section 8.4 item 2. **Closed at T59.1 (2026-12-18):** `anthropic-version` is pinned to `2026-10-21` (section 4); the version 1 allowlist is written out as route templates (section 8.5); the UI budget is 560 KiB (ADR-1151).
 
 ## 15. Risks the owner should weigh
 
