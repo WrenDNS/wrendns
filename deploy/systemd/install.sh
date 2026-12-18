@@ -26,6 +26,11 @@
 #   --no-start               install but don't enable or start the service
 #   --no-update-helper       don't install the update helper (the web UI's Update button then
 #                            shows the root command instead)
+#   --with-cmdb              also install the CMDB companion (wrendns-cmdb, from the same signed
+#                            release) and its systemd unit, wrendns-cmdb.service, running as the
+#                            system user wrendns-cmdb on 127.0.0.1:8090 (settings in
+#                            /etc/wrendns-cmdb/wrendns-cmdb.env). Opt-in; a re-run upgrades an
+#                            installed companion with the node, and --uninstall removes it too
 #   --uninstall              stop and remove the service, its unit, the binary, the update
 #                            helper (its units, its user, wrendns.prev); offers to
 #                            restore systemd-resolved if the install changed it, and keeps
@@ -51,6 +56,7 @@ UNINSTALL=no
 PURGE=ask
 RESTORE_RESOLVER=ask
 UPDATE_HELPER=yes
+WITH_CMDB=no
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -61,6 +67,7 @@ while [ $# -gt 0 ]; do
     --disable-resolved-stub) DISABLE_STUB=yes ;;
     --no-start) START=no ;;
     --no-update-helper) UPDATE_HELPER=no ;;
+    --with-cmdb) WITH_CMDB=yes ;;
     --yes|-y) INTERACTIVE=no ;;
     --interactive) INTERACTIVE=yes ;;
     --config-only) shift; [ $# -gt 0 ] || die "--config-only needs a file"; CONFIG_ONLY=$1 ;;
@@ -223,6 +230,24 @@ uninstall() {
     if [ "$asking" = yes ] && { [ -d /etc/wrendns ] || [ -d /var/lib/wrendns ]; }; then
       yes_no "Also delete the configuration and data (/etc/wrendns, /var/lib/wrendns: users, query log, lists)?" n \
         && PURGE=yes
+    fi
+  fi
+
+  # REQ: DSC-918 (T31.11c) - the CMDB companion, when --with-cmdb installed it: its service, unit
+  # and binary; with --purge also its settings, its data and its user.
+  if [ -f /etc/systemd/system/wrendns-cmdb.service ] || [ -x "$PREFIX/bin/wrendns-cmdb" ]; then
+    say "Stopping and removing the CMDB companion (wrendns-cmdb)"
+    systemctl disable --now wrendns-cmdb >/dev/null 2>&1 || true
+    rm -f /etc/systemd/system/wrendns-cmdb.service "$PREFIX/bin/wrendns-cmdb" "$PREFIX/bin/wrendns-cmdb.new"
+    systemctl daemon-reload
+    systemctl reset-failed wrendns-cmdb >/dev/null 2>&1 || true
+    if [ "$PURGE" = yes ]; then
+      rm -rf /etc/wrendns-cmdb /var/lib/wrendns-cmdb
+      userdel wrendns-cmdb >/dev/null 2>&1 || true
+      groupdel wrendns-cmdb >/dev/null 2>&1 || true
+      say "Deleted /etc/wrendns-cmdb, /var/lib/wrendns-cmdb, and the wrendns-cmdb user"
+    else
+      say "Kept /etc/wrendns-cmdb and /var/lib/wrendns-cmdb (--purge deletes them)"
     fi
   fi
 
@@ -552,6 +577,12 @@ case "$(uname -m)" in
   armv6l) die "ARMv6 (Pi Zero W / Pi 1) isn't supported; a Pi Zero 2 W, 3, 4, or 5 is" ;;
   *) die "no release binary for $(uname -m)" ;;
 esac
+# REQ: DSC-918 (T31.11c) - the CMDB companion's asset for this machine (wrendns-cmdb-<arch>-linux).
+# An installed companion is upgraded with the node on a re-run, without the flag.
+CMDB_ASSET="wrendns-cmdb-${ASSET#wrendns-}"
+if [ "$WITH_CMDB" = no ] && [ -x "$PREFIX/bin/wrendns-cmdb" ]; then
+  WITH_CMDB=yes
+fi
 
 if [ -n "${WRENDNS_RELEASE_URL:-}" ]; then
   BASE="$WRENDNS_RELEASE_URL"
@@ -597,6 +628,19 @@ got="$(sha256sum "$TMP/$ASSET" | cut -d' ' -f1)"
 chmod 755 "$TMP/$ASSET"
 "$TMP/$ASSET" --version >/dev/null || die "the downloaded binary doesn't run on this machine"
 say "Verified $("$TMP/$ASSET" --version) (signature and SHA-256)"
+# REQ: DSC-918 (T31.11c) - the companion comes from the same signed SHA256SUMS, checked before
+# anything is installed: a release without it stops here, with nothing changed.
+if [ "$WITH_CMDB" = yes ]; then
+  fetch "$BASE/$CMDB_ASSET" "$TMP/$CMDB_ASSET" \
+    || die "cannot download $BASE/$CMDB_ASSET (this release may have no CMDB companion): nothing was installed"
+  want="$(awk -v a="$CMDB_ASSET" '$2 == a || $2 == "*" a { print $1 }' "$TMP/SHA256SUMS")"
+  [ -n "$want" ] || die "SHA256SUMS has no entry for $CMDB_ASSET: nothing was installed"
+  got="$(sha256sum "$TMP/$CMDB_ASSET" | cut -d' ' -f1)"
+  [ "$want" = "$got" ] || die "checksum mismatch for $CMDB_ASSET: not installing"
+  chmod 755 "$TMP/$CMDB_ASSET"
+  "$TMP/$CMDB_ASSET" --version >/dev/null || die "the downloaded companion doesn't run on this machine"
+  say "Verified $("$TMP/$CMDB_ASSET" --version) (signature and SHA-256)"
+fi
 
 install -d -m 0755 "$PREFIX/bin"
 if [ "$HAS_HELPER" = yes ]; then
@@ -660,6 +704,38 @@ if [ "$ADMIN" = create ]; then
   ( umask 077; printf '[Service]\nEnvironment="WRENDNS_BOOTSTRAP_ADMIN_USER=%s"\nEnvironment="WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH=%s"\n' \
       "$ADMIN_USER" "$hash" > "$DROPIN" )
   ADMIN_PASS=
+fi
+
+# REQ: DSC-918 (T31.11c; ADR-1118 point 9) - the CMDB companion (--with-cmdb, or already
+# installed): its binary, its own system user, its settings file (never overwritten), and its
+# unit. Its node token is a file the operator writes later (/etc/wrendns-cmdb/node-token, mode
+# 0400, owned by wrendns-cmdb); until then it runs with the pull off.
+CMDB_ENV=/etc/wrendns-cmdb/wrendns-cmdb.env
+if [ "$WITH_CMDB" = yes ]; then
+  install -m 0755 "$TMP/$CMDB_ASSET" "$PREFIX/bin/wrendns-cmdb.new"
+  mv -f "$PREFIX/bin/wrendns-cmdb.new" "$PREFIX/bin/wrendns-cmdb"
+  if ! id wrendns-cmdb >/dev/null 2>&1; then
+    say "Creating the wrendns-cmdb system user"
+    useradd --system --home-dir /var/lib/wrendns-cmdb --no-create-home --shell /usr/sbin/nologin wrendns-cmdb 2>/dev/null \
+      || adduser --system --home /var/lib/wrendns-cmdb --no-create-home --shell /usr/sbin/nologin --group wrendns-cmdb
+  fi
+  getent group wrendns-cmdb >/dev/null || groupadd --system wrendns-cmdb
+  install -d -m 0750 -o root -g wrendns-cmdb /etc/wrendns-cmdb
+  if [ ! -f "$CMDB_ENV" ]; then
+    say "Writing the CMDB companion's settings to $CMDB_ENV"
+    printf '%s\n' \
+      '# The CMDB companion'"'"'s settings (install.sh --with-cmdb). After a change: sudo systemctl restart wrendns-cmdb' \
+      '# Its listener: put a reverse proxy with TLS in front of it for its https:// address.' \
+      'WRENDNS_CMDB_LISTEN=127.0.0.1:8090' \
+      '# The node it pulls from (this machine'"'"'s WrenDNS API).' \
+      'WRENDNS_CMDB_NODE_URL=http://127.0.0.1:8053' \
+      '# A WrenDNS agent token with the scope cmdb:observe, in a file of mode 0400 owned by wrendns-cmdb.' \
+      'WRENDNS_CMDB_NODE_TOKEN_FILE=/etc/wrendns-cmdb/node-token' > "$TMP/wrendns-cmdb.env"
+    install -m 0640 -o root -g wrendns-cmdb "$TMP/wrendns-cmdb.env" "$CMDB_ENV"
+  fi
+  if [ -f "$HERE/wrendns-cmdb.service" ]; then cp "$HERE/wrendns-cmdb.service" "$TMP/wrendns-cmdb.service"
+  else fetch "$REPO_RAW/deploy/systemd/wrendns-cmdb.service" "$TMP/wrendns-cmdb.service"; fi
+  sed "s#/usr/local/bin/wrendns-cmdb#$PREFIX/bin/wrendns-cmdb#" "$TMP/wrendns-cmdb.service" > /etc/systemd/system/wrendns-cmdb.service
 fi
 systemctl daemon-reload
 
@@ -749,5 +825,32 @@ if [ "$START" = yes ]; then
   Updates:     $updates
                (--channel edge for builds from main)
   Then point your router's DHCP DNS setting at ${ip:-this machine}.
+EOF
+fi
+
+# REQ: DSC-918 (T31.11c) - start the companion after the node (it pulls from it), and say what is
+# left: pairing and the token.
+if [ "$WITH_CMDB" = yes ] && [ "$START" = yes ]; then
+  systemctl enable --now wrendns-cmdb >/dev/null 2>&1 || true
+  systemctl restart wrendns-cmdb
+  cmdb_listen="$(sed -n 's/^WRENDNS_CMDB_LISTEN=//p' "$CMDB_ENV" | tail -n 1)"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    "$PREFIX/bin/wrendns-cmdb" health --listen "$cmdb_listen" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  if "$PREFIX/bin/wrendns-cmdb" health --listen "$cmdb_listen" >/dev/null 2>&1; then
+    say "The CMDB companion is running on ${cmdb_listen:-127.0.0.1:8090}"
+  else
+    systemctl --no-pager status wrendns-cmdb | tail -n 15 || true
+    die "the CMDB companion didn't become ready (journalctl -u wrendns-cmdb)"
+  fi
+  cat <<EOF
+
+  CMDB companion: register it in WrenDNS (Settings, Companions), save the pairing bundle, then
+                  sudo -u wrendns-cmdb env WRENDNS_CMDB_DATA_DIR=/var/lib/wrendns-cmdb \\
+                    $PREFIX/bin/wrendns-cmdb pair --bundle FILE
+                  and write its node token (an agent token with cmdb:observe) to
+                  /etc/wrendns-cmdb/node-token (sudo chown wrendns-cmdb: and chmod 0400),
+                  then: sudo systemctl restart wrendns-cmdb
 EOF
 fi

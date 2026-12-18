@@ -5,6 +5,9 @@ import { BASE_URL } from './tests/e2e/ports';
 // Build first: `cargo build -p wrendns` and `npm run build` (or set WRENDNS_BIN).
 export default defineConfig({
   testDir: 'tests/e2e',
+  // REQ: DSC-918 (T31.11c) - the CMDB companion's pages run against the companion, not the node:
+  // playwright.cmdb.config.ts (`npm run test:e2e:cmdb`).
+  testIgnore: '15-cmdb-companion-ui.spec.ts',
   fullyParallel: false,
   workers: 1,
   // No retries: the file is one `serial` group sharing one server, so a retry reruns the group

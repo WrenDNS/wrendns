@@ -2634,6 +2634,51 @@
       "docs": "the-cmdb-companions-observation-feed"
     },
     {
+      "id": "cmdb-companion-signin",
+      "title": "Sign in to the CMDB through WrenDNS",
+      "term": "Companion sign-in (handoff)",
+      "summary": "The CMDB has no accounts of its own: you open it from WrenDNS, and WrenDNS hands your sign-in over, so you are the same user with the same role in both.",
+      "when": "Open the CMDB from its entry under Companions in WrenDNS. Opened on its own, the page lists the WrenDNS addresses to open it from.",
+      "example": "An operator in WrenDNS opens the CMDB in its pane: the CMDB asks WrenDNS for a one-time ticket, checks it, and the operator lands on the status page as an operator.",
+      "caution": "A CMDB that is not paired yet signs nobody in. Pair it first with the bundle WrenDNS shows when you register it (wrendns-cmdb pair --bundle FILE), then restart it."
+    },
+    {
+      "id": "cmdb-companion-status",
+      "title": "See what the CMDB holds and how its pull stands",
+      "term": "Companion status",
+      "summary": "How many configuration items and source records the CMDB keeps, when it last pulled from WrenDNS and whether that worked, and whether the import of the node's CMDB is done.",
+      "when": "Look here after the first start, and whenever records from WrenDNS seem to stop arriving.",
+      "example": "The pull shows \"off\" with \"the node token file does not exist yet\": the companion runs, but it reads nothing from WrenDNS until the token is there and it restarts.",
+      "caution": "The counts are from the moment the page loaded: Refresh reads them again."
+    },
+    {
+      "id": "cmdb-companion-node-import",
+      "title": "Import the node's CMDB before the first pull",
+      "term": "Node CMDB import",
+      "summary": "On its first start against a node, the companion imports the node's own CMDB (its items, keys, pins and aliases) before it pulls anything, so devices keep the identities they already have.",
+      "when": "Skip the import only when the node will not grant the export (ops:cmdb_export) or has no CMDB worth keeping. Forget the skip to import again on a companion that has not pulled yet.",
+      "example": "The node refuses the export: the status says the pull waits for the import. An operator chooses Pull without importing, and the pull starts within 5 seconds.",
+      "caution": "Records the node's CMDB names may get new identities when the import is skipped. wrendns-cmdb import-node still imports it later."
+    },
+    {
+      "id": "cmdb-companion-settings",
+      "title": "See what the CMDB runs with",
+      "term": "Companion settings",
+      "summary": "The companion's listener, the node it pulls from, its data directory, its disk cap and the rest, each with the environment variable or flag that sets it.",
+      "when": "Check these when the companion does not behave as configured: a value set in the wrong place shows its default here.",
+      "example": "The container shows the listener 0.0.0.0:8090 (the image's setting); a native install shows 127.0.0.1:8090 (the program's default).",
+      "caution": "These are set where the companion starts (its environment, compose file, Helm values or systemd unit) and change only at its next start."
+    },
+    {
+      "id": "cmdb-companion-node-token",
+      "title": "Give the CMDB its token for WrenDNS",
+      "term": "Node token",
+      "summary": "The pull reads WrenDNS's observation feed with an API token that has the cmdb:observe scope. The companion reads it from a file at start; until the file exists it runs without the pull and says so.",
+      "when": "After pairing: make an agent token in WrenDNS, write it to the file named by WRENDNS_CMDB_NODE_TOKEN_FILE, and restart the companion.",
+      "example": "With Docker Compose: write the token to cmdb-secrets/node-token, run sudo chown 65532:65532 cmdb-secrets/node-token and sudo chmod 0400 cmdb-secrets/node-token, then docker compose restart wrendns-cmdb.",
+      "caution": "Keep the file mode 0400, owned by the companion's user, outside its data directory: the token reads every device name and address the feed carries."
+    },
+    {
       "id": "cmdb-export",
       "title": "Export the CMDB for the companion",
       "term": "CMDB export",

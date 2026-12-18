@@ -608,3 +608,20 @@ Decided 2026-11-28 through the question tool: the owner chose "Accept all recomm
 - **History of merged values belongs to T31.15** (section 6.4 corrected to agree with section 6.2 and `docs/design/cmdb.md`).
 - **T31.14's mirror of the T25.18 group link** (its step 6 and criterion 10) is conditional: T25.18 is not built, so whichever of T31.14 and T25.18 lands second builds the mirror.
 - **The splits of T31.9 and T31.10** (T31.9a to T31.9d, T31.10a and T31.10b) and their merge points with T44.0 and with each other, as `spec/10` lists them.
+
+## Packaging sizes and gates (T31.11c, built 2026-12-18)
+
+Measured 2026-12-18 on the shipped build: the `companion` and `companion-bin` stages of the `Dockerfile` (static musl, `cargo auditable zigbuild`, release profile), amd64, built locally with `docker buildx`. arm64 and armv7 are measured by the image workflow's companion legs, which run the same gates.
+
+| Measure | Measured (amd64) | Gate | Where checked |
+|---|---|---|---|
+| Image, compressed (`size.py --image companion` on the OCI layout) | 3.09 MiB | 12 MiB per architecture | `image.yml`, job `companion`, every leg; and `companion-merge` on the pushed manifest list |
+| Stripped binary (`wrendns-cmdb`, pages included) | 6,358,640 bytes; gzip `-9` 3,139,549 bytes | none (the image's input) | local build |
+| Idle RSS, `serve`, empty store, unpaired | 5.0 MiB | 24 MiB | `deploy/image/cmdb-rss.sh`, `image.yml` job `companion` (amd64) |
+| Peak RSS, `serve` on the 2,000-device fixture, after start-up upkeep and 200 requests | 6.0 MiB | 96 MiB | the same script |
+| Peak RSS of the import of the 2,000-device fixture (`wrendns-cmdb import`, CSV) | 11.8 MiB | not gated (a one-off command) | printed by the same script |
+| The pages (`ui/dist-cmdb`, gzipped, fonts included) | 75.7 KiB | 256 KiB | `npm run build:cmdb` (`ui/scripts/postbuild.mjs dist-cmdb 256`), `pr.yml` and `main.yml` job `ui` |
+
+The loaded figure covers what a release build can be asked without a sign-in (the health probe, `/healthz`, the pages) plus the hourly upkeep that runs at start over the whole store; the status and the routes that read many records need a sign-in, which a release build only takes from a paired node, so they are not in this figure. The 2,000-device fixture is written by the script (one CSV row a device: a record id, a name, a MAC address, a serial, a manufacturer and a model).
+
+**The shape.** The companion builds in its own stages (`companion-build` from a shared `toolchain` stage, with its own dependency layer and target cache; `companion-bin`; `companion`), so a companion failure cannot break the node's image or its `bin` target; in `image.yml` it has its own legs, merge and signature, and `assets` publishes the node's binaries without it if its legs fail. The image is `FROM scratch` with the binary, the 65532 user and an empty `/var/lib/wrendns-cmdb`, no zoneinfo and no CA bundle (the compiled-in Mozilla roots, as for the node). It sets `WRENDNS_CMDB_LISTEN=0.0.0.0:8090` (the binary's own default stays `127.0.0.1:8090`, so a native install stays on loopback), `EXPOSE 8090/tcp` and a `HEALTHCHECK` that runs `wrendns-cmdb health` (a standard-library GET of `/healthz`; a scratch image has no curl). A named node token file that is missing or unreadable no longer stops the companion: it runs with the pull off and says why (log, `GET /api/v1/status` `settings.node_token`, and the health reason `node_token_missing_pull_off`), so a first start before pairing does not crash-loop. The pages are the UI's second entry (`ui/src/cmdb/`, `vite.cmdb.config.ts`) compiled into the binary, served with `frame-ancestors` limited to the pairing bundle's `frame_origins` (`'none'` while unpaired); `GET /.well-known/wrendns-companion/v1/embed` is the same page, which starts the handoff (`frame-origins`, `pre-session`, `hello`, `init`, `handoff`) and then moves to the application document. Their help topics are the `cmdb-companion-*` topics of `docs/help/topics.json`, bundled at build time.

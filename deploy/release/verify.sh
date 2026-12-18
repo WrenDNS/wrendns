@@ -12,6 +12,8 @@ repo=${GITHUB_REPOSITORY:-nbacheller/wrendns}
 owner=${repo%%/*}
 owner_lower=$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')
 image="ghcr.io/$owner_lower/wrendns"
+# REQ: DSC-918 (T31.11c) - the CMDB companion's image, published beside the node's.
+companion="ghcr.io/$owner_lower/wrendns-cmdb"
 chart="oci://ghcr.io/$owner_lower/charts/wrendns"
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d)
@@ -100,6 +102,30 @@ if helm show chart "$chart" --version "$v" >"$tmp/Chart.yaml" 2>/dev/null; then
     ok "chart $v (appVersion $v)" || bad "chart $v has: $(grep -E '^(version|appVersion):' "$tmp/Chart.yaml" | tr '\n' ' ')"
 else
   bad "chart $chart --version $v missing"
+fi
+
+# 5. REQ: DSC-918 (T31.11c) - the CMDB companion: its binaries, SBOMs and debug files under the
+# signed sums (install.sh --with-cmdb reads them), and its image under the same tags, signed.
+for t in x86_64-linux aarch64-linux armv7-linux; do
+  for f in "wrendns-cmdb-$t" "wrendns-cmdb-$t.cdx.json" "wrendns-cmdb-$t.debug.zst"; do
+    grep -q " $f\$" "$tmp/SHA256SUMS" || bad "no $f in SHA256SUMS"
+  done
+done
+cwant=$(digest "$companion:$v" 2>/dev/null || true)
+if [ -z "$cwant" ]; then
+  bad "image $companion:$v missing"
+else
+  ok "image $companion:$v ($cwant)"
+  for t in "${v%.*}" "${v%%.*}" latest; do
+    [ "$(digest "$companion:$t" 2>/dev/null || true)" = "$cwant" ] && ok "companion image :$t is $v" || bad "companion image :$t isn't $v"
+  done
+  if cosign verify "$companion@$cwant" \
+    --certificate-identity-regexp "^https://github\.com/$repo/\.github/workflows/image\.yml@" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1; then
+    ok "companion image $v signed (cosign, the image workflow's identity)"
+  else
+    bad "companion image $v has no valid cosign signature from the image workflow"
+  fi
 fi
 
 if [ "$fails" -gt 0 ]; then
