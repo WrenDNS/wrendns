@@ -114,7 +114,9 @@ Framing same-site companions requires strict cookie and request isolation on the
 - **Licensed companions** (manifest declares a `product` identifier, such as WrenHub) require the cluster to be linked to **WrenDNS Cloud** and verified by a cloud-signed entitlement (`ADR-1121` point 17, `T36.18`).
   - WrenDNS never sends companion data to the cloud; it only checks tenant entitlements at registration, daily, and on demand.
   - Once verified, companions keep operating through internet outages under the node's bounded billing (7 days) and offline (30 days) grace periods.
-  - Until the platform entitlement channel (`T36.18`) is live, `GET /api/v1/companions/self/entitlement` answers `404 not_in_version_1` and unlinked clusters cannot enable licensed companions.
+  - The Companions card shows a **licence line** under each licensed companion: the cluster's state for its product (for example `licensed (12 d left)`), or that the cluster must be linked, or that it holds no entitlement for the product. Its **?** opens the `companion-licences` help topic.
+  - `GET /api/v1/companions/self/entitlement` answers `200` with the signed entitlement for a licensed companion with a current or in-grace entitlement, `403 companion_needs_cloud_link` or `403 companion_not_licensed` otherwise, and `404 not_in_version_1` for a companion with no product. An unlinked cluster cannot enable a licensed companion.
+- **The CMDB preset.** Settings → Companions → **Add companion** → **Use the CMDB preset** fills the registry entry `cmdb` (section Devices, icon `cmdb`) with its four CMDB scopes (observe, write-back, export, alerts). The node refuses those scopes on any other ID. Its pairing bundle is issued from the same card (**Pairing bundle** on its row).
 
 ---
 

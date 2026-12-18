@@ -2934,6 +2934,16 @@
       "docs": "running"
     },
     {
+      "id": "companion-licences",
+      "title": "Licences for licensed companion pages",
+      "term": "Companion licence",
+      "summary": "A companion that names a WrenDNS Cloud product is licensed: its entry stays on only while the linked cluster holds a current entitlement for that product, and the Companions card shows the state beside it.",
+      "when": "A companion's card line says the cluster is not linked, holds no entitlement for the product, is in a grace period, or has ended, and you want to know what that means for the companion.",
+      "example": "A licence line reading 'licensed (12 d left)' means the entitlement is current for 12 more days; 'no entitlement for xdr on this cluster' means the cluster has none, so the companion cannot be enabled.",
+      "caution": "A licence that has ended, or was revoked past its billing grace, stops the companion's entry (state licence_ended) and refuses its tickets and API access. An unlinked cluster cannot enable a licensed companion. Companions without a product ID, such as the CMDB, need no licence and work on an unlinked cluster.",
+      "docs": "companions"
+    },
+    {
       "id": "unifi-config-backups",
       "title": "Encrypted UniFi configuration backups",
       "term": "UniFi configuration backups",

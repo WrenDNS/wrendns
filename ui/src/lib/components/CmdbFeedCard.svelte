@@ -3,7 +3,8 @@
   // REQ: DSC-918 (T31.9b, ADR-1118 point 4) — Settings → CMDB companion: the observation feed's two
   // settings (`[cmdb_feed] enabled` and `ring_mib`, an admin's) and what the feed is doing now
   // (`GET /api/v1/observations/status`: the producer, the ring's fill, the last pull and the privacy
-  // level). Pairing a companion, its last pull in detail and the CMDB export come with T31.9c.
+  // level). Pairing a companion moved to the Companions card (T31.24, the registry entry `cmdb`); the
+  // last pull in detail and the export come with T31.9c.
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import { ago, bytes } from '../format';
