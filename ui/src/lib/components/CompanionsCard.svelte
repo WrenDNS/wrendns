@@ -40,6 +40,8 @@
   const CMDB_SCOPES = ['companion:self', 'cmdb:observe', 'cmdb:writeback', 'ops:cmdb_export', 'cmdb:alert'];
   // REQ: API-906 (T31.21) — the cluster's licence state, read with the cloud status, for the licence lines.
   let cloud = $state<S['CloudStatus'] | null>(null);
+  // Loading and failed are tracked apart: a failed read shows "could not read", never "reading…" forever.
+  let cloudFailed = $state(false);
 
   // Edit (T31.20): ordinary fields save through PATCH; a field the guarded row judges goes through the
   // guarded change, and a red mark shows where it widens (the node decides at the preview).
@@ -163,14 +165,21 @@
       .catch((e) => (error = e));
     api
       .cloudStatus()
-      .then((res) => (cloud = res))
-      .catch(() => (cloud = null));
+      .then((res) => {
+        cloud = res;
+        cloudFailed = false;
+      })
+      .catch(() => {
+        cloud = null;
+        cloudFailed = true;
+      });
   }
   $effect(load);
 
   // REQ: API-906 (T31.21) — the licence line for a companion that names a product: the cluster's
   // linked state and the verified entitlement for that product, as the cloud status reports them.
   function licenceFor(product: string): string {
+    if (cloudFailed) return 'Licence: could not read the cluster licence';
     if (!cloud) return 'Licence: reading the cluster licence…';
     if (!cloud.linked) return `Licence: ${product} needs a linked WrenDNS Cloud cluster; it stays off until then`;
     const e = cloud.platform?.entitlements?.find((x) => x.product === product);
