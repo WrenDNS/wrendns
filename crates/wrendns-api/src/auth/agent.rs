@@ -133,6 +133,13 @@ pub const SCOPES: &[(&str, &str)] = &[
         "cmdb:observe",
         "read the observation feed the CMDB companion pulls (the network's devices, their names and addresses)",
     ),
+    // REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the CMDB companion's import of the node's CMDB
+    // (`GET /api/v1/cmdb/export`: the authored tables and the present records). Operators; in no
+    // default or wildcard grant.
+    (
+        "ops:cmdb_export",
+        "read the node's CMDB export the CMDB companion imports (every authored record and its links, in the companion's format)",
+    ),
     // REQ: DSC-919 (T31.10a, ADR-1118 point 2) - the CMDB companion's display hint: shown only,
     // never a DNS name, a matcher or a group. In no default or wildcard grant.
     (
@@ -158,7 +165,7 @@ pub const DEFAULT_SCOPES: &[&str] = &["analytics:read", "config:read"];
 /// REQ: DSC-918 (design section 3.3, ADR-1118 note (m)) - scopes only a token this node issued can
 /// hold: OAuth for MCP neither offers them (`scopes_supported`) nor takes them from an access
 /// token's claims.
-pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe"];
+pub const NODE_TOKEN_ONLY: &[&str] = &["cmdb:observe", "ops:cmdb_export"];
 
 /// REQ: API-906 (T31.21, §7.13, §8.12, Q8) — parses a companion API-client scope of the form
 /// `companion:<id>:<role>` (`viewer`, `operator`, or `admin`). Such a scope must be the sole scope
@@ -380,7 +387,7 @@ pub fn scope_permissions(scope: &str) -> PermissionSet {
             set.insert(K::Drills, Remove);
         }
         "ops:discovery_test" => set.insert(K::Discovery, Update),
-        "cmdb:observe" => set.insert(K::Cmdb, Read),
+        "cmdb:observe" | "ops:cmdb_export" => set.insert(K::Cmdb, Read),
         "cmdb:writeback" => set.insert(K::Clients, Update),
         "cloud:read" => set.insert(K::Cloud, Read),
         "cluster:admin" => add_crud(&mut set, K::Cluster),
@@ -524,6 +531,10 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/observations/snapshot"
             | "/api/v1/observations/status" => {
                 return Need::Scope("cmdb:observe");
+            }
+            // REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the CMDB export (no default or wildcard grant).
+            "/api/v1/cmdb/export" => {
+                return Need::Scope("ops:cmdb_export");
             }
             // REQ: OPS-008, AGT-007 (T51.9, ADR-1132) — DHCPv4 read routes (`dhcp:read`, non-default).
             // `/api/v1/dhcp/leases` also accepts `config:read` (for `list_networks`), and
@@ -1596,6 +1607,31 @@ mod tests {
                 Role::Operator
             );
         }
+    }
+
+    /// REQ: DSC-918 (T31.9c; `dsc_918_ops_cmdb_export_in_no_default_or_wildcard_grant`) - the CMDB
+    /// export needs `ops:cmdb_export`; no default grant and no wildcard holds it; it needs an
+    /// operator; it is read, never written, by an agent.
+    #[test]
+    fn dsc_918_ops_cmdb_export_in_no_default_or_wildcard_grant() {
+        assert_eq!(
+            required(&Method::GET, "/api/v1/cmdb/export"),
+            Need::Scope("ops:cmdb_export")
+        );
+        assert_eq!(
+            required(&Method::PUT, "/api/v1/cmdb/export"),
+            Need::Forbidden
+        );
+        assert_eq!(
+            required(&Method::POST, "/api/v1/cmdb/export"),
+            Need::Forbidden
+        );
+        assert!(!DEFAULT_SCOPES.contains(&"ops:cmdb_export"));
+        assert!(NODE_TOKEN_ONLY.contains(&"ops:cmdb_export"));
+        let wild = parse_scopes(&["config:write:*".into()]).unwrap();
+        assert!(!wild.contains("ops:cmdb_export"));
+        let s = parse_scopes(&["ops:cmdb_export".into()]).unwrap();
+        assert_eq!(implied_role(&s), Role::Operator);
     }
 
     /// REQ: DSC-918 (T31.9b; `dsc_918_cmdb_observe_in_no_default_or_wildcard_grant`) - the

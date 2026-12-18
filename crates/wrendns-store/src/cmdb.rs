@@ -198,6 +198,101 @@ pub const REPLICATED: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
+/// REQ: DSC-918 (T31.9c, ADR-1118 point 10; design section 2.4) - how many migrations `cmdb.db`
+/// has: the `cmdb_schema` the export names, so a companion knows which schema it reads.
+#[must_use]
+pub fn schema_count() -> usize {
+    MIGRATIONS.len()
+}
+
+/// The export's sections, in the order its pages run through them (`wrendns.cmdb-export/1`,
+/// design section 2.4): `ci`, `key`, `record`, `pin`, `alias` and `port_alias`.
+pub const EXPORT_SECTIONS: usize = 6;
+
+/// The tables the export's sections read, in the same order.
+pub const EXPORT_SECTION_TABLES: &[&str] =
+    &["ci", "ci_key", "record", "pin", "alias", "port_alias"];
+
+/// The tables of `cmdb.db` the export does not carry, each with why. A table added to the schema
+/// must be listed here or in [`EXPORT_SECTION_TABLES`]; the schema-version test fails otherwise.
+pub const NOT_EXPORTED_TABLES: &[(&str, &str)] = &[
+    (
+        "ci_seen",
+        "authored, but `wrendns.cmdb-export/1` has no field for a CI's last and days seen; the companion's import does not need it (open: see the export's note)",
+    ),
+    (
+        "seen",
+        "derived: a record's last-seen time, carried by the record line as `last_seen`",
+    ),
+    (
+        "addr",
+        "derived: a record's addresses, rebuilt from its attributes",
+    ),
+    (
+        "proposal",
+        "review items, not records: the format carries none",
+    ),
+    ("tomb", "replication tombstones, not data"),
+    (
+        "meta",
+        "the schema's own bookkeeping (`schema`, the version)",
+    ),
+];
+
+/// A cursor into the export: the section and the offset of the next row to read in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExportCursor {
+    pub section: usize,
+    pub offset: i64,
+}
+
+/// One row of the export, as stored. A record's `ci` is its device CI, else its interface CI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportRow {
+    Ci {
+        id: String,
+        ty: String,
+        kind: Option<String>,
+        name: Option<String>,
+        parent: Option<String>,
+        /// Unix seconds, as stored.
+        first_seen: i64,
+    },
+    Key {
+        ci: String,
+        kind: String,
+        value: String,
+    },
+    Record {
+        ci: String,
+        /// The record's composed source key (`<kind>[:<instance>][#<feed>]`) and its key.
+        source: String,
+        skey: String,
+        first_seen: i64,
+        last_seen: i64,
+    },
+    Pin {
+        kind: String,
+        a: String,
+        b: String,
+        at: i64,
+        by: String,
+        reason: String,
+    },
+    Alias {
+        old: String,
+        new: String,
+        until: i64,
+    },
+    PortAlias {
+        device: String,
+        source: String,
+        raw: String,
+        port: String,
+        learned: bool,
+    },
+}
+
 /// One CI registry row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CiRow {
@@ -1796,6 +1891,132 @@ impl Ops<'_> {
         Ok(out)
     }
 
+    /// REQ: DSC-918 (T31.9c, ADR-1118 point 10; design section 2.4) - one page of the export's
+    /// rows, from `from` on, at most `limit`: the authored tables and the present derived records
+    /// (see [`EXPORT_SECTIONS`]). Returns the rows and the cursor of the next page, `None` at the end.
+    pub fn export_page(
+        &self,
+        from: ExportCursor,
+        limit: usize,
+    ) -> Result<(Vec<ExportRow>, Option<ExportCursor>)> {
+        let mut out: Vec<ExportRow> = Vec::new();
+        let mut cur = from;
+        loop {
+            // Skip to the first section with a row left, so a page never ends on an empty one.
+            while cur.section < EXPORT_SECTIONS && self.export_rows(cur, 1)?.is_empty() {
+                cur = ExportCursor {
+                    section: cur.section + 1,
+                    offset: 0,
+                };
+            }
+            if cur.section >= EXPORT_SECTIONS {
+                return Ok((out, None));
+            }
+            if out.len() >= limit {
+                return Ok((out, Some(cur)));
+            }
+            let want = limit - out.len();
+            let rows = self.export_rows(cur, want)?;
+            let n = rows.len();
+            out.extend(rows);
+            cur.offset += i64::try_from(n).unwrap_or(i64::MAX);
+            if n < want {
+                cur = ExportCursor {
+                    section: cur.section + 1,
+                    offset: 0,
+                };
+            }
+        }
+    }
+
+    /// The rows of one section from a cursor's offset (ordered by the table's key).
+    fn export_rows(&self, cur: ExportCursor, limit: usize) -> Result<Vec<ExportRow>> {
+        let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+        let off = cur.offset;
+        let sql = match cur.section {
+            0 => {
+                "SELECT id, ty, kind, name, parent, first_seen FROM ci ORDER BY id LIMIT ?1 OFFSET ?2"
+            }
+            1 => "SELECT ci, kind, value FROM ci_key ORDER BY ci, kind, value LIMIT ?1 OFFSET ?2",
+            2 => {
+                "SELECT COALESCE(r.dci, r.ici), r.source, r.skey, r.first_seen, COALESCE(s.last_seen, r.last_changed) \
+                  FROM record r LEFT JOIN seen s ON s.rid = r.rid \
+                  WHERE r.state = 'present' AND COALESCE(r.dci, r.ici) IS NOT NULL \
+                  ORDER BY r.rid LIMIT ?1 OFFSET ?2"
+            }
+            3 => {
+                "SELECT kind, a, b, at, by, reason FROM pin ORDER BY kind, a, b LIMIT ?1 OFFSET ?2"
+            }
+            4 => "SELECT old, new, until FROM alias ORDER BY old LIMIT ?1 OFFSET ?2",
+            5 => {
+                "SELECT device, source, raw, port, learned FROM port_alias ORDER BY device, source, raw LIMIT ?1 OFFSET ?2"
+            }
+            _ => return Ok(Vec::new()),
+        };
+        let mut st = self.c.prepare_cached(sql)?;
+        let rows = st.query_map(params![lim, off], |r| {
+            Ok(match cur.section {
+                0 => ExportRow::Ci {
+                    id: r.get(0)?,
+                    ty: r.get(1)?,
+                    kind: r.get(2)?,
+                    name: r.get(3)?,
+                    parent: r.get(4)?,
+                    first_seen: r.get(5)?,
+                },
+                1 => ExportRow::Key {
+                    ci: r.get(0)?,
+                    kind: r.get(1)?,
+                    value: r.get(2)?,
+                },
+                2 => ExportRow::Record {
+                    ci: r.get(0)?,
+                    source: r.get(1)?,
+                    skey: r.get(2)?,
+                    first_seen: r.get(3)?,
+                    last_seen: r.get(4)?,
+                },
+                3 => ExportRow::Pin {
+                    kind: r.get(0)?,
+                    a: r.get(1)?,
+                    b: r.get(2)?,
+                    at: r.get(3)?,
+                    by: r.get(4)?,
+                    reason: r.get(5)?,
+                },
+                4 => ExportRow::Alias {
+                    old: r.get(0)?,
+                    new: r.get(1)?,
+                    until: r.get(2)?,
+                },
+                _ => ExportRow::PortAlias {
+                    device: r.get(0)?,
+                    source: r.get(1)?,
+                    raw: r.get(2)?,
+                    port: r.get(3)?,
+                    learned: r.get::<_, i64>(4)? != 0,
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The tables of this database that are not in `covered` (the export's tables and the ones it
+    /// leaves out, see [`EXPORT_SECTION_TABLES`] and [`NOT_EXPORTED_TABLES`]). Empty on a database
+    /// whose tables are all covered.
+    pub fn tables_outside(&self, covered: &[&str]) -> Result<Vec<String>> {
+        let mut st = self.c.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )?;
+        let names: Vec<String> = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names
+            .into_iter()
+            .filter(|n| !covered.contains(&n.as_str()))
+            .collect())
+    }
+
     /// Distinct tables named by tombstones (tests).
     pub fn tomb_tables(&self) -> Result<BTreeSet<String>> {
         let mut st = self.c.prepare("SELECT DISTINCT tbl FROM tomb")?;
@@ -2115,5 +2336,100 @@ impl Ops<'_> {
             self.seen_put(to, merged)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    fn open() -> (tempfile::TempDir, CmdbDb) {
+        let d = tempfile::tempdir().expect("a temp dir");
+        let db = CmdbDb::open(&d.path().join(FILE_NAME)).expect("cmdb.db opens");
+        (d, db)
+    }
+
+    fn uid(n: u8) -> String {
+        format!("ci_{n:032x}")
+    }
+
+    fn covered_tables() -> Vec<&'static str> {
+        EXPORT_SECTION_TABLES
+            .iter()
+            .copied()
+            .chain(NOT_EXPORTED_TABLES.iter().map(|(t, _)| *t))
+            .collect()
+    }
+
+    /// REQ: DSC-918 (T31.9c AC 2) - a `cmdb.db` with a table the export does not name fails the
+    /// schema test: the schema this build writes is covered, and an unknown table is reported.
+    #[test]
+    fn dsc_918_export_names_every_table_or_the_schema_test_fails() {
+        let (d, db) = open();
+        let covered = covered_tables();
+        assert_eq!(
+            db.read(|o| o.tables_outside(&covered)).unwrap(),
+            Vec::<String>::new()
+        );
+        let c = rusqlite::Connection::open(d.path().join(FILE_NAME)).unwrap();
+        c.execute_batch("CREATE TABLE gained_later (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        drop(c);
+        assert_eq!(
+            db.read(|o| o.tables_outside(&covered)).unwrap(),
+            vec!["gained_later".to_owned()]
+        );
+    }
+
+    /// REQ: DSC-918 (T31.9c AC 1) - the paging reads every row of every section once, in order,
+    /// with the cursor of the next page and none at the end.
+    #[test]
+    fn dsc_918_export_pages_every_row_once() {
+        let (_d, db) = open();
+        db.write(|o| {
+            for n in 1..=3u8 {
+                o.ci_put(&CiRow {
+                    id: uid(n),
+                    ty: "device".into(),
+                    kind: None,
+                    name: Some(format!("dev{n}")),
+                    parent: None,
+                    flags: 0,
+                    first_seen: 100,
+                })?;
+            }
+            o.key_add("mac", "aa:bb:cc:dd:ee:01", &uid(1))?;
+            o.key_add("serial", "SN1", &uid(2))?;
+            o.pin_set(&Pin {
+                kind: "nic_device".into(),
+                a: "aa:bb:cc:dd:ee:01".into(),
+                b: uid(1),
+                at: 5,
+                by: "admin".into(),
+                reason: "test".into(),
+            })?;
+            o.alias_set(&uid(9), &uid(1), 10)?;
+            o.port_alias_set(&uid(1), "unifi:r", "Port 3", "3", true)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut cur = ExportCursor::default();
+        let mut got = Vec::new();
+        let mut pages = 0;
+        loop {
+            let (rows, next) = db.read(|o| o.export_page(cur, 2)).unwrap();
+            assert!(rows.len() <= 2, "a page holds at most its limit");
+            got.extend(rows);
+            pages += 1;
+            match next {
+                Some(n) => cur = n,
+                None => break,
+            }
+        }
+        assert_eq!(got.len(), 8, "3 CIs, 2 keys, 1 pin, 1 alias, 1 port alias");
+        assert!(pages >= 4);
+        assert!(matches!(got[0], ExportRow::Ci { .. }));
+        assert!(matches!(got[3], ExportRow::Key { .. }));
+        assert!(matches!(got[7], ExportRow::PortAlias { learned: true, .. }));
     }
 }

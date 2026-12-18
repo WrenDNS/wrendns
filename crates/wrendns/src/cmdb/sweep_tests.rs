@@ -73,6 +73,8 @@ const SWEPT: &[&str] = &[
     "GET /api/v1/observations",
     "GET /api/v1/observations/snapshot",
     "GET /api/v1/observations/status",
+    // REQ: DSC-918 (T31.9c) - the CMDB export: every page of it, read with the export's scope.
+    "GET /api/v1/cmdb/export",
     // REQ: DSC-919 (T31.10a) - the CMDB companion's display hint: its path names the CMDB, so the
     // sweep writes one whose name holds the marker, on a device whose owner holds it too.
     "PUT /api/v1/clients/{id}/cmdb-hint",
@@ -776,6 +778,27 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     let (s, t) = call(&h, &companion, "GET", "/api/v1/observations/status", None).await;
     assert_eq!(s, StatusCode::OK, "{t}");
     keep("feed status", t);
+    // REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the CMDB export, every page of it, with the scope
+    // `ops:cmdb_export`: at level 1 no name the store holds reaches a page.
+    let exporter = bearer_for(&h, h.admin_id, "admin", Some("ops:cmdb_export"));
+    let mut after = String::new();
+    for _ in 0..200 {
+        let (s, t) = call(
+            &h,
+            &exporter,
+            "GET",
+            &format!("/api/v1/cmdb/export?limit=500{after}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{t}");
+        let end: Value = serde_json::from_str(t.trim_end().lines().last().unwrap()).unwrap();
+        keep("export page", t);
+        match end["next"].as_str() {
+            Some(n) => after = format!("&after={n}"),
+            None => break,
+        }
+    }
     let backend = crate::api_backend::ApiBackend {
         src: Arc::clone(&h.src),
     };

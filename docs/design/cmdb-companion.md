@@ -120,6 +120,19 @@ Everything else in `crates/wrendns/src/cmdb/`, `wrendns-store/src/cmdb.rs`, `wre
 2. Release N+1 removes the CMDB from the node. On start it renames `cmdb.db` to `cmdb.db.retired` (kept for one more release so a late import still works through `wrendns cmdb-export --file`), ignores a `[cmdb]` section with a warning naming the companion, and answers `/api/v1/cmdb/*` with 410 and a link to the companion for one release.
 3. An installation that never turned the CMDB on (the default) has nothing to migrate; it gets registry IDs and nothing else.
 
+**The export's format, `wrendns.cmdb-export/1`** *(written 2026-12-18 by T31.11b, which built the companion's side; Proposed, ADR-1118 note (aa); T31.9c builds the node's side to it).* `GET /api/v1/cmdb/export?after=<token>` answers `200` with `Content-Type: application/x-ndjson`, one JSON object a line. Every page starts with a **header** line, `{"type": "header", "schema": "wrendns.cmdb-export/1", "cmdb_schema": <the count of cmdb.db's migrations>, "node": "<cluster id or node name>"}`, and ends with an **end** line, `{"type": "end", "next": "<token>" | null, "lines": <data lines on the page>}`; `next` is null on the last page. The data lines, each with its `type`:
+
+| `type` | Fields | From | Becomes in the companion |
+|---|---|---|---|
+| `ci` | `id` (`ci_<32 hex>`), `ty`, `kind`, `name`, `parent`, `first_seen` (ms) | `ci` | a CI whose uid is `id` verbatim, category `ty`, class `kind` |
+| `key` | `ci`, `kind` (`mac`, `serial`, `devkey`, ...), `value` | `ci_key` | identity values of that CI (`ci_ident`) |
+| `record` | `ci` (the record's device CI, else its interface CI), `source_system`, `source_instance`, `source_record_id` (as the feed of section 3.1 writes them at privacy level 0), `first_seen`, `last_seen` | each present `record` with a CI | a crosswalk row, method `migrated` |
+| `pin` | `kind`, `a`, `b`, `at`, `by`, `reason`, and `record` (the three fields above) for `rec_device` and `rec_never` | `pin` | a decision: `link` (`rec_device`, and the record's crosswalk row goes to `b`), `unlink` (`rec_never`), `pin` for every other kind (kept for T31.12) |
+| `alias` | `old`, `new`, `until` | `alias` | a **permanent** alias `old` to `new` (`until` is kept in the decision only) |
+| `port_alias` | `device`, `source`, `raw`, `port`, `learned` | `port_alias` | a decision `port_alias` (kept for T31.12) |
+
+The companion refuses, before it writes anything: a header whose `schema` is not `wrendns.cmdb-export/1` (on any page), a line of a `type` the format does not have (so a newer node's table is never dropped without a word), a page without its end line, a uid that is not `ci_<32 hex>`, a line over 64 KiB, more than 500,000 lines or 10,000 pages. It reads every page, then applies the whole export in one transaction; every row is written once, so a second run changes nothing. A record the companion already links to another uid is left alone and counted as a conflict. Every row the import writes is also a decision with the method `migrated`, so `wrendns-cmdb rebuild` keeps it. The companion runs the import at its first start against a node that answers the route, before its pull loop mints anything, and on `wrendns-cmdb import-node` (`--file` reads a saved export: the pages one after another, as `wrendns cmdb-export --file` of step 2 writes them).
+
 ## 3. The interface: observations (Contract A, adapted)
 
 ### 3.1 The observation record, `wrendns.observation/1`

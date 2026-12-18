@@ -227,6 +227,10 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
     if read && grant.scopes.contains("ops:cmdb_export") && p == "/api/v1/cmdb/export" {
         return true;
     }
+    // REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the companion's import of the CMDB export.
+    if read && grant.scopes.contains("ops:cmdb_export") && p == "/api/v1/cmdb/export" {
+        return true;
+    }
     if *method == Method::POST
         && grant.companion_id == "cmdb"
         && grant.scopes.contains("cmdb:alert")
