@@ -395,6 +395,11 @@ async fn serve(db: Db, cfg: Config) {
             fail(&format!("--skip-node-import: {e}"));
         }
         let needs_import = node_import::import_pending(&db).unwrap_or(true);
+        // REQ: DSC-920 (#361) - a wait state an earlier process stored is not this start's: when
+        // no first import runs, it is dropped now rather than shown until the next import.
+        if !needs_import {
+            node_import::clear_wait(&db);
+        }
         let (db2, peer) = (db.clone(), cfg.peer.clone());
         tokio::spawn(async move {
             if needs_import {

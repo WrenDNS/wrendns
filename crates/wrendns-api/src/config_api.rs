@@ -2789,6 +2789,9 @@ pub(crate) async fn put_cmdb_settings(
     ext: axum::http::Extensions,
     b: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
+    if let Some(refused) = cmdb_settings_owned(&backend) {
+        return refused;
+    }
     put_settings(
         backend,
         auth,
@@ -2818,6 +2821,9 @@ pub(crate) async fn delete_cmdb_settings(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    if let Some(refused) = cmdb_settings_owned(&backend) {
+        return refused;
+    }
     delete_settings(
         backend,
         auth,
@@ -4003,6 +4009,21 @@ async fn put_settings(
         Op::Managed(kind, Some(input)),
     )
     .await
+}
+
+/// REQ: DSC-918 (#361; owner decision 2026-12-18) - while a CMDB companion is registered and enabled,
+/// it owns the CMDB's settings too: the node refuses a change to them (409 `companion_owns_cmdb`, a
+/// dry run included), as the built-in CMDB page shows them read-only.
+fn cmdb_settings_owned(backend: &Arc<dyn Backend>) -> Option<Response> {
+    crate::cmdb_api::companion_owns_cmdb(backend).then(|| {
+        Problem::new(
+            Code::Conflict,
+            "the CMDB companion is registered: it owns the CMDB's settings, so this node changes them on no page or API",
+        )
+        .reason("companion_owns_cmdb")
+        .hint("Change the settings in the CMDB companion, or disable the companion to use this page.")
+        .into_response()
+    })
 }
 
 /// The shared body of the three `DELETE`s above.

@@ -702,6 +702,7 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8], force: bool) -> Resul
             path.display()
         )));
     }
+    sweep_stale_temps(path);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".tmp-wrendns-cmdb-{}-{seq}", std::process::id()));
@@ -713,6 +714,38 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8], force: bool) -> Resul
         let _ = std::fs::remove_file(&tmp);
     }
     r
+}
+
+/// REQ: DSC-918 (#361) - removes the temp files of writes that crashed between create and rename,
+/// beside `path`. A file is swept only once it is an hour old, so a write still running in another
+/// process keeps its own.
+fn sweep_stale_temps(path: &std::path::Path) {
+    const STALE: std::time::Duration = std::time::Duration::from_secs(3600);
+    let (Some(dir), Some(base)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.tmp-wrendns-cmdb-", base.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(if dir.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        dir
+    }) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= STALE);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn write_new(tmp: &std::path::Path, bytes: &[u8]) -> Result<(), BackupError> {

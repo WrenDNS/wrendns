@@ -351,10 +351,12 @@ fn pin_line(ctx: &Ctx<'_>, kind: &str, a: &str, b: &str, at: i64, by: &str, reas
     if let (Some((system, instance, rid)), Some(obj)) = (record, v.as_object_mut()) {
         obj.insert(
             "record".into(),
+            // REQ: DSC-918 (#361) - each part is cut as the joined identity is, so the record
+            // object reads back like the `a` it accompanies.
             json!({
-                "source_system": system,
-                "source_instance": instance,
-                "source_record_id": rid,
+                "source_system": fit(&system),
+                "source_instance": fit(&instance),
+                "source_record_id": fit(&rid),
             }),
         );
     }
