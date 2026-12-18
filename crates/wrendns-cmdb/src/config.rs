@@ -33,6 +33,10 @@ pub struct Config {
     pub max_disk_mib: u64,
     /// The development-only sign-in: a bearer token that signs in as an admin. Debug builds only.
     pub dev_token: Option<String>,
+    /// REQ: DSC-920 (T31.11b review, item 1) - start pulling without the first start's import of
+    /// the node's CMDB (`--skip-node-import`, `WRENDNS_CMDB_SKIP_NODE_IMPORT=1`); the choice is
+    /// recorded, as `wrendns-cmdb skip-node-import` records it.
+    pub skip_node_import: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -44,6 +48,7 @@ impl std::fmt::Debug for Config {
             .field("node_url", &self.node_url)
             .field("node_token", &self.node_token.as_ref().map(|_| "set"))
             .field("dev_token", &self.dev_token.as_ref().map(|_| "set"))
+            .field("skip_node_import", &self.skip_node_import)
             .finish_non_exhaustive()
     }
 }
@@ -103,6 +108,22 @@ impl Config {
         {
             return Err("the development token is at least 16 characters".into());
         }
+        let skip_node_import = if args.iter().any(|a| a == "--skip-node-import") {
+            true
+        } else {
+            match env("WRENDNS_CMDB_SKIP_NODE_IMPORT")
+                .as_deref()
+                .map(str::trim)
+            {
+                None | Some("" | "0" | "false" | "no") => false,
+                Some("1" | "true" | "yes") => true,
+                Some(v) => {
+                    return Err(format!(
+                        "WRENDNS_CMDB_SKIP_NODE_IMPORT `{v}`: 1, true or yes (or 0, false, no)"
+                    ));
+                }
+            }
+        };
         Ok(Self {
             data_dir: PathBuf::from(data_dir),
             listen,
@@ -114,6 +135,7 @@ impl Config {
             node_ca: flag("--node-ca", "WRENDNS_CMDB_NODE_CA").map(PathBuf::from),
             max_disk_mib,
             dev_token,
+            skip_node_import,
         })
     }
 }

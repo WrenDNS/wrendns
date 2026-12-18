@@ -63,6 +63,12 @@ pub enum ImportError {
     /// The node answered 404: it has no CMDB to export (or no export route).
     #[error("the node has no CMDB to export (it answered 404); nothing was imported")]
     NoCmdb,
+    /// The node answered 401 or 403: it refuses the companion's credential for the export. Trying
+    /// again does not help until someone changes the token (or skips the import).
+    #[error(
+        "the node refused the export ({status}, {code}): the companion's node token needs the scope `ops:cmdb_export` (grant it to the token, or run `wrendns-cmdb skip-node-import` to start pulling without the import); nothing was imported"
+    )]
+    Refused { status: u16, code: String },
     #[error("the store: {0}")]
     Store(String),
 }
@@ -685,7 +691,12 @@ fn apply_in(tx: &Tx<'_>, ex: &Export, now_ms: i64) -> StoreResult<Imported> {
             out.decisions += 1;
         }
     }
-    tx.set_meta("node_import.last_ms", &now_ms.to_string())?;
+    tx.set_meta(DONE_KEY, &now_ms.to_string())?;
+    // A first start that waited on the import no longer waits (`import-node` may run beside it).
+    tx.c.execute(
+        "DELETE FROM meta WHERE key IN (?1, ?2)",
+        [WAIT_STATE_KEY, WAIT_ERROR_KEY],
+    )?;
     if !node.is_empty() {
         tx.set_meta("node_import.node", node)?;
     }
@@ -892,25 +903,132 @@ pub enum FirstImport {
     Imported(Imported),
     /// The node has no CMDB (404): there is nothing to import.
     NoCmdb,
+    /// An operator chose to start pulling without the import (`wrendns-cmdb skip-node-import`,
+    /// or the setting `--skip-node-import`).
+    Skipped,
 }
 
-/// REQ: DSC-920 (design section 2.4) - the first start's import, tried until it succeeds or the
-/// node answers that it has no CMDB, waiting `first_wait`, then twice as long each time, up to
-/// `max_wait`. The caller starts the pull loop only after it returns: a pull that ran first would
-/// mint new uids for records the node's CMDB already names, and the import could then only count
-/// them as conflicts.
+/// The `meta` key that records that the import is done (the time, in ms).
+pub const DONE_KEY: &str = "node_import.last_ms";
+/// The `meta` key that records an operator's choice to pull without the import (the time, in ms).
+/// It is in the backup, as [`DONE_KEY`] is: both say the import no longer holds the pull back.
+pub const SKIPPED_KEY: &str = "node_import.skipped_ms";
+/// The `meta` key of the first start's wait while the import fails: `refused` (the node answered
+/// 401 or 403) or `failed` (anything else). Not in the backup (its prefix is not `node_import.`).
+pub const WAIT_STATE_KEY: &str = "node_import_wait.state";
+/// The `meta` key of the last failure's text while the import fails.
+pub const WAIT_ERROR_KEY: &str = "node_import_wait.error";
+/// How often a wait between tries looks for an operator's skip.
+const SKIP_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the first start still has to import the node's CMDB before it pulls: neither done nor
+/// skipped.
+pub fn import_pending(db: &Db) -> StoreResult<bool> {
+    db.read(|tx| Ok(tx.meta(DONE_KEY)?.is_none() && tx.meta(SKIPPED_KEY)?.is_none()))
+}
+
+/// REQ: DSC-920 (T31.11b review, item 1) - records an operator's choice to start pulling
+/// without the import (`wrendns-cmdb skip-node-import`); a waiting first start sees it within
+/// [`SKIP_POLL`]. `undo`: forget the choice (a later first start imports again).
+pub fn skip(db: &Db, undo: bool, now_ms: i64) -> StoreResult<()> {
+    db.write(|tx| {
+        if undo {
+            tx.c.execute("DELETE FROM meta WHERE key = ?1", [SKIPPED_KEY])?;
+        } else {
+            tx.set_meta(SKIPPED_KEY, &now_ms.to_string())?;
+            tx.c.execute(
+                "DELETE FROM meta WHERE key IN (?1, ?2)",
+                [WAIT_STATE_KEY, WAIT_ERROR_KEY],
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// The first start's wait, as the status and health routes show it: `(state, error)`, with
+/// `state` `refused` or `failed`; `None` when nothing waits.
+pub fn wait_state(tx: &Tx<'_>) -> StoreResult<Option<(String, Option<String>)>> {
+    let Some(state) = tx.meta(WAIT_STATE_KEY)?.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some((state, tx.meta(WAIT_ERROR_KEY)?)))
+}
+
+fn set_wait(db: &Db, state: Option<(&str, &str)>) {
+    let r = db.write(|tx| {
+        match state {
+            Some((s, e)) => {
+                tx.set_meta(WAIT_STATE_KEY, s)?;
+                tx.set_meta(WAIT_ERROR_KEY, e)?;
+            }
+            None => {
+                tx.c.execute(
+                    "DELETE FROM meta WHERE key IN (?1, ?2)",
+                    [WAIT_STATE_KEY, WAIT_ERROR_KEY],
+                )?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(e) = r {
+        tracing::warn!(error = %e, "the import's wait state could not be stored");
+    }
+}
+
+fn skipped(db: &Db) -> bool {
+    db.read(|tx| tx.meta(SKIPPED_KEY)).ok().flatten().is_some()
+}
+
+/// REQ: DSC-920 (design section 2.4; T31.11b review, item 1) - the first start's import, tried
+/// until it succeeds, the node answers that it has no CMDB, or an operator skips it, waiting
+/// `first_wait`, then twice as long each time, up to `max_wait`. The caller starts the pull loop
+/// only after it returns: a pull that ran first would mint new uids for records the node's CMDB
+/// already names, and the import could then only count them as conflicts.
+///
+/// A refusal (401 or 403: the token lacks `ops:cmdb_export`) is tried again too, since the token
+/// can be changed on the node without a restart, but it is logged as a refusal at every try and
+/// recorded as `refused`, so the status route and the health answer (reason
+/// [`crate::api::REASON_IMPORT_REFUSED`]) say why the pull has not started. The way out without
+/// a change on the node is `wrendns-cmdb skip-node-import` (or the setting), seen within 5 s.
 pub async fn first_import<P: Pages>(
     db: &Db,
     src: &P,
     first_wait: std::time::Duration,
     max_wait: std::time::Duration,
 ) -> FirstImport {
+    first_import_polling(db, src, first_wait, max_wait, SKIP_POLL).await
+}
+
+/// [`first_import`], looking for an operator's skip every `poll` while it waits (tests use a
+/// short one).
+pub(crate) async fn first_import_polling<P: Pages>(
+    db: &Db,
+    src: &P,
+    first_wait: std::time::Duration,
+    max_wait: std::time::Duration,
+    poll: std::time::Duration,
+) -> FirstImport {
     let mut wait = first_wait;
     let mut tries: u32 = 0;
     loop {
+        if skipped(db) {
+            set_wait(db, None);
+            tracing::warn!(
+                "the import of the node's CMDB was skipped by an operator; the pull of the node's records starts now (records the node's CMDB names may get new uids)"
+            );
+            return FirstImport::Skipped;
+        }
+        if tries > 0 && !import_pending(db).unwrap_or(true) {
+            // `wrendns-cmdb import-node` imported it while this start waited.
+            tracing::info!(
+                "the node's CMDB was imported by `import-node`; the pull of the node's records starts now"
+            );
+            return FirstImport::Imported(Imported::default());
+        }
         tries = tries.saturating_add(1);
         match import(db, src, crate::now_ms()).await {
             Ok(r) => {
+                set_wait(db, None);
                 tracing::info!(
                     cis = r.cis,
                     crosswalk_rows = r.crosswalk_rows,
@@ -923,22 +1041,41 @@ pub async fn first_import<P: Pages>(
                 return FirstImport::Imported(r);
             }
             Err(ImportError::NoCmdb) => {
+                set_wait(db, None);
                 tracing::info!(
                     "the node has no CMDB to import (it answered 404); the pull of the node's records starts now"
                 );
                 return FirstImport::NoCmdb;
             }
+            Err(e @ ImportError::Refused { .. }) => {
+                set_wait(db, Some(("refused", &e.to_string())));
+                tracing::warn!(
+                    reason = %e,
+                    tries,
+                    retry_in_secs = wait.as_secs(),
+                    "the node refused the import of its CMDB: the pull of the node's records waits; grant the companion's token the scope `ops:cmdb_export`, or run `wrendns-cmdb skip-node-import`; trying again"
+                );
+            }
             Err(e) => {
+                set_wait(db, Some(("failed", &e.to_string())));
                 tracing::warn!(
                     reason = %e,
                     tries,
                     retry_in_secs = wait.as_secs(),
                     "the node's CMDB could not be imported: the pull of the node's records waits until it is, so no new uid is made for a record the node's CMDB already names; trying again"
                 );
-                tokio::time::sleep(wait).await;
-                wait = wait.saturating_mul(2).min(max_wait);
             }
         }
+        // The wait, in slices, so an operator's skip is seen within `poll`.
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= until || !import_pending(db).unwrap_or(true) {
+                break;
+            }
+            tokio::time::sleep((until - now).min(poll)).await;
+        }
+        wait = wait.saturating_mul(2).min(max_wait);
     }
 }
 
@@ -956,13 +1093,25 @@ impl Pages for crate::client::HttpFeed {
         }
         if status != http::StatusCode::OK {
             let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+            // The node's code, shown in logs and the status: printable ASCII only.
             let code = v
                 .get("code")
                 .and_then(Value::as_str)
                 .unwrap_or("no code")
                 .chars()
+                .filter(|c| c.is_ascii_graphic() || *c == ' ')
                 .take(64)
                 .collect::<String>();
+            // REQ: DSC-920 (T31.11b review, item 1) - a refusal is told apart from a failure.
+            if matches!(
+                status,
+                http::StatusCode::UNAUTHORIZED | http::StatusCode::FORBIDDEN
+            ) {
+                return Err(ImportError::Refused {
+                    status: status.as_u16(),
+                    code,
+                });
+            }
             return Err(ImportError::Node(format!(
                 "{ROUTE} answered {} ({code})",
                 status.as_u16()

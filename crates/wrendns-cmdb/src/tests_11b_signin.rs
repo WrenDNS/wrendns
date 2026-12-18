@@ -1523,3 +1523,48 @@ async fn dsc_918_handoff_refuses_late_and_forged_tickets() {
     let (t, b) = ticket_for(&r, now, |_| {});
     r.signin.handoff(&t, Some(&b), None, now).await.unwrap();
 }
+
+/// REQ: DSC-918 (T31.11b review, item 2) - the rotated token (stored from a spawned task) and the
+/// key set (stored by `refresh_keys`) are written at once from many threads: each change is
+/// followed by its own store, and the file written last holds the latest token and key set,
+/// because each snapshot is taken and written under one lock.
+#[test]
+fn dsc_918_concurrent_persists_keep_the_latest_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(signin::FILE_NAME);
+    let b = bundle(vec![member("node-a")], Vec::new());
+    let ks = KeySet::from_bundle(&b);
+    let bundle_m = Mutex::new(b);
+    let keyset_m = Mutex::new(ks);
+    for round in 0..20 {
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let (bm, km, path) = (&bundle_m, &keyset_m, &path);
+                s.spawn(move || {
+                    if i % 2 == 0 {
+                        bm.lock().unwrap().token = format!("tok-{round:02}-{i}-").repeat(3);
+                    } else {
+                        km.lock().unwrap().members = vec![member(&format!("node-{round}-{i}"))];
+                    }
+                    signin::persist_to(path, bm, km);
+                });
+            }
+        });
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            v["bundle"]["token"].as_str().unwrap(),
+            bundle_m.lock().unwrap().token,
+            "round {round}: the file holds the latest token"
+        );
+        assert_eq!(
+            v["keyset"]["members"][0]["node"].as_str().unwrap(),
+            keyset_m.lock().unwrap().members[0].node,
+            "round {round}: the file holds the latest key set"
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "nothing left beside it"
+    );
+}

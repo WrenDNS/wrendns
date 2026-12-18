@@ -356,7 +356,14 @@ pub(crate) fn cache_insert<V>(
     map.insert(key, value);
 }
 
-fn persist_to(path: &Path, bundle: &Mutex<Bundle>, keyset: &Mutex<KeySet>) {
+/// REQ: DSC-918 (T31.11b review, item 2) - one writer of `signin.json` at a time. The rotated
+/// token is stored from a spawned task while `refresh_keys` may store the key set: each takes its
+/// snapshot of both and writes it under this lock, so the file written last holds the latest of
+/// both (a snapshot taken before another's write can never land after it).
+static PERSIST: Mutex<()> = Mutex::new(());
+
+pub(crate) fn persist_to(path: &Path, bundle: &Mutex<Bundle>, keyset: &Mutex<KeySet>) {
+    let _one = PERSIST.lock().unwrap_or_else(PoisonError::into_inner);
     let stored = Stored {
         bundle: bundle
             .lock()

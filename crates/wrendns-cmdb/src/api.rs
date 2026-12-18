@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DSC-918 (T31.11a; design `docs/design/cmdb-companion.md` sections 3.5 and 7.2) - the
 //! companion's own API: `POST /api/v1/observations` (external systems and imports),
-//! `POST /api/v1/import` (a JSON lines or CSV file), `GET /api/v1/status`, and `GET /healthz`.
+//! `POST /api/v1/import` (a JSON lines or CSV file), `GET /api/v1/status`, `GET /healthz`, and
+//! the node's health probe `GET /.well-known/wrendns-companion/v1/health` (contract section 8.8).
 //!
-//! Every route but `/healthz` needs a sign-in (T31.11b, ADR-1121; [`crate::signin`]): a session
+//! Every route but `/healthz` and the health probe needs a sign-in (T31.11b, ADR-1121; [`crate::signin`]): a session
 //! made by the handoff from the node (the `__Host-wrendns_cmdb_session` cookie), or a node token
 //! limited to this companion, checked with the node's introspection. Reads need Viewer, writes
 //! Operator. A cookie-authenticated write needs the companion's own `Origin` (or
@@ -53,12 +54,49 @@ impl std::fmt::Debug for App {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route(HEALTH_PATH, get(health))
         .route("/api/v1/status", get(status))
         .route("/api/v1/observations", post(post_observations))
         .route("/api/v1/import", post(post_import))
         .merge(crate::signin::routes::router())
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
+}
+
+/// The node's health probe (contract v1 section 8.8).
+pub const HEALTH_PATH: &str = "/.well-known/wrendns-companion/v1/health";
+/// REQ: DSC-920 (T31.11b review, item 1) - the health reason while the node refuses the import
+/// (401 or 403). The node's Companions card shows the reason code as it is, so the code says what
+/// to do (`^[a-z0-9_]{1,64}$`).
+pub const REASON_IMPORT_REFUSED: &str = "node_import_refused_grant_ops_cmdb_export";
+/// The health reason while the import fails for another reason (the node down, say).
+pub const REASON_IMPORT_WAITING: &str = "node_import_failing_pull_waits";
+
+/// REQ: DSC-920 (T31.11b review, item 1; contract v1 section 8.8) - `GET
+/// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "version", "time"}`, always
+/// `200`, no sign-in and nothing sensitive (a reason code only). `degraded` while the first
+/// start's import of the node's CMDB holds the pull back.
+async fn health(State(app): State<App>) -> Response {
+    let db = app.db.clone();
+    let wait = tokio::task::spawn_blocking(move || db.read(crate::node_import::wait_state))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    let mut v = json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "time": crate::signin::routes::rfc3339(crate::signin::now_secs()),
+    });
+    if let Some((state, _)) = wait {
+        v["status"] = json!("degraded");
+        v["reason"] = json!(if state == "refused" {
+            REASON_IMPORT_REFUSED
+        } else {
+            REASON_IMPORT_WAITING
+        });
+    }
+    Json(v).into_response()
 }
 
 /// Who the request comes from, with at least `need`.
@@ -196,6 +234,16 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                     "last_ok_ms": tx.meta("pull.last_ok_ms")?.and_then(|v| v.parse::<i64>().ok()),
                     "error": tx.meta("pull.error")?.filter(|e| !e.is_empty()),
                     "snapshots": tx.meta("pull.snapshots")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                },
+                // REQ: DSC-920 (T31.11b review, item 1) - why the pull has not started.
+                "node_import": {
+                    "last_ms": tx.meta(crate::node_import::DONE_KEY)?.and_then(|v| v.parse::<i64>().ok()),
+                    "skipped_ms": tx.meta(crate::node_import::SKIPPED_KEY)?.and_then(|v| v.parse::<i64>().ok()),
+                    "waiting": crate::node_import::wait_state(tx)?.map(|(state, error)| json!({
+                        "state": state,
+                        "error": error,
+                        "reason": if state == "refused" { REASON_IMPORT_REFUSED } else { REASON_IMPORT_WAITING },
+                    })),
                 },
                 "dev_signin": app.dev_token.is_some(),
                 "signin": signin,
