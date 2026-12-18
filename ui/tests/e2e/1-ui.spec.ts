@@ -2560,6 +2560,8 @@ test('flt_005 regex quick rule: refusal, preview and effect', async () => {
   const pattern = form.getByRole('textbox', { name: 'Regular expression' });
   await pattern.fill('a(b');
   await expect(form.getByTestId('match-preview-error')).toContainText('unclosed group');
+  // The browser logs the preview's 400 as a resource error: the refusal is what this test expects.
+  for (let i = problems.length - 1; i >= 0; i--) if (/status of 400 \(/.test(problems[i])) problems.splice(i, 1);
   await pattern.fill('^ads\\.e2e\\.test$');
   await expect(form.getByTestId('match-preview')).toBeVisible();
   await expect(form.getByTestId('match-preview-error')).toHaveCount(0);
@@ -5977,6 +5979,39 @@ test('obs_903 log-only exclusions from Settings', async () => {
   await page.getByRole('button', { name: 'Help: Kept out of the query log only' }).click();
   await expect(page.getByTestId('help-panel')).toContainText('never written to the query log');
   await page.keyboard.press('Escape');
+  await row.getByRole('button', { name: 'Revert to the file' }).click();
+  await expect(row).toContainText('nothing excluded');
+});
+
+// REQ: OBS-903 (T58.3, ADR-1148 point 4) — a log exclusion by regular expression from Settings: a
+// line that does not compile is refused with the reason, a good one shows the logged names it
+// matches, and the names it matches are answered and counted but not logged.
+test('obs_903 regex log exclusion from Settings', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect(await query('rx-before.cache.e2e.test')).toBe(0);
+  const logged = async () =>
+    ((await (await page.request.get('/api/v1/queries?name=.cache.e2e.test&from=-10m')).json()).items as { name: string }[]).map(
+      (r) => r.name,
+    );
+  await expect.poll(logged, { timeout: 20_000 }).toContain('rx-before.cache.e2e.test');
+  await page.goto('/#/settings?tab=queries');
+  const editor = page.getByTestId('editor-exclusions');
+  const row = editor.getByTestId('entry-row');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  const names = page.getByRole('textbox', { name: 'Log only: names by match', exact: true });
+  await names.fill('regex a(b');
+  await expect(page.getByTestId('match-preview-error')).toContainText('unclosed group');
+  for (let i = problems.length - 1; i >= 0; i--) if (/status of 400 \(/.test(problems[i])) problems.splice(i, 1);
+  await names.fill('regex ^rx-[a-z]+\\.cache\\.e2e\\.test$');
+  await expect(page.getByTestId('match-preview')).toContainText('rx-before.cache.e2e.test');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.getByTestId('entry-preview')).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(row).toContainText('log only: 1 domains');
+  expect(await query('rx-after.cache.e2e.test')).toBe(0);
+  expect(await query('other.cache.e2e.test')).toBe(0);
+  await expect.poll(logged, { timeout: 20_000 }).toContain('other.cache.e2e.test');
+  expect(await logged()).not.toContain('rx-after.cache.e2e.test');
   await row.getByRole('button', { name: 'Revert to the file' }).click();
   await expect(row).toContainText('nothing excluded');
 });
