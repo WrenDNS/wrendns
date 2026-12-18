@@ -13,7 +13,36 @@ import { navigate, route } from './router.svelte';
 export const updates = $state({
   overview: null as S['UpdateOverview'] | null,
   error: null as unknown,
+  /** The rollout the start answered with (REQ: API-910, #339), until the overview carries it. */
+  started: null as S['UpdateRolloutInfo'] | null,
+  startedAt: 0,
 });
+
+/** How long the start answer stands in for a status that does not carry the rollout yet. */
+const STARTED_GRACE_MS = 120_000;
+
+/**
+ * REQ: API-910 (#339) - whether the start answer no longer stands in for the status: the status
+ * carries that rollout or a newer one, every node it lists runs the rollout's target (it finished
+ * between two reads and the status dropped it), or the grace has passed.
+ */
+function standInDone(o: S['UpdateOverview'] | null, s: S['UpdateRolloutInfo'], now: number): boolean {
+  if (now - updates.startedAt > STARTED_GRACE_MS) return true;
+  const carried = o?.rollout;
+  if (carried && (carried.id === s.id || carried.startedUnixSeconds > s.startedUnixSeconds)) return true;
+  return !!o && o.nodes.length > 0 && o.nodes.every((n) => n.version === s.targetVersion);
+}
+
+/** The rollout the progress view shows: the status's, or while it lags the one just started. */
+export function shownRollout(o: S['UpdateOverview'] | null): S['UpdateRolloutInfo'] | null {
+  const s = updates.started;
+  if (s && !standInDone(o, s, Date.now())) {
+    const carried = o?.rollout;
+    // An older (finished) rollout in the status does not mask the one just started.
+    if (!carried || carried.startedUnixSeconds <= s.startedUnixSeconds) return s;
+  }
+  return o?.rollout ?? null;
+}
 
 /** Reads the status (viewers and up); a failure keeps the last answer. */
 export async function refreshUpdates(): Promise<void> {
@@ -23,6 +52,19 @@ export async function refreshUpdates(): Promise<void> {
   } catch (e) {
     updates.error = e;
   }
+  if (updates.started && standInDone(updates.overview, updates.started, Date.now())) {
+    updates.started = null;
+  }
+}
+
+/**
+ * REQ: API-910 (#339) - a replica's start is forwarded to the primary, and the rollout reaches the
+ * replica's status with the next heartbeat. The start answer is the rollout, so the progress view
+ * shows it at once rather than "No update is under way" for those seconds.
+ */
+export function noteStarted(r: S['UpdateRolloutInfo']): void {
+  updates.started = r;
+  updates.startedAt = Date.now();
 }
 
 /** Which view of the update chunk is open. */

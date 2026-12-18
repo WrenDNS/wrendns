@@ -120,8 +120,8 @@ impl DnsHandle for GroupHandle {
                 .queries
                 .first()
                 .ok_or_else(|| NetError::from("no question".to_owned()))?;
-            let name = NameBuf::from_presentation(&q.name().to_ascii())
-                .map_err(|_| NetError::from(format!("unusable name {}", q.name())))?;
+            let name = name_buf(q.name())
+                .ok_or_else(|| NetError::from(format!("unusable name {}", q.name())))?;
             let question = Question {
                 name,
                 qtype: u16::from(q.query_type()),
@@ -163,8 +163,8 @@ pub struct Validator {
     handles_gen: AtomicU64,
     /// The anchors came from `trust_anchors_file`.
     from_file: bool,
-    /// Negative trust anchors: lowercase suffixes, no trailing dot.
-    nta: Vec<String>,
+    /// Negative trust anchors, as wire names (compared label by label).
+    nta: Vec<NameBuf>,
     /// One validating handle (and validation cache) per upstream group, by its address.
     handles: Mutex<HashMap<usize, Checked>>,
     /// REQ: DNS-011 (T9.16) — validated NSEC ranges per upstream group, by its address.
@@ -172,8 +172,10 @@ pub struct Validator {
     /// Use them (RFC 8198; `[dnssec] aggressive_nsec`).
     aggressive: bool,
     /// REQ: DNS-011 (T10.9, ADR-098) — zones proven unsigned (a validated denial of their DS
-    /// at the parent), lowercase without the trailing dot, until when the proof is trusted.
-    insecure: Mutex<HashMap<String, std::time::Instant>>,
+    /// at the parent), as wire names, until when the proof is trusted. REQ: DNS-011 (fork #362
+    /// review) — wire names, not text: a label may hold a dot (`x\.evil.com` is two labels), and
+    /// a text key split on every dot named zones that are not ancestors of the question.
+    insecure: Mutex<HashMap<NameBuf, std::time::Instant>>,
     /// REQ: DNS-011, NFR-004 (review 03-05) — bounds on the unsigned-zone proof.
     proofs: ProofGate,
     pub stats: Arc<Stats>,
@@ -197,8 +199,15 @@ impl Validator {
             handles_gen: AtomicU64::new(0),
             nta: nta
                 .iter()
-                .map(|s| s.trim_end_matches('.').to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
+                .filter_map(|s| match NameBuf::from_presentation(s.trim()) {
+                    Ok(n) => Some(n),
+                    Err(e) => {
+                        // An anchor that isn't a name exempts nothing: names stay validated.
+                        tracing::warn!(nta = %s, error = ?e, "DNSSEC: negative trust anchor ignored: not a domain name");
+                        None
+                    }
+                })
+                .filter(|n| !n.is_root())
                 .collect(),
             handles: Mutex::new(HashMap::new()),
             nsec: Mutex::new(HashMap::new()),
@@ -232,6 +241,28 @@ impl Validator {
             .values()
             .map(crate::nsec::Ranges::nsec3_len)
             .sum()
+    }
+
+    /// Test support: whether `zone` (presentation form) is remembered as proven unsigned (to
+    /// show that the unsigned-zone proof ran, and which zone it proved).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn proven_unsigned(&self, zone: &str) -> bool {
+        let Ok(z) = NameBuf::from_presentation(zone) else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        self.insecure
+            .lock()
+            .get(&z)
+            .is_some_and(|until| *until > now)
+    }
+
+    /// Test support: how many zones are remembered as proven unsigned.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn proven_unsigned_count(&self) -> usize {
+        self.insecure.lock().len()
     }
 
     /// REQ: DNS-011 (T9.8) — root trust anchors from `path` (DNSKEY records in zone-file
@@ -289,13 +320,17 @@ impl Validator {
             .map_or_else(|| (0, Arc::clone(&self.anchors)), |r| r.current())
     }
 
-    /// Whether `name` (presentation form) is validated: not under a negative trust anchor.
+    /// Whether `name` (presentation form) is validated: not under a negative trust anchor. A
+    /// name that can't be parsed is validated (fail closed).
     pub fn covers(&self, name: &str) -> bool {
-        let n = name.trim_end_matches('.').to_ascii_lowercase();
-        !self
-            .nta
-            .iter()
-            .any(|a| n == *a || n.ends_with(&format!(".{a}")))
+        NameBuf::from_presentation(name).map_or(true, |n| self.covers_name(&n))
+    }
+
+    /// Whether `name` is validated: not at or below a negative trust anchor, compared label by
+    /// label on the wire (REQ: DNS-011, fork #362 review: a label holding a dot, `x\.corp.example`,
+    /// is not under `corp.example`).
+    pub fn covers_name(&self, name: &NameBuf) -> bool {
+        !self.nta.iter().any(|a| name.is_subdomain_of(a))
     }
 
     fn handle(
@@ -349,18 +384,19 @@ impl Validator {
         let deadline = std::time::Instant::now() + budget * VALIDATION_BUDGETS;
         let (handle, last) = self.handle(group, budget);
         // Fully qualified: the validator compares the question with the records' owner names.
-        let mut text = q.name.display().to_string();
-        if !text.ends_with('.') {
-            text.push('.');
-        }
-        let name = Name::from_ascii(&text).map_err(|_| ResolveError::Empty)?;
+        // REQ: DNS-011 (fork #362) — built from the wire labels, not parsed from text: hickory's
+        // text parser applies hostname rules (no leading hyphen, no bytes outside letters,
+        // digits, `-`, `_`), and a legal DNS name it refused failed at once as "no upstream
+        // answered".
+        let name = hickory_name(&q.name).ok_or(ResolveError::Empty)?;
         let group_key = Arc::as_ptr(group) as usize;
         if let Some(v) = self.nsec_answer(group_key, &name, &q, client_do, client_ad) {
             return Ok(v);
         }
         // REQ: DNS-011 (T10.9) — a name in a zone already proven unsigned isn't validated again
-        // (hickory can loop on some of them); the pipeline fetches it unvalidated.
-        let qkey = zone_key(&name);
+        // (hickory can loop on some of them); the pipeline fetches it unvalidated. The key is the
+        // wire name itself (fork #362 review): zones are its label suffixes, never text pieces.
+        let qkey = q.name;
         if self.known_insecure(&qkey) {
             self.stats.count(Verdict::Insecure);
             return Ok(insecure_unfetched());
@@ -448,7 +484,7 @@ impl Validator {
                 .all_unsigned(group, &handle, &response, &qkey, budget, deadline)
                 .await
         {
-            tracing::debug!(name = %qkey, "DNSSEC: bogus verdict corrected: the zone is unsigned");
+            tracing::debug!(name = %qkey.display(), "DNSSEC: bogus verdict corrected: the zone is unsigned");
             verdict = Verdict::Insecure;
         }
         self.stats.count(verdict);
@@ -569,7 +605,7 @@ const MAX_UNPROVEN: usize = 4096;
 #[derive(Debug)]
 struct ProofGate {
     slots: tokio::sync::Semaphore,
-    unproven: Mutex<HashMap<String, std::time::Instant>>,
+    unproven: Mutex<HashMap<NameBuf, std::time::Instant>>,
 }
 
 impl Default for ProofGate {
@@ -584,7 +620,7 @@ impl Default for ProofGate {
 impl ProofGate {
     /// A slot to run a proof for `name`, or `None` when it failed within the last minute or
     /// every slot is busy.
-    fn enter(&self, name: &str) -> Option<tokio::sync::SemaphorePermit<'_>> {
+    fn enter(&self, name: &NameBuf) -> Option<tokio::sync::SemaphorePermit<'_>> {
         let now = std::time::Instant::now();
         if self
             .unproven
@@ -598,12 +634,12 @@ impl ProofGate {
     }
 
     /// `name` couldn't be proven unsigned.
-    fn failed(&self, name: &str) {
+    fn failed(&self, name: &NameBuf) {
         let mut m = self.unproven.lock();
         if m.len() >= MAX_UNPROVEN {
             m.clear();
         }
-        m.insert(name.to_owned(), std::time::Instant::now() + UNPROVEN_FOR);
+        m.insert(*name, std::time::Instant::now() + UNPROVEN_FOR);
     }
 }
 
@@ -612,17 +648,60 @@ fn left(deadline: std::time::Instant) -> Duration {
     deadline.saturating_duration_since(std::time::Instant::now())
 }
 
-/// `name` lowercase, without the trailing dot.
-fn zone_key(name: &Name) -> String {
-    name.to_ascii().trim_end_matches('.').to_ascii_lowercase()
+/// REQ: DNS-011 (fork #362) — the hickory name for a wire name, its labels taken byte for
+/// byte (any octets are legal in a DNS label, RFC 2181 section 11). Fully qualified.
+fn hickory_name(name: &NameBuf) -> Option<Name> {
+    Name::from_labels(name.labels()).ok()
+}
+
+/// REQ: DNS-011 (fork #362) — the wire name for a hickory name (lowercased), byte for byte:
+/// hickory's text form escapes with octal triples, which presentation format reads as decimal.
+fn name_buf(name: &Name) -> Option<NameBuf> {
+    let mut wire = Vec::with_capacity(name.len());
+    for label in name {
+        wire.push(u8::try_from(label.len()).ok()?);
+        wire.extend_from_slice(label);
+    }
+    wire.push(0);
+    let mut out = NameBuf::default();
+    wrendns_proto::read_name_uncompressed(&wire, 0, &mut out).ok()?;
+    Some(out)
 }
 
 /// The ancestors of `name` with at least two labels, shortest first, ending with `name`.
-fn zone_candidates(name: &str) -> Vec<String> {
-    let labels: Vec<&str> = name.split('.').filter(|l| !l.is_empty()).collect();
-    (2..=labels.len())
-        .map(|n| labels[labels.len() - n..].join("."))
-        .collect()
+///
+/// REQ: DNS-011 (fork #362 review) — the label suffixes of the wire name, so every candidate is
+/// an ancestor: a label that holds a dot (`x\.evil.com`, two labels) stays one label, where
+/// splitting its text on every dot named `evil.com`, a zone the name is not in.
+fn zone_candidates(name: &NameBuf) -> Vec<NameBuf> {
+    let wire = name.as_wire();
+    // Where each label starts; the suffix from there is a complete wire name.
+    let mut starts = Vec::new();
+    let mut pos = 0;
+    while let Some(&len) = wire.get(pos) {
+        if len == 0 {
+            break;
+        }
+        starts.push(pos);
+        pos += 1 + usize::from(len);
+    }
+    let mut out: Vec<NameBuf> = starts
+        .iter()
+        .rev()
+        .skip(1)
+        .filter_map(|&at| {
+            let mut n = NameBuf::default();
+            wrendns_proto::read_name_uncompressed(wire, at, &mut n)
+                .ok()
+                .map(|_| n)
+        })
+        .collect();
+    // A suffix that didn't read back (it can't happen for a valid name) would leave a gap: no
+    // candidates at all rather than a partial walk.
+    if out.len() + 1 != starts.len().max(1) {
+        out.clear();
+    }
+    out
 }
 
 /// A verdict without bytes: the caller fetches the answer unvalidated.
@@ -671,19 +750,23 @@ impl Validator {
         group: &Arc<Group>,
         handle: &DnssecDnsHandle<GroupHandle>,
         response: &Message,
-        qkey: &str,
+        qkey: &NameBuf,
         budget: Duration,
         deadline: std::time::Instant,
     ) -> bool {
-        let mut owners: Vec<String> = response
-            .answers
-            .iter()
-            .filter(|r| r.record_type() != RecordType::RRSIG)
-            .map(|r| zone_key(&r.name))
-            .collect();
-        owners.push(qkey.to_owned());
-        owners.sort();
-        owners.dedup();
+        let mut owners: Vec<NameBuf> = vec![*qkey];
+        for r in &response.answers {
+            if r.record_type() == RecordType::RRSIG {
+                continue;
+            }
+            // An owner that has no wire form can't be proven unsigned: the answer stays bogus.
+            let Some(o) = name_buf(&r.name) else {
+                return false;
+            };
+            if !owners.contains(&o) {
+                owners.push(o);
+            }
+        }
         for o in &owners {
             if !self
                 .proven_insecure(group, handle, o, budget, deadline)
@@ -696,7 +779,7 @@ impl Validator {
     }
 
     /// REQ: DNS-011 (T10.9) — `name` is in a zone already proven unsigned.
-    fn known_insecure(&self, name: &str) -> bool {
+    fn known_insecure(&self, name: &NameBuf) -> bool {
         let now = std::time::Instant::now();
         let zones = self.insecure.lock();
         zone_candidates(name)
@@ -718,7 +801,7 @@ impl Validator {
         &self,
         group: &Arc<Group>,
         handle: &DnssecDnsHandle<GroupHandle>,
-        name: &str,
+        name: &NameBuf,
         budget: Duration,
         deadline: std::time::Instant,
     ) -> bool {
@@ -726,7 +809,7 @@ impl Validator {
             return true;
         }
         let Some(_slot) = self.proofs.enter(name) else {
-            tracing::debug!(%name, "DNSSEC: unsigned-zone proof skipped: recently failed, or too many running");
+            tracing::debug!(name = %name.display(), "DNSSEC: unsigned-zone proof skipped: recently failed, or too many running");
             return false;
         };
         let proven = tokio::time::timeout(
@@ -747,7 +830,7 @@ impl Validator {
         &self,
         group: &Arc<Group>,
         handle: &DnssecDnsHandle<GroupHandle>,
-        name: &str,
+        name: &NameBuf,
         budget: Duration,
         deadline: std::time::Instant,
     ) -> bool {
@@ -757,7 +840,8 @@ impl Validator {
             last: Arc::new(Mutex::new((0, 0))),
         };
         for zone in zone_candidates(name).into_iter().take(MAX_ZONE_LEVELS) {
-            let Ok(apex) = Name::from_ascii(format!("{zone}.")) else {
+            // REQ: DNS-011 (fork #362) — label by label, never parsed from text.
+            let Some(apex) = hickory_name(&zone) else {
                 return false;
             };
             let step = budget.min(left(deadline));
@@ -765,11 +849,11 @@ impl Validator {
                 return false;
             }
             if !is_apex(&plain, &apex, step).await {
-                tracing::debug!(%zone, "DNSSEC: unsigned-zone proof: not an apex");
+                tracing::debug!(zone = %zone.display(), "DNSSEC: unsigned-zone proof: not an apex");
                 continue;
             }
             let ds = ds_signed(handle, &apex, budget.min(left(deadline))).await;
-            tracing::debug!(%zone, ?ds, "DNSSEC: unsigned-zone proof: DS");
+            tracing::debug!(zone = %zone.display(), ?ds, "DNSSEC: unsigned-zone proof: DS");
             match ds {
                 Some(true) => {}
                 Some(false) => {
@@ -820,18 +904,20 @@ async fn ds_signed(
     let mut s = handle.send(request(apex, RecordType::DS));
     let r = match tokio::time::timeout(budget, s.next()).await {
         Ok(Some(Ok(r))) => r,
-        // hickory returns a negative answer whose proof isn't secure as an error carrying
-        // the proof: for a DS, `Insecure` is NSEC3 opt-out (an unsigned delegation; a signed
-        // one needs its own NSEC3 record, so an opt-out span can't cover it).
+        // REQ: DNS-011 (fork #346 review) — hickory returns a negative answer whose proof isn't
+        // secure as an error carrying the proof, and never one that is (`!is_secure()` is the
+        // condition). In hickory 0.26.4 an `Insecure` proof here comes from one place only:
+        // NSEC3 records hashed with more iterations than the soft limit (`verify_nsec3`; an
+        // opt-out DS denial is a secure NODATA, judged below). RFC 9276 §3.2 lets a validator
+        // answer *that response* insecure; it doesn't prove the delegation unsigned (§6: a
+        // denial nobody checked proves nothing). Taken as a proof, a signed zone hashing with
+        // 51 to 500 iterations would let a forged SOA probe plus its genuine DS NODATA make
+        // the whole zone unsigned for `INSECURE_FOR`. So no denial in an error proves anything.
         Ok(Some(Err(NetError::Dns(hickory_net::DnsError::Nsec {
             proof, response, ..
         })))) => {
-            let has_ds = response
-                .answers
-                .iter()
-                .any(|a| a.record_type() == RecordType::DS);
-            tracing::debug!(%apex, ?proof, has_ds, "DNSSEC: unsigned-zone proof: DS denial");
-            return (!has_ds && matches!(proof, Proof::Secure | Proof::Insecure)).then_some(false);
+            tracing::debug!(%apex, ?proof, iterations = nsec3_max_iterations(&response), "DNSSEC: unsigned-zone proof: DS denial not secure, no proof");
+            return None;
         }
         other => {
             tracing::debug!(%apex, ?other, "DNSSEC: unsigned-zone proof: no DS answer");
@@ -853,9 +939,12 @@ async fn ds_signed(
         .authorities
         .iter()
         .any(|a| a.proof == Proof::Secure && denies_ds_at_cut(a, apex));
+    // REQ: DNS-011 (fork #346) — or the parent denies it with NSEC3 opt-out (hickory 0.26.4
+    // returns that as a secure NODATA): an unsigned delegation too, RFC 5155 §8.9.
+    let opt_out = !cut && opt_out_denies_ds(&r.authorities, apex);
     match (has_ds, other, verdict(&r)) {
         (true, _, Verdict::Secure) => Some(true),
-        (false, false, Verdict::Secure) if cut => Some(false),
+        (false, false, Verdict::Secure) if cut || opt_out => Some(false),
         (false, false, Verdict::Insecure) => Some(false),
         _ => None,
     }
@@ -883,6 +972,141 @@ fn denies_ds_at_cut(rec: &Record, apex: &Name) -> bool {
                     })
         }
         _ => false,
+    }
+}
+
+/// REQ: DNS-011 (fork #346) — the parent zone denies a DS at `apex` with NSEC3 opt-out (RFC 5155
+/// §8.9 and §6, RFC 6840 §4.4): no NSEC3 record matches `apex`, one matches its closest encloser
+/// (RFC 5155 §8.3), and the one that covers the next closer name has the opt-out flag. Opt-out
+/// spans only ever hold unsigned delegations (a delegation with a DS has its own NSEC3 record, so
+/// no span can cover it), so this proves `apex`, if it is a zone at all, unsigned.
+///
+/// Fail closed, every condition required:
+/// - every NSEC3 record in `authorities` is validated (`Proof::Secure`), signed by one zone and
+///   owned in it, and that zone is a proper ancestor of `apex` (the parent side of the cut);
+/// - all of them share one hash algorithm, salt and iteration count, at most
+///   [`NSEC3_SOFT_LIMIT`] iterations (RFC 9276 §3.2: above it a denial proves nothing);
+/// - no record matches `apex` (a matching record is judged by [`denies_ds_at_cut`]: with the DS
+///   bit set it is a signed delegation, never opt-out);
+/// - the closest encloser's record has no DNAME, and no NS without SOA (it is not itself a
+///   delegation above `apex`, RFC 5155 §8.3);
+/// - the covering record's span holds the next closer name's hash and has the opt-out flag.
+///
+/// The caller also requires that the response holds no DS record.
+fn opt_out_denies_ds(authorities: &[Record], apex: &Name) -> bool {
+    let nsec3s: Vec<(&Record, &hickory_net::proto::dnssec::rdata::NSEC3)> = authorities
+        .iter()
+        .filter_map(|r| match &r.data {
+            RData::DNSSEC(DNSSECRData::NSEC3(n)) => Some((r, n)),
+            _ => None,
+        })
+        .collect();
+    let Some(&(first, params)) = nsec3s.first() else {
+        return false;
+    };
+    let zone = first.name.base_name();
+    // The parent side: a proper ancestor of `apex`.
+    if !zone.zone_of(apex) || zone == *apex {
+        return false;
+    }
+    let signed_by_zone = |owner: &Name| {
+        let sigs: Vec<&Name> = authorities
+            .iter()
+            .filter(|r| r.name == *owner)
+            .filter_map(|r| match &r.data {
+                RData::DNSSEC(DNSSECRData::RRSIG(sig))
+                    if sig.input().type_covered == RecordType::NSEC3 =>
+                {
+                    Some(&sig.input().signer_name)
+                }
+                _ => None,
+            })
+            .collect();
+        !sigs.is_empty() && sigs.iter().all(|s| **s == zone)
+    };
+    let same_params = |n: &hickory_net::proto::dnssec::rdata::NSEC3| {
+        n.hash_algorithm() == params.hash_algorithm()
+            && n.salt() == params.salt()
+            && n.iterations() == params.iterations()
+    };
+    if params.iterations() > NSEC3_SOFT_LIMIT
+        || !nsec3s.iter().all(|(r, n)| {
+            r.proof == Proof::Secure
+                && r.name.base_name() == zone
+                && signed_by_zone(&r.name)
+                && same_params(n)
+        })
+    {
+        return false;
+    }
+    // Owner labels, next hashed owners and hashes, in base32hex: one length for one algorithm,
+    // and the alphabet sorts like the bytes it encodes, so they compare as strings.
+    let records: Vec<(String, String, &hickory_net::proto::dnssec::rdata::NSEC3)> = nsec3s
+        .iter()
+        .filter_map(|(r, n)| {
+            let owner = r.name.iter().next()?;
+            let owner = std::str::from_utf8(owner).ok()?.to_ascii_lowercase();
+            Some((owner, base32hex(n.next_hashed_owner_name()), *n))
+        })
+        .collect();
+    if records.len() != nsec3s.len() {
+        return false;
+    }
+    let hash = |name: &Name| {
+        params
+            .hash_algorithm()
+            .hash(params.salt(), name, params.iterations())
+            .ok()
+            .map(|h| base32hex(h.as_ref()))
+    };
+    let matching = |name: &Name| -> Option<Option<&hickory_net::proto::dnssec::rdata::NSEC3>> {
+        let h = hash(name)?;
+        Some(records.iter().find(|(o, _, _)| *o == h).map(|(_, _, n)| *n))
+    };
+    // No record for `apex` itself.
+    match matching(apex) {
+        Some(None) => {}
+        _ => return false,
+    }
+    // The closest encloser: the nearest ancestor of `apex`, in the zone, with a matching record.
+    let mut ce = apex.base_name();
+    let ce_record = loop {
+        if !zone.zone_of(&ce) {
+            return false;
+        }
+        match matching(&ce) {
+            Some(Some(n)) => break n,
+            Some(None) if ce != zone => ce = ce.base_name(),
+            _ => return false,
+        }
+    };
+    let types = ce_record.type_set();
+    if types.contains(RecordType::DNAME)
+        || (types.contains(RecordType::NS) && !types.contains(RecordType::SOA))
+    {
+        return false;
+    }
+    // The next closer name: one label below the closest encloser, toward `apex`.
+    let next_closer = apex.trim_to(usize::from(ce.num_labels()) + 1);
+    let Some(h) = hash(&next_closer) else {
+        return false;
+    };
+    records
+        .iter()
+        .any(|(owner, next, n)| n.opt_out() && span_covers(owner, next, &h))
+}
+
+/// The NSEC3 span from `owner` to `next` (base32hex, one length) holds `h`, strictly.
+fn span_covers(owner: &str, next: &str, h: &str) -> bool {
+    if owner.len() != h.len() || next.len() != h.len() {
+        return false;
+    }
+    match owner.cmp(next) {
+        std::cmp::Ordering::Less => owner < h && h < next,
+        // The last record of the chain: its span wraps around to the first.
+        std::cmp::Ordering::Greater => h > owner || h < next,
+        // A chain of one record covers every other hash.
+        std::cmp::Ordering::Equal => h != owner,
     }
 }
 
@@ -1074,15 +1298,114 @@ mod depth_tests {
         assert!(!is_transport(&other_io));
     }
 
+    fn nb(text: &str) -> NameBuf {
+        NameBuf::from_presentation(text).unwrap()
+    }
+
+    /// The zone candidates of `text`, in presentation form.
+    fn candidates(text: &str) -> Vec<String> {
+        zone_candidates(&nb(text))
+            .iter()
+            .map(|z| z.display().to_string())
+            .collect()
+    }
+
+    /// REQ: DNS-011 (fork #362) — names go to and from hickory by their label bytes: a leading
+    /// hyphen, a byte outside hostname syntax or a label holding a dot survives both ways, label
+    /// for label.
+    #[test]
+    fn dns_011_names_convert_byte_for_byte() {
+        for text in [
+            "-abc123.multi.uribl.com",
+            "-x.dwl.dnswl.org",
+            "x\\032y.example",
+            "x\\.evil.com",
+            "a\\.b\\.c.d",
+            "\\..com",
+            ".",
+        ] {
+            let wire = nb(text);
+            let name = hickory_name(&wire).unwrap_or_else(|| panic!("{text}"));
+            assert!(name.is_fqdn(), "{text}");
+            assert_eq!(name.num_labels() as usize, wire.label_count(), "{text}");
+            assert_eq!(name_buf(&name).as_ref(), Some(&wire), "{text}");
+            // The presentation form reads back as the same wire name.
+            assert_eq!(nb(&wire.display().to_string()), wire, "{text}");
+        }
+        assert_eq!(nb("x\\.evil.com").label_count(), 2);
+        // hickory's own text parser refuses the first label (why fork #362 failed).
+        assert!(Name::from_ascii("-abc123.multi.uribl.com.").is_err());
+        assert_eq!(
+            candidates("-x.dwl.dnswl.org"),
+            vec!["dnswl.org", "dwl.dnswl.org", "-x.dwl.dnswl.org"]
+        );
+    }
+
     /// REQ: DNS-011 (T10.9) — the zones an unsigned-zone proof walks, top down.
     #[test]
     fn dns_011_zone_candidates() {
         assert_eq!(
-            zone_candidates("www.netflix.com"),
-            vec!["netflix.com".to_owned(), "www.netflix.com".to_owned()]
+            candidates("www.netflix.com"),
+            vec!["netflix.com", "www.netflix.com"]
         );
-        assert_eq!(zone_candidates("com"), Vec::<String>::new());
-        assert_eq!(zone_candidates("a.b.c.d"), vec!["c.d", "b.c.d", "a.b.c.d"]);
+        assert_eq!(candidates("com"), Vec::<String>::new());
+        assert_eq!(candidates("."), Vec::<String>::new());
+        assert_eq!(candidates("a.b.c.d"), vec!["c.d", "b.c.d", "a.b.c.d"]);
+        // A trailing dot or upper case changes nothing (the wire name is lowercase).
+        assert_eq!(
+            candidates("WWW.Netflix.com."),
+            candidates("www.netflix.com")
+        );
+    }
+
+    /// REQ: DNS-011 (fork #362 review) — a label that holds a dot is one label: the candidates
+    /// of `x\.evil.com` (two labels under `com`) are only itself, never `evil.com`, which is not
+    /// an ancestor; every candidate is a label suffix of the name.
+    #[test]
+    fn dns_011_zone_candidates_keep_escaped_dots_in_their_label() {
+        assert_eq!(candidates("x\\.evil.com"), vec!["x\\.evil.com"]);
+        assert_eq!(
+            candidates("a.x\\.evil.com"),
+            vec!["x\\.evil.com", "a.x\\.evil.com"]
+        );
+        assert_eq!(candidates("\\.."), Vec::<String>::new(), "one label: a dot");
+        assert_eq!(candidates("w.\\.."), vec!["w.\\."]);
+        for text in [
+            "x\\.evil.com",
+            "a.x\\.evil.com",
+            "p\\.q.r\\.s.t",
+            "-x.d.sp1-brevo.net",
+        ] {
+            let name = nb(text);
+            for z in zone_candidates(&name) {
+                assert!(name.is_subdomain_of(&z), "{text}: {}", z.display());
+                assert!(z.label_count() >= 2, "{text}: {}", z.display());
+            }
+        }
+    }
+
+    /// REQ: DNS-011 (fork #362 review) — a zone proven unsigned covers the names below it, label
+    /// by label: `evil.com` proven unsigned says nothing about `x\.evil.com` (a name in `com`).
+    #[test]
+    fn dns_011_known_insecure_is_by_label() {
+        let v = Validator::new(&[], Arc::default());
+        v.insecure
+            .lock()
+            .insert(nb("evil.com"), std::time::Instant::now() + INSECURE_FOR);
+        assert!(v.known_insecure(&nb("evil.com")));
+        assert!(v.known_insecure(&nb("a.evil.com")));
+        assert!(v.known_insecure(&nb("a\\.b.evil.com")));
+        assert!(!v.known_insecure(&nb("x\\.evil.com")), "not under evil.com");
+        assert!(
+            !v.known_insecure(&nb("a.x\\.evil.com")),
+            "not under evil.com"
+        );
+        assert!(!v.known_insecure(&nb("notevil.com")));
+        // An expired proof covers nothing.
+        v.insecure
+            .lock()
+            .insert(nb("old.com"), std::time::Instant::now());
+        assert!(!v.known_insecure(&nb("a.old.com")));
     }
 
     /// REQ: DNS-011, NFR-004 (review 03-05) — only `MAX_PROOFS` unsigned-zone proofs run at
@@ -1092,19 +1415,44 @@ mod depth_tests {
     fn dns_011_proofs_are_limited_and_failures_remembered() {
         let gate = ProofGate::default();
         let slots: Vec<_> = (0..MAX_PROOFS)
-            .map(|i| gate.enter(&format!("n{i}.example")).expect("a free slot"))
+            .map(|i| {
+                gate.enter(&nb(&format!("n{i}.example")))
+                    .expect("a free slot")
+            })
             .collect();
-        assert!(gate.enter("late.example").is_none(), "every slot is busy");
+        assert!(
+            gate.enter(&nb("late.example")).is_none(),
+            "every slot is busy"
+        );
         drop(slots);
-        assert!(gate.enter("late.example").is_some(), "slots come back");
-        gate.failed("broken.example");
-        assert!(gate.enter("broken.example").is_none(), "remembered");
-        assert!(gate.enter("fine.example").is_some(), "other names are not");
+        assert!(gate.enter(&nb("late.example")).is_some(), "slots come back");
+        gate.failed(&nb("broken.example"));
+        assert!(gate.enter(&nb("broken.example")).is_none(), "remembered");
+        assert!(
+            gate.enter(&nb("fine.example")).is_some(),
+            "other names are not"
+        );
         // Past its minute it may be tried again.
         gate.unproven
             .lock()
-            .insert("broken.example".into(), std::time::Instant::now());
-        assert!(gate.enter("broken.example").is_some());
+            .insert(nb("broken.example"), std::time::Instant::now());
+        assert!(gate.enter(&nb("broken.example")).is_some());
+    }
+
+    /// REQ: DNS-011 (fork #346) — an NSEC3 span holds a hash strictly between its ends, wrapping
+    /// for the chain's last record; a one-record chain holds every other hash.
+    #[test]
+    fn dns_011_nsec3_span_covers() {
+        assert!(span_covers("b", "d", "c"));
+        assert!(!span_covers("b", "d", "b"), "the owner itself exists");
+        assert!(!span_covers("b", "d", "d"));
+        assert!(!span_covers("b", "d", "e"));
+        assert!(span_covers("t", "c", "u"), "wraps past the end");
+        assert!(span_covers("t", "c", "a"), "wraps to the start");
+        assert!(!span_covers("t", "c", "m"));
+        assert!(span_covers("k", "k", "a"));
+        assert!(!span_covers("k", "k", "k"));
+        assert!(!span_covers("bb", "dd", "c"), "lengths differ");
     }
 
     /// REQ: DNS-011 (ADR-098) — base32hex (RFC 4648 §10 vectors, lowercase, unpadded).
@@ -1188,6 +1536,289 @@ mod depth_tests {
             !denies_ds_at_cut(&nsec3(&wrong, &[NS, T_NSEC3]), &apex),
             "another name's hash"
         );
+    }
+
+    /// REQ: DNS-011 (fork #346) — what an NSEC3 opt-out denial of a DS must show before it
+    /// proves an unsigned delegation (RFC 5155 §8.9, §8.3, §6; RFC 6840 §4.4), each condition
+    /// failing closed on its own.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::too_many_lines)]
+    fn dns_011_opt_out_ds_denial_conditions() {
+        use RecordType::{DNSKEY, DS, NS, NSEC3 as T_NSEC3, RRSIG, SOA};
+        use hickory_net::proto::dnssec::rdata::{NSEC3, RRSIG as Rrsig, SigInput};
+        use hickory_net::proto::dnssec::{Algorithm, Nsec3HashAlgorithm};
+        use hickory_net::proto::rr::SerialNumber;
+        struct Spec<'a> {
+            owner: Vec<u8>,
+            next: Vec<u8>,
+            zone: &'a str,
+            signer: Option<&'a str>,
+            opt_out: bool,
+            iterations: u16,
+            salt: Vec<u8>,
+            types: Vec<RecordType>,
+            proof: Proof,
+        }
+        let parent = Name::from_ascii("example.").unwrap();
+        let apex = Name::from_ascii("child.example.").unwrap();
+        let salt = b"\x12\x34".to_vec();
+        let hash = |name: &Name, iterations: u16| {
+            Nsec3HashAlgorithm::SHA1
+                .hash(&salt, name, iterations)
+                .unwrap()
+                .as_ref()
+                .to_vec()
+        };
+        let records = |specs: &[Spec<'_>]| {
+            let mut out = Vec::new();
+            for sp in specs {
+                let owner =
+                    Name::from_ascii(format!("{}.{}", base32hex(&sp.owner), sp.zone)).unwrap();
+                let n = NSEC3::try_new(
+                    Nsec3HashAlgorithm::SHA1,
+                    sp.opt_out,
+                    sp.iterations,
+                    sp.salt.clone(),
+                    sp.next.clone(),
+                    sp.types.iter().copied(),
+                )
+                .unwrap();
+                let mut r =
+                    Record::from_rdata(owner.clone(), 300, RData::DNSSEC(DNSSECRData::NSEC3(n)));
+                r.proof = sp.proof;
+                out.push(r);
+                if let Some(signer) = sp.signer {
+                    let input = SigInput {
+                        type_covered: T_NSEC3,
+                        algorithm: Algorithm::ED25519,
+                        num_labels: owner.num_labels(),
+                        original_ttl: 300,
+                        sig_expiration: SerialNumber::new(2),
+                        sig_inception: SerialNumber::new(1),
+                        key_tag: 1,
+                        signer_name: Name::from_ascii(signer).unwrap(),
+                    };
+                    let mut sig = Record::from_rdata(
+                        owner,
+                        300,
+                        RData::DNSSEC(DNSSECRData::RRSIG(Rrsig::from_sig(input, vec![0; 64]))),
+                    );
+                    sig.proof = sp.proof;
+                    out.push(sig);
+                }
+            }
+            out
+        };
+        // The closest encloser (the parent's apex) and a span around the child's hash.
+        // Its own span is one hash wide and not opt-out: only `covering` can prove anything.
+        let encloser = || Spec {
+            owner: hash(&parent, 1),
+            next: {
+                let mut n = hash(&parent, 1);
+                *n.last_mut().unwrap() = n.last().unwrap().wrapping_add(1);
+                n
+            },
+            zone: "example.",
+            signer: Some("example."),
+            opt_out: false,
+            iterations: 1,
+            salt: salt.clone(),
+            types: vec![NS, SOA, RRSIG, DNSKEY, T_NSEC3],
+            proof: Proof::Secure,
+        };
+        let h = hash(&apex, 1);
+        let (below, above) = {
+            let (mut b, mut a) = (h.clone(), h.clone());
+            // The neighbours of the child's hash (it is neither all zeros nor all ones).
+            *b.last_mut().unwrap() = b.last().unwrap().wrapping_sub(1);
+            *a.last_mut().unwrap() = a.last().unwrap().wrapping_add(1);
+            (b, a)
+        };
+        let covering = || Spec {
+            owner: below.clone(),
+            next: above.clone(),
+            opt_out: true,
+            types: vec![NS],
+            ..encloser()
+        };
+        let proves = |specs: Vec<Spec<'_>>| opt_out_denies_ds(&records(&specs), &apex);
+        assert!(proves(vec![encloser(), covering()]), "the opt-out denial");
+        assert!(proves(vec![covering(), encloser()]), "in any order");
+        assert!(
+            !proves(vec![
+                encloser(),
+                Spec {
+                    opt_out: false,
+                    ..covering()
+                }
+            ]),
+            "a span without opt-out proves the name doesn't exist, not an unsigned delegation"
+        );
+        for proof in [Proof::Insecure, Proof::Bogus, Proof::Indeterminate] {
+            assert!(
+                !proves(vec![
+                    encloser(),
+                    Spec {
+                        proof,
+                        ..covering()
+                    }
+                ]),
+                "a covering record that isn't validated ({proof:?})"
+            );
+            assert!(
+                !proves(vec![
+                    Spec {
+                        proof,
+                        ..encloser()
+                    },
+                    covering()
+                ]),
+                "an encloser record that isn't validated ({proof:?})"
+            );
+        }
+        assert!(
+            !proves(vec![
+                encloser(),
+                Spec {
+                    signer: None,
+                    ..covering()
+                }
+            ]),
+            "no signature from the zone"
+        );
+        assert!(
+            !proves(vec![
+                encloser(),
+                Spec {
+                    signer: Some("."),
+                    ..covering()
+                }
+            ]),
+            "signed by another zone"
+        );
+        assert!(
+            !proves(vec![
+                Spec {
+                    zone: "other.",
+                    signer: Some("other."),
+                    ..encloser()
+                },
+                Spec {
+                    zone: "other.",
+                    signer: Some("other."),
+                    ..covering()
+                },
+            ]),
+            "records of a zone that isn't the parent"
+        );
+        assert!(
+            !proves(vec![
+                encloser(),
+                Spec {
+                    zone: "child.example.",
+                    signer: Some("child.example."),
+                    ..covering()
+                }
+            ]),
+            "records of two zones"
+        );
+        assert!(
+            !proves(vec![
+                Spec {
+                    iterations: 51,
+                    owner: hash(&parent, 51),
+                    ..encloser()
+                },
+                Spec {
+                    iterations: 51,
+                    ..covering()
+                },
+            ]),
+            "more iterations than the soft limit prove nothing"
+        );
+        assert!(
+            !proves(vec![
+                encloser(),
+                Spec {
+                    salt: vec![9],
+                    ..covering()
+                }
+            ]),
+            "mixed hash parameters"
+        );
+        assert!(
+            !proves(vec![
+                encloser(),
+                covering(),
+                Spec {
+                    owner: h.clone(),
+                    types: vec![NS, DS, RRSIG],
+                    ..encloser()
+                },
+            ]),
+            "a record matching the child (a signed delegation) wins over any span"
+        );
+        assert!(
+            !proves(vec![
+                encloser(),
+                covering(),
+                Spec {
+                    owner: h.clone(),
+                    types: vec![NS],
+                    ..encloser()
+                }
+            ]),
+            "a matching record is judged by the cut check, not as opt-out"
+        );
+        assert!(!proves(vec![covering()]), "no closest encloser");
+        assert!(
+            !proves(vec![
+                Spec {
+                    types: vec![NS, RRSIG],
+                    ..encloser()
+                },
+                covering()
+            ]),
+            "a closest encloser that is itself a delegation"
+        );
+        assert!(
+            !proves(vec![
+                Spec {
+                    types: vec![RecordType::DNAME, RRSIG],
+                    ..encloser()
+                },
+                covering()
+            ]),
+            "a closest encloser with a DNAME"
+        );
+        assert!(
+            !proves(vec![
+                encloser(),
+                Spec {
+                    owner: above.clone(),
+                    next: vec![0xff; 20],
+                    ..covering()
+                }
+            ]),
+            "a span that doesn't hold the child's hash"
+        );
+        assert!(!opt_out_denies_ds(&[], &apex), "no records");
+        assert!(
+            !opt_out_denies_ds(&records(&[encloser(), covering()]), &parent),
+            "the zone's own apex is not below its parent"
+        );
+        // RFC 5155 §8.6: the next closer name may be an empty non-terminal above the child.
+        let deep = Name::from_ascii("child.ent.example.").unwrap();
+        let he = hash(&Name::from_ascii("ent.example.").unwrap(), 1);
+        let (mut b, mut a) = (he.clone(), he);
+        *b.last_mut().unwrap() = b.last().unwrap().wrapping_sub(1);
+        *a.last_mut().unwrap() = a.last().unwrap().wrapping_add(1);
+        let span = Spec {
+            owner: b,
+            next: a,
+            ..covering()
+        };
+        assert!(opt_out_denies_ds(&records(&[encloser(), span]), &deep));
     }
 
     /// REQ: DNS-011 (ADR-098) — the depth limit is indeterminate; other errors stay bogus.
@@ -1391,6 +2022,24 @@ mod tests {
         assert!(!v.covers("printer.home.arpa"));
         assert!(v.covers("notcorp.example"), "a suffix match is by label");
         assert!(v.covers("example.com"));
+        // REQ: DNS-011 (fork #362 review) — by wire label: a label holding a dot is not under
+        // the anchor its text ends with.
+        assert!(v.covers("x\\.corp.example"), "two labels under example");
+        assert!(v.covers("a.x\\.corp.example"));
+        assert!(!v.covers("a\\.b.corp.example"), "under corp.example");
+        assert!(!v.covers_name(&NameBuf::from_presentation("NAS.Corp.Example.").unwrap()));
+        assert!(
+            v.covers("bad..name"),
+            "a name that can't be parsed is validated"
+        );
+        // An anchor that isn't a name exempts nothing.
+        let v = Validator::new(
+            &["bad..anchor".into(), String::new(), ".".into()],
+            Arc::default(),
+        );
+        assert!(v.covers("anchor"));
+        assert!(v.covers("x.bad..anchor"));
+        assert!(v.covers("example.com"), "the root is never an anchor");
     }
 
     #[test]

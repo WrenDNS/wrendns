@@ -237,6 +237,8 @@ enum Read {
     ConfigEntries {
         kind: Option<String>,
     },
+    /// REQ: API-002, CLU-002 (#349) — the primary's quick rules, as a replica's `ETag` names them.
+    Rules,
     /// REQ: DNS-006 (T6.13) — the peer's own cache: counters, a lookup, a flush.
     CacheStats,
     /// T7.1 — pauses.
@@ -515,6 +517,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         } => serde_json::to_vec(&b.queries(&params, from_us, to_us, limit).map_err(text)?),
         Read::ConfigVersion => serde_json::to_vec(&b.config_version()),
         Read::ConfigEntries { kind } => serde_json::to_vec(&b.config_entries(kind.as_deref())),
+        Read::Rules => serde_json::to_vec(&b.rules()),
         Read::CacheStats => serde_json::to_vec(&b.cache_stats()),
         Read::BlockingState => serde_json::to_vec(&b.blocking_state()),
         Read::BlockingPause { group, minutes } => serde_json::to_vec(
@@ -3892,7 +3895,17 @@ impl Backend for Federated {
     }
     // REQ: FLT-005 (T6.12) — quick rules are shared configuration: this node's copy is the
     // cluster's. (Without this, the trait's empty default hid them on clustered nodes.)
+    // REQ: CLU-002, API-002 (#349) - a replica's rules are the primary's, as its ETag is: a write
+    // with `If-Match` from a read here is then checked against the same configuration. Without a
+    // reachable primary, this node's own rules.
     fn rules(&self) -> Vec<wrendns_api::model::RuleInfo> {
+        if !self.cluster.is_primary()
+            && let Some(primary) = self.cluster.reachable_primary()
+            && let Some(Ok(body)) = self.call_one(&primary, &Read::Rules, DEADLINE)
+            && let Ok(v) = serde_json::from_slice::<Vec<wrendns_api::model::RuleInfo>>(&body)
+        {
+            return v;
+        }
         self.local.rules()
     }
     // REQ: CLU-002 — a replica forwards configuration writes to the primary (T5.7).
@@ -4720,6 +4733,7 @@ mod ephemeral_tests {
         assert!(!changes_state(&Read::BlockingState));
         assert!(!changes_state(&Read::ConfigVersion));
         assert!(!changes_state(&Read::ConfigEntries { kind: None }));
+        assert!(!changes_state(&Read::Rules));
         assert!(!changes_state(&Read::Timeseries {
             step: Step::Minute,
             from_s: 0,
