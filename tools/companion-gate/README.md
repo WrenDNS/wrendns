@@ -4,7 +4,7 @@
 
 This directory is the test bench for **T31.19, the gate** of milestone M31 (ADR-1121, design
 `docs/design/companion-plugins.md` section 5). It is a throwaway: nothing here is product code,
-it is not part of the node's build or the UI bundle, and it is not in the required CI checks.
+it is not part of the node's build or the UI bundle, and the companion job of .github/workflows/pr.yml runs its Chromium specs on pull requests that touch these tools (T31.23).
 
 - `stubs/stubs.mjs`: a **stub node** and a **stub companion**, plain Node.js (`node:https`),
   no dependencies.

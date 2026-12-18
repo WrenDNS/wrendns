@@ -1068,3 +1068,46 @@ async fn api_906_t31_21_ticket_refusals_rate_limit_and_step_up() {
     assert_eq!(v_rl["code"], "rate_limited");
     assert!(hdrs_rl.contains_key(header::RETRY_AFTER));
 }
+
+// REQ: DSC-918 (T31.24, owner decision 2026-12-18) — with a CMDB companion (registry entry `cmdb`)
+// registered and enabled, the node refuses the CMDB's manual changes with 409 `companion_owns_cmdb`,
+// a dry run included; a disabled companion, or none, leaves them as they were.
+#[tokio::test]
+async fn dsc_918_a_registered_cmdb_companion_owns_the_manual_changes() {
+    let (app, fake) = app();
+    let id = format!("ci_{:032x}", 1);
+    let other = format!("ci_{:032x}", 2);
+    let merge = serde_json::json!({ "into": other });
+
+    // No companion: the request reaches the CMDB, which this fake node does not run (503), not 409.
+    let req = app.signed_in(
+        "POST",
+        &format!("/api/v1/cmdb/cis/{id}/merge"),
+        merge.clone(),
+    );
+    let (s, _, v) = send(&app, req).await;
+    assert_ne!(v["reason"], "companion_owns_cmdb", "{v}");
+    assert_ne!(s, StatusCode::CONFLICT, "{v}");
+
+    *fake.companions.lock().unwrap() = vec![sample_entry("cmdb", "viewer", true)];
+    for dry in ["", "?dryRun=true"] {
+        let req = app.signed_in(
+            "POST",
+            &format!("/api/v1/cmdb/cis/{id}/merge{dry}"),
+            merge.clone(),
+        );
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["reason"], "companion_owns_cmdb", "{v}");
+    }
+
+    // Disabled: the companion owns nothing.
+    *fake.companions.lock().unwrap() = vec![sample_entry("cmdb", "viewer", false)];
+    let (s, _, v) = send(
+        &app,
+        app.signed_in("POST", &format!("/api/v1/cmdb/cis/{id}/merge"), merge),
+    )
+    .await;
+    assert_ne!(v["reason"], "companion_owns_cmdb", "{v}");
+    assert_ne!(s, StatusCode::CONFLICT, "{v}");
+}

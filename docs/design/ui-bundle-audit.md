@@ -159,3 +159,7 @@ Idea 1 was built, not as a lazy chunk (the gate counts every file in `ui/dist`, 
 ## Implemented: the brand glyphs as data (2026-11-30, T43.7)
 
 The updates from the UI (T43.7) did not fit: the gate was 503.8 KiB before them and 518.3 KiB with them, their sentences already moved into the glossary. The brand glyphs (the `brands-*.js` chunk, 23.4 KiB) are data and now go the glossary's way: `ui/scripts/brand-icons.mjs` writes `ui/src/lib/icons/brands.json`, `wrendns-api` embeds it outside `ui/dist` and serves `/icons/brands.json` (the UI asks with a content hash, `max-age=3600`), and the icons fetch it when the first brand icon is drawn. Gate: 495.0 KiB with T43.7 (-23.3 KiB), 495.4 KiB with its review fixes. The binary carries the 57,963 bytes raw. See ADR-1125 point 25f and the ADR-1020 amendment of 2026-11-30.
+
+## Implemented: the Companions shell and the licence state (2026-12-18, T31.22)
+
+The companion pane (T31.22), its licence lines (API-906, T31.21) and the CMDB preset (T31.24) are in the build. Gate: 532.6 KiB gzipped over `ui/dist` (`npm run build`) against the 536 KiB budget of ADR-1147, so 3.4 KiB of headroom. The change that followed review (the card's licence line reads "could not read the cluster licence" when the cloud status fails, instead of "reading…") is measured at the same one-decimal figure with and without it: 532.6 KiB either way. The pane's own delta was about +0.8 KiB when it was built (recorded in spec/10 T31.22). Not measured: the image size (the UI is embedded in the binary; the Docker gate of ADR-916 is checked by CI).

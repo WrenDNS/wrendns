@@ -993,3 +993,185 @@ test('api_906 Stage 2 pass-through shell mode handles opaque iframe, affinity st
     await page.unroute('**/c/xdr/p/**');
   }
 });
+
+// REQ: API-906 (T31.21, T31.24; ADR-1121, DSC-918) — the licence line of a licensed companion, its
+// help topic, and the CMDB registry preset on the Companions card. The companion list and the cloud
+// status are answered by the test, so the lines show what the card reads from the node.
+test('api_906 t31_21 t31_24 licence lines with their help topic, and the CMDB preset', async () => {
+  const licensed = {
+    id: 'xdr-lic',
+    label: 'XDR licensed',
+    icon: 'inventory',
+    section: 'Companions',
+    pages: [{ id: 'home', label: 'Overview', path: '/' }],
+    origin: 'https://xdr.home.example.net',
+    open: 'tab',
+    state: 'available',
+    enabled: true,
+    product: 'xdr',
+  };
+  await page.route('**/api/v1/companions', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeDomain: 'home.example.net', companions: [licensed] }) }),
+  );
+  await page.route('**/api/v1/cloud/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ linked: true, platform: { entitlements: [{ product: 'xdr', edition: 'pro', state: 'licensed', notAfter: 0, daysLeft: 12 }] } }),
+    }),
+  );
+  try {
+    await page.goto('/#/settings?tab=companions');
+    const card = page.getByTestId('companions-card');
+    await expect(card.getByTestId('companion-row-xdr-lic')).toBeVisible({ timeout: 15_000 });
+    const line = card.getByTestId('companion-licence-xdr-lic');
+    await expect(line).toContainText('Licence: licensed (12 d left), pro edition');
+
+    // The line's ? opens the companion-licences topic.
+    await line.getByRole('button', { name: /^Help: / }).click();
+    const panel = page.getByTestId('help-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('Companion licence');
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+
+    // The CMDB preset fills the registry entry: id cmdb, label CMDB, section Devices, icon cmdb.
+    await card.getByTestId('companion-add-btn').click();
+    await card.getByTestId('companion-preset-cmdb').click();
+    await expect(card.getByTestId('companion-preset-note')).toBeVisible();
+    await expect(card.getByTestId('companion-id')).toHaveValue('cmdb');
+    await expect(card.getByTestId('companion-label')).toHaveValue('CMDB');
+    await expect(card.getByTestId('companion-product')).toHaveValue('');
+    await card.getByTestId('companion-add-btn').click();
+  } finally {
+    await page.unroute('**/api/v1/companions');
+    await page.unroute('**/api/v1/cloud/status');
+  }
+});
+
+// REQ: DSC-918 (T31.24) — a device's CMDB hint on Clients links to its CI in the shell
+// (`#/c/cmdb/ci/<uid>`) when the cmdb companion is registered; the link is absent without it.
+test('api_906 t31_24 Clients: a CMDB hint links to its CI when the cmdb companion is registered', async () => {
+  const uid = 'ci_0f1e2d3c4b5a69788796a5b4c3d2e1f0';
+  const client = {
+    name: 'office-printer',
+    source: 'api',
+    match: ['192.0.2.50'],
+    groups: [],
+    effectiveGroups: [],
+    cmdbHint: { uid, name: 'Office printer', class: 'printer', at: 1_764_547_200, stale: false, nameHidden: false },
+  };
+  const cmdb = {
+    id: 'cmdb',
+    label: 'CMDB',
+    icon: 'cmdb',
+    section: 'Devices',
+    pages: [{ id: 'home', label: 'Overview', path: '/' }],
+    origin: 'https://cmdb.home.example.net',
+    open: 'tab',
+    state: 'available',
+    enabled: true,
+  };
+  await page.route('**/api/v1/companions', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeDomain: 'home.example.net', companions: [cmdb] }) }),
+  );
+  await page.route('**/api/v1/clients', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [client] }) }),
+  );
+  try {
+    // A reload, so the shell reads the mocked companion list (a hash change keeps the list it had).
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    const hint = page.getByTestId('cmdb-hint').first();
+    await expect(hint).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('cmdb-open-ci').first()).toHaveAttribute('href', `#/c/cmdb/ci/${uid}`);
+  } finally {
+    await page.unroute('**/api/v1/companions');
+    await page.unroute('**/api/v1/clients');
+  }
+});
+
+// REQ: DSC-918 (T31.24) — the CMDB preset's registration carries the four CMDB scopes for the entry
+// `cmdb` only: the preview's body is read from the request, and another id that still has the preset
+// on the card is registered with the companion's own scope.
+test('api_906 t31_24 CMDB preset: the registration carries the four CMDB scopes for id cmdb only', async () => {
+  const CMDB_SCOPES = ['companion:self', 'cmdb:observe', 'cmdb:writeback', 'ops:cmdb_export', 'cmdb:alert'];
+  await page.route('**/api/v1/companions', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeDomain: 'home.example.net', companions: [] }) }),
+  );
+  try {
+    await page.goto('/#/settings?tab=companions');
+    const card = page.getByTestId('companions-card');
+    await expect(card.getByTestId('companions-empty')).toBeVisible({ timeout: 15_000 });
+
+    // id cmdb: the preview posts the registry entry with the four CMDB scopes.
+    await card.getByTestId('companion-add-btn').click();
+    await card.getByTestId('companion-preset-cmdb').click();
+    await card.getByTestId('companion-upstream').fill('https://cmdb.home.example.net');
+    await card.getByTestId('companion-address').fill('192.0.2.60');
+    const cmdbPreview = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/api/v1/guarded/companions/preview'));
+    await card.getByRole('button', { name: 'Review registration' }).click();
+    const cmdbBody = (await cmdbPreview).postDataJSON() as { value: { companion: { id: string; scopes: string[] }[] } };
+    const cmdbEntry = cmdbBody.value.companion.find((c) => c.id === 'cmdb');
+    expect(cmdbEntry, 'the preview carries the cmdb entry').toBeDefined();
+    expect([...(cmdbEntry?.scopes ?? [])].sort()).toEqual([...CMDB_SCOPES].sort());
+
+    // Another id with the preset still set: the entry gets the companion's own scope only.
+    await page.reload();
+    await expect(card.getByTestId('companions-empty')).toBeVisible({ timeout: 15_000 });
+    await card.getByTestId('companion-add-btn').click();
+    await card.getByTestId('companion-preset-cmdb').click();
+    await card.getByTestId('companion-id').fill('e2e-other');
+    await card.getByTestId('companion-upstream').fill('https://other.home.example.net');
+    await card.getByTestId('companion-address').fill('192.0.2.61');
+    const otherPreview = page.waitForRequest((r) => r.method() === 'POST' && r.url().includes('/api/v1/guarded/companions/preview'));
+    await card.getByRole('button', { name: 'Review registration' }).click();
+    const otherBody = (await otherPreview).postDataJSON() as { value: { companion: { id: string; scopes: string[] }[] } };
+    const otherEntry = otherBody.value.companion.find((c) => c.id === 'e2e-other');
+    expect(otherEntry?.scopes).toEqual(['companion:self']);
+    expect(otherBody.value.companion.find((c) => c.id === 'cmdb')).toBeUndefined();
+  } finally {
+    await page.unroute('**/api/v1/companions');
+  }
+});
+
+// REQ: DSC-918 (T31.24) — the negative case: with no cmdb companion registered (another companion is
+// registered instead), a device's CMDB hint still shows and no "Open in CMDB" link is offered.
+test('api_906 t31_24 Clients: no CMDB link without the cmdb companion registered', async () => {
+  const uid = 'ci_1a2b3c4d5e6f70818293a4b5c6d7e8f9';
+  const client = {
+    name: 'office-printer',
+    source: 'api',
+    match: ['192.0.2.51'],
+    groups: [],
+    effectiveGroups: [],
+    cmdbHint: { uid, name: 'Office printer', class: 'printer', at: 1_764_547_200, stale: false, nameHidden: false },
+  };
+  const other = {
+    id: 'xdr',
+    label: 'XDR',
+    icon: 'inventory',
+    section: 'Companions',
+    pages: [{ id: 'home', label: 'Overview', path: '/' }],
+    origin: 'https://xdr.home.example.net',
+    open: 'tab',
+    state: 'available',
+    enabled: true,
+  };
+  await page.route('**/api/v1/companions', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeDomain: 'home.example.net', companions: [other] }) }),
+  );
+  await page.route('**/api/v1/clients', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [client] }) }),
+  );
+  try {
+    await page.goto('/#/clients?tab=devices');
+    await page.reload();
+    await expect(page.getByTestId('cmdb-hint').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('cmdb-open-ci')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Open in CMDB' })).toHaveCount(0);
+  } finally {
+    await page.unroute('**/api/v1/companions');
+    await page.unroute('**/api/v1/clients');
+  }
+});

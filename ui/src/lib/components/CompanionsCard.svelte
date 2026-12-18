@@ -35,6 +35,13 @@
   let adoptExisting = $state(false);
   let discovery = $state<S['CompanionDiscovery'] | null>(null);
   let discoverBusy = $state(false);
+  // REQ: DSC-918 (T31.24) — the CMDB preset: the registry entry `cmdb` in section Devices with its four scopes.
+  let cmdbPreset = $state(false);
+  const CMDB_SCOPES = ['companion:self', 'cmdb:observe', 'cmdb:writeback', 'ops:cmdb_export', 'cmdb:alert'];
+  // REQ: API-906 (T31.21) — the cluster's licence state, read with the cloud status, for the licence lines.
+  let cloud = $state<S['CloudStatus'] | null>(null);
+  // Loading and failed are tracked apart: a failed read shows "could not read", never "reading…" forever.
+  let cloudFailed = $state(false);
 
   // Edit (T31.20): ordinary fields save through PATCH; a field the guarded row judges goes through the
   // guarded change, and a red mark shows where it widens (the node decides at the preview).
@@ -156,8 +163,38 @@
         window.dispatchEvent(new CustomEvent('wrendns:companions-changed'));
       })
       .catch((e) => (error = e));
+    api
+      .cloudStatus()
+      .then((res) => {
+        cloud = res;
+        cloudFailed = false;
+      })
+      .catch(() => {
+        cloud = null;
+        cloudFailed = true;
+      });
   }
   $effect(load);
+
+  // REQ: API-906 (T31.21) — the licence line for a companion that names a product: the cluster's
+  // linked state and the verified entitlement for that product, as the cloud status reports them.
+  function licenceFor(product: string): string {
+    if (cloudFailed) return 'Licence: could not read the cluster licence';
+    if (!cloud) return 'Licence: reading the cluster licence…';
+    if (!cloud.linked) return `Licence: ${product} needs a linked WrenDNS Cloud cluster; it stays off until then`;
+    const e = cloud.platform?.entitlements?.find((x) => x.product === product);
+    if (!e) return `Licence: no entitlement for ${product} on this cluster`;
+    return `Licence: ${e.state}${e.daysLeft != null ? ` (${e.daysLeft} d left)` : ''}, ${e.edition} edition`;
+  }
+
+  function usePreset() {
+    cmdbPreset = true;
+    id = 'cmdb';
+    label = 'CMDB';
+    section = 'Devices';
+    icon = 'cmdb';
+    product = '';
+  }
 
   const parsedAddresses = $derived(
     addressText
@@ -207,7 +244,8 @@
       pages,
       min_role: minRole,
       claims: allowRelay ? ['name', 'address'] : ['name'],
-      scopes: ['companion:self'],
+      // The four CMDB scopes are for the registry entry `cmdb` only (the node refuses them elsewhere).
+      scopes: cmdbPreset && id.trim() === 'cmdb' ? CMDB_SCOPES : ['companion:self'],
       allow_relay: allowRelay,
       ...(product.trim() ? { product: product.trim() } : {}),
       enabled: true,
@@ -286,6 +324,7 @@
     adding = false;
     discovery = null;
     upstream = addressText = id = label = product = '';
+    cmdbPreset = false;
     adoptExisting = false;
     pages = [{ id: 'home', label: 'Overview', path: '/' }];
   }
@@ -479,6 +518,10 @@
               Found <strong>{discovery.manifest.name}</strong> ({discovery.manifest.version}, {discovery.manifest.publisher},
               {discovery.manifest.pages.length} page{discovery.manifest.pages.length === 1 ? '' : 's'}).
             {/if}
+            {#if discovery.manifest?.product}
+              <span class="muted" data-testid="companion-discovery-licence">{licenceFor(discovery.manifest.product)}</span>
+              <HelpButton id="companion-licences" />
+            {/if}
           </p>
           {#if discovery.tls}
             <p class="muted">
@@ -520,9 +563,22 @@
         </label>
         <label class="small">TLS pin <input bind:value={tlsPin} placeholder="webpki" /></label>
         <label class="small">
+          Product ID (licensed companions only)
+          <input bind:value={product} placeholder="none" data-testid="companion-product" />
+        </label>
+        <label class="small">
           <input type="checkbox" bind:checked={allowRelay} data-testid="companion-allow-relay" />
           Allow through WrenDNS Cloud relay
         </label>
+      </div>
+      <div class="row">
+        <button class="small" onclick={usePreset} data-testid="companion-preset-cmdb">Use the CMDB preset</button>
+        <!-- Shown only while the id is `cmdb`: once the id changes, the save sends the default scopes, not the CMDB ones. -->
+        {#if cmdbPreset && id.trim() === 'cmdb'}
+          <span class="small muted" data-testid="companion-preset-note">
+            CMDB preset: id <code>cmdb</code>, section Devices, icon cmdb, and the four CMDB scopes (observe, write-back, export, alerts). No product ID: the CMDB needs no licence.
+          </span>
+        {/if}
       </div>
 
       <GuardedChange
@@ -563,6 +619,11 @@
                 <div class="mono">{c.upstream ?? c.origin}</div>
                 {#if c.managedName}
                   <div class="muted">Managed DNS: <code>{c.managedName}</code> ({(c.address ?? []).join(', ')})</div>
+                {/if}
+                {#if c.product}
+                  <div class="muted" data-testid={`companion-licence-${c.id}`}>
+                    {licenceFor(c.product)} <HelpButton id="companion-licences" />
+                  </div>
                 {/if}
                 {#if c.cert}
                   <div class="muted">Cert: {c.cert.daysLeft} d left{#if c.cert.warn} (renew soon){/if}</div>

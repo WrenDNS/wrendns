@@ -16,6 +16,7 @@
   import TabPanel from '../lib/components/TabPanel.svelte';
   import Drawer from '../lib/components/Drawer.svelte';
   import { compareHref } from '../lib/compare-actions';
+  import { cmdbCompanionOwns, cmdbHref } from '../lib/cmdb-target';
   import RhythmStrip from '../lib/components/RhythmStrip.svelte';
   import PolicyPanel from '../lib/components/PolicyPanel.svelte';
   import DeviceTimeline from '../lib/components/DeviceTimeline.svelte';
@@ -25,6 +26,8 @@
   import LocationBadge from '../lib/components/LocationBadge.svelte';
   import LocationFilter from '../lib/components/LocationFilter.svelte';
 
+  // REQ: DSC-918 (T31.24) — the registered, enabled CMDB companion (registry entry `cmdb`), if any.
+  const cmdbCompanion = $derived(cmdbCompanionOwns());
   let configured = $state<S['ClientInfo'][]>([]);
   let groups = $state<S['GroupInfo'][]>([]);
   const groupColor = (n: string) => flockCss(groups, n);
@@ -452,6 +455,10 @@
                           <span class="muted">(defined in the config file: change the name there)</span>
                         {/if}
                         <HelpButton id="cmdb-hint" />
+                        <!-- REQ: DSC-918 (T31.24) — with the cmdb companion registered, the device's CI opens in the shell. -->
+                        {#if cmdbCompanion}
+                          <a class="small" href={cmdbHref(h.uid)} data-testid="cmdb-open-ci">Open in CMDB</a>
+                        {/if}
                       </div>
                     {/if}
                     <!-- REQ: OPS-008, DSC-919 (T51.5) — own DHCPv4 lease or reservation, and admin Reserve action. -->

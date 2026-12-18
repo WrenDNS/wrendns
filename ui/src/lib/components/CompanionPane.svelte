@@ -26,9 +26,11 @@
     type TicketRefusedCode,
   } from '../companions.svelte';
   import { navigate } from '../router.svelte';
+  import { cmdbBuiltinHref } from '../cmdb-target';
   import { session } from '../session.svelte';
   import { watchTheme } from '../theme';
   import ErrorNote from './ErrorNote.svelte';
+  import HelpButton from './HelpButton.svelte';
 
   let {
     companion,
@@ -762,6 +764,19 @@
       <div class="notice warn small mt2" role="status" data-testid="companion-strip-note">{stripNote}</div>
     {/if}
   </header>
+
+  {#if companion.id === 'cmdb' && (companion.state !== 'available' || frameError)}
+    <!-- REQ: DSC-918 (T31.24, owner decision 2026-12-18) — a CMDB companion that is down keeps the CMDB: the
+         notice opens the built-in CMDB read-only (it offers no changes while the companion is registered). -->
+    <div class="card notice warn" role="status" data-testid="cmdb-down-notice">
+      <p>
+        The CMDB companion is not answering{companion.state !== 'available' ? ` (${companion.state})` : ''}. It still owns the CMDB,
+        so changes wait for it. The built-in CMDB opens read-only:
+        <a href={cmdbBuiltinHref(null, true)} data-testid="cmdb-readonly-link">Open the built-in CMDB (read-only)</a>.
+        <HelpButton id="cmdb-companion" />
+      </p>
+    </div>
+  {/if}
 
   {#if companion.open === 'home_only'}
     <div class="card notice" data-testid="companion-home-only">

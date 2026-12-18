@@ -114,9 +114,22 @@ Framing same-site companions requires strict cookie and request isolation on the
 - **Licensed companions** (manifest declares a `product` identifier, such as WrenHub) require the cluster to be linked to **WrenDNS Cloud** and verified by a cloud-signed entitlement (`ADR-1121` point 17, `T36.18`).
   - WrenDNS never sends companion data to the cloud; it only checks tenant entitlements at registration, daily, and on demand.
   - Once verified, companions keep operating through internet outages under the node's bounded billing (7 days) and offline (30 days) grace periods.
-  - Until the platform entitlement channel (`T36.18`) is live, `GET /api/v1/companions/self/entitlement` answers `404 not_in_version_1` and unlinked clusters cannot enable licensed companions.
+  - The Companions card shows a **licence line** under each licensed companion: the cluster's state for its product (for example `licensed (12 d left)`), or that the cluster must be linked, or that it holds no entitlement for the product. Its **?** opens the `companion-licences` help topic.
+  - `GET /api/v1/companions/self/entitlement` answers `200` with the signed entitlement for a licensed companion with a current or in-grace entitlement, `403 companion_needs_cloud_link` or `403 companion_not_licensed` otherwise, and `404 not_in_version_1` for a companion with no product. An unlinked cluster cannot enable a licensed companion.
+- **The CMDB preset.** Settings → Companions → **Add companion** → **Use the CMDB preset** fills the registry entry `cmdb` (section Devices, icon `cmdb`) with its four CMDB scopes (observe, write-back, export, alerts). The node refuses those scopes on any other ID. Its pairing bundle is issued from the same card (**Pairing bundle** on its row).
 
 ---
+
+## 7A. The CMDB companion owns the CMDB
+
+The CMDB companion is the registry entry `cmdb` (section `Devices`, icon `cmdb`; the CMDB preset on the Companions card fills it in). While it is registered and enabled, it owns the CMDB, whatever its health:
+
+- **The menu.** Devices, CMDB opens the companion at `#/c/cmdb`, and a device's CI opens at `#/c/cmdb/ci/<uid>`. The built-in CMDB entry leaves the menu and the companion's entry takes its place.
+- **Old addresses.** `#/cmdb` and `#/cmdb?ci=<id>` forward to the companion's root and to `#/c/cmdb/ci/<id>`. The node keeps each CI's uid, so an old link names the same CI.
+- **The node refuses changes.** Linking, unlinking, merging and splitting a record, dry runs included, answer 409 `companion_owns_cmdb` on the node while the companion is registered and enabled. Its settings and the observation feed are unchanged.
+- **A companion that is down.** It keeps the CMDB, so the node does not take it back. Its notice opens the built-in CMDB read-only (`#/cmdb?readonly=1`): the records can be read, and no link, unlink, move, merge, split or proposal merge is offered.
+
+With no CMDB companion registered, the built-in CMDB works as before. Its address and its changes are the node's own.
 
 ## 8. Disabling, removing, and troubleshooting
 

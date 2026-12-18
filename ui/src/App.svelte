@@ -24,6 +24,8 @@
   // REQ: API-906 (T31.22, ADR-1121) — companion pane host, menu store, and new-tab launch view.
   import CompanionPane from './lib/components/CompanionPane.svelte';
   import CompanionLaunch from './pages/CompanionLaunch.svelte';
+  // REQ: DSC-918 (T31.24) — with the CMDB companion registered, Devices -> CMDB opens it and old CMDB links forward.
+  import { cmdbCompanionOwns, cmdbForward } from './lib/cmdb-target';
   import {
     companionsState,
     companionShellHash,
@@ -133,6 +135,16 @@
       : sections,
   );
   const current = $derived(pages.find((p) => p.path === route.path) ?? pages[0]);
+  // REQ: DSC-918 (T31.24, owner decision 2026-12-18) — the CMDB companion owns the CMDB: its entry takes the
+  // built-in CMDB's place in the menu (or its own section's), and the built-in address forwards to it.
+  const cmdbOwned = $derived(cmdbCompanionOwns());
+  const cmdbEntry = $derived(cmdbOwned ? enabledCompanions.find((c) => c.id === 'cmdb') ?? null : null);
+  // The Devices slot where the built-in CMDB sat: the companion's entry is drawn there, not again below.
+  const cmdbInSlot = $derived(cmdbEntry !== null && cmdbEntry.section === 'Devices');
+  $effect(() => {
+    const to = cmdbForward(route.path, route.params);
+    if (to) navigate(to, undefined, true);
+  });
 
   let menuOpen = $state(false);
   let info = $state<S['SystemInfo'] | null>(null);
@@ -273,40 +285,48 @@
     {/if}
     <nav class="side" aria-label="Main">
       <a class="brand" href="#/" onclick={closeMenu} aria-label="WrenDNS, home"><span class="full"><Logo /></span><span class="mini"><Logo variant="mark" /></span></a>
-      {#each allSections as sec (sec)}
-        <div class="section">{sec}</div>
-        {#each pages.filter((p) => p.section === sec) as p (p.path)}
-          <a class="nav" href={href(p.path)} aria-current={!companionTarget && current.path === p.path ? 'page' : undefined} onclick={closeMenu}>
-            <Icon name={p.icon} /> <span>{p.label}</span>
-            {#if badges[p.path]}
-              <b class="count" class:alert={p.path === '/lists'} title={p.path === '/lists' ? 'lists failing to download' : 'new anomalies in the last 24 hours (not acknowledged)'}>{badges[p.path]}</b>
+      {#snippet companionEntries(c: S['CompanionEntry'])}
+        {@const cPages = c.pages.slice(0, 16)}
+        {@const navPath = companionsState.activeId === c.id ? companionsState.activePath : companionTarget?.id === c.id ? companionTarget.route.path : ''}
+        {@const activePageId = companionTarget?.id === c.id ? longestPrefixPage(cPages, navPath) : null}
+        {#each cPages as cp (cp.id)}
+          <a
+            class="nav"
+            href={companionShellHash(c.id, { path: cp.path, query: '', fragment: '' })}
+            aria-current={activePageId === cp.id ? 'page' : undefined}
+            data-testid={`nav-companion-${c.id}-${cp.id}`}
+            onclick={() => {
+              markCompanionMenuClick();
+              closeMenu();
+            }}
+          >
+            <Icon name={c.icon} />
+            <span>{cPages.length === 1 ? c.label : `${c.label} · ${cp.label}`}</span>
+            {#if c.open === 'home_only'}
+              <b class="count" title="Available at home">Home</b>
+            {:else if c.state !== 'available'}
+              <b class="count" class:alert={c.state === 'unavailable' || c.state === 'licence_ended'} title={`Companion state: ${c.state}`}>!</b>
             {/if}
           </a>
         {/each}
-        {#each enabledCompanions.filter((c) => c.section === sec) as c (c.id)}
-          {@const cPages = c.pages.slice(0, 16)}
-          {@const navPath = companionsState.activeId === c.id ? companionsState.activePath : companionTarget?.id === c.id ? companionTarget.route.path : ''}
-          {@const activePageId = companionTarget?.id === c.id ? longestPrefixPage(cPages, navPath) : null}
-          {#each cPages as cp (cp.id)}
-            <a
-              class="nav"
-              href={companionShellHash(c.id, { path: cp.path, query: '', fragment: '' })}
-              aria-current={activePageId === cp.id ? 'page' : undefined}
-              data-testid={`nav-companion-${c.id}-${cp.id}`}
-              onclick={() => {
-                markCompanionMenuClick();
-                closeMenu();
-              }}
-            >
-              <Icon name={c.icon} />
-              <span>{cPages.length === 1 ? c.label : `${c.label} · ${cp.label}`}</span>
-              {#if c.open === 'home_only'}
-                <b class="count" title="Available at home">Home</b>
-              {:else if c.state !== 'available'}
-                <b class="count" class:alert={c.state === 'unavailable' || c.state === 'licence_ended'} title={`Companion state: ${c.state}`}>!</b>
+      {/snippet}
+      {#each allSections as sec (sec)}
+        <div class="section">{sec}</div>
+        {#each pages.filter((p) => p.section === sec) as p (p.path)}
+          {#if p.path === '/cmdb' && cmdbOwned}
+            <!-- REQ: DSC-918 (T31.24) — the built-in CMDB leaves the menu while the companion owns it: its entry is here. -->
+            {#if cmdbInSlot && cmdbEntry}{@render companionEntries(cmdbEntry)}{/if}
+          {:else}
+            <a class="nav" href={href(p.path)} aria-current={!companionTarget && current.path === p.path ? 'page' : undefined} onclick={closeMenu}>
+              <Icon name={p.icon} /> <span>{p.label}</span>
+              {#if badges[p.path]}
+                <b class="count" class:alert={p.path === '/lists'} title={p.path === '/lists' ? 'lists failing to download' : 'new anomalies in the last 24 hours (not acknowledged)'}>{badges[p.path]}</b>
               {/if}
             </a>
-          {/each}
+          {/if}
+        {/each}
+        {#each enabledCompanions.filter((c) => c.section === sec && !(cmdbInSlot && c.id === 'cmdb')) as c (c.id)}
+          {@render companionEntries(c)}
         {/each}
       {/each}
       <!-- On phones the header has no room: the detail level lives in the menu. -->

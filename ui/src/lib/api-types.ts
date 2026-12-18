@@ -23969,7 +23969,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The record is on that device already, or an Idempotency-Key reused for another request. */
+            /** @description `companion_owns_cmdb` while a CMDB companion is registered; the record is on that device already, or an Idempotency-Key reused for another request. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -24035,7 +24035,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A device cannot be merged into itself. */
+            /** @description `companion_owns_cmdb` while a CMDB companion is registered; a device cannot be merged into itself. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -24101,7 +24101,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description A record is not on this device, or every interface would move. */
+            /** @description `companion_owns_cmdb` while a CMDB companion is registered; a record is not on this device, or every interface would move. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -24167,7 +24167,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The record is not linked, or is the only interface of its device. */
+            /** @description `companion_owns_cmdb` while a CMDB companion is registered; the record is not linked, or is the only interface of its device. */
             409: {
                 headers: {
                     [name: string]: unknown;
