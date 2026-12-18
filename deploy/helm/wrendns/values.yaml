@@ -311,6 +311,64 @@ networkPolicy:
   apiFrom: []
   metricsFrom: []
 
+# REQ: DSC-918, DSC-920 (T31.11c; ADR-1118 point 9) - the optional CMDB companion (wrendns-cmdb): its
+# own Deployment, Service and volume beside the node. Off by default. It pulls the node's
+# observations from this release's API Service (or nodeUrl) with a node token from a Secret; until
+# that Secret is named it starts with the pull off and says so (its status page and health probe).
+# Pair it with WrenDNS after the install (docs/running.md, "The CMDB companion"):
+#   kubectl exec deploy/<release>-wrendns-cmdb -- wrendns-cmdb pair --bundle /var/lib/wrendns-cmdb/bundle.json
+cmdb:
+  enabled: false
+  image:
+    repository: ghcr.io/nbacheller/wrendns-cmdb
+    # Default: the chart's appVersion (the companion is published with the node, same tags).
+    tag: ""
+    pullPolicy: IfNotPresent
+  # The node to pull from. Empty: this release's API Service (http://<release>-wrendns-api:8053).
+  nodeUrl: ""
+  # A Secret holding a WrenDNS agent token with the scope cmdb:observe, mounted read-only (mode
+  # 0400) at /etc/wrendns-cmdb-token, outside the data directory. Empty: no token, the pull is off.
+  nodeToken:
+    existingSecret: ""
+    key: token
+  # More WRENDNS_CMDB_* settings (e.g. WRENDNS_CMDB_MAX_DISK_MIB, WRENDNS_CMDB_SKIP_NODE_IMPORT).
+  extraEnv: []
+  service:
+    # The companion's pages and API. Put an Ingress with TLS in front of it for its https:// address.
+    type: ClusterIP
+    port: 8090
+  persistence:
+    # The store (observations, items, the crosswalk) and its backups.
+    enabled: true
+    size: 1Gi
+    storageClass: ""
+    accessModes: [ReadWriteOnce]
+    existingClaim: ""
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi  # idle is under 24 MiB (its gate)
+    limits:
+      cpu: 500m
+      memory: 192Mi  # 96 MiB at 2,000 devices (its gate), with room
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podSecurityContext:
+    fsGroup: 65532
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsUser: 65532
+    runAsGroup: 65532
+    runAsNonRoot: true
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+
 podAnnotations: {}
 podLabels: {}
 nodeSelector: {}

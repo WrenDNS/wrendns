@@ -6,7 +6,53 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 use crate::store::DEFAULT_MAX_DISK_MIB;
+
+/// The listener when neither `--listen` nor `WRENDNS_CMDB_LISTEN` names one: the loopback
+/// address. The image sets `WRENDNS_CMDB_LISTEN=0.0.0.0:8090` (T31.11c), so a container is
+/// reachable through its published port; a native install stays on loopback.
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8090";
+
+/// REQ: DSC-918 (T31.11c) - how the node token stands, for the status and the settings page: a
+/// first start has no token yet (the companion is paired and given one afterwards), and that is
+/// not an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenState {
+    /// No token file and no `WRENDNS_CMDB_NODE_TOKEN`.
+    #[default]
+    None,
+    /// A token was read.
+    Set,
+    /// The token file is named but does not exist (yet).
+    Missing,
+    /// The token file exists but cannot be read (its owner or mode), or is empty.
+    Unreadable,
+}
+
+/// REQ: DSC-918 (T31.11c) - what the companion runs with, as `GET /api/v1/status` shows it under
+/// `settings` (the settings page reads it). Secrets are never in it: only whether a token is set.
+#[derive(Debug, Clone, Default, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // a view for the status, not a state machine
+pub struct Settings {
+    pub listen: String,
+    pub data_dir: String,
+    pub node_url: Option<String>,
+    pub peer: String,
+    pub node_ca: bool,
+    pub node_token: TokenState,
+    pub node_token_file: Option<String>,
+    /// Why the token file was not used, in words (no secret in it).
+    pub node_token_problem: Option<String>,
+    /// The token file can be read by others than its owner (a mode other than 0400 or 0600).
+    pub node_token_file_open: bool,
+    /// The pull runs: a node address and a token.
+    pub pull: bool,
+    pub max_disk_mib: u64,
+    pub skip_node_import: bool,
+}
 
 /// Whether this build may run with the development-only sign-in: a build made with the cargo
 /// feature `dev-signin` (off by default) and with debug assertions on. A release build, or a
@@ -26,6 +72,11 @@ pub struct Config {
     pub node_url: Option<String>,
     /// A node API token with the scope `cmdb:observe`.
     pub node_token: Option<String>,
+    /// REQ: DSC-918 (T31.11c) - the token file, and how reading it went.
+    pub node_token_file: Option<String>,
+    pub node_token_state: TokenState,
+    pub node_token_problem: Option<String>,
+    pub node_token_file_open: bool,
     /// A PEM file with the CA the node's certificate chains to.
     pub node_ca: Option<PathBuf>,
     /// The name the node's records are kept under (their `origin`).
@@ -47,6 +98,7 @@ impl std::fmt::Debug for Config {
             .field("listen", &self.listen)
             .field("node_url", &self.node_url)
             .field("node_token", &self.node_token.as_ref().map(|_| "set"))
+            .field("node_token_state", &self.node_token_state)
             .field("dev_token", &self.dev_token.as_ref().map(|_| "set"))
             .field("skip_node_import", &self.skip_node_import)
             .finish_non_exhaustive()
@@ -75,20 +127,25 @@ impl Config {
         };
         let data_dir = flag("--data-dir", "WRENDNS_CMDB_DATA_DIR")
             .unwrap_or_else(|| "/var/lib/wrendns-cmdb".into());
-        let listen =
-            flag("--listen", "WRENDNS_CMDB_LISTEN").unwrap_or_else(|| "127.0.0.1:8090".into());
+        let listen = flag("--listen", "WRENDNS_CMDB_LISTEN")
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_LISTEN.into());
         let listen: SocketAddr = listen
+            .trim()
             .parse()
             .map_err(|e| format!("--listen `{listen}`: {e}"))?;
-        let node_url = flag("--node-url", "WRENDNS_CMDB_NODE_URL");
-        let node_token = flag("--node-token-file", "WRENDNS_CMDB_NODE_TOKEN_FILE")
-            .map(|p| {
-                std::fs::read_to_string(&p)
-                    .map(|s| s.trim().to_owned())
-                    .map_err(|e| format!("the node token file `{p}`: {e}"))
-            })
-            .transpose()?
-            .or_else(|| env("WRENDNS_CMDB_NODE_TOKEN"));
+        // An empty value (a compose file's `${WRENDNS_CMDB_NODE_URL:-}`) is no node.
+        let node_url = flag("--node-url", "WRENDNS_CMDB_NODE_URL")
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty());
+        // REQ: DSC-918 (T31.11c) - a token file that is named but missing or unreadable does not
+        // stop the companion: a first start runs before the companion is paired and given its
+        // token. It starts without the pull and says why (the status, the settings page, the
+        // log); the token is read again at the next start.
+        let token_file = flag("--node-token-file", "WRENDNS_CMDB_NODE_TOKEN_FILE")
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty());
+        let token = Token::read(token_file.as_deref(), &env);
         let max_disk_mib = flag("--max-disk-mib", "WRENDNS_CMDB_MAX_DISK_MIB")
             .map(|v| {
                 v.parse::<u64>()
@@ -131,13 +188,121 @@ impl Config {
                 .or_else(|| node_url.as_deref().map(peer_of))
                 .unwrap_or_default(),
             node_url,
-            node_token,
+            node_token: token.value,
+            node_token_file: token_file,
+            node_token_state: token.state,
+            node_token_problem: token.problem,
+            node_token_file_open: token.open,
             node_ca: flag("--node-ca", "WRENDNS_CMDB_NODE_CA").map(PathBuf::from),
             max_disk_mib,
             dev_token,
             skip_node_import,
         })
     }
+}
+
+impl Config {
+    /// REQ: DSC-918 (T31.11c) - the settings as the status shows them.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            listen: self.listen.to_string(),
+            data_dir: self.data_dir.display().to_string(),
+            node_url: self.node_url.clone(),
+            peer: self.peer.clone(),
+            node_ca: self.node_ca.is_some(),
+            node_token: self.node_token_state,
+            node_token_file: self.node_token_file.clone(),
+            node_token_problem: self.node_token_problem.clone(),
+            node_token_file_open: self.node_token_file_open,
+            pull: self.node_url.is_some() && self.node_token.is_some(),
+            max_disk_mib: self.max_disk_mib,
+            skip_node_import: self.skip_node_import,
+        }
+    }
+}
+
+/// The node token and how reading it went.
+struct Token {
+    value: Option<String>,
+    state: TokenState,
+    problem: Option<String>,
+    open: bool,
+}
+
+impl Token {
+    /// The token from `file` (when named), else from `WRENDNS_CMDB_NODE_TOKEN`.
+    fn read(file: Option<&str>, env: &impl Fn(&str) -> Option<String>) -> Self {
+        let mut t = Self {
+            value: None,
+            state: TokenState::None,
+            problem: None,
+            open: false,
+        };
+        if let Some(p) = file {
+            match read_token_file(p) {
+                Ok((v, open)) => {
+                    t.value = Some(v);
+                    t.state = TokenState::Set;
+                    t.open = open;
+                }
+                Err((state, why)) => {
+                    t.state = state;
+                    t.problem = Some(why);
+                }
+            }
+        }
+        if t.value.is_none()
+            && let Some(v) = env("WRENDNS_CMDB_NODE_TOKEN")
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        {
+            t.value = Some(v);
+            t.state = TokenState::Set;
+            t.problem = None;
+        }
+        t
+    }
+}
+
+/// Reads the node token file: the token, and whether others than its owner may read the file.
+/// A missing file is [`TokenState::Missing`]; any other failure, or an empty file, is
+/// [`TokenState::Unreadable`].
+fn read_token_file(p: &str) -> Result<(String, bool), (TokenState, String)> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => {
+            let t = s.trim().to_owned();
+            if t.is_empty() {
+                return Err((
+                    TokenState::Unreadable,
+                    format!("the node token file `{p}` is empty"),
+                ));
+            }
+            Ok((t, file_is_open(p)))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err((
+            TokenState::Missing,
+            format!(
+                "the node token file `{p}` does not exist yet: the companion runs without the pull until it does (then restart it)"
+            ),
+        )),
+        Err(e) => Err((
+            TokenState::Unreadable,
+            format!(
+                "the node token file `{p}` cannot be read ({e}): it belongs to the companion's user (65532 in the image, wrendns-cmdb natively) with mode 0400"
+            ),
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn file_is_open(p: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o077 != 0)
+}
+
+#[cfg(not(unix))]
+fn file_is_open(_: &str) -> bool {
+    false
 }
 
 /// The host of a node address, for the name its records are kept under: no scheme, no user

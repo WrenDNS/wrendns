@@ -1,0 +1,152 @@
+{{- /*
+REQ: DSC-918, DSC-920 (T31.11c; ADR-1118 point 9) - the optional CMDB companion: its own
+Deployment (one replica: the store is one SQLite file), Service, PersistentVolumeClaim and the
+node token from a Secret. Off unless cmdb.enabled. It pulls from this release's API Service unless
+cmdb.nodeUrl names another node. Non-root (65532), read-only root, no capabilities; the probes ask
+/healthz on its port. Without cmdb.nodeToken.existingSecret it starts with the pull off and says so.
+*/ -}}
+{{- if .Values.cmdb.enabled }}
+{{- $name := printf "%s-cmdb" (include "wrendns.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- $p := .Values.cmdb.persistence }}
+{{- if and $p.enabled (not $p.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "wrendns.cmdbLabels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml $p.accessModes | nindent 4 }}
+  {{- with $p.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "wrendns.cmdbLabels" . | nindent 4 }}
+spec:
+  type: {{ .Values.cmdb.service.type }}
+  selector:
+    {{- include "wrendns.cmdbSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.cmdb.service.port }}
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "wrendns.cmdbLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # One store file: never two pods on it at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "wrendns.cmdbSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "wrendns.cmdbSelectorLabels" . | nindent 8 }}
+      {{- with .Values.cmdb.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.cmdb.podSecurityContext | nindent 8 }}
+      containers:
+        - name: wrendns-cmdb
+          image: "{{ .Values.cmdb.image.repository }}:{{ .Values.cmdb.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.cmdb.image.pullPolicy }}
+          args: ["serve"]
+          securityContext:
+            {{- toYaml .Values.cmdb.securityContext | nindent 12 }}
+          env:
+            - name: WRENDNS_LOG
+              value: info
+            - name: WRENDNS_CMDB_LISTEN
+              value: "0.0.0.0:8090"
+            - name: WRENDNS_CMDB_DATA_DIR
+              value: /var/lib/wrendns-cmdb
+            - name: WRENDNS_CMDB_NODE_URL
+              value: {{ .Values.cmdb.nodeUrl | default (printf "http://%s-api:%v" (include "wrendns.fullname" .) .Values.service.api.port) | quote }}
+            - name: WRENDNS_CMDB_NODE_TOKEN_FILE
+              value: /etc/wrendns-cmdb-token/{{ .Values.cmdb.nodeToken.key }}
+            {{- with .Values.cmdb.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8090
+              protocol: TCP
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            {{- toYaml .Values.cmdb.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/wrendns-cmdb
+            # The node token: read-only, mode 0400, outside the data directory.
+            - name: node-token
+              mountPath: /etc/wrendns-cmdb-token
+              readOnly: true
+      volumes:
+        - name: data
+          {{- if $p.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $p.existingClaim | default $name }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: node-token
+          {{- if .Values.cmdb.nodeToken.existingSecret }}
+          secret:
+            secretName: {{ .Values.cmdb.nodeToken.existingSecret }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.cmdb.nodeToken.key }}
+                path: {{ .Values.cmdb.nodeToken.key }}
+          {{- else }}
+          # No Secret named: an empty read-only directory, so the companion starts with the pull
+          # off and says the token file does not exist yet.
+          emptyDir:
+            sizeLimit: 1Mi
+          {{- end }}
+      {{- with .Values.cmdb.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cmdb.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cmdb.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

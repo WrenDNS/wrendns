@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DSC-918 (T31.11a; design `docs/design/cmdb-companion.md` sections 3.5 and 7.2) - the
 //! companion's own API: `POST /api/v1/observations` (external systems and imports),
-//! `POST /api/v1/import` (a JSON lines or CSV file), `GET /api/v1/status`, `GET /healthz`, and
-//! the node's health probe `GET /.well-known/wrendns-companion/v1/health` (contract section 8.8).
+//! `POST /api/v1/import` (a JSON lines or CSV file), `GET /api/v1/status`,
+//! `POST /api/v1/node-import/skip` (T31.11c: the settings page's form of
+//! `wrendns-cmdb skip-node-import`), `GET /healthz`, the node's health probe
+//! `GET /.well-known/wrendns-companion/v1/health` (contract section 8.8), and the companion's own
+//! pages ([`crate::ui`], T31.11c) on every other `GET`.
 //!
 //! Every route but `/healthz` and the health probe needs a sign-in (T31.11b, ADR-1121; [`crate::signin`]): a session
 //! made by the handoff from the node (the `__Host-wrendns_cmdb_session` cookie), or a node token
@@ -42,6 +45,8 @@ pub struct App {
     pub max_disk_mib: u64,
     /// The sign-in through the node, when the companion is paired.
     pub signin: Option<Arc<Signin>>,
+    /// REQ: DSC-918 (T31.11c) - what the companion runs with (the status's `settings`).
+    pub settings: Arc<crate::config::Settings>,
 }
 
 impl std::fmt::Debug for App {
@@ -58,7 +63,13 @@ pub fn router(app: App) -> Router {
         .route("/api/v1/status", get(status))
         .route("/api/v1/observations", post(post_observations))
         .route("/api/v1/import", post(post_import))
+        .route("/api/v1/node-import/skip", post(post_node_import_skip))
+        .route(
+            &format!("{}/embed", crate::signin::routes::PREFIX),
+            get(crate::ui::embed),
+        )
         .merge(crate::signin::routes::router())
+        .fallback(crate::ui::fallback)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
 }
@@ -71,6 +82,9 @@ pub const HEALTH_PATH: &str = "/.well-known/wrendns-companion/v1/health";
 pub const REASON_IMPORT_REFUSED: &str = "node_import_refused_grant_ops_cmdb_export";
 /// The health reason while the import fails for another reason (the node down, say).
 pub const REASON_IMPORT_WAITING: &str = "node_import_failing_pull_waits";
+/// REQ: DSC-918 (T31.11c) - the health reason while a node is configured but its token file is
+/// missing or unreadable: the companion runs, the pull is off.
+pub const REASON_NODE_TOKEN: &str = "node_token_missing_pull_off";
 
 /// REQ: DSC-920 (T31.11b review, item 1; contract v1 section 8.8) - `GET
 /// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "version", "time"}`, always
@@ -95,6 +109,11 @@ async fn health(State(app): State<App>) -> Response {
         } else {
             REASON_IMPORT_WAITING
         });
+    } else if app.settings.node_url.is_some()
+        && app.settings.node_token != crate::config::TokenState::Set
+    {
+        v["status"] = json!("degraded");
+        v["reason"] = json!(REASON_NODE_TOKEN);
     }
     Json(v).into_response()
 }
@@ -246,6 +265,9 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                     })),
                 },
                 "dev_signin": app.dev_token.is_some(),
+                // REQ: DSC-918 (T31.11c) - the settings page reads these.
+                "settings": &*app.settings,
+                "ui": crate::ui::built(),
                 "signin": signin,
                 "you": who,
             }))
@@ -326,6 +348,48 @@ async fn signed_in_body(app: &App, req: Request) -> Result<(axum::http::Uri, Byt
         )
     })?;
     Ok((parts.uri, bytes))
+}
+
+/// REQ: DSC-920, DSC-918 (T31.11c; the T31.11b review's item 1) - `POST
+/// /api/v1/node-import/skip` with `{"undo": bool}` (an empty body is `{}`): the settings page's
+/// form of `wrendns-cmdb skip-node-import [--undo]`. Operator. A waiting first start sees it within
+/// 5 s.
+async fn post_node_import_skip(State(app): State<App>, req: Request) -> Response {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(deny_unknown_fields)]
+    struct Skip {
+        #[serde(default)]
+        undo: bool,
+    }
+    let (_, body) = match signed_in_body(&app, req).await {
+        Ok(b) => b,
+        Err(p) => return p.into_response(),
+    };
+    let skip = if body.iter().all(u8::is_ascii_whitespace) {
+        Skip::default()
+    } else {
+        match serde_json::from_slice::<Skip>(&body) {
+            Ok(s) => s,
+            Err(_) => {
+                return Problem::invalid("the body is {\"undo\": true|false}").into_response();
+            }
+        }
+    };
+    let db = app.db.clone();
+    let undo = skip.undo;
+    match blocking(move || {
+        crate::node_import::skip(&db, undo, crate::now_ms())?;
+        db.read(|tx| {
+            Ok(tx
+                .meta(crate::node_import::SKIPPED_KEY)?
+                .and_then(|v| v.parse::<i64>().ok()))
+        })
+    })
+    .await
+    {
+        Ok(ms) => Json(json!({ "skipped": ms.is_some(), "skipped_ms": ms })).into_response(),
+        Err(p) => p.into_response(),
+    }
 }
 
 /// `POST /api/v1/import?format=jsonl|csv&source=<external_name|import>&instance=<name>`, with

@@ -551,6 +551,20 @@ impl Signin {
         &self.origin
     }
 
+    /// REQ: DSC-918 (T31.11c; contract section 7.14.7) - the node origins that may frame the
+    /// companion's pages (the bundle's `frame_origins`): `GET frame-origins` and the pages'
+    /// `frame-ancestors`.
+    pub fn frame_origins(&self) -> Vec<String> {
+        self.bundle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .frame_origins
+            .iter()
+            .filter(|o| keys::origin_ok(o))
+            .cloned()
+            .collect()
+    }
+
     /// The registry's label.
     pub fn label(&self) -> String {
         let b = self.bundle.lock().unwrap_or_else(PoisonError::into_inner);

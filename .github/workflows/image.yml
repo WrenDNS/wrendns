@@ -8,6 +8,14 @@
 # `assets` builds the release assets from the legs' binaries; `merge` (main and tags only) joins the
 # legs' pushed images into one manifest list under the tags and signs it. Nothing builds twice and
 # no step relies on a cache from an earlier step.
+#
+# REQ: DSC-918, DSC-920 (T31.11c; ADR-1118 point 9) - the CMDB companion has the same shape in jobs
+# of its own: `companion` (one leg per platform: its image, its own size gate of 12 MiB, a smoke
+# test with the image's healthcheck, the memory gates on amd64, its release binaries),
+# `companion-merge` (main and tags only: the manifest list under the node's tags, checked and
+# signed) and its binaries in `assets` beside the node's, under the same SHA256SUMS. Nothing of the
+# node's jobs needs them, so a companion failure never stops the node's image or binaries; `assets`
+# then publishes the node's binaries alone and says so.
 name: image
 on:
   push:
@@ -47,6 +55,7 @@ jobs:
       publish: ${{ steps.v.outputs.publish }}
       owner_lower: ${{ steps.v.outputs.owner_lower }}
       image: ${{ steps.v.outputs.image }}
+      companion_image: ${{ steps.v.outputs.companion_image }}
     steps:
       # The whole history, not one commit: the dependency layer's stamp below is the time of the
       # last commit that changed the dependency inputs, which a one-commit checkout cannot find
@@ -84,6 +93,8 @@ jobs:
           owner_lower="${GITHUB_REPOSITORY_OWNER,,}"
           echo "owner_lower=$owner_lower" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/$owner_lower/wrendns" >> "$GITHUB_OUTPUT"
+          # REQ: DSC-918 (T31.11c) - the companion's image, beside the node's, with the same tags.
+          echo "companion_image=ghcr.io/$owner_lower/wrendns-cmdb" >> "$GITHUB_OUTPUT"
 
   # One leg per platform, each on its own runner. The build stage is cross-compiled, so an arm leg
   # needs no arm runner; QEMU is only for running the arm image in the smoke test (T0.4 AC: runs on
@@ -212,9 +223,109 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The release assets, from the three legs' binaries: nothing is built here.
+  # REQ: DSC-918, DSC-920 (T31.11c) - the CMDB companion's legs: its own bake (deploy/image/leg-build.sh
+  # with LEG=companion), its own image and size gate, a smoke test and its release binaries. Same
+  # triggers and runners as `image`; nothing of the node's jobs waits for it.
+  companion:
+    name: companion (${{ matrix.arch }})
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux/amd64, arch: amd64 }
+          - { platform: linux/arm64, arch: arm64 }
+          - { platform: linux/arm/v7, arch: armv7 }
+    permissions:
+      contents: read
+      # Pushes this platform's companion image by digest (main and tags only).
+      packages: write
+    env:
+      COMPANION_IMAGE: ${{ needs.version.outputs.companion_image }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      OUT: bin/leg
+      PUSH: ${{ needs.version.outputs.publish }}
+      LEG: companion
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: matrix.arch != 'amd64'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The cache's runtime variables, as in `image` (see there).
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const [k, v] of Object.entries(process.env)) {
+              if (k.startsWith('ACTIONS_') && v) core.exportVariable(k, v)
+            }
+      # The release profile's last compile needs room on a hosted runner (see `image`).
+      - name: Disk and swap for the release compile
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo fallocate -l 8G /wrendns-swap
+          sudo chmod 600 /wrendns-swap
+          sudo mkswap /wrendns-swap >/dev/null
+          sudo swapon /wrendns-swap
+          free -m
+          df -h / /mnt
+      - name: Registry login
+        if: env.PUSH == 'true'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Build (one compile)
+        env:
+          CACHE: gha
+          VERSION: ${{ needs.version.outputs.version }}
+          REVISION: ${{ github.sha }}
+          SOURCE_DATE_EPOCH: ${{ needs.version.outputs.source_date_epoch }}
+          DEPS_DATE_EPOCH: ${{ needs.version.outputs.deps_date_epoch }}
+        run: deploy/image/leg-build.sh
+      - name: Size gate (≤ 12 MiB compressed per arch, the companion's own)
+        run: python3 deploy/image/size.py --image companion --oci "$OUT/companion.tar"
+      # The image answers on its published port, its HEALTHCHECK turns healthy, it runs with a
+      # read-only root and no capabilities, and the pages and the health probe answer.
+      - name: Smoke test
+        run: deploy/image/companion-smoke.sh "wrendns-cmdb:smoke-$ARCH" "$PLATFORM"
+      # REQ: DSC-918 (T31.11c) - idle RSS ≤ 24 MiB and ≤ 96 MiB at the 2,000-device fixture, on the
+      # shipped binary (the amd64 leg runs it natively).
+      - name: Memory gates (amd64)
+        if: matrix.arch == 'amd64'
+        run: |
+          chmod 755 "$OUT/companion-bin/wrendns-cmdb"
+          bash deploy/image/cmdb-rss.sh "$OUT/companion-bin/wrendns-cmdb"
+      - name: Check the binary
+        run: |
+          f="$OUT/companion-bin/wrendns-cmdb"
+          readelf -S "$f" | grep -q '\.dep-v0' || { echo "::error::$ARCH companion has no cargo-auditable data"; exit 1; }
+          if [ "$ARCH" = amd64 ]; then chmod 755 "$f" && "$f" --version; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: companion-bin-${{ matrix.arch }}
+          path: bin/leg/companion-bin/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PUSH == 'true'
+        with:
+          name: companion-digest-${{ matrix.arch }}
+          path: bin/leg/digest
+          if-no-files-found: error
+          retention-days: 7
+
+  # The release assets, from the three legs' binaries: nothing is built here. The companion's
+  # binaries join them when its legs passed (T31.11c); a failed companion leg does not hold the
+  # node's binaries back.
   assets:
-    needs: [version, image]
+    needs: [version, image, companion]
+    if: ${{ !cancelled() && needs.image.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -229,6 +340,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bin-*
+          path: legs
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.companion.result == 'success'
+        with:
+          pattern: companion-bin-*
           path: legs
 
       - name: Release binaries
@@ -257,6 +373,29 @@ jobs:
           chmod 644 dist/*.debug.zst
           ls -l dist
 
+      # REQ: DSC-918 (T31.11c) - the CMDB companion's binaries and debug files, as
+      # `wrendns-cmdb-<arch>-linux` (what install.sh --with-cmdb downloads), under the same signed
+      # SHA256SUMS. The steps below (SBOMs, checksums) take every `wrendns-*` file, so they cover
+      # these too.
+      - name: Companion binaries
+        if: needs.companion.result == 'success'
+        run: |
+          for pair in amd64:x86_64 arm64:aarch64 armv7:armv7; do
+            src="legs/companion-bin-${pair%%:*}"
+            test -s "$src/wrendns-cmdb" || { echo "::error::no companion binary for ${pair%%:*}"; exit 1; }
+            test -s "$src/wrendns-cmdb.debug" || { echo "::error::no companion debug file for ${pair%%:*}"; exit 1; }
+            install -m 755 "$src/wrendns-cmdb" "dist/wrendns-cmdb-${pair##*:}-linux"
+            zstd -10 -T0 -q "$src/wrendns-cmdb.debug" -o "dist/wrendns-cmdb-${pair##*:}-linux.debug.zst"
+          done
+          chmod 644 dist/wrendns-cmdb-*.debug.zst
+          dist/wrendns-cmdb-x86_64-linux --version
+          ls -l dist/wrendns-cmdb-*
+      - name: No companion binaries
+        if: needs.companion.result != 'success'
+        env:
+          RESULT: ${{ needs.companion.result }}
+        run: echo "::warning title=companion not published::the companion's legs ended $RESULT; this run publishes the node's binaries without wrendns-cmdb-*"
+
       # REQ: NFR-005 (T10.10) — each binary carries its dependency list (cargo-auditable), and
       # each gets a CycloneDX SBOM read from that list, published with the release and covered
       # by the signed SHA256SUMS.
@@ -274,7 +413,8 @@ jobs:
           python3 deploy/release/sbom_check.py dist/wrendns-*-linux.cdx.json
 
       - name: Checksums
-        # Every wrendns-* file: the binaries, their SBOMs and their debug files. No copies under
+        # Every wrendns-* file: the binaries (the node's and the companion's, T31.11c), their SBOMs
+        # and their debug files. No copies under
         # the pre-rename names are published (ADR-1028, owner decision 2026-11-24).
         run: |
           (cd dist && sha256sum wrendns-* > SHA256SUMS && cat SHA256SUMS)
@@ -392,6 +532,65 @@ jobs:
           sbom-path: ${{ runner.temp }}/image.cdx.json
           push-to-registry: true
 
+  # REQ: DSC-918 (T31.11c) - the companion's legs joined into one manifest list under the node's tags
+  # (main: edge and sha-<7>; a v* tag: the version, and without a pre-release suffix X.Y, X and
+  # latest), checked (three platforms, its own 12 MiB gate) and signed keylessly, as `merge` does
+  # for the node. Main and tags only.
+  companion-merge:
+    needs: [version, companion]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      IMAGE: ${{ needs.version.outputs.companion_image }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: companion-digest-*
+          path: digests
+      - name: Registry login
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Create the manifest list
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tags=(-t "$IMAGE:$VERSION")
+            if [[ "$VERSION" != *-* ]]; then
+              tags+=(-t "$IMAGE:${VERSION%.*}" -t "$IMAGE:${VERSION%%.*}" -t "$IMAGE:latest")
+            fi
+          else
+            tags=(-t "$IMAGE:edge" -t "$IMAGE:sha-${GITHUB_SHA::7}")
+          fi
+          srcs=()
+          for a in amd64 arm64 armv7; do
+            d="$(cat "digests/companion-digest-$a/digest")"
+            [[ "$d" == sha256:* ]] || { echo "::error::no companion digest for $a"; exit 1; }
+            srcs+=("$IMAGE@$d")
+          done
+          docker buildx imagetools create "${tags[@]}" "${srcs[@]}"
+          echo "MAIN_TAG=${tags[1]#"$IMAGE:"}" >> "$GITHUB_ENV"
+      - name: Check the pushed image (three platforms, ≤ 12 MiB each)
+        run: |
+          python3 deploy/image/check-platforms.py "$IMAGE:$MAIN_TAG" linux/amd64 linux/arm64 linux/arm/v7
+          python3 deploy/image/size.py --image companion --remote "$IMAGE:$MAIN_TAG"
+      - name: Sign
+        run: |
+          digest="$(docker buildx imagetools inspect "$IMAGE:$MAIN_TAG" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" == sha256:* ]] || { echo "::error::no manifest list digest for $IMAGE:$MAIN_TAG"; exit 1; }
+          printf '{"containerimage.digest": "%s"}\n' "$digest" > "$RUNNER_TEMP/companion.json"
+          sh .github/scripts/cosign-sign.sh "$IMAGE" "$RUNNER_TEMP/companion.json"
+
   # REQ: OPS-002 — the Helm chart as an OCI artifact, so others install it without cloning:
   # `helm install wrendns oci://ghcr.io/<owner>/charts/wrendns --version <v>`. Main
   # publishes `<chart version>-edge.<run>` (appVersion edge); a `v*` tag publishes that version.
@@ -426,8 +625,10 @@ jobs:
   # deploy/release/wrendns-release.pub and built into `wrendns self-update`) and publishes.
   release:
     needs: [version, assets, merge]
-    # A push to main or a v* tag, or the same started by the release workflow (T9.26).
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    # A push to main or a v* tag, or the same started by the release workflow (T9.26). The results
+    # are named: `assets` may run after a failed companion leg (T31.11c), and an implicit success()
+    # would read that failure up the chain and skip the node's release.
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.assets.result == 'success' && needs.merge.result == 'success' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     # Two pushes in a row replaced `edge` at once, and one got a 403; the newer one wins.
     concurrency:
       group: release-${{ github.ref }}
@@ -510,7 +711,7 @@ jobs:
   # REQ: OPS-004 (T9.26, ADR-097) — a stable tag isn't done until everything it publishes is
   # there and consistent: signed assets, "latest release", the four image tags, the chart.
   verify:
-    needs: [merge, chart, release]
+    needs: [merge, companion-merge, chart, release]
     if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     permissions:

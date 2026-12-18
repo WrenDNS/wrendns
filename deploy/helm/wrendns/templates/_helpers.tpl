@@ -112,3 +112,18 @@ dnsPolicy: ClusterFirstWithHostNet
 {{- define "wrendns.clusterURL" -}}
 https://{{ include "wrendns.fullname" . }}-cluster.{{ .Release.Namespace }}.svc:{{ .Values.cluster.port }}
 {{- end }}
+
+{{/* REQ: DSC-918 (T31.11c) — the CMDB companion's labels: its own name and component, so no
+selector of the node's (wrendns.podLabels picks every pod named like the node, in scaled mode the
+DNS Service too) ever picks the companion's pod. */}}
+{{- define "wrendns.cmdbSelectorLabels" -}}
+app.kubernetes.io/name: {{ printf "%s-cmdb" (include "wrendns.name" .) | trunc 63 | trimSuffix "-" }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: cmdb
+{{- end }}
+{{- define "wrendns.cmdbLabels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{ include "wrendns.cmdbSelectorLabels" . }}
+app.kubernetes.io/version: {{ .Values.cmdb.image.tag | default .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end }}
