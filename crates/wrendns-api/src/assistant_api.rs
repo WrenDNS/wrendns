@@ -190,7 +190,7 @@ fn usd(v: &serde_json::Value, k: &str) -> Option<f64> {
 ///
 /// REQ: AGT-904, API-913 (T59.2). Signed-in sessions only (403 `session_required` otherwise);
 /// operators and admins. Operators see the card read-only (`canEdit` false).
-#[utoipa::path(get, path = "/api/v1/assistant/settings", tag = "assistant",
+#[utoipa::path(get, path = "/api/v1/assistant/settings", tag = "assistant", operation_id = "get_assistant_settings",
     responses(
         (status = 200, body = AssistantSettingsView, description = "The settings in effect."),
         (status = 403, body = Problem, description = "Not a signed-in session (`session_required`), or a viewer."),
@@ -248,7 +248,7 @@ pub(crate) async fn get_settings(
 /// sign-in within the last 10 minutes (403 `reauth_required`). The assistant can be on only with a
 /// monthly cap. Fields left out take their defaults; the configuration files win field by field
 /// (409 `set_by_file`). The only route that writes `[assistant]`.
-#[utoipa::path(put, path = "/api/v1/assistant/settings", tag = "assistant",
+#[utoipa::path(put, path = "/api/v1/assistant/settings", tag = "assistant", operation_id = "put_assistant_settings",
     params(DryRun),
     request_body = Object,
     responses(
@@ -312,7 +312,7 @@ pub(crate) async fn put_settings(
 /// and the local allowance.
 ///
 /// REQ: AGT-904 (T59.2; design section 9). Signed-in sessions only; operators and admins.
-#[utoipa::path(get, path = "/api/v1/assistant/usage", tag = "assistant",
+#[utoipa::path(get, path = "/api/v1/assistant/usage", tag = "assistant", operation_id = "get_assistant_usage",
     responses(
         (status = 200, body = AssistantStatus, description = "The price table and the ledgers."),
         (status = 403, body = Problem, description = "Not a signed-in session (`session_required`), or a viewer."),

@@ -654,7 +654,7 @@ export interface paths {
          * @description REQ: AGT-904, API-913 (T59.2). Signed-in sessions only (403 `session_required` otherwise);
          *     operators and admins. Operators see the card read-only (`canEdit` false).
          */
-        get: operations["get_settings"];
+        get: operations["get_assistant_settings"];
         /**
          * Change the assistant's settings (`[assistant]`): on or off, the default model and effort, the
          *     monthly cap, the per-person daily budget, the conversation budget, retention, placeholders by
@@ -666,7 +666,7 @@ export interface paths {
          *     monthly cap. Fields left out take their defaults; the configuration files win field by field
          *     (409 `set_by_file`). The only route that writes `[assistant]`.
          */
-        put: operations["put_settings"];
+        put: operations["put_assistant_settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -686,7 +686,7 @@ export interface paths {
          *     and the local allowance.
          * @description REQ: AGT-904 (T59.2; design section 9). Signed-in sessions only; operators and admins.
          */
-        get: operations["get_usage"];
+        get: operations["get_assistant_usage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -20252,7 +20252,7 @@ export interface operations {
             };
         };
     };
-    get_settings: {
+    get_assistant_settings: {
         parameters: {
             query?: never;
             header?: never;
@@ -20281,7 +20281,7 @@ export interface operations {
             };
         };
     };
-    put_settings: {
+    put_assistant_settings: {
         parameters: {
             query?: {
                 /** @description Validate and report the change without applying it. */
@@ -20347,7 +20347,7 @@ export interface operations {
             };
         };
     };
-    get_usage: {
+    get_assistant_usage: {
         parameters: {
             query?: never;
             header?: never;

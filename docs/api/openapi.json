@@ -1684,7 +1684,7 @@
         ],
         "summary": "The assistant's settings, the key's state (never its value), the price table and the usage.",
         "description": "REQ: AGT-904, API-913 (T59.2). Signed-in sessions only (403 `session_required` otherwise);\noperators and admins. Operators see the card read-only (`canEdit` false).",
-        "operationId": "get_settings",
+        "operationId": "get_assistant_settings",
         "responses": {
           "200": {
             "description": "The settings in effect.",
@@ -1714,7 +1714,7 @@
         ],
         "summary": "Change the assistant's settings (`[assistant]`): on or off, the default model and effort, the\nmonthly cap, the per-person daily budget, the conversation budget, retention, placeholders by\ndefault, and whether viewers may ask.",
         "description": "REQ: AGT-904, API-913 (T59.2; design sections 9 and 11.1). Admins only, from a signed-in\nsession (403 `session_required` for tokens, companions and Basic), never through the cloud\nrelay (403 `remote_not_allowed`). Raising the monthly cap (or setting the first one) needs a\nsign-in within the last 10 minutes (403 `reauth_required`). The assistant can be on only with a\nmonthly cap. Fields left out take their defaults; the configuration files win field by field\n(409 `set_by_file`). The only route that writes `[assistant]`.",
-        "operationId": "put_settings",
+        "operationId": "put_assistant_settings",
         "parameters": [
           {
             "name": "dryRun",
@@ -1805,7 +1805,7 @@
         ],
         "summary": "What the assistant has spent: this month, today by person, the reservations of running calls\nand the local allowance.",
         "description": "REQ: AGT-904 (T59.2; design section 9). Signed-in sessions only; operators and admins.",
-        "operationId": "get_usage",
+        "operationId": "get_assistant_usage",
         "responses": {
           "200": {
             "description": "The price table and the ledgers.",

@@ -47,6 +47,7 @@
   import GeoipCard from '../lib/components/GeoipCard.svelte';
   // REQ: DSC-918 (T31.9b) — the CMDB companion card: the observation feed's settings and status.
   import CmdbFeedCard from '../lib/components/CmdbFeedCard.svelte';
+  import AssistantCard from '../lib/components/AssistantCard.svelte';
   // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud status and guarded LAN-only admin controls.
   import CloudCard from '../lib/components/CloudCard.svelte';
   // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (admins).
@@ -72,6 +73,8 @@
       ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole' }] : []),
       // REQ: DSC-918 (T31.9b) — the CMDB companion: operators see the feed's status, an admin changes it.
       ...(can('operator') ? [{ id: 'cmdb-companion', label: 'CMDB companion' }] : []),
+      // REQ: AGT-904 (T59.2) — the assistant's settings: admins change them, operators read them.
+      ...(can('operator') ? [{ id: 'assistant', label: 'Assistant' }] : []),
       // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud: everyone sees status; LAN admins control linking and settings.
       { id: 'cloud', label: 'WrenDNS Cloud' },
       // REQ: API-906 (T31.20, ADR-1121) — companion pages registry (admins).
@@ -934,6 +937,8 @@
     {/if}
   {:else if tab === 'cmdb-companion' && can('operator')}
     <CmdbFeedCard />
+  {:else if tab === 'assistant' && can('operator')}
+    <AssistantCard />
   {:else if tab === 'cloud'}
     <CloudCard />
   {:else if tab === 'companions' && can('admin')}
