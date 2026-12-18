@@ -33,6 +33,7 @@ jobs:
       ui: ${{ steps.diff.outputs.ui }}
       native: ${{ steps.diff.outputs.native }}
       cmdb: ${{ steps.diff.outputs.cmdb }}
+      companion: ${{ steps.diff.outputs.companion }}
       dhcp: ${{ steps.diff.outputs.dhcp }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -390,15 +391,46 @@ jobs:
       - run: cargo test -p wrendns-cmdb
       - run: cargo check -p wrendns-cmdb --release
 
+  # REQ: API-906 (T31.23, T31.24; ADR-1121) - the companion contract's conformance stub and suite
+  # (tools/companion-conformance) and the browser gate's Chromium run (tools/companion-gate). They run
+  # for a pull request that touches either tool directory (the COMPANION class in scripts/pr_changes.py).
+  # Firefox and WebKit stay in the gate's own runs (SAFARI-CHECKLIST.md for Safari), not in CI.
+  companion:
+    needs: changes
+    if: needs.changes.outputs.companion == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: tools/companion-gate/package-lock.json
+      - name: Conformance suite (contract v1 schemas, vectors, endpoints and the reference helper)
+        run: node tools/companion-conformance/test.mjs
+      - run: npm ci --no-audit --no-fund
+        working-directory: tools/companion-gate
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: tools/companion-gate
+      # The Stage 2 specs (tests/b4-stage2.spec.mjs) need playwright.b4.config.mjs and are not run here.
+      - name: Browser gate on Chromium (BT-A1 to BT-A13, BT29, partitioned storage)
+        run: npx playwright test --project=chromium tests/gate.spec.mjs tests/partitioned.spec.mjs
+        working-directory: tools/companion-gate
+
   # The one required check. It needs every other job in this file, so a failure anywhere is a
   # failure here; it runs even when a needed job failed or was skipped (`if: always()`), and
   # scripts/pr_ok.py passes only when no needed job failed, was cancelled or has an unknown result.
   # A job skipped because its dependency failed is covered because that dependency is itself in
   # `needs`: if `changes` fails, fmt, clippy, test, deny, ui and native-lite are all skipped, and
   # `changes` still fails pr-ok. Jobs covered: changes, fmt, clippy, test, dhcp-sim, cmdb, deny, site,
-  # privacy, ui, native-lite and dependency-review. Add every new job to `needs`.
+  # privacy, ui, native-lite, companion and dependency-review. Add every new job to `needs`.
   pr-ok:
-    needs: [changes, fmt, clippy, test, dhcp-sim, cmdb, deny, site, privacy, ui, native-lite, dependency-review]
+    needs: [changes, fmt, clippy, test, dhcp-sim, cmdb, companion, deny, site, privacy, ui, native-lite, dependency-review]
     if: always()
     runs-on: ubuntu-latest
     permissions:
