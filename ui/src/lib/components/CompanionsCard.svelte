@@ -573,7 +573,8 @@
       </div>
       <div class="row">
         <button class="small" onclick={usePreset} data-testid="companion-preset-cmdb">Use the CMDB preset</button>
-        {#if cmdbPreset}
+        <!-- Shown only while the id is `cmdb`: once the id changes, the save sends the default scopes, not the CMDB ones. -->
+        {#if cmdbPreset && id.trim() === 'cmdb'}
           <span class="small muted" data-testid="companion-preset-note">
             CMDB preset: id <code>cmdb</code>, section Devices, icon cmdb, and the four CMDB scopes (observe, write-back, export, alerts). No product ID: the CMDB needs no licence.
           </span>
