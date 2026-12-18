@@ -404,7 +404,7 @@ def wait_devices(target, n, proc, timeout=60.0):
 
 
 def server_config(workers, data_dir, upstream, lists=(), compile_threads=0, quick_rules=0, tls=None,
-                  devices=0, extra="", device_domain=True):
+                  devices=0, extra="", device_domain=True, regex_rules=0):
     list_cfg = "".join(f'\n[[list]]\nname = "{p.stem}"\npath = "{p}"\n' for p in lists)
     if compile_threads:
         list_cfg = f"\n[filter]\ncompile_threads = {compile_threads}\n" + list_cfg
@@ -415,6 +415,15 @@ def server_config(workers, data_dir, upstream, lists=(), compile_threads=0, quic
                  else 'groups = ["default"]' if i % 3 == 1 else "")
         action = "allow" if i % 2 else "block"
         list_cfg += f'\n[[rule]]\nid = "bench-{i}"\naction = "{action}"\ndomain = "r{i}.bench.invalid"\n{scope}\n'
+    # T58.3 (ADR-1148 point 4): regex quick rules that match no name of the corpora (AC 6: 200 of
+    # them must not move the DNS p99). Alternating scopes as above; every query pays the set scan.
+    for i in range(regex_rules):
+        scope = (f'devices = ["192.0.2.{i % 250 + 1}"]' if i % 3 == 0
+                 else 'groups = ["default"]' if i % 3 == 1 else "")
+        action = "allow" if i % 2 else "block"
+        pattern = rf"^([a-z0-9-]+\.)*(events|telemetry|metrics){i}\.vendor{i % 20}\.bench\.invalid$"
+        list_cfg += (f'\n[[rule]]\nid = "bench-re-{i}"\naction = "{action}"\n'
+                     f"domain = '{pattern}'\nmatch = \"regex\"\n{scope}\n")
     list_cfg += device_config(devices, device_domain)
     if extra:
         # Last, after every [[client]] and [[rule]]: it should open with a table header, or its
@@ -533,6 +542,8 @@ def summarize(runs):
 
 def cmd_run(args):
     mode = dict(MODES[args.mode])
+    if args.warmup is not None:
+        mode["warmup"] = args.warmup
     corpora = args.corpus or mode["corpora"]
     transports = args.transport or mode.get("transports", ["udp"])
     if "doh" in transports and not H2LOAD:
@@ -571,7 +582,7 @@ def cmd_run(args):
         "tools": {"dnsperf": tool_version(["dnsperf", "-h"])},
         "params": {"duration_s": duration, "runs": runs, "warmup_s": mode["warmup"], "threads": args.threads,
                    "clients": args.clients, "outstanding": args.outstanding, "miss_qps": MISS_QPS,
-                   "quick_rules": args.quick_rules, "transports": transports,
+                   "quick_rules": args.quick_rules, "regex_rules": args.regex_rules, "transports": transports,
                    # REQ: DNS-023 — named devices in the device-name table (0 = feature off).
                    "devices": args.devices, "device_domain": bool(args.devices and args.device_domain),
                    "extra": args.extra or None},
@@ -606,7 +617,7 @@ def cmd_run(args):
             lists = sorted((HERE / "lists").glob("*.txt")) if "blocked" in files else []
             tls = tls_cert(tmp.name) if {"dot", "doh"} & set(transports) else None
             cfg.write_text(server_config(args.workers, tmp.name, f"udp://127.0.0.1:{STUB_PORT}", lists,
-                                         quick_rules=args.quick_rules, tls=tls, devices=args.devices,
+                                         quick_rules=args.quick_rules, regex_rules=args.regex_rules, tls=tls, devices=args.devices,
                                          extra=extra, device_domain=args.device_domain))
             log = open(pathlib.Path(tmp.name) / "server.log", "w")
             env = dict(os.environ, RUST_LOG=os.environ.get("RUST_LOG", "warn"))
@@ -993,6 +1004,8 @@ def main():
     r.add_argument("--target", help="bench an already-running server at HOST:PORT instead")
     r.add_argument("--corpus", action="append", choices=sorted(corpus.CORPORA), help="override the mode's corpora")
     r.add_argument("--duration", type=int, help="seconds per measured run")
+    r.add_argument("--warmup", type=int, help="seconds of warmup before each measured run (default: the mode's; "
+                   "where every cache miss costs a 10 ms bind, fill the cache first: 150 for cache-hot)")
     r.add_argument("--runs", type=int, help="runs per corpus (median is reported)")
     r.add_argument("--workers", type=int, default=4, help="server workers (09 §2: 4-core profile)")
     r.add_argument("--threads", type=int, default=2, help="dnsperf threads")
@@ -1002,6 +1015,8 @@ def main():
     r.add_argument("--baseline", help="results JSON to gate against")
     r.add_argument("--tolerance", type=float, default=5.0, help="regression tolerance in percent")
     r.add_argument("--quick-rules", type=int, default=0, help="load this many non-matching quick rules (T6.12)")
+    r.add_argument("--regex-rules", type=int, default=0,
+                   help="load this many non-matching regex quick rules (T58.3, ADR-1148)")
     r.add_argument("--transport", action="append", choices=["udp", "tcp", "dot", "doh"],
                    help="query over these transports (T9.13; default: the mode's, else udp)")
     r.add_argument("--devices", type=device_count, default=0,
