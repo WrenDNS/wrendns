@@ -724,6 +724,9 @@ export const api = {
   dnsProviderRecords: (name: string) => get<S['DnsProviderRecords']>(`/dns-providers/${enc(name)}/records`),
   adoptDnsRecord: (name: string, record: { name: string; recordType: string }) =>
     post<S['DnsProviderAdopted']>(`/dns-providers/${enc(name)}/records/adopt`, record),
+  // REQ: CLD-919 (release) - the inverse of adopt: the node no longer manages the record set; nothing is sent.
+  releaseDnsRecord: (name: string, record: { name: string; recordType: string }) =>
+    post<S['DnsProviderReleased']>(`/dns-providers/${enc(name)}/records/release`, record),
   // REQ: DSC-914 (T36.10c) — the locations with the names each composes, and a location's create, replace and
   // delete (the writes with a dry run; a reason goes in the audit record).
   locations: () => get<S['LocationList']>('/locations'),
