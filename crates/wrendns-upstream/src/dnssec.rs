@@ -120,8 +120,8 @@ impl DnsHandle for GroupHandle {
                 .queries
                 .first()
                 .ok_or_else(|| NetError::from("no question".to_owned()))?;
-            let name = NameBuf::from_presentation(&q.name().to_ascii())
-                .map_err(|_| NetError::from(format!("unusable name {}", q.name())))?;
+            let name = name_buf(q.name())
+                .ok_or_else(|| NetError::from(format!("unusable name {}", q.name())))?;
             let question = Question {
                 name,
                 qtype: u16::from(q.query_type()),
@@ -349,11 +349,11 @@ impl Validator {
         let deadline = std::time::Instant::now() + budget * VALIDATION_BUDGETS;
         let (handle, last) = self.handle(group, budget);
         // Fully qualified: the validator compares the question with the records' owner names.
-        let mut text = q.name.display().to_string();
-        if !text.ends_with('.') {
-            text.push('.');
-        }
-        let name = Name::from_ascii(&text).map_err(|_| ResolveError::Empty)?;
+        // REQ: DNS-011 (fork #362) — built from the wire labels, not parsed from text: hickory's
+        // text parser applies hostname rules (no leading hyphen, no bytes outside letters,
+        // digits, `-`, `_`), and a legal DNS name it refused failed at once as "no upstream
+        // answered".
+        let name = hickory_name(&q.name).ok_or(ResolveError::Empty)?;
         let group_key = Arc::as_ptr(group) as usize;
         if let Some(v) = self.nsec_answer(group_key, &name, &q, client_do, client_ad) {
             return Ok(v);
@@ -614,7 +614,31 @@ fn left(deadline: std::time::Instant) -> Duration {
 
 /// `name` lowercase, without the trailing dot.
 fn zone_key(name: &Name) -> String {
-    name.to_ascii().trim_end_matches('.').to_ascii_lowercase()
+    // REQ: DNS-011 (fork #362) — in this crate's presentation format (decimal `\DDD`
+    // escapes), so that `walk_zones` can turn each candidate back into a name.
+    name_buf(name).map_or_else(String::new, |b| {
+        b.display().to_string().trim_end_matches('.').to_owned()
+    })
+}
+
+/// REQ: DNS-011 (fork #362) — the hickory name for a wire name, its labels taken byte for
+/// byte (any octets are legal in a DNS label, RFC 2181 section 11). Fully qualified.
+fn hickory_name(name: &NameBuf) -> Option<Name> {
+    Name::from_labels(name.labels()).ok()
+}
+
+/// REQ: DNS-011 (fork #362) — the wire name for a hickory name (lowercased), byte for byte:
+/// hickory's text form escapes with octal triples, which presentation format reads as decimal.
+fn name_buf(name: &Name) -> Option<NameBuf> {
+    let mut wire = Vec::with_capacity(name.len());
+    for label in name {
+        wire.push(u8::try_from(label.len()).ok()?);
+        wire.extend_from_slice(label);
+    }
+    wire.push(0);
+    let mut out = NameBuf::default();
+    wrendns_proto::read_name_uncompressed(&wire, 0, &mut out).ok()?;
+    Some(out)
 }
 
 /// The ancestors of `name` with at least two labels, shortest first, ending with `name`.
@@ -757,7 +781,10 @@ impl Validator {
             last: Arc::new(Mutex::new((0, 0))),
         };
         for zone in zone_candidates(name).into_iter().take(MAX_ZONE_LEVELS) {
-            let Ok(apex) = Name::from_ascii(format!("{zone}.")) else {
+            let Some(apex) = NameBuf::from_presentation(&zone)
+                .ok()
+                .and_then(|z| hickory_name(&z))
+            else {
                 return false;
             };
             let step = budget.min(left(deadline));
@@ -1072,6 +1099,35 @@ mod depth_tests {
         assert!(!is_transport(&lookalike), "a message is not a marker");
         let other_io = NetError::Io(Arc::new(std::io::Error::other("connection reset")));
         assert!(!is_transport(&other_io));
+    }
+
+    /// REQ: DNS-011 (fork #362) — names go to and from hickory by their label bytes: a leading
+    /// hyphen or a byte outside hostname syntax survives both ways, and the zone key reads back
+    /// as the same name.
+    #[test]
+    fn dns_011_names_convert_byte_for_byte() {
+        for text in [
+            "-abc123.multi.uribl.com",
+            "-x.dwl.dnswl.org",
+            "x\\032y.example",
+            ".",
+        ] {
+            let wire = NameBuf::from_presentation(text).unwrap();
+            let name = hickory_name(&wire).unwrap_or_else(|| panic!("{text}"));
+            assert!(name.is_fqdn(), "{text}");
+            assert_eq!(name_buf(&name).as_ref(), Some(&wire), "{text}");
+            let key = zone_key(&name);
+            let back = NameBuf::from_presentation(if key.is_empty() { "." } else { &key });
+            assert_eq!(back.as_ref(), Ok(&wire), "{text}: {key}");
+        }
+        // hickory's own text parser refuses the first label (why fork #362 failed).
+        assert!(Name::from_ascii("-abc123.multi.uribl.com.").is_err());
+        assert_eq!(
+            zone_candidates(&zone_key(
+                &hickory_name(&NameBuf::from_presentation("-x.dwl.dnswl.org").unwrap()).unwrap()
+            )),
+            vec!["dnswl.org", "dwl.dnswl.org", "-x.dwl.dnswl.org"]
+        );
     }
 
     /// REQ: DNS-011 (T10.9) — the zones an unsigned-zone proof walks, top down.
