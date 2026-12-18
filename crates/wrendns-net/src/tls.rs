@@ -24,7 +24,11 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use crate::handler::ClientId;
 
 /// File identity used to notice changes: (modified time, length) of each file.
-type Stamp = [(Option<SystemTime>, u64); 2];
+/// What a reload check compares: per file its modification time, its length and a digest of its
+/// bytes. The digest is what catches a renewal that lands within the same timestamp tick (coarse
+/// mtimes on some filesystems) with the same length, as an ECDSA key file has: the other two
+/// fields are then unchanged (#333).
+type Stamp = [(Option<SystemTime>, u64, u64); 2];
 
 #[derive(Debug)]
 struct Loaded {
@@ -51,7 +55,18 @@ fn invalid(path: &Path, e: impl std::fmt::Display) -> io::Error {
 }
 
 fn stamp(cert: &Path, key: &Path) -> Stamp {
-    let one = |p: &Path| std::fs::metadata(p).map_or((None, 0), |m| (m.modified().ok(), m.len()));
+    use std::hash::{Hash, Hasher};
+    let one = |p: &Path| {
+        let Ok(meta) = std::fs::metadata(p) else {
+            return (None, 0, 0);
+        };
+        let digest = std::fs::read(p).map_or(0, |bytes| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut h);
+            h.finish()
+        });
+        (meta.modified().ok(), meta.len(), digest)
+    };
     [one(cert), one(key)]
 }
 
@@ -171,9 +186,26 @@ pub(crate) mod tests {
         let first = leaf(&store);
         assert!(!store.reload_if_changed().unwrap(), "unchanged");
 
-        // A renewal: both files replaced.
+        // A renewal: both files replaced within the same timestamp tick (#333). b.* are the same
+        // length as a.*, so only the content tells them apart; the mtimes are set back to the old ones.
+        let (old_cert, old_key) = (
+            std::fs::metadata(&cert).unwrap().modified().unwrap(),
+            std::fs::metadata(&key).unwrap().modified().unwrap(),
+        );
         std::fs::copy(fixture("b.crt"), &cert).unwrap();
         std::fs::copy(fixture("b.key"), &key).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&cert)
+            .unwrap()
+            .set_modified(old_cert)
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&key)
+            .unwrap()
+            .set_modified(old_key)
+            .unwrap();
         assert!(store.reload_if_changed().unwrap());
         assert_ne!(leaf(&store), first);
 
