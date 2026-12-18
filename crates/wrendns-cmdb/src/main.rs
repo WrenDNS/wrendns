@@ -59,7 +59,11 @@ async fn main() {
         Some((c, r)) if !c.starts_with('-') => (c.as_str(), r),
         _ => ("serve", args.as_slice()),
     };
-    if matches!(cmd, "version" | "--version") {
+    // `--version` starts with `-`, so the split above reads it as an option of the default `serve`:
+    // look at the first argument itself, so it prints the version and never opens the data directory.
+    if matches!(cmd, "version")
+        || matches!(args.first().map(String::as_str), Some("--version" | "-V"))
+    {
         out(concat!("wrendns-cmdb ", env!("CARGO_PKG_VERSION")));
         return;
     }
