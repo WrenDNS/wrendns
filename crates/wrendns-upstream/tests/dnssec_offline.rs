@@ -482,6 +482,28 @@ async fn dns_011_offline_wrong_anchor_is_bogus() {
     assert_ne!(r.verdict, Verdict::Secure);
 }
 
+/// REQ: DNS-011 (fork #362) — a label that starts with a hyphen (legal in DNS, RFC 2181
+/// section 11; only hostname rules forbid it), or holds a byte outside hostname syntax, is
+/// validated like any other: a signed NXDOMAIN, not an early error that the pipeline reported
+/// as SERVFAIL with EDE 22 "no upstream answered".
+#[tokio::test]
+async fn dns_011_offline_leading_hyphen_label_validates() {
+    let (v, g, asked, _, _dir) = setup(true).await;
+    let budget = Duration::from_secs(5);
+    for name in ["-x", "-abc123", "x\\032y"] {
+        let r = v
+            .resolve(&g, question(name, rtype::A), budget, true, false)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(
+            (r.verdict, rcode(&r.bytes)),
+            (Verdict::Secure, wrendns_proto::rcode::NXDOMAIN),
+            "{name}"
+        );
+    }
+    assert!(asked.load(Ordering::Relaxed) > 0, "asked upstream");
+}
+
 /// REQ: DNS-011 (T10.9, ADR-098) — an answer in a zone delegated without a DS, reached through
 /// a CNAME, is insecure (served, no AD), not bogus. Real resolvers answer the validator's DS
 /// question about a CNAME's owner with the CNAME, as the fake root does.
