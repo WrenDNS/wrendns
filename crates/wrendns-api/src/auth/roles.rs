@@ -954,6 +954,7 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             // Query log & exemplars.
             "/api/v1/queries"
             | "/api/v1/queries/stream"
+            | "/api/v1/queries/compare"
             | "/api/v1/analytics/vqlog"
             | "/api/v1/stats/latency/exemplars" => {
                 RoutePerm::Exact(ObjectKind::Querylog, Verb::Read)

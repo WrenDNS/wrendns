@@ -17,7 +17,7 @@
       "id": "query-log",
       "title": "See every question your devices ask",
       "term": "Query log",
-      "summary": "A searchable history of each lookup: which device asked, for what, and what happened (answered, blocked, from memory). The ⋯ button on a row opens a menu: Allow or Block the name for this device, its group or everyone (1 hour, until midnight or always), Hide this name or this device from the log, or More options… for the full form. Each action says what it did, with Undo for 10 seconds and a link to the rule or the exclusions. Entries your role cannot use are not shown.",
+      "summary": "A searchable history of each lookup: which device asked, for what, and what happened (answered, blocked, from memory). The ⋯ button on a row opens a menu: Allow or Block the name for this device, its group or everyone (1 hour, until midnight or always), Hide this name or this device from the log, or More options… for the full form. Each action says what it did, with Undo for 10 seconds and a link to the rule or the exclusions. Blocked around this\u2026 and Compare with other devices\u2026 are on the same menu (see Compare devices). Entries your role cannot use are not shown.",
       "when": "A site or app is broken, or you want to know what a device talks to.",
       "example": "Filter by the smart plug's address to see it contacting a dozen servers every hour.",
       "caution": "Each filter has a \"not\" box that flips it to everything except the match (no rcode on Live). Allow and Block make a quick rule (a rule that already covers the name for that scope is changed, not doubled); Hide only leaves the name or device out of the log, so the queries are still answered and counted. The live view holds new rows while the menu is open. The log shows names, not page contents. How long it's kept is set by [telemetry.qlog] retention_days.",
@@ -889,6 +889,16 @@
       "example": "Look up www.example.com: A, NOERROR, 1 answer, validated, 212 s left, on both nodes. Flush it, and the next query asks the upstreams again.",
       "caution": "Flushing doesn't clear devices' own caches (a phone or browser may keep the old answer for a few minutes). Blocked answers are never cached, so unblocking needs no flush. To change what a name resolves to, use Names on your network instead. Each node in a cluster has its own cache. Flushing everything, or the resolver's zone cuts, sends a burst of lookups upstream while it refills.",
       "docs": "cache-tools"
+    },
+    {
+      "id": "compare-devices",
+      "title": "See what two devices both had blocked",
+      "term": "Compare devices",
+      "summary": "Pick two to eight devices and a window (the last hour, up to 7 days). Each blocked name is one row with a count for each device; the names every device had blocked come first and are marked, and the list or rule that blocked each is shown. Allow for all of them makes one quick rule that names those devices, for 1 hour, until midnight or always, with Undo for 10 seconds. On a Query log row, the \u22ef menu has Blocked around this (the same name blocked for other devices, and this device's other blocked names, within 10 minutes either side) and Compare with other devices.",
+      "when": "An app works on one device and not another (a PC and a phone that share an account), and you want the names that both are blocked from.",
+      "example": "Compare the PC and the phone: a name both had blocked comes first. Allow it for both for an hour and try the app again.",
+      "caution": "It reads the whole cluster's query log, newest first, at most 25,000 blocked queries for each device and 8 seconds; when a bound stops it, it says so and the counts are lower than the real ones, so choose a shorter window. A name kept out of the log (Hide from the log) is not in it. A device is found by the addresses it queries from now; a Kubernetes workload cannot be named in a rule. The rule names the devices, so it allows the name for all of them, also the ones that had not been blocked.",
+      "docs": "query-log"
     },
     {
       "id": "quick-rules",

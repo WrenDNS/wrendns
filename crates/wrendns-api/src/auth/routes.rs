@@ -987,7 +987,10 @@ pub async fn authenticate(
         // REQ: AGT-004 — a group-restricted agent's reads are narrowed to its group,
         // whatever `group` it asked for.
         if let Some(g) = &grant.group
-            && matches!(req.uri().path(), "/api/v1/queries" | "/api/v1/stats/top")
+            && matches!(
+                req.uri().path(),
+                "/api/v1/queries" | "/api/v1/queries/compare" | "/api/v1/stats/top"
+            )
             && let Some(uri) = with_group(req.uri(), g)
         {
             *req.uri_mut() = uri;
