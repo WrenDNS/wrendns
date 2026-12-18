@@ -190,7 +190,7 @@ test('dsc_918 the companion card exports the CMDB; the route serves an admin and
   await expect
     .poll(async () => ((await (await page.request.get('/api/v1/cmdb/status')).json()) as { running: boolean }).running, { timeout: 30_000 })
     .toBe(true);
-  await page.goto('/#/settings?tab=cmdb-companion');
+  await page.goto('/#/settings?tab=companions');
   await expect(card()).toBeVisible();
   await card().getByRole('button', { name: 'Help: Export the CMDB for the companion' }).click();
   await expect(page.getByTestId('help-panel')).toContainText('ops:cmdb_export');
