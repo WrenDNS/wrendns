@@ -1207,3 +1207,41 @@ fn dsc_918_concurrent_private_writes() {
     assert!(backup::write_private(&path, b"x", false).is_err());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+/// REQ: DSC-918 (#361) - a temp file a crashed write left beside the backup is swept by the next
+/// write once it is an hour old; a younger one (a write still running) is kept.
+#[test]
+fn dsc_918_stale_temp_files_of_a_crashed_write_are_swept() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("b.bak");
+    let stale = dir.path().join("b.bak.tmp-wrendns-cmdb-999-0");
+    let fresh = dir.path().join("b.bak.tmp-wrendns-cmdb-998-0");
+    std::fs::write(&stale, b"half").unwrap();
+    std::fs::write(&fresh, b"a write still running").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    backup::write_private(&out, b"x", false).unwrap();
+    assert!(!stale.exists(), "the crashed write's temp file is swept");
+    assert!(fresh.exists(), "a younger temp file is left alone");
+    assert_eq!(std::fs::read(&out).unwrap(), b"x");
+}
+
+/// REQ: DSC-920 (#361) - a wait state an earlier process stored is dropped when no import waits.
+#[test]
+fn dsc_920_a_stale_wait_state_is_dropped_when_no_import_runs() {
+    let (_d, db) = db();
+    db.write(|tx| {
+        tx.set_meta(node_import::WAIT_STATE_KEY, "failed")?;
+        tx.set_meta(node_import::WAIT_ERROR_KEY, "old")?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(db.read(node_import::wait_state).unwrap().is_some());
+    node_import::clear_wait(&db);
+    assert!(db.read(node_import::wait_state).unwrap().is_none());
+}

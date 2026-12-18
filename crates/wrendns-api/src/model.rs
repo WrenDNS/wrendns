@@ -2973,7 +2973,7 @@ pub struct RuleInput {
 }
 
 /// A quick rule (files and API), with how long it has left.
-#[derive(Debug, Clone, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleInfo {
     pub id: String,

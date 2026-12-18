@@ -1111,3 +1111,89 @@ async fn dsc_918_a_registered_cmdb_companion_owns_the_manual_changes() {
     assert_ne!(v["reason"], "companion_owns_cmdb", "{v}");
     assert_ne!(s, StatusCode::CONFLICT, "{v}");
 }
+
+// REQ: DSC-918 (#361) - the 409 `companion_owns_cmdb` covers every manual change of the CMDB, not only
+// the merge: link, unlink and split (the shared `run`), and the CMDB settings (PUT and DELETE), which
+// the built-in page shows read-only while the companion owns the CMDB.
+#[tokio::test]
+async fn dsc_918_a_registered_cmdb_companion_refuses_links_splits_and_settings() {
+    let (app, fake) = app();
+    let id = format!("ci_{:032x}", 1);
+    let rec = serde_json::json!({ "source": "unifi", "key": "client:kitchen" });
+    let writes = [
+        (
+            "POST",
+            format!("/api/v1/cmdb/cis/{id}/link"),
+            serde_json::json!({ "record": rec }),
+        ),
+        (
+            "POST",
+            format!("/api/v1/cmdb/cis/{id}/unlink"),
+            serde_json::json!({ "record": rec }),
+        ),
+        (
+            "POST",
+            format!("/api/v1/cmdb/cis/{id}/split"),
+            serde_json::json!({ "records": [rec] }),
+        ),
+        (
+            "PUT",
+            "/api/v1/cmdb-settings/default".to_owned(),
+            serde_json::json!({ "enabled": true }),
+        ),
+        (
+            "DELETE",
+            "/api/v1/cmdb-settings/default".to_owned(),
+            serde_json::json!(null),
+        ),
+    ];
+    *fake.companions.lock().unwrap() = vec![sample_entry("cmdb", "viewer", true)];
+    for (method, path, body) in &writes {
+        let req = app.signed_in(method, path, body.clone());
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{method} {path}: {v}");
+        assert_eq!(v["reason"], "companion_owns_cmdb", "{method} {path}: {v}");
+    }
+    // A dry run of a settings write is refused too.
+    let req = app.signed_in(
+        "PUT",
+        "/api/v1/cmdb-settings/default?dryRun=true",
+        serde_json::json!({ "enabled": true }),
+    );
+    let (s, _, v) = send(&app, req).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+
+    // Disabled: the companion owns nothing, so none of these answers 409 for that reason.
+    *fake.companions.lock().unwrap() = vec![sample_entry("cmdb", "viewer", false)];
+    for (method, path, body) in &writes {
+        let req = app.signed_in(method, path, body.clone());
+        let (_, _, v) = send(&app, req).await;
+        assert_ne!(v["reason"], "companion_owns_cmdb", "{method} {path}: {v}");
+    }
+}
+
+// REQ: DSC-918 (#361) - the 409 `companion_owns_cmdb` on the CMDB settings comes after the role
+// check: a viewer, an operator or an agent token gets 403, and learns nothing of the companion.
+#[tokio::test]
+async fn dsc_918_the_companion_409_on_cmdb_settings_follows_the_role_check() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![sample_entry("cmdb", "viewer", true)];
+    for (name, role) in [("vera", auth::Role::Viewer), ("olga", auth::Role::Operator)] {
+        let token = super::obs_901_map::bearer_for(&app, name, role, "write");
+        for (method, body) in [("PUT", "{\"enabled\":true}"), ("DELETE", "")] {
+            let req = Request::builder()
+                .method(method)
+                .uri("/api/v1/cmdb-settings/default")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let (s, _, v) = send(&app, req).await;
+            // The companion's 409 is for an admin only: anyone else gets the usual refusal from
+            // the settings path (403 from a real backend, naming the field; the e2e test 10-cmdb
+            // checks that), never the conflict.
+            assert_ne!(s, StatusCode::CONFLICT, "{name} {method}: {v}");
+            assert_ne!(v["reason"], "companion_owns_cmdb", "{name} {method}: {v}");
+        }
+    }
+}
