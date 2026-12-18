@@ -76,7 +76,11 @@ impl Caps {
 pub(crate) fn usd_to_nanos(usd: f64) -> u64 {
     if usd.is_finite() && usd > 0.0 {
         // REQ: AGT-904 - rounding to the nano-dollar is exact enough for caps in dollars.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
         let n = (usd * NANO as f64).round().min(u64::MAX as f64) as u64;
         n
     } else {
@@ -112,7 +116,7 @@ pub(crate) enum Refusal {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Day {
-    day: String,
+    date: String,
     spent: u64,
     reserved: u64,
 }
@@ -158,8 +162,8 @@ impl Ledger {
 
     fn day_of(&mut self, person: &str, cal: &Calendar) -> &mut Day {
         let d = self.days.entry(person.to_owned()).or_default();
-        if d.day != cal.day {
-            d.day.clone_from(&cal.day);
+        if d.date != cal.day {
+            d.date.clone_from(&cal.day);
             d.spent = 0;
         }
         d
@@ -236,7 +240,7 @@ impl Ledger {
     fn unreserve(&mut self, o: &Open) {
         self.month_reserved = self.month_reserved.saturating_sub(o.amount);
         if let Some(d) = self.days.get_mut(&o.person)
-            && d.day == o.day
+            && d.date == o.day
         {
             d.reserved = d.reserved.saturating_sub(o.amount);
         }
@@ -253,7 +257,7 @@ impl Ledger {
             today: self
                 .days
                 .iter()
-                .filter(|(_, d)| d.day == cal.day)
+                .filter(|(_, d)| d.date == cal.day)
                 .map(|(p, d)| (p.clone(), d.spent))
                 .collect(),
         }
@@ -350,6 +354,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names)] // a ledger and its reservations
     fn agt_904_a_call_past_a_cap_is_refused_before_it_is_sent() {
         let mut l = Ledger::default();
         let a = l.reserve(NOW, "ann", DOLLAR, caps()).unwrap();

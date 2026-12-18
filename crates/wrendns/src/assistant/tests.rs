@@ -5,6 +5,8 @@
 //! reservation, a costlier fallback priced at its model, an oversized event, a redirect not
 //! followed.
 
+#![allow(clippy::many_single_char_names)] // a fake server, a stream, a plan and a result
+
 use std::sync::Mutex;
 use std::time::Duration;
 

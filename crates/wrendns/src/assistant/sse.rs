@@ -159,7 +159,10 @@ mod tests {
 
     #[test]
     fn agt_904_event_without_data_is_dropped() {
-        assert!(read_all(&[b"event: only\n\n"]).unwrap().is_empty());
+        assert_eq!(
+            read_all(&[b"event: only\n\n"]).unwrap(),
+            Vec::<Event>::new()
+        );
     }
 
     #[test]

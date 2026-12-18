@@ -484,9 +484,15 @@ fn agt_904_every_writer_of_assistant_is_listed() {
     );
     let cfg = std::fs::read_to_string(root.join("wrendns-api/src/config_api.rs")).unwrap();
     assert!(cfg.contains("ext.get::<crate::assistant_api::SettingsWrite>().is_none()"));
-    // No adoption of file settings into an entry, no import and no MCP tool names the kind.
+    // No adoption of file settings into an entry (the kind is listed as never adopted), no import
+    // and no MCP tool names the kind.
+    assert!(!crate::managed_adopt::ADOPTED_KINDS.contains(&crate::managed::ASSISTANT));
+    assert!(
+        crate::managed_adopt::NOT_ADOPTED
+            .iter()
+            .any(|(k, _)| *k == crate::managed::ASSISTANT)
+    );
     for f in [
-        "wrendns/src/managed_adopt.rs",
         "wrendns/src/import.rs",
         "wrendns-api/src/mcp.rs",
         "wrendns-api/src/plans.rs",

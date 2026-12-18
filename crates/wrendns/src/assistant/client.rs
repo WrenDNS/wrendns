@@ -211,6 +211,7 @@ impl Client {
 
     /// Sends one request body (JSON, already holding `"stream": true`) and assembles the stream.
     /// `on_event` sees each event as it arrives (for the browser's stream in T59.3).
+    #[allow(clippy::too_many_lines)] // connect, send, read the stream: one call's path
     pub(crate) async fn send(
         &self,
         key: &ApiKey,
@@ -451,6 +452,7 @@ struct Assembler {
 }
 
 impl Assembler {
+    #[allow(clippy::too_many_lines)] // one arm per event type
     fn apply(&mut self, ev: &sse::Event) -> Step {
         let Ok(v) = serde_json::from_str::<Value>(&ev.data) else {
             return if ev.event == "ping" {
@@ -463,8 +465,11 @@ impl Assembler {
         match kind {
             "message_start" => {
                 let m = &v["message"];
-                self.msg.id = m["id"].as_str().unwrap_or("").to_owned();
-                self.msg.model = m["model"].as_str().unwrap_or("").to_owned();
+                m["id"].as_str().unwrap_or("").clone_into(&mut self.msg.id);
+                m["model"]
+                    .as_str()
+                    .unwrap_or("")
+                    .clone_into(&mut self.msg.model);
                 merge_usage(&mut self.msg.usage, &m["usage"]);
             }
             "content_block_start" => {

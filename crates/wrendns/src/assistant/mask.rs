@@ -67,6 +67,6 @@ mod tests {
         assert_eq!(mask("sk-ant-"), "sk-ant-[masked]");
         assert_eq!(mask("plain text"), "plain text");
         assert_eq!(public_message(401), public_message(403));
-        assert!(!public_message(500).is_empty());
+        assert_ne!(public_message(500), "");
     }
 }

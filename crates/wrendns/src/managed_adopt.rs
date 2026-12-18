@@ -340,11 +340,15 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
 ];
 
 /// REQ: CLU-015 (T24.40, ADR-1019) — the shared kinds that need no adoption from a served version,
-/// each with the reason. None today: a kind added to [`SHARED_KINDS`] goes in [`ADOPTED_KINDS`]
-/// (with a block in [`derive`] and [`strip`]) or here, or the test
+/// each with the reason. A kind added to [`SHARED_KINDS`] goes in [`ADOPTED_KINDS`] (with a block in
+/// [`derive`] and [`strip`]) or here, or the test
 /// `clu_015_t24_40_every_shared_kind_is_adopted_or_exempt` fails.
 #[cfg_attr(not(test), allow(dead_code))] // a registry: read by that test
-pub(crate) const NOT_ADOPTED: &[(&str, &str)] = &[];
+pub(crate) const NOT_ADOPTED: &[(&str, &str)] = &[(
+    managed::ASSISTANT,
+    // REQ: AGT-904 (T59.2, design section 11.1).
+    "`[assistant]` is written only by PUT /api/v1/assistant/settings and the configuration file: an adopted row would be another writer, and no served version before T59.2 holds the section",
+)];
 
 /// Inserts the rows of `derived` the node does not hold, with the marker, in one transaction.
 fn insert_derived(state: &State, derived: &[Entry], seq: u64, marker: &str) -> Option<()> {

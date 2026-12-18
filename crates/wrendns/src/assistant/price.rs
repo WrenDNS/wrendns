@@ -110,6 +110,7 @@ pub(crate) fn price_of(model: &str) -> (Price, bool) {
 
 /// The token counts of one attempt, as the API reports them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_field_names)] // the API's own names
 pub(crate) struct Usage {
     #[serde(default)]
     pub input_tokens: u64,

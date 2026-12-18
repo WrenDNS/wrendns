@@ -410,6 +410,7 @@ fn file_set(kind: ManagedKind, own: &Config, k: &str) -> bool {
 
 /// Parses an API body into the stored shape, with every key present. Unknown fields are
 /// refused with the field's name (`querys`), and `hosts_files` is a path the files own.
+#[allow(clippy::too_many_lines)] // one arm per kind
 fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
     let bad = |e: serde_json::Error| Problem::new(Code::InvalidConfig, e.to_string());
     let mut cfg = Config::default();

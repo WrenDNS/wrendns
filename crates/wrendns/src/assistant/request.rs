@@ -97,6 +97,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::many_single_char_names)] // two bodies and their parts
     fn agt_904_prefix_is_byte_identical_across_calls() {
         let p = prefix();
         let one = body(

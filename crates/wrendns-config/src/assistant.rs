@@ -128,6 +128,8 @@ impl AssistantConfig {
 
     /// The model API's address in this build: the fixed host, or a test build's loopback
     /// override.
+    // REQ: AGT-904 - with the `assistant-test` feature the answer borrows `api_base`.
+    #[allow(clippy::unnecessary_literal_bound)]
     pub fn api_base(&self) -> &str {
         #[cfg(feature = "assistant-test")]
         if let Some(b) = self.api_base.as_deref() {
@@ -203,7 +205,7 @@ mod tests {
     fn agt_904_off_by_default_and_on_needs_a_cap() {
         let c = AssistantConfig::default();
         assert!(!c.enabled);
-        assert!(c.problems().is_empty());
+        assert_eq!(c.problems(), Vec::<(&str, String)>::new());
         let on = AssistantConfig {
             enabled: true,
             ..AssistantConfig::default()
@@ -213,7 +215,7 @@ mod tests {
             monthly_cap_usd: Some(20.0),
             ..on
         };
-        assert!(capped.problems().is_empty());
+        assert_eq!(capped.problems(), Vec::<(&str, String)>::new());
         assert_eq!(capped.daily_budget(), Some(4.0));
         assert_eq!(capped.api_base(), "https://api.anthropic.com");
     }
