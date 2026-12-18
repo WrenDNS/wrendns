@@ -5440,6 +5440,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queries/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare devices.
+         * @description What two to eight devices had blocked in a window (last hour by default, at most 7 days): one
+         *     row for each blocked name with a count for each device, the names every device had blocked
+         *     first (`all`), and the list or rule that blocked each. It reads the cluster's query log like
+         *     `GET /queries` (same role, same exclusions) one device at a time, at most 25,000 blocked
+         *     queries for each device and 8 seconds in all; `stoppedEarly` says when a bound ended the read
+         *     (the counts are then lower bounds, newest first). Repeat `client` for each device. Example:
+         *     `GET /api/v1/queries/compare?client=192.0.2.10&client=192.0.2.11&from=-1h`.
+         */
+        get: operations["queries_compare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queries/stream": {
         parameters: {
             query?: never;
@@ -10012,6 +10038,40 @@ export interface components {
              */
             homeDomain?: string | null;
         };
+        /** @description A list or rule that blocked a name, and how many of the compared queries it blocked. */
+        CompareBlock: {
+            /** Format: int64 */
+            count: number;
+            list?: string | null;
+            /** @description `domain`, `modifier`, `regex`, `cname`, or `allow`. */
+            rule?: string | null;
+        };
+        /** @description One device of a comparison, as it was named. */
+        CompareDevice: {
+            /** @description The `client` value, as given. */
+            client: string;
+            /** @description Blocked queries read for it. */
+            rowsRead: number;
+            /** @description Whether the read ended before the window was read through (`rows` or `time`). */
+            stopped?: string | null;
+        };
+        /** @description One blocked name. */
+        CompareName: {
+            /** @description Every compared device had it blocked. */
+            all: boolean;
+            /** @description The lists or rules that blocked it (at most five, most queries first). */
+            blocks: components["schemas"]["CompareBlock"][];
+            /** @description Blocked queries of this name for each device, in the order of `devices`. */
+            counts: number[];
+            /**
+             * Format: int64
+             * @description The first and last of the blocked queries read (Unix microseconds).
+             */
+            firstUs: number;
+            /** Format: int64 */
+            lastUs: number;
+            name: string;
+        };
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -10304,6 +10364,36 @@ export interface components {
              * @description Monotonic version number for this `(router, deviceKey)`.
              */
             version: number;
+        };
+        /** @description The answer. */
+        DeviceCompare: {
+            /** @description A device named a Kubernetes workload with more pods than were searched. */
+            clientTruncated?: boolean;
+            devices: components["schemas"]["CompareDevice"][];
+            /**
+             * Format: int64
+             * @description The window, Unix seconds.
+             */
+            from: number;
+            /** @description Cluster nodes that couldn't be read. */
+            missingNodes?: string[];
+            /** @description Blocked names: those every device had blocked first, then by queries. */
+            names: components["schemas"]["CompareName"][];
+            /** @description More names than the answer holds were seen. */
+            namesTruncated?: boolean;
+            /** @description Rows read over all devices. */
+            rowsRead: number;
+            /** @description How much of the log was looked at, over every page. */
+            scanned: components["schemas"]["ScanStats"];
+            /** @description How many names every device had blocked. */
+            shared: number;
+            /**
+             * @description Why the read ended early: `rows` (a device's row bound) or `time` (the read took too long).
+             *     Absent when the whole window was read: the counts are then complete.
+             */
+            stoppedEarly?: string | null;
+            /** Format: int64 */
+            to: number;
         };
         /**
          * @description REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -30737,6 +30827,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QueryPage"];
+                };
+            };
+            /** @description Invalid request: problem+json says which parameter and how to fix it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The query log is off. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    queries_compare: {
+        parameters: {
+            query?: {
+                /**
+                 * @description A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or
+                 *     several addresses of one device, comma-separated. Repeat it for each device: two to eight.
+                 */
+                client?: string[];
+                /** @description Start: RFC 3339 or relative. Default: `-1h`. At most 7 days before `to`. */
+                from?: string;
+                /** @description End. Default: now. */
+                to?: string;
+                /** @description Only devices in this group (a group name). */
+                group?: string;
+                /** @description `cluster` (default, every node), `site:<name>`, `node:<name or ID>`, or `node:local`. */
+                scope?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The names, with a count for each device. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceCompare"];
                 };
             };
             /** @description Invalid request: problem+json says which parameter and how to fix it. */

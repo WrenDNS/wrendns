@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// REQ: OBS-907, OBS-001, FLT-005 (T58.4, ADR-1148 point 2) — Compare devices, Blocked around this, and the
+// several-device filter of the query log: the shared name first and marked, each device's own name with its count,
+// one rule for all of them (with Undo), the other device's block ten minutes away and not one an hour away, a
+// filter with two devices, a read that stopped early says so, and the entries from the query log and a device's
+// page. These tests sign in as the admin `1-ui.spec.ts` created, so run the whole suite, not this file alone.
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { query } from './dns';
+
+test.describe.configure({ mode: 'serial' });
+test.setTimeout(90_000);
+
+const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+const VIEWER = { user: 'viewer1', pass: 'another long password' };
+const SHARED = 'ads.e2e.test';
+const A_ONLY = 'phone-only.ads.e2e.test';
+const B_ONLY = 'pc-only.ads.e2e.test';
+const PC = '127.0.0.141';
+const PHONE = '127.0.0.142';
+const OTHER = '127.0.0.143';
+
+let ctx: BrowserContext;
+let page: Page;
+let csrf = '';
+const problems: string[] = [];
+
+test.beforeAll(async ({ browser }) => {
+  ctx = await browser.newContext();
+  page = await ctx.newPage();
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !/status of (40[0134]|429) \(/.test(m.text())) problems.push(`console: ${m.text()} ${m.location().url}`);
+  });
+  await page.goto('/');
+  await page.getByLabel('Username', { exact: true }).fill(ADMIN.user);
+  await page.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+  csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+  await clearRules();
+});
+
+test.afterEach(() => {
+  expect(problems, 'no page errors or CSP violations').toEqual([]);
+});
+
+test.afterAll(async () => {
+  await clearRules().catch(() => {});
+  await ctx.close();
+});
+
+const h = () => ({ 'x-csrf-token': csrf });
+type Rule = { id: string; action: string; domain: string; devices: string[]; groups: string[]; expires?: string | null };
+const rules = async (): Promise<Rule[]> => ((await (await page.request.get('/api/v1/rules')).json()).items as Rule[]).filter((r) => r.domain.endsWith('ads.e2e.test'));
+async function clearRules() {
+  for (const r of await rules()) await page.request.delete(`/api/v1/rules/${r.id}`, { headers: h() });
+}
+
+const row = (name: string, p: Page = page) => p.locator(`tr[data-testid="compare-row"][data-name="${name}"]`);
+const counts = (name: string, p: Page = page) => row(name, p).getByTestId('compare-count').allTextContents();
+
+/** Two devices (two loopback addresses): both hit the shared name, each one name of its own. */
+async function fixture() {
+  for (const [from, name] of [
+    [PC, SHARED],
+    [PC, SHARED],
+    [PC, B_ONLY],
+    [PHONE, SHARED],
+    [PHONE, A_ONLY],
+    [OTHER, SHARED],
+  ] as const) {
+    // Right after the server starts the blocklist may not be loaded yet: a name that is not blocked yet is asked again.
+    await expect.poll(() => query(name, 1, undefined, from), { timeout: 20_000 }).toBe(0);
+  }
+}
+const compareUrl = (devs: string[], from = '-1h') => `/#/queries?view=compare${devs.map((d) => `&device=${encodeURIComponent(d)}`).join('')}${from === '-1h' ? '' : `&from=${from}`}`;
+/** The comparison, looked at again until the log (written every few seconds) holds the fixture. */
+async function openCompare(p: Page = page, devs = [PC, PHONE]) {
+  await expect(async () => {
+    await p.goto(compareUrl(devs));
+    await p.reload();
+    await expect(p.getByTestId('compare-table')).toBeVisible({ timeout: 3_000 });
+    await expect(row(B_ONLY, p)).toHaveCount(1, { timeout: 3_000 });
+    await expect(row(A_ONLY, p)).toHaveCount(1, { timeout: 3_000 });
+  }).toPass({ timeout: 45_000 });
+}
+
+test('obs_907 compare: the shared name first and marked, each device its own name with its count', async () => {
+  await fixture();
+  await openCompare();
+  await expect(page.getByRole('heading', { name: 'Compare devices' })).toBeVisible();
+  const rows = page.locator('tr[data-testid="compare-row"]');
+  // The shared name first, and marked.
+  await expect(rows.first()).toHaveAttribute('data-name', SHARED);
+  await expect(rows.first()).toHaveAttribute('data-all', 'true');
+  await expect(rows.first().getByTestId('compare-all')).toContainText('all 2');
+  // The columns follow the picker's order: the PC, then the phone.
+  expect(await counts(SHARED)).toEqual(['2', '1']);
+  expect(await counts(B_ONLY)).toEqual(['1', '–']);
+  expect(await counts(A_ONLY)).toEqual(['–', '1']);
+  await expect(row(B_ONLY)).toHaveAttribute('data-all', 'false');
+  await expect(row(B_ONLY).getByTestId('compare-all')).toHaveCount(0);
+  // The list that blocked each is named.
+  await expect(rows.first()).toContainText('e2e-block');
+  await expect(page.getByTestId('compare-summary')).toContainText('blocked for all 2 devices');
+  // The third device that hit the shared name is not in it.
+  await expect(page.getByTestId('compare-stopped')).toHaveCount(0);
+});
+
+test('obs_907 compare: Allow for all of them makes one rule that names both devices, and Undo takes it back', async () => {
+  await openCompare();
+  await row(SHARED).getByText('Allow for all of them', { exact: true }).click();
+  await row(SHARED).getByRole('button', { name: `Allow ${SHARED} for all of them for 1 hour`, exact: true }).click();
+  const toast = page.getByTestId('toast').first();
+  await expect(toast).toContainText(`Allowed ${SHARED} for`);
+  await expect(toast).toContainText('for 1 hour');
+  await expect(toast.getByTestId('toast-link')).toHaveAttribute('href', '#/rules');
+  const made = await rules();
+  expect(made).toHaveLength(1);
+  expect(made[0].action).toBe('allow');
+  expect(made[0].devices.slice().sort()).toEqual([PC, PHONE]);
+  expect(made[0].groups).toEqual([]);
+  expect(made[0].expires).toBeTruthy();
+  // Again, always: the same rule is changed, not doubled.
+  await row(SHARED).getByText('Allow for all of them', { exact: true }).click();
+  await row(SHARED).getByRole('button', { name: `Allow ${SHARED} for all of them until removed`, exact: true }).click();
+  await expect(page.getByTestId('toast').last()).toContainText('Changed the rule');
+  const again = await rules();
+  expect(again).toHaveLength(1);
+  expect(again[0].id).toBe(made[0].id);
+  expect(again[0].expires ?? null).toBeNull();
+  await page.getByTestId('toast').last().getByTestId('toast-undo').click();
+  await expect.poll(async () => (await rules())[0]?.expires).toBeTruthy();
+  await clearRules();
+});
+
+test('obs_907 the query log filter takes several devices: only their queries, in the log and in the address', async () => {
+  await expect(async () => {
+    await page.goto(`/#/queries?status=blocked&from=all&client=${PC},${PHONE}`);
+    await page.reload();
+    await expect(page.locator('table.log tbody tr').first()).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 45_000 });
+  const chips = page.locator('table.log tbody tr td:nth-child(2)');
+  const shown = new Set((await chips.allTextContents()).map((t) => /^\d+\.\d+\.\d+\.\d+/.exec(t.trim())?.[0] ?? t.trim()));
+  expect([...shown].sort()).toEqual([PC, PHONE]);
+  // The picker holds both, and the third device is not in the log.
+  await expect(page.getByTestId('client-picker').getByRole('button', { name: `Remove ${PC}` })).toBeVisible();
+  await expect(page.getByTestId('client-picker').getByRole('button', { name: `Remove ${PHONE}` })).toBeVisible();
+  expect(shown.has(OTHER)).toBe(false);
+  // The API says the same on its own (`client` comma-separated; the node's own search reads every node).
+  const items = (await (await page.request.get(`/api/v1/queries?status=blocked&from=-1h&limit=200&client=${PC},${PHONE}`)).json()).items as { client: string }[];
+  expect(items.length).toBeGreaterThan(0);
+  expect(new Set(items.map((i) => i.client))).toEqual(new Set([PC, PHONE]));
+});
+
+test('obs_907 the Compare devices link on the query log keeps the devices of the filter', async () => {
+  await page.goto(`/#/queries?status=blocked&from=all&client=${PC},${PHONE}`);
+  await page.getByTestId('open-compare').click();
+  await expect(page.getByRole('heading', { name: 'Compare devices' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`view=compare.*device=${PC}.*device=${PHONE}`));
+  await expect(page.getByTestId('compare-picker').getByRole('button', { name: `Remove ${PC}` })).toBeVisible();
+  // With one device it asks for another.
+  await page.goto(compareUrl([PC]));
+  await expect(page.getByTestId('compare-pick')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Compare', exact: true })).toBeDisabled();
+});
+
+/** A device's page: the Clients page drawer links to the comparison with this device chosen. */
+test('obs_907 a device’s page links to Compare devices with that device chosen', async () => {
+  await page.goto(`/#/clients?device=${PC}&view=rhythm`);
+  const link = page.getByTestId('device-compare');
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page.getByRole('heading', { name: 'Compare devices' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`view=compare&device=${PC.replace(/\./g, '\\.')}`));
+  await expect(page.getByTestId('compare-picker').getByRole('button', { name: `Remove ${PC}` })).toBeVisible();
+  // And from the list of devices seen in the last hour.
+  await page.goto('/#/clients');
+  await expect(page.getByTestId('seen-compare').first()).toBeVisible();
+});
+
+test('obs_907 compare: a read that hit its bound says so, and a node that did not answer is named', async () => {
+  await page.route('**/api/v1/queries/compare?*', (r) =>
+    r.fulfill({
+      json: {
+        from: 0,
+        to: 1,
+        devices: [
+          { client: PC, rowsRead: 25000, stopped: 'rows' },
+          { client: PHONE, rowsRead: 3 },
+        ],
+        names: [{ name: SHARED, counts: [25000, 3], all: true, blocks: [{ list: 'e2e-block', rule: 'domain', count: 25003 }], firstUs: 1, lastUs: 2 }],
+        shared: 1,
+        rowsRead: 25003,
+        stoppedEarly: 'rows',
+        scanned: { blocksRead: 1, blocksTotal: 2, rowsScanned: 3, segments: 1 },
+        missingNodes: ['pi2'],
+      },
+    }),
+  );
+  await page.goto(compareUrl([PC, PHONE]));
+  await expect(page.getByTestId('compare-stopped')).toContainText('The read stopped early');
+  await expect(page.getByTestId('compare-stopped')).toContainText('more blocked queries than are read');
+  await expect(page.getByTestId('compare-missing')).toContainText('pi2');
+  await expect(page.getByRole('columnheader', { name: /partial/ })).toHaveCount(1);
+  await page.unroute('**/api/v1/queries/compare?*');
+});
+
+test('obs_907 compare: a window of more than 7 days is refused by the server, and so is one device', async () => {
+  const bad = await page.request.get(`/api/v1/queries/compare?client=${PC}&client=${PHONE}&from=-8d`);
+  expect(bad.status()).toBe(400);
+  expect((await bad.json()).detail).toContain('at most 7 days');
+  const one = await page.request.get(`/api/v1/queries/compare?client=${PC}`);
+  expect(one.status()).toBe(400);
+  const ok = await page.request.get(`/api/v1/queries/compare?client=${PC}&client=${PHONE}&from=-7d`);
+  expect(ok.status()).toBe(200);
+});
+
+test('obs_907 compare: a viewer may compare but is not offered Allow for all of them', async ({ browser }) => {
+  // The viewer may exist from the first spec; make it when this runs alone.
+  await page.request.post('/api/v1/users', { headers: h(), data: { username: VIEWER.user, password: VIEWER.pass, role: 'viewer' } });
+  const vctx = await browser.newContext();
+  const v = await vctx.newPage();
+  await v.goto('/');
+  await v.getByLabel('Username', { exact: true }).fill(VIEWER.user);
+  await v.getByLabel('Password', { exact: true }).fill(VIEWER.pass);
+  await v.getByRole('button', { name: 'Sign in' }).click();
+  await expect(v.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+  await openCompare(v);
+  await expect(v.locator('tr[data-testid="compare-row"]').first()).toHaveAttribute('data-name', SHARED);
+  await expect(v.getByText('Allow for all of them', { exact: true })).toHaveCount(0);
+  await vctx.close();
+});
+
+// ---- Blocked around this: a logged query from a device, other devices' blocks around it ----
+
+const AT = Math.floor(Date.now() / 1000) - 120;
+const MIN = 60;
+const logRow = (client: string, name: string, secs: number, list = 'e2e-block') => ({
+  time: new Date((AT + secs) * 1000).toISOString(),
+  tsUnixMicros: (AT + secs) * 1_000_000,
+  client,
+  name,
+  qtype: 'A',
+  status: 'blocked',
+  rcode: 'NXDOMAIN',
+  proto: 'udp',
+  list,
+  rule: 'domain',
+  totalMs: 1,
+  upstreamMs: 0,
+  responseBytes: 0,
+  answers: 0,
+});
+const LOG = [
+  logRow('192.0.2.44', 'phonelink.example.test', 0),
+  logRow('192.0.2.45', 'phonelink.example.test', -5 * MIN, 'other-list'), // the other device, five minutes before
+  logRow('192.0.2.46', 'phonelink.example.test', -60 * MIN), // a third, an hour before
+  logRow('192.0.2.44', 'telemetry.example.test', 3 * MIN), // this device's other name, near
+  logRow('192.0.2.44', 'telemetry.example.test', 4 * MIN),
+  logRow('192.0.2.44', 'faraway.example.test', 50 * MIN), // this device's other name, far
+];
+/** The log as the server would answer: filtered by name, client, status and the window the page asked for. */
+async function mockWindowedLog(p: Page) {
+  await p.route('**/api/v1/queries?*', (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const t = (s: string | null) => (s ? Date.parse(s) * 1000 : null);
+    const [from, to] = [t(q.get('from')), t(q.get('to'))];
+    let rows = LOG.filter((x) => (from === null || x.tsUnixMicros >= from) && (to === null || x.tsUnixMicros < to));
+    if (q.get('name')) rows = rows.filter((x) => x.name === q.get('name'));
+    if (q.get('client')) rows = rows.filter((x) => q.get('client')!.split(',').includes(x.client));
+    if (!q.get('name') && !q.get('client')) rows = [LOG[0]];
+    rows = rows.sort((a, b) => b.tsUnixMicros - a.tsUnixMicros);
+    return r.fulfill({ json: { items: rows, scanned: { blocksRead: 1, blocksTotal: 1, rowsScanned: rows.length, segments: 1 } } });
+  });
+}
+
+test('obs_907 blocked around this: the other device’s block ten minutes away is listed, one an hour away is not', async () => {
+  await mockWindowedLog(page);
+  await page.goto(`/#/queries?from=all&mock=${Date.now()}`);
+  await expect(page.locator('table.log tbody tr td.name .nmi > span:last-child').first()).toHaveText('phonelink.example.test');
+  await page.getByRole('button', { name: /^Actions for phonelink\.example\.test/ }).click();
+  await page.getByRole('menuitem', { name: 'Blocked around this…' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Blocked around phonelink.example.test' });
+  const others = drawer.getByTestId('around-others');
+  await expect(others).toContainText('192.0.2.45');
+  await expect(others).toContainText('other-list');
+  await expect(others).toContainText('300 s before');
+  await expect(others).not.toContainText('192.0.2.46');
+  await expect(others).not.toContainText('192.0.2.44');
+  // This device's other blocked names, near ones only.
+  const same = drawer.getByTestId('around-device');
+  await expect(same).toContainText('telemetry.example.test');
+  await expect(same.getByRole('row', { name: /telemetry\.example\.test/ })).toContainText('2');
+  await expect(same).not.toContainText('faraway.example.test');
+  await expect(same).not.toContainText('phonelink.example.test');
+  await drawer.getByRole('button', { name: 'Close' }).click();
+  await expect(drawer).toHaveCount(0);
+});
+
+test('obs_907 blocked around this: the menu entry Compare with other devices opens the view with this device chosen', async () => {
+  await page.goto(`/#/queries?from=all&mock=${Date.now()}`);
+  await expect(page.locator('table.log tbody tr td.name .nmi > span:last-child').first()).toHaveText('phonelink.example.test');
+  await page.getByRole('button', { name: /^Actions for phonelink\.example\.test/ }).click();
+  await page.getByRole('menuitem', { name: 'Compare with other devices…' }).click();
+  await expect(page.getByRole('heading', { name: 'Compare devices' })).toBeVisible();
+  await expect(page).toHaveURL(/view=compare&device=192\.0\.2\.44/);
+  await page.unroute('**/api/v1/queries?*');
+});
+
+test('obs_907 blocked around this: a viewer’s menu holds the read-only entries only', async ({ browser }) => {
+  await page.request.post('/api/v1/users', { headers: h(), data: { username: VIEWER.user, password: VIEWER.pass, role: 'viewer' } });
+  const vctx = await browser.newContext();
+  const v = await vctx.newPage();
+  await mockWindowedLog(v);
+  await v.goto('/');
+  await v.getByLabel('Username', { exact: true }).fill(VIEWER.user);
+  await v.getByLabel('Password', { exact: true }).fill(VIEWER.pass);
+  await v.getByRole('button', { name: 'Sign in' }).click();
+  await expect(v.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+  await v.goto(`/#/queries?from=all&mock=${Date.now()}`);
+  await v.getByRole('button', { name: /^Actions for phonelink\.example\.test/ }).click();
+  await expect(v.getByRole('menuitem', { name: 'Blocked around this…' })).toBeVisible();
+  await expect(v.getByRole('menuitem', { name: 'Compare with other devices…' })).toBeVisible();
+  await expect(v.getByRole('menuitem')).toHaveCount(2);
+  await vctx.close();
+});

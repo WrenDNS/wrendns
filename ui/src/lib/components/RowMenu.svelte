@@ -13,6 +13,8 @@
     opener,
     onclose,
     onmore,
+    onaround,
+    oncompare,
     ondone,
     onerror,
   }: {
@@ -20,6 +22,9 @@
     opener: HTMLElement;
     onclose: () => void;
     onmore: (r: S['QueryRow']) => void;
+    /** REQ: OBS-907 (T58.4) — the read-only entries: what else was blocked around this query, and comparing devices. */
+    onaround: (r: S['QueryRow']) => void;
+    oncompare: (r: S['QueryRow']) => void;
     ondone: (d: Done, viaKeyboard: boolean, opener: HTMLElement) => void;
     onerror: (e: unknown) => void;
   } = $props();
@@ -145,8 +150,13 @@
       <button type="button" role="menuitem" tabindex="-1" disabled={busy} title={`Adds ${namePattern(row.name).join(' and ')} to the log exclusions`} onclick={(e) => act(() => hideName(row), broad ? `${row.name} has only ${row.name.split('.').length} label(s): it may be a whole top-level domain, a public suffix or a big shared domain. This would hide every name under it from the log and event sinks.` : null, e)}>Hide this name from the log and event sinks</button>
       <button type="button" role="menuitem" tabindex="-1" disabled={busy} onclick={(e) => act(() => hideDevice(row), null, e)}>Hide this device from the log and event sinks</button>
     {/if}
-    <hr />
-    <button type="button" role="menuitem" tabindex="-1" onclick={() => { onmore(row); close(false); }}>More options…</button>
+    {#if rules || exclusions}<hr />{/if}
+    <button type="button" role="menuitem" tabindex="-1" data-testid="menu-around" onclick={() => { onaround(row); close(false); }}>Blocked around this…</button>
+    <button type="button" role="menuitem" tabindex="-1" data-testid="menu-compare" onclick={() => { oncompare(row); close(false); }}>Compare with other devices…</button>
+    {#if rules || exclusions}
+      <hr />
+      <button type="button" role="menuitem" tabindex="-1" onclick={() => { onmore(row); close(false); }}>More options…</button>
+    {/if}
   {/if}
 </div>
 

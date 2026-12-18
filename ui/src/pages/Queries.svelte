@@ -15,10 +15,13 @@
   import QuickRuleForm from '../lib/components/QuickRuleForm.svelte';
   import CacheCard from '../lib/components/CacheCard.svelte';
   import RowMenu from '../lib/components/RowMenu.svelte';
+  import BlockedAround from '../lib/components/BlockedAround.svelte';
+  import CompareDevices from '../lib/components/CompareDevices.svelte';
   import Toasts from '../lib/components/Toasts.svelte';
   import { showToast } from '../lib/toast.svelte';
   import type { Done } from '../lib/log-actions';
-  import { can, canPerm } from '../lib/session.svelte';
+  import { compareHref } from '../lib/compare-actions';
+  import { can } from '../lib/session.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { isRouterKey, routerLabelOf } from '../lib/router-name';
   import Picker, { type PickItem } from '../lib/components/Picker.svelte';
@@ -186,8 +189,15 @@
     return p.toString();
   }
 
+  // REQ: OBS-907 (T58.4) — the Compare devices view takes the page's place (`view=compare`); the log is not read meanwhile.
+  const comparing = $derived(route.params.get('view') === 'compare');
   $effect(() => {
     void route.params.toString();
+    if (comparing) {
+      loadSeq++; // a load still in flight is stale now
+      loading = false;
+      return;
+    }
     if (!live) {
       void load(false);
       return;
@@ -287,9 +297,10 @@
   // REQ: FLT-005, OBS-903 (T58.2) — the ⋯ menu of a row, and what its actions say.
   let menu = $state<{ row: S['QueryRow']; opener: HTMLElement } | null>(null);
   let actionError = $state<unknown>(null);
-  const hasActions = $derived(
-    (canPerm('rules', 'read') && canPerm('rules', 'create') && canPerm('rules', 'update')) || (canPerm('exclusions', 'read') && canPerm('exclusions', 'update')),
-  );
+  // REQ: OBS-907 (T58.4) — every row has a menu: "Blocked around this" and comparing devices only read the log.
+  // A device is its picker value: all the addresses of a configured device, comma-separated, else the row's address.
+  let around = $state<{ row: S['QueryRow']; device: string } | null>(null);
+  const deviceOf = (r: S['QueryRow']) => devices.find((d) => d.value.split(',').includes(r.client))?.value ?? r.client;
   function done(d: Done, viaKeyboard: boolean, opener: HTMLElement) {
     actionError = null;
     showToast(d, { focus: viaKeyboard, back: opener });
@@ -357,8 +368,12 @@
 </script>
 
 <div class="page">
+  {#if comparing}
+    <CompareDevices />
+  {:else}
   <div class="page-head">
     <h1>Query log<HelpButton id="query-log" /></h1>
+    <a class="pill-link" href={compareHref(clientSel.length >= 1 ? clientSel : [])} data-testid="open-compare">Compare devices</a>
     <!-- REQ: OBS-003 (T27.5, ADR-1007) — the store, its retention and its privacy level: an admin's. -->
     <TuningSettings which="qlog" onclose={settingsClosed} />
     <!-- REQ: OBS-902 (T26.12) - place each destination (country, city, owner) with this node's GeoIP databases. -->
@@ -516,9 +531,7 @@
                 </td>
                 <td class="nowrap">
                   <button class="link" onclick={() => explain(r)}>Why?</button>
-                  {#if hasActions}
                     <button type="button" class="icon-btn row-menu-btn" data-testid="row-menu-btn" data-rowkey={k.base} aria-haspopup="menu" aria-expanded={menu?.row === r} aria-label={`Actions for ${r.name} from ${r.clientName ?? r.client}`} onclick={(e) => (menu = { row: r, opener: e.currentTarget })}><span aria-hidden="true">⋯</span></button>
-                  {/if}
                 </td>
               </tr>
             {/each}
@@ -540,13 +553,18 @@
       {/if}
     </div>
   </section>
+  {/if}
 </div>
 
 <!-- An each block, so the menu keeps its own row and button while it closes. -->
 {#each menu ? [menu] : [] as m (m)}
-  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} ondone={done} onerror={(e) => (actionError = e)} />
+  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} onaround={(r) => (around = { row: r, device: deviceOf(r) })} oncompare={(r) => (location.hash = compareHref([deviceOf(r)]))} ondone={done} onerror={(e) => (actionError = e)} />
 {/each}
 <Toasts />
+
+{#if around}
+  <BlockedAround row={around.row} device={around.device} onclose={() => (around = null)} />
+{/if}
 
 {#if why}
   <Drawer title={`Why: ${why.name}`} onclose={() => (why = null)}>

@@ -482,6 +482,13 @@ export const api = {
   sloAttribution: (q: { objective?: string; from?: string; scope?: string; limit?: number; step?: string }) =>
     get<S['SloAttribution']>('/stats/slo/attribution', q),
   queries: (q: Query) => get<S['QueryPage']>('/queries', q),
+  // REQ: OBS-907 (T58.4) — what two or more devices had blocked, side by side (`client` repeats, once for each device).
+  queriesCompare: (clients: string[], q: { from?: string; group?: string; scope?: string } = {}) => {
+    const p = new URLSearchParams();
+    for (const c of clients) p.append('client', c);
+    for (const [k, v] of Object.entries(q)) if (v) p.set(k, v);
+    return call<S['DeviceCompare']>('GET', `/queries/compare?${p}`);
+  },
   explain: (q: { name: string; client?: string; qtype?: string }) => get<S['Explanation']>('/explain', q),
   // REQ: DNS-904 — how the built-in resolver walks to an answer (a real lookup).
   // REQ: DNS-906 — each node's root trust anchors and their RFC 5011 states.
