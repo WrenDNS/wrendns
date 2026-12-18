@@ -7,40 +7,51 @@ import { api, ApiError, type S } from './api';
 import { href } from './router.svelte';
 import { canPerm } from './session.svelte';
 import { isRouterKey, routerLabel, routerLabelOf } from './router-name';
+import { deviceKey, liveRouterLeases, norm } from './device-keys';
 import { ActionError, SPANS, untilMidnight, type Done, type Span } from './log-actions';
 
-/** A compared device as the picker holds it: its value (addresses comma-separated, a router name or a workload) and its label. */
-export type CompareDev = { value: string; label: string };
+/** A compared device as the picker holds it: its value (addresses comma-separated, a router name or a workload), its label, and the configured device's name when the value is that device's own entry. */
+export type CompareDev = { value: string; label: string; configured?: string };
 
 const link = () => ({ href: href('/rules'), label: 'View rule' });
-const norm = (s: string) => s.trim().toLowerCase().replace(/\.$/, '');
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.some((y) => norm(y) === norm(x)));
 const sameRule = (a: S['RuleInfo'], b: S['RuleInfo']) =>
   a.action === b.action && norm(a.domain) === norm(b.domain) && a.devices.join() === b.devices.join() && a.groups.join() === b.groups.join() && (a.expires ?? null) === (b.expires ?? null);
 const asInput = (r: S['RuleInfo']): S['RuleInput'] => ({ action: r.action, domain: r.domain, devices: r.devices, groups: r.groups, expires: r.expires ?? undefined, note: r.note ?? undefined });
+/** A Kubernetes workload is `namespace/kind/name`: two slashes and no colon (an address, or a network with one slash, is not). */
+const isWorkload = (t: string) => t.split('/').length === 3 && !t.includes(':');
 
 /**
- * The keys a rule names the devices by: a configured device by its name, otherwise each address. A router's host
- * name is turned into the addresses live router leases gave it (an allow never keys by a name a device sets itself),
- * and a Kubernetes workload cannot be named in a rule.
+ * The keys an allow names the devices by, by the rules of the query log's row menu (`deviceKey`): a configured
+ * device by its name only when the compared value is that device's own entry (a name a device sets for itself, in
+ * a lease or a top list, never is), otherwise each address. A router's host name becomes an address only when
+ * exactly one live router lease carries it; an allow never names a host name. A Kubernetes workload can't be named.
  */
 export async function ruleKeys(devs: CompareDev[]): Promise<string[]> {
-  const configured = new Set((await api.clients().catch(() => ({ items: [] as S['ClientInfo'][] }))).items.map((c) => norm(c.name)));
   let leases: S['DhcpLease'][] | null = null;
   const keys: string[] = [];
   for (const d of devs) {
-    if (configured.has(norm(d.label))) {
-      keys.push(d.label);
-      continue;
+    const tokens = d.value.split(',').map((x) => x.trim()).filter(Boolean);
+    if (d.configured && tokens.length) {
+      const k = await deviceKey(tokens[0], d.configured, 'allow');
+      if (norm(k.rule) === norm(d.configured)) {
+        keys.push(k.rule);
+        continue;
+      }
     }
-    for (const t of d.value.split(',').map((x) => x.trim()).filter(Boolean)) {
+    for (const t of tokens) {
       if (isRouterKey(t)) {
         leases ??= (await api.dhcpLeases().catch(() => ({ items: [] as S['DhcpLease'][] }))).items;
         const want = routerLabelOf(t);
-        const ips = leases.filter((l) => l.source === 'router' && !l.offline && l.hostname && routerLabel(l.hostname) === want).map((l) => l.ip);
-        if (!ips.length) throw new ActionError(`No live router lease gives the name ${want} an address, so a rule can’t name ${d.label}. Compare it by address instead.`, { href: href('/clients'), label: 'Open Clients' });
-        keys.push(...ips);
-      } else if (t.includes('/') && !t.includes(':') && !/^\d/.test(t)) {
+        const ips = [...new Set(liveRouterLeases(leases).filter((l) => routerLabel(l.hostname!) === want).map((l) => l.ip))];
+        if (ips.length !== 1) {
+          throw new ActionError(
+            `${ips.length ? `${ips.length} devices share the router name ${want}` : `No live router lease gives the name ${want} an address`}, so a rule can’t tell which one ${d.label} is. Compare it by address instead.`,
+            { href: href('/clients'), label: 'Open Clients' },
+          );
+        }
+        keys.push(ips[0]);
+      } else if (isWorkload(t)) {
         throw new ActionError(`${d.label} is a Kubernetes workload, which a rule can’t name. Compare its pod addresses instead.`, link());
       } else keys.push(t);
     }
@@ -52,7 +63,9 @@ export async function ruleKeys(devs: CompareDev[]): Promise<string[]> {
 export async function allowForAll(name: string, devs: CompareDev[], span: Span): Promise<Done> {
   const keys = await ruleKeys(devs);
   const { items, etag } = await api.rulesVersioned();
-  const existing = items.find((r) => r.source === 'api' && norm(r.domain) === norm(name) && r.groups.length === 0 && sameSet(r.devices, keys));
+  const same = items.filter((r) => norm(r.domain) === norm(name) && r.groups.length === 0 && sameSet(r.devices, keys));
+  const existing = same.find((r) => r.source === 'api');
+  const fileOnly = !existing && same.length > 0;
   const body: S['RuleInput'] = {
     action: 'allow',
     domain: name,
@@ -71,7 +84,7 @@ export async function allowForAll(name: string, devs: CompareDev[], span: Span):
   const written = await api.rulesVersioned().then((v) => v.items.find((x) => x.id === id)).catch(() => undefined);
   const may = existing ? canPerm('rules', 'update') : canPerm('rules', 'remove');
   return {
-    text: `${existing ? 'Changed the rule: ' : ''}Allowed ${name} for ${devs.map((d) => d.label).join(', ')} ${SPANS.find((s) => s.v === span)!.words}.`,
+    text: `${existing ? 'Changed the rule: ' : ''}Allowed ${name} for ${keys.join(', ')} ${SPANS.find((s) => s.v === span)!.words}.${fileOnly ? ' A rule for it in the config file stays; this one was added beside it.' : ''}`,
     link: link(),
     undo:
       may && written

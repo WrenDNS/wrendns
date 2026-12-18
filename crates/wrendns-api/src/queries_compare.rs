@@ -29,8 +29,8 @@ pub const DEFAULT_WINDOW_SECS: u64 = 3_600;
 pub const MAX_ROWS_PER_DEVICE: usize = 25_000;
 /// The longest a comparison reads the log.
 pub const MAX_READ: Duration = Duration::from_secs(8);
-/// Most distinct names the sums hold; a name beyond that is left out and `namesTruncated` says so.
-pub const MAX_NAMES: usize = 5_000;
+/// Compare requests served at once on a node, and by one person.
+pub const MAX_CONCURRENT: usize = 4;
 /// Most names in the answer (the names every device blocked come first).
 pub const MAX_ANSWER_NAMES: usize = 1_000;
 /// Most distinct lists or rules kept for one name.
@@ -67,6 +67,9 @@ pub struct CompareDevice {
     /// Whether the read ended before the window was read through (`rows` or `time`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped: Option<String>,
+    /// The oldest time (Unix microseconds) this device's read reached: the start of the window when it was
+    /// read through, else the oldest row read (a device that stopped has nothing older counted).
+    pub covered_from_us: u64,
 }
 
 /// A list or rule that blocked a name, and how many of the compared queries it blocked.
@@ -111,6 +114,13 @@ pub struct DeviceCompare {
     pub shared: usize,
     /// Rows read over all devices.
     pub rows_read: usize,
+    /// The counts, `all` and `shared` cover queries newer than this (Unix microseconds): the window's
+    /// start when every device was read through, else the newest of the devices' oldest rows read, so
+    /// every device is counted over the same span.
+    pub covered_from_us: u64,
+    /// Devices that stopped before any row was read (the time bound): their counts are 0 for no reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_devices: Vec<String>,
     /// Why the read ended early: `rows` (a device's row bound) or `time` (the read took too long).
     /// Absent when the whole window was read: the counts are then complete.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -197,37 +207,51 @@ fn parse(raw: Option<&str>) -> Result<CompareDevicesParams, Problem> {
     Ok(p)
 }
 
-/// What each name has so far.
-struct Sum {
-    counts: Vec<u64>,
-    blocks: BTreeMap<(Option<String>, Option<String>), u64>,
-    first: u64,
-    last: u64,
-}
-
 /// Compare devices.
 ///
 /// What two to eight devices had blocked in a window (last hour by default, at most 7 days): one
 /// row for each blocked name with a count for each device, the names every device had blocked
 /// first (`all`), and the list or rule that blocked each. It reads the cluster's query log like
-/// `GET /queries` (same role, same exclusions) one device at a time, at most 25,000 blocked
-/// queries for each device and 8 seconds in all; `stoppedEarly` says when a bound ended the read
-/// (the counts are then lower bounds, newest first). Repeat `client` for each device. Example:
+/// `GET /queries` (same role, same exclusions), one page of each device in turn, at most 25,000 blocked
+/// queries for each device and 8 seconds in all (each device's first page is always read); `stoppedEarly` says when a bound ended the read
+/// (`time` before `rows`). Then every device is counted over the same span, newer than `coveredFromUs`. Repeat `client` for each device. Example:
 /// `GET /api/v1/queries/compare?client=192.0.2.10&client=192.0.2.11&from=-1h`.
 #[utoipa::path(get, path = "/api/v1/queries/compare", tag = "queries", params(CompareDevicesParams),
     responses(
         (status = 200, body = DeviceCompare, description = "The names, with a count for each device."),
         (status = 400, body = Problem, description = "Invalid request: problem+json says which parameter and how to fix it."),
-        (status = 503, body = Problem, description = "The query log is off.")))]
+        (status = 503, body = Problem, description = "The query log is off, or a comparison of yours (or four on this node) is still being read.")))]
 pub(crate) async fn queries_compare(
     State(shared): State<Shared>,
+    principal: Option<axum::extract::Extension<crate::auth::Principal>>,
     RawQuery(raw): RawQuery,
 ) -> Result<Json<DeviceCompare>, Problem> {
     let p = parse(raw.as_deref())?;
+    let _place = permit(
+        principal.map_or(0, |e| e.0.user_id),
+        std::sync::Arc::as_ptr(&shared).cast::<()>() as usize,
+    )?;
     run(shared, p, Bounds::default()).await.map(Json)
 }
 
-/// The devices asked for: two to eight, each once.
+/// The addresses of a `client` value, normalised (an IPv4-mapped one is the IPv4 address); a router name
+/// or workload stays as text, lower case.
+fn tokens_of(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| match t.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V6(v6)) => v6
+                .to_ipv4_mapped()
+                .map_or_else(|| std::net::IpAddr::V6(v6).to_string(), |v4| v4.to_string()),
+            Ok(ip) => ip.to_string(),
+            Err(_) => t.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// The devices asked for: two to eight, none sharing an address with another.
 fn devices_of(p: &CompareDevicesParams) -> Result<Vec<String>, Problem> {
     let clients: Vec<String> = p
         .client
@@ -242,19 +266,28 @@ fn devices_of(p: &CompareDevicesParams) -> Result<Vec<String>, Problem> {
         ))
         .hint("To look at one device, use the query log."));
     }
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for (i, c) in clients.iter().enumerate() {
-        if clients[..i].contains(c) {
-            return Err(Problem::invalid(format!("`client`: `{c}` is given twice")));
+        for t in tokens_of(c) {
+            if let Some(&other) = seen.get(&t)
+                && other != i
+            {
+                return Err(Problem::invalid(format!(
+                    "`client`: `{t}` is in two of the devices"
+                ))
+                .hint("Each address belongs to one device, or the same queries would count for both."));
+            }
+            seen.insert(t, i);
         }
     }
     Ok(clients)
 }
 
-/// The window in seconds, and the bounds in microseconds for the log (no `to`: up to the newest row,
-/// not only to the second the request was made).
 /// A window as `(from, to)`.
 type Span = (u64, u64);
 
+/// The window in seconds, and the bounds in microseconds for the log (no `to`: up to the newest row,
+/// not only to the second the request was made).
 fn window_of(p: &CompareDevicesParams, now: u64) -> Result<(Span, Span), Problem> {
     let to = time_param(p.to.as_deref(), now, now, "to")?;
     let from = time_param(
@@ -281,65 +314,102 @@ fn window_of(p: &CompareDevicesParams, now: u64) -> Result<(Span, Span), Problem
     Ok(((from, to), (from.saturating_mul(1_000_000), to_us)))
 }
 
+/// A name's counts for each device, queries for each list or rule, and its first and last time.
+type Sum = (Vec<u64>, BTreeMap<usize, u64>, u64, u64);
+
+/// One blocked query read: which name, which device, when, which list and rule (by index).
+struct Hit {
+    name: usize,
+    dev: usize,
+    ts: u64,
+    block: usize,
+}
+
 /// What has been read so far.
 #[derive(Default)]
 struct Tally {
-    names: BTreeMap<String, Sum>,
+    names: Vec<String>,
+    name_ix: BTreeMap<String, usize>,
+    blocks: Vec<(Option<String>, Option<String>)>,
+    block_ix: BTreeMap<(Option<String>, Option<String>), usize>,
+    hits: Vec<Hit>,
     scanned: ScanStats,
     missing: Vec<String>,
-    names_truncated: bool,
     client_truncated: bool,
-    total: usize,
+}
+
+/// What one device's read has done.
+#[allow(clippy::struct_field_names)] // rows_read is the field the answer names
+struct Read {
+    client: String,
+    cursor: Option<String>,
+    done: bool,
+    rows_read: usize,
+    oldest: u64,
+    stopped: Option<String>,
 }
 
 impl Tally {
-    /// Count a page of one device's rows (`at` is the device's place among `count` devices).
-    fn add(&mut self, dev: &mut CompareDevice, at: usize, count: usize, items: &[QueryRow]) {
+    /// Keep the blocked rows of a page of one device's log.
+    fn add(&mut self, dev: usize, items: &[QueryRow]) {
         for r in items.iter().filter(|r| r.status == "blocked") {
-            dev.rows_read += 1;
-            self.total += 1;
             let key = r.name.trim_end_matches('.').to_ascii_lowercase();
-            if !self.names.contains_key(&key) && self.names.len() >= MAX_NAMES {
-                self.names_truncated = true;
-                continue;
+            let next = self.names.len();
+            let name = *self.name_ix.entry(key.clone()).or_insert(next);
+            if name == next {
+                self.names.push(key);
             }
-            let s = self.names.entry(key).or_insert_with(|| Sum {
-                counts: vec![0; count],
-                blocks: BTreeMap::new(),
-                first: u64::MAX,
-                last: 0,
+            let b = (r.list.clone(), r.rule.clone());
+            let next = self.blocks.len();
+            let block = *self.block_ix.entry(b.clone()).or_insert(next);
+            if block == next {
+                self.blocks.push(b);
+            }
+            self.hits.push(Hit {
+                name,
+                dev,
+                ts: r.ts_unix_micros,
+                block,
             });
-            s.counts[at] += 1;
-            s.first = s.first.min(r.ts_unix_micros);
-            s.last = s.last.max(r.ts_unix_micros);
-            *s.blocks
-                .entry((r.list.clone(), r.rule.clone()))
-                .or_insert(0) += 1;
         }
     }
 
-    /// The names, those every device blocked first.
-    fn into_answer(mut self, devices: Vec<CompareDevice>, window: (u64, u64)) -> DeviceCompare {
-        self.missing.sort();
-        self.missing.dedup();
-        let mut out: Vec<CompareName> = self
-            .names
+    /// The names newer than `floor` (every device was read at least that far), those every device blocked first.
+    fn into_answer(self, reads: &[Read], window: Span, from_us: u64) -> DeviceCompare {
+        let n = reads.len();
+        let stopped: Vec<&Read> = reads.iter().filter(|r| r.stopped.is_some()).collect();
+        let floor = stopped.iter().map(|r| r.oldest).max();
+        let covered = floor.unwrap_or(from_us);
+        let mut sums: BTreeMap<usize, Sum> = BTreeMap::new();
+        for h in self.hits.iter().filter(|h| floor.is_none_or(|f| h.ts > f)) {
+            let e = sums
+                .entry(h.name)
+                .or_insert_with(|| (vec![0; n], BTreeMap::new(), u64::MAX, 0));
+            e.0[h.dev] += 1;
+            *e.1.entry(h.block).or_insert(0) += 1;
+            e.2 = e.2.min(h.ts);
+            e.3 = e.3.max(h.ts);
+        }
+        let mut out: Vec<CompareName> = sums
             .into_iter()
-            .map(|(name, s)| {
-                let mut blocks: Vec<CompareBlock> = s
-                    .blocks
+            .map(|(name, (counts, blocks, first_us, last_us))| {
+                let mut blocks: Vec<CompareBlock> = blocks
                     .into_iter()
-                    .map(|((list, rule), count)| CompareBlock { list, rule, count })
+                    .map(|(b, count)| CompareBlock {
+                        list: self.blocks[b].0.clone(),
+                        rule: self.blocks[b].1.clone(),
+                        count,
+                    })
                     .collect();
                 blocks.sort_by_key(|b| std::cmp::Reverse(b.count));
                 blocks.truncate(MAX_BLOCKS);
                 CompareName {
-                    all: s.counts.iter().all(|c| *c > 0),
-                    name,
-                    counts: s.counts,
+                    all: counts.iter().all(|c| *c > 0),
+                    name: self.names[name].clone(),
+                    counts,
                     blocks,
-                    first_us: s.first,
-                    last_us: s.last,
+                    first_us,
+                    last_us,
                 }
             })
             .collect();
@@ -351,28 +421,98 @@ impl Tally {
                 .then(x.name.cmp(&y.name))
         });
         let shared = out.iter().filter(|c| c.all).count();
-        if out.len() > MAX_ANSWER_NAMES {
-            self.names_truncated = true;
-            out.truncate(MAX_ANSWER_NAMES);
-        }
-        let stopped_early = devices.iter().find_map(|d| d.stopped.clone());
+        let names_truncated = out.len() > MAX_ANSWER_NAMES;
+        out.truncate(MAX_ANSWER_NAMES);
+        let mut missing = self.missing;
+        missing.sort();
+        missing.dedup();
+        let devices: Vec<CompareDevice> = reads
+            .iter()
+            .map(|r| CompareDevice {
+                client: r.client.clone(),
+                rows_read: r.rows_read,
+                stopped: r.stopped.clone(),
+                covered_from_us: if r.stopped.is_some() {
+                    r.oldest
+                } else {
+                    from_us
+                },
+            })
+            .collect();
         DeviceCompare {
             from: window.0,
             to: window.1,
+            stopped_early: reason(&devices),
+            unread_devices: reads
+                .iter()
+                .filter(|r| r.stopped.is_some() && r.rows_read == 0)
+                .map(|r| r.client.clone())
+                .collect(),
             devices,
             names: out,
             shared,
-            rows_read: self.total,
-            stopped_early,
-            names_truncated: self.names_truncated,
+            rows_read: reads.iter().map(|r| r.rows_read).sum(),
+            covered_from_us: covered,
+            names_truncated,
             scanned: self.scanned,
-            missing_nodes: self.missing,
+            missing_nodes: missing,
             client_truncated: self.client_truncated,
         }
     }
 }
 
-/// The comparison, with its bounds.
+/// Why the read ended early: `time` when any device stopped on time (the worse case: a device may have
+/// been read little or not at all), else `rows`.
+fn reason(devices: &[CompareDevice]) -> Option<String> {
+    let has = |w: &str| devices.iter().any(|d| d.stopped.as_deref() == Some(w));
+    if has("time") {
+        Some("time".into())
+    } else if has("rows") {
+        Some("rows".into())
+    } else {
+        None
+    }
+}
+
+/// The people whose comparison is being read.
+fn busy() -> &'static std::sync::Mutex<Vec<(i64, usize)>> {
+    static BUSY: std::sync::Mutex<Vec<(i64, usize)>> = std::sync::Mutex::new(Vec::new());
+    &BUSY
+}
+
+/// A place among the comparisons being served: one read of a week of every node's log is real work, so a
+/// person has one at a time and a node four (`node` tells nodes apart: the address of its backend).
+pub(crate) fn permit(who: i64, node: usize) -> Result<Permit, Problem> {
+    let mut b = busy()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if b.iter().filter(|(_, n)| *n == node).count() >= MAX_CONCURRENT || b.contains(&(who, node)) {
+        return Err(Problem::unavailable(
+            "a comparison of yours, or as many as this node allows, is still being read",
+        )
+        .hint("Wait for the other comparison to finish, then ask again. DNS is unaffected."));
+    }
+    b.push((who, node));
+    Ok(Permit(who, node))
+}
+
+/// Gives the place back when the request ends, however it ends.
+pub(crate) struct Permit(i64, usize);
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let mut b = busy()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(i) = b.iter().position(|x| *x == (self.0, self.1)) {
+            b.swap_remove(i);
+        }
+    }
+}
+
+/// The comparison, with its bounds. The devices are read one page each in turn, so a slow or busy device
+/// can't use up the time of the others: each device's first page is always read, then the time bound
+/// (checked before every further page; a page that has begun is finished) ends what is left.
 pub(crate) async fn run(
     shared: Shared,
     p: CompareDevicesParams,
@@ -383,24 +523,34 @@ pub(crate) async fn run(
     let (window, (from_us, to_us)) = window_of(&p, backend.now_unix_seconds())?;
     let started = Instant::now();
     let mut tally = Tally::default();
-    let mut devices = Vec::with_capacity(clients.len());
-    for (at, client) in clients.iter().enumerate() {
-        let mut dev = CompareDevice {
-            client: client.clone(),
+    let mut reads: Vec<Read> = clients
+        .iter()
+        .map(|c| Read {
+            client: c.clone(),
+            cursor: None,
+            done: false,
             rows_read: 0,
+            oldest: u64::MAX,
             stopped: None,
-        };
-        let mut cursor: Option<String> = None;
-        loop {
-            if started.elapsed() >= bounds.read {
-                dev.stopped = Some("time".into());
-                break;
+        })
+        .collect();
+    let mut round = 0usize;
+    while reads.iter().any(|r| !r.done) {
+        #[allow(clippy::needless_range_loop)] // the loop awaits, and the reads are changed by index
+        for at in 0..reads.len() {
+            if reads[at].done {
+                continue;
+            }
+            if round > 0 && started.elapsed() >= bounds.read {
+                reads[at].stopped = Some("time".into());
+                reads[at].done = true;
+                continue;
             }
             let q = QueryParams {
-                client: Some(client.clone()),
+                client: Some(reads[at].client.clone()),
                 status: Some("blocked".into()),
                 group: p.group.clone(),
-                cursor: cursor.take(),
+                cursor: reads[at].cursor.take(),
                 ..QueryParams::default()
             };
             let bk = std::sync::Arc::clone(&backend);
@@ -412,15 +562,32 @@ pub(crate) async fn run(
             tally.client_truncated |= page.client_truncated;
             tally.missing.extend(backend.missing_nodes());
             tally.missing.extend(page.missing_nodes);
-            tally.add(&mut dev, at, clients.len(), &page.items);
-            let Some(next) = page.next_cursor else { break };
-            cursor = Some(next);
-            if dev.rows_read >= bounds.rows_per_device {
-                dev.stopped = Some("rows".into());
-                break;
+            tally.add(at, &page.items);
+            let r = &mut reads[at];
+            r.rows_read += page.items.iter().filter(|i| i.status == "blocked").count();
+            r.oldest = page
+                .items
+                .iter()
+                .map(|i| i.ts_unix_micros)
+                .fold(r.oldest, u64::min);
+            match page.next_cursor {
+                None => r.done = true,
+                Some(c) => {
+                    r.cursor = Some(c);
+                    if r.rows_read >= bounds.rows_per_device {
+                        r.stopped = Some("rows".into());
+                        r.done = true;
+                    }
+                }
             }
         }
-        devices.push(dev);
+        round += 1;
     }
-    Ok(tally.into_answer(devices, window))
+    Ok(tally.into_answer(&reads, window, from_us))
+}
+
+/// [`reason`], for the tests.
+#[cfg(test)]
+pub(crate) fn reason_for_test(devices: &[CompareDevice]) -> Option<String> {
+    reason(devices)
 }

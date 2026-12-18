@@ -40,7 +40,10 @@ test.beforeAll(async ({ browser }) => {
   await clearRules();
 });
 
-test.afterEach(() => {
+test.afterEach(async () => {
+  await page.unroute('**/api/v1/queries?*').catch(() => {});
+  await page.unroute('**/api/v1/queries/compare?*').catch(() => {});
+  await page.unroute('**/api/v1/dhcp/leases').catch(() => {});
   expect(problems, 'no page errors or CSP violations').toEqual([]);
 });
 
@@ -110,8 +113,9 @@ test('obs_907 compare: the shared name first and marked, each device its own nam
 test('obs_907 compare: Allow for all of them makes one rule that names both devices, and Undo takes it back', async () => {
   await openCompare();
   await row(SHARED).getByText('Allow for all of them', { exact: true }).click();
-  await row(SHARED).getByRole('button', { name: `Allow ${SHARED} for all of them for 1 hour`, exact: true }).click();
+  await row(SHARED).getByRole('button', { name: `1 hour: allow ${SHARED} for all of them`, exact: true }).click();
   const toast = page.getByTestId('toast').first();
+  await expect(page.getByTestId('toast')).toHaveCount(1); // one set of toasts on the page, not two
   await expect(toast).toContainText(`Allowed ${SHARED} for`);
   await expect(toast).toContainText('for 1 hour');
   await expect(toast.getByTestId('toast-link')).toHaveAttribute('href', '#/rules');
@@ -123,7 +127,7 @@ test('obs_907 compare: Allow for all of them makes one rule that names both devi
   expect(made[0].expires).toBeTruthy();
   // Again, always: the same rule is changed, not doubled.
   await row(SHARED).getByText('Allow for all of them', { exact: true }).click();
-  await row(SHARED).getByRole('button', { name: `Allow ${SHARED} for all of them until removed`, exact: true }).click();
+  await row(SHARED).getByRole('button', { name: `Always: allow ${SHARED} for all of them`, exact: true }).click();
   await expect(page.getByTestId('toast').last()).toContainText('Changed the rule');
   const again = await rules();
   expect(again).toHaveLength(1);
@@ -186,13 +190,15 @@ test('obs_907 compare: a read that hit its bound says so, and a node that did no
         from: 0,
         to: 1,
         devices: [
-          { client: PC, rowsRead: 25000, stopped: 'rows' },
-          { client: PHONE, rowsRead: 3 },
+          { client: PC, rowsRead: 25000, stopped: 'rows', coveredFromUs: 5_000_000_000 },
+          { client: PHONE, rowsRead: 0, stopped: 'time', coveredFromUs: 5_000_000_000 },
         ],
         names: [{ name: SHARED, counts: [25000, 3], all: true, blocks: [{ list: 'e2e-block', rule: 'domain', count: 25003 }], firstUs: 1, lastUs: 2 }],
         shared: 1,
         rowsRead: 25003,
-        stoppedEarly: 'rows',
+        stoppedEarly: 'time',
+        coveredFromUs: 5_000_000_000,
+        unreadDevices: [PHONE],
         scanned: { blocksRead: 1, blocksTotal: 2, rowsScanned: 3, segments: 1 },
         missingNodes: ['pi2'],
       },
@@ -200,10 +206,11 @@ test('obs_907 compare: a read that hit its bound says so, and a node that did no
   );
   await page.goto(compareUrl([PC, PHONE]));
   await expect(page.getByTestId('compare-stopped')).toContainText('The read stopped early');
-  await expect(page.getByTestId('compare-stopped')).toContainText('more blocked queries than are read');
+  await expect(page.getByTestId('compare-stopped')).toContainText('took longer than a comparison may');
+  await expect(page.getByTestId('compare-unread')).toContainText(PHONE);
+  await expect(page.getByTestId('compare-span')).toContainText('same span');
   await expect(page.getByTestId('compare-missing')).toContainText('pi2');
-  await expect(page.getByRole('columnheader', { name: /partial/ })).toHaveCount(1);
-  await page.unroute('**/api/v1/queries/compare?*');
+  await expect(page.getByRole('columnheader', { name: /partial/ })).toHaveCount(2);
 });
 
 test('obs_907 compare: a window of more than 7 days is refused by the server, and so is one device', async () => {
@@ -255,23 +262,32 @@ const logRow = (client: string, name: string, secs: number, list = 'e2e-block') 
 const LOG = [
   logRow('192.0.2.44', 'phonelink.example.test', 0),
   logRow('192.0.2.45', 'phonelink.example.test', -5 * MIN, 'other-list'), // the other device, five minutes before
-  logRow('192.0.2.46', 'phonelink.example.test', -60 * MIN), // a third, an hour before
+  { ...logRow('192.0.2.47', 'phonelink.example.test', -2 * MIN), status: 'forwarded' }, // allowed for a third: not a block
+  logRow('192.0.2.45', 'sub.phonelink.example.test', -1 * MIN), // a name under it: not the same name
+  logRow('192.0.2.46', 'phonelink.example.test', -60 * MIN), // a fourth, an hour before
   logRow('192.0.2.44', 'telemetry.example.test', 3 * MIN), // this device's other name, near
   logRow('192.0.2.44', 'telemetry.example.test', 4 * MIN),
   logRow('192.0.2.44', 'faraway.example.test', 50 * MIN), // this device's other name, far
+  // This device retries the name over and over: more than the 200 rows a read holds.
+  ...Array.from({ length: 250 }, (_, i) => logRow('192.0.2.44', 'phonelink.example.test', 10 + i)),
 ];
-/** The log as the server would answer: filtered by name, client, status and the window the page asked for. */
+/** The log as the server would answer: by name and match, client, their negations, status, the window and the limit. A request it can't answer is refused. */
 async function mockWindowedLog(p: Page) {
   await p.route('**/api/v1/queries?*', (r) => {
     const q = new URL(r.request().url()).searchParams;
     const t = (s: string | null) => (s ? Date.parse(s) * 1000 : null);
     const [from, to] = [t(q.get('from')), t(q.get('to'))];
+    if (q.get('name') && q.get('match') !== 'exact') return r.fulfill({ status: 400, json: { detail: 'the mock only answers an exact name' } });
+    const clients = (q.get('client') ?? '').split(',').filter(Boolean);
     let rows = LOG.filter((x) => (from === null || x.tsUnixMicros >= from) && (to === null || x.tsUnixMicros < to));
-    if (q.get('name')) rows = rows.filter((x) => x.name === q.get('name'));
-    if (q.get('client')) rows = rows.filter((x) => q.get('client')!.split(',').includes(x.client));
-    if (!q.get('name') && !q.get('client')) rows = [LOG[0]];
+    if (q.get('status')) rows = rows.filter((x) => x.status === q.get('status'));
+    if (q.get('name')) rows = rows.filter((x) => (x.name === q.get('name')) !== (q.get('nameNot') === 'true'));
+    if (clients.length) rows = rows.filter((x) => clients.includes(x.client) !== (q.get('clientNot') === 'true'));
+    if (!q.get('name') && !clients.length) rows = [LOG[0]];
     rows = rows.sort((a, b) => b.tsUnixMicros - a.tsUnixMicros);
-    return r.fulfill({ json: { items: rows, scanned: { blocksRead: 1, blocksTotal: 1, rowsScanned: rows.length, segments: 1 } } });
+    const limit = Number(q.get('limit') ?? 100);
+    const page = rows.slice(0, limit);
+    return r.fulfill({ json: { items: page, ...(rows.length > limit ? { nextCursor: 'more' } : {}), scanned: { blocksRead: 1, blocksTotal: 1, rowsScanned: rows.length, segments: 1 } } });
   });
 }
 
@@ -286,26 +302,32 @@ test('obs_907 blocked around this: the other device’s block ten minutes away i
   await expect(others).toContainText('192.0.2.45');
   await expect(others).toContainText('other-list');
   await expect(others).toContainText('300 s before');
-  await expect(others).not.toContainText('192.0.2.46');
+  await expect(others).not.toContainText('192.0.2.46'); // an hour away
+  await expect(others).not.toContainText('192.0.2.47'); // not blocked
+  await expect(others).not.toContainText('sub.phonelink'); // another name
+  await expect(page.getByTestId('around-more-others')).toHaveCount(0);
+  await expect(page.getByTestId('around-more-same')).toHaveCount(0);
   await expect(others).not.toContainText('192.0.2.44');
   // This device's other blocked names, near ones only.
   const same = drawer.getByTestId('around-device');
   await expect(same).toContainText('telemetry.example.test');
-  await expect(same.getByRole('row', { name: /telemetry\.example\.test/ })).toContainText('2');
+  await expect(same.getByRole('row', { name: /telemetry\.example\.test/ }).locator('td.num')).toHaveText('2');
   await expect(same).not.toContainText('faraway.example.test');
   await expect(same).not.toContainText('phonelink.example.test');
   await drawer.getByRole('button', { name: 'Close' }).click();
   await expect(drawer).toHaveCount(0);
+  // The focus is back on the row's button.
+  await expect(page.getByRole('button', { name: /^Actions for phonelink\.example\.test/ }).first()).toBeFocused();
 });
 
 test('obs_907 blocked around this: the menu entry Compare with other devices opens the view with this device chosen', async () => {
+  await mockWindowedLog(page);
   await page.goto(`/#/queries?from=all&mock=${Date.now()}`);
   await expect(page.locator('table.log tbody tr td.name .nmi > span:last-child').first()).toHaveText('phonelink.example.test');
   await page.getByRole('button', { name: /^Actions for phonelink\.example\.test/ }).click();
   await page.getByRole('menuitem', { name: 'Compare with other devices…' }).click();
   await expect(page.getByRole('heading', { name: 'Compare devices' })).toBeVisible();
   await expect(page).toHaveURL(/view=compare&device=192\.0\.2\.44/);
-  await page.unroute('**/api/v1/queries?*');
 });
 
 test('obs_907 blocked around this: a viewer’s menu holds the read-only entries only', async ({ browser }) => {
@@ -324,4 +346,88 @@ test('obs_907 blocked around this: a viewer’s menu holds the read-only entries
   await expect(v.getByRole('menuitem', { name: 'Compare with other devices…' })).toBeVisible();
   await expect(v.getByRole('menuitem')).toHaveCount(2);
   await vctx.close();
+});
+
+// ---- Allow for all of them names devices by the strict rules of the row menu ----
+
+/** The compare route answers for any devices: the shared name blocked once for each. */
+async function mockCompareFor(p: Page) {
+  await p.route('**/api/v1/queries/compare?*', (r) => {
+    const clients = new URL(r.request().url()).searchParams.getAll('client');
+    return r.fulfill({
+      json: {
+        from: 0,
+        to: 1,
+        devices: clients.map((client) => ({ client, rowsRead: 1, coveredFromUs: 0 })),
+        names: [{ name: SHARED, counts: clients.map(() => 1), all: true, blocks: [{ list: 'e2e-block', rule: 'domain', count: clients.length }], firstUs: 1, lastUs: 2 }],
+        shared: 1,
+        rowsRead: clients.length,
+        coveredFromUs: 0,
+        scanned: { blocksRead: 1, blocksTotal: 1, rowsScanned: 1, segments: 1 },
+      },
+    });
+  });
+}
+const lease = (ip: string, hostname: string, i: number) => ({ mac: `02:00:00:00:01:${(0x10 + i).toString(16)}`, ip, hostname, source: 'router', offline: false, expiresUnixSeconds: 0 });
+/** Router leases as given; the devices are the server's own. */
+async function mockDevices(p: Page, leases: ReturnType<typeof lease>[]) {
+  await p.route('**/api/v1/dhcp/leases', (r) => r.fulfill({ json: { items: leases } }));
+}
+async function allowOneHour(p: Page) {
+  await row(SHARED, p).getByText('Allow for all of them', { exact: true }).click();
+  await row(SHARED, p).getByRole('button', { name: `1 hour: allow ${SHARED} for all of them`, exact: true }).click();
+}
+
+test('obs_907 compare: a device that sets its own name to a configured device’s gets its address in the rule, a configured device its name', async () => {
+  await mockCompareFor(page);
+  // A router lease at 192.0.2.77 carries the host name Kids-iPad, which is also a configured device (at 192.0.2.50).
+  // (The configured device is real, so the server accepts a rule that names it.)
+  const made0 = await page.request.put('/api/v1/clients/Kids-iPad', { headers: h(), data: { match: ['192.0.2.50'], groups: ['lab'] } });
+  expect(made0.status(), await made0.text()).toBeLessThan(300);
+  await mockDevices(page, [lease('192.0.2.77', 'Kids-iPad', 1)]);
+  await page.goto(compareUrl(['192.0.2.77', PC]));
+  await page.reload(); // the devices are read again, through the mocks
+  await expect(row(SHARED)).toBeVisible();
+  await allowOneHour(page);
+  await expect(page.getByTestId('toast').first()).toContainText('Allowed');
+  const made = await rules();
+  expect(made).toHaveLength(1);
+  expect(made[0].devices.slice().sort()).toEqual([PC, '192.0.2.77']);
+  await clearRules();
+  // The configured device's own entry is named by its name.
+  await page.goto(compareUrl(['192.0.2.50', PC]));
+  await page.reload(); // the devices are read again, through the mocks
+  await expect(row(SHARED)).toBeVisible();
+  await allowOneHour(page);
+  await expect(page.getByTestId('toast').last()).toContainText('Allowed');
+  await expect.poll(async () => (await rules())[0]?.devices.slice().sort()).toEqual([PC, 'Kids-iPad']);
+  await clearRules();
+  await page.request.delete('/api/v1/clients/Kids-iPad', { headers: h() });
+});
+
+test('obs_907 compare: a router name is an address only when one live lease has it; a shared name, none and a workload are refused', async () => {
+  await mockCompareFor(page);
+  await mockDevices(page, [lease('192.0.2.60', 'shared-box', 2), lease('192.0.2.61', 'shared-box', 3), lease('192.0.2.62', 'solo-box', 4)]);
+  // Two live leases carry the name: nothing is written, and the page says why.
+  await page.goto(compareUrl(['hostname:shared-box', PC]));
+  await page.reload(); // the devices are read again, through the mocks
+  await expect(row(SHARED)).toBeVisible();
+  await allowOneHour(page);
+  await expect(page.getByRole('alert').filter({ hasText: '2 devices share the router name shared-box' })).toBeVisible();
+  expect(await rules()).toHaveLength(0);
+  // One lease: its address, never the host name.
+  await page.goto(compareUrl(['hostname:solo-box', PC]));
+  await page.reload(); // the devices are read again, through the mocks
+  await expect(row(SHARED)).toBeVisible();
+  await allowOneHour(page);
+  await expect(page.getByTestId('toast').last()).toContainText('Allowed');
+  await expect.poll(async () => (await rules())[0]?.devices.slice().sort()).toEqual([PC, '192.0.2.62']);
+  await clearRules();
+  // A workload, also one whose namespace starts with a digit.
+  await page.goto(compareUrl(['9apps/deployment/web', PC]));
+  await page.reload(); // the devices are read again, through the mocks
+  await expect(row(SHARED)).toBeVisible();
+  await allowOneHour(page);
+  await expect(page.getByRole('alert').filter({ hasText: 'Kubernetes workload' })).toBeVisible();
+  expect(await rules()).toHaveLength(0);
 });

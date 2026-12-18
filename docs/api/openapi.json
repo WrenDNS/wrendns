@@ -15986,7 +15986,7 @@
           "queries"
         ],
         "summary": "Compare devices.",
-        "description": "What two to eight devices had blocked in a window (last hour by default, at most 7 days): one\nrow for each blocked name with a count for each device, the names every device had blocked\nfirst (`all`), and the list or rule that blocked each. It reads the cluster's query log like\n`GET /queries` (same role, same exclusions) one device at a time, at most 25,000 blocked\nqueries for each device and 8 seconds in all; `stoppedEarly` says when a bound ended the read\n(the counts are then lower bounds, newest first). Repeat `client` for each device. Example:\n`GET /api/v1/queries/compare?client=192.0.2.10&client=192.0.2.11&from=-1h`.",
+        "description": "What two to eight devices had blocked in a window (last hour by default, at most 7 days): one\nrow for each blocked name with a count for each device, the names every device had blocked\nfirst (`all`), and the list or rule that blocked each. It reads the cluster's query log like\n`GET /queries` (same role, same exclusions), one page of each device in turn, at most 25,000 blocked\nqueries for each device and 8 seconds in all (each device's first page is always read); `stoppedEarly` says when a bound ended the read\n(`time` before `rows`). Then every device is counted over the same span, newer than `coveredFromUs`. Repeat `client` for each device. Example:\n`GET /api/v1/queries/compare?client=192.0.2.10&client=192.0.2.11&from=-1h`.",
         "operationId": "queries_compare",
         "parameters": [
           {
@@ -16060,7 +16060,7 @@
             }
           },
           "503": {
-            "description": "The query log is off.",
+            "description": "The query log is off, or a comparison of yours (or four on this node) is still being read.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29107,12 +29107,19 @@
         "description": "One device of a comparison, as it was named.",
         "required": [
           "client",
-          "rowsRead"
+          "rowsRead",
+          "coveredFromUs"
         ],
         "properties": {
           "client": {
             "type": "string",
             "description": "The `client` value, as given."
+          },
+          "coveredFromUs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The oldest time (Unix microseconds) this device's read reached: the start of the window when it was\nread through, else the oldest row read (a device that stopped has nothing older counted).",
+            "minimum": 0
           },
           "rowsRead": {
             "type": "integer",
@@ -29891,12 +29898,19 @@
           "names",
           "shared",
           "rowsRead",
+          "coveredFromUs",
           "scanned"
         ],
         "properties": {
           "clientTruncated": {
             "type": "boolean",
             "description": "A device named a Kubernetes workload with more pods than were searched."
+          },
+          "coveredFromUs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The counts, `all` and `shared` cover queries newer than this (Unix microseconds): the window's\nstart when every device was read through, else the newest of the devices' oldest rows read, so\nevery device is counted over the same span.",
+            "minimum": 0
           },
           "devices": {
             "type": "array",
@@ -29953,6 +29967,13 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "unreadDevices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices that stopped before any row was read (the time bound): their counts are 0 for no reason."
           }
         }
       },

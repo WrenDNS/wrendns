@@ -5452,9 +5452,9 @@ export interface paths {
          * @description What two to eight devices had blocked in a window (last hour by default, at most 7 days): one
          *     row for each blocked name with a count for each device, the names every device had blocked
          *     first (`all`), and the list or rule that blocked each. It reads the cluster's query log like
-         *     `GET /queries` (same role, same exclusions) one device at a time, at most 25,000 blocked
-         *     queries for each device and 8 seconds in all; `stoppedEarly` says when a bound ended the read
-         *     (the counts are then lower bounds, newest first). Repeat `client` for each device. Example:
+         *     `GET /queries` (same role, same exclusions), one page of each device in turn, at most 25,000 blocked
+         *     queries for each device and 8 seconds in all (each device's first page is always read); `stoppedEarly` says when a bound ended the read
+         *     (`time` before `rows`). Then every device is counted over the same span, newer than `coveredFromUs`. Repeat `client` for each device. Example:
          *     `GET /api/v1/queries/compare?client=192.0.2.10&client=192.0.2.11&from=-1h`.
          */
         get: operations["queries_compare"];
@@ -10050,6 +10050,12 @@ export interface components {
         CompareDevice: {
             /** @description The `client` value, as given. */
             client: string;
+            /**
+             * Format: int64
+             * @description The oldest time (Unix microseconds) this device's read reached: the start of the window when it was
+             *     read through, else the oldest row read (a device that stopped has nothing older counted).
+             */
+            coveredFromUs: number;
             /** @description Blocked queries read for it. */
             rowsRead: number;
             /** @description Whether the read ended before the window was read through (`rows` or `time`). */
@@ -10369,6 +10375,13 @@ export interface components {
         DeviceCompare: {
             /** @description A device named a Kubernetes workload with more pods than were searched. */
             clientTruncated?: boolean;
+            /**
+             * Format: int64
+             * @description The counts, `all` and `shared` cover queries newer than this (Unix microseconds): the window's
+             *     start when every device was read through, else the newest of the devices' oldest rows read, so
+             *     every device is counted over the same span.
+             */
+            coveredFromUs: number;
             devices: components["schemas"]["CompareDevice"][];
             /**
              * Format: int64
@@ -10394,6 +10407,8 @@ export interface components {
             stoppedEarly?: string | null;
             /** Format: int64 */
             to: number;
+            /** @description Devices that stopped before any row was read (the time bound): their counts are 0 for no reason. */
+            unreadDevices?: string[];
         };
         /**
          * @description REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -30890,7 +30905,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The query log is off. */
+            /** @description The query log is off, or a comparison of yours (or four on this node) is still being read. */
             503: {
                 headers: {
                     [name: string]: unknown;

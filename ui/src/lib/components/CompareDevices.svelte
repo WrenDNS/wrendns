@@ -6,7 +6,7 @@
   // all of them. The devices and the window are in the address (`#/queries?view=compare&device=…&device=…`).
   import { api, type S } from '../api';
   import { route } from '../router.svelte';
-  import { num } from '../format';
+  import { logDate, num } from '../format';
   import { canPerm } from '../session.svelte';
   import { deviceItems, typedClient } from '../devices';
   import { SPANS, type Done, type Span } from '../log-actions';
@@ -15,7 +15,6 @@
   import Picker, { type PickItem } from './Picker.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
-  import Toasts from './Toasts.svelte';
 
   const WINDOWS = [
     { v: '-15m', l: '15 minutes' },
@@ -46,7 +45,7 @@
     sel = urlDevices;
     from = urlFrom;
   });
-  const items = $derived([
+  const items = $derived<PickItem[]>([
     ...known,
     ...sel.filter((v) => !known.some((k) => k.value === v)).map((v) => ({ value: v, label: v.startsWith('hostname:') ? v.slice(9) : v, kind: 'clients' })),
   ]);
@@ -102,7 +101,7 @@
     const kb = e.detail === 0;
     try {
       actionError = null;
-      const d: Done = await allowForAll(name, shown.map((v) => ({ value: v, label: label(v) })), span);
+      const d: Done = await allowForAll(name, shown.map((v) => ({ value: v, label: label(v), configured: items.find((i) => i.value === v)?.configured })), span);
       det?.removeAttribute('open');
       showToast(d, { focus: kb, back: opener });
     } catch (err) {
@@ -153,6 +152,14 @@
         The read stopped early: {why}. The counts are what was read, newest first, so they may be lower than the real ones. Choose a shorter window or fewer devices.
       </div>
     {/if}
+    {#if result.unreadDevices?.length}
+      <div class="notice warn small" data-testid="compare-unread">Nothing was read for {result.unreadDevices.map(label).join(', ')} before the time ran out, so its counts are 0 for no reason.</div>
+    {/if}
+    {#if result.coveredFromUs > result.from * 1_000_000}
+      <div class="notice small" data-testid="compare-span">
+        Every device is counted over the same span: queries since {logDate(new Date(result.coveredFromUs / 1000).toISOString())}. A device that had more blocked queries than are read was read back only that far, so older queries of the others are left out.
+      </div>
+    {/if}
     {#if result.missingNodes?.length}
       <div class="notice warn small" data-testid="compare-missing">Not reached: {result.missingNodes.join(', ')}. Their queries are not counted.</div>
     {/if}
@@ -188,10 +195,10 @@
                 {#if canAllow}
                   <td class="nowrap">
                     <details class="allow">
-                      <summary aria-label={`Allow ${n.name} for all of them`}>Allow for all of them</summary>
+                      <summary aria-label={`Allow for all of them: ${n.name}`}>Allow for all of them</summary>
                       <div class="spans" role="group" aria-label={`How long to allow ${n.name}`}>
                         {#each SPANS as s (s.v)}
-                          <button type="button" aria-label={`Allow ${n.name} for all of them ${s.words}`} onclick={(e) => allow(n.name, s.v, e)}>{s.l}</button>
+                          <button type="button" aria-label={`${s.l}: allow ${n.name} for all of them`} onclick={(e) => allow(n.name, s.v, e)}>{s.l}</button>
                         {/each}
                       </div>
                     </details>
@@ -206,7 +213,6 @@
     <p class="muted small foot" data-testid="compare-scanned">Searched {num(result.scanned.blocksRead)} of {num(result.scanned.blocksTotal)} blocks in {num(result.scanned.segments)} hourly files.</p>
   </section>
 {/if}
-<Toasts />
 
 <style>
   .filters {

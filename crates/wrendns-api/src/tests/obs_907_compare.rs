@@ -49,6 +49,8 @@ struct Log {
     fake: Fake,
     rows: Vec<QueryRow>,
     missing: Vec<String>,
+    /// A device whose every page takes this long to read.
+    slow: Option<(String, Duration)>,
 }
 
 impl Backend for Log {
@@ -76,6 +78,11 @@ impl Backend for Log {
             .as_deref()
             .map(|c| c.split(',').map(str::trim).collect())
             .unwrap_or_default();
+        if let Some((who, d)) = &self.slow
+            && want.contains(&who.as_str())
+        {
+            std::thread::sleep(*d);
+        }
         let start: usize = p
             .cursor
             .as_deref()
@@ -86,6 +93,11 @@ impl Backend for Log {
             .iter()
             .filter(|r| want.is_empty() || want.contains(&r.client.as_str()))
             .filter(|r| p.status.as_deref().is_none_or(|s| s == r.status))
+            .filter(|r| {
+                p.group
+                    .as_deref()
+                    .is_none_or(|g| r.group.as_deref() == Some(g))
+            })
             .filter(|r| r.ts_unix_micros >= f && (t == 0 || r.ts_unix_micros < t))
             .collect();
         let items: Vec<QueryRow> = hits
@@ -192,6 +204,7 @@ fn log(rows: Vec<QueryRow>) -> Log {
         fake: Fake::default(),
         rows,
         missing: Vec::new(),
+        slow: None,
     }
 }
 
@@ -309,7 +322,8 @@ async fn obs_907_compare_says_when_a_row_bound_stopped_the_read() {
     let mut rows: Vec<QueryRow> = (0..30_000)
         .map(|i| row(A, "noisy.example", at(10) - i, "ads"))
         .collect();
-    rows.push(row(B, "noisy.example", at(20), "ads"));
+    // Newer than the oldest row read for A: inside the span both devices cover.
+    rows.push(row(B, "noisy.example", at(10) + 5, "ads"));
     let (app, _) = with_log(log(rows));
     let (st, _, v) = get(
         &app,
@@ -326,21 +340,31 @@ async fn obs_907_compare_says_when_a_row_bound_stopped_the_read() {
 
 #[tokio::test]
 async fn obs_907_compare_says_when_the_time_bound_stopped_the_read() {
-    let (_app, backend) = with_log(log(fixture()));
+    // 2,500 blocked queries each: the first page of each is always read, the rest is stopped by the time.
+    let mut rows: Vec<QueryRow> = (0..2_500)
+        .map(|i| row(A, "a.example", at(10) - i, "ads"))
+        .collect();
+    rows.extend((0..2_500).map(|i| row(B, "b.example", at(10) - i, "ads")));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.ts_unix_micros));
+    let (_app, backend) = with_log(log(rows));
     let p = CompareDevicesParams {
         client: Some(vec![A.into(), B.into()]),
         ..CompareDevicesParams::default()
     };
     let bounds = Bounds {
-        rows_per_device: 10,
+        rows_per_device: 25_000,
         read: Duration::ZERO,
     };
     let out = crate::queries_compare::run(backend, p, bounds)
         .await
         .unwrap();
     assert_eq!(out.stopped_early.as_deref(), Some("time"));
-    assert_eq!(out.rows_read, 0);
-    assert_eq!(out.names.len(), 0);
+    assert_eq!(out.devices[0].rows_read, 1_000);
+    assert_eq!(out.devices[1].rows_read, 1_000);
+    assert!(
+        out.unread_devices.is_empty(),
+        "each device had its first page"
+    );
 }
 
 #[tokio::test]
@@ -358,7 +382,7 @@ async fn obs_907_compare_names_the_nodes_it_could_not_read() {
 }
 
 #[tokio::test]
-async fn obs_907_compare_needs_the_query_log_role_and_narrows_a_group_token() {
+async fn obs_907_compare_needs_a_signed_in_caller_and_is_a_group_aware_route() {
     use axum::http::Method;
     let (app, _) = with_log(log(fixture()));
     let req = Request::get(format!("/api/v1/queries/compare?client={A}&client={B}"))
@@ -376,6 +400,9 @@ async fn obs_907_compare_needs_the_query_log_role_and_narrows_a_group_token() {
     ));
 }
 
+/// Only the API's pass-through of `client` to the backend: the split of the comma list into devices is the
+/// backend's, and is tested against the real store in `wrendns` (`api_backend.rs`, the OBS-003 / ADR-1013 client
+/// filter test, which also covers router names and the address cap). No real-store test is added here.
 #[tokio::test]
 async fn obs_907_the_query_search_takes_several_devices() {
     let (app, _) = with_log(log(fixture()));
@@ -391,4 +418,232 @@ async fn obs_907_the_query_search_takes_several_devices() {
         .collect();
     assert_eq!(clients.len(), 4);
     assert!(clients.iter().all(|c| *c == B));
+}
+
+fn kids_row(client: &str, name: &str, ts: u64, group: &str) -> QueryRow {
+    QueryRow {
+        group: Some(group.into()),
+        ..row(client, name, ts, "ads")
+    }
+}
+
+#[tokio::test]
+async fn obs_907_compare_gives_a_slow_device_no_more_time_than_the_others() {
+    // A's every page takes 40 ms and it has 10 pages; the whole read may take 50 ms. B must still be read.
+    let mut rows: Vec<QueryRow> = (0..10_000)
+        .map(|i| row(A, "noisy.example", at(10) - i, "ads"))
+        .collect();
+    rows.push(row(B, "b.example", at(20), "ads"));
+    let mut l = log(rows);
+    l.slow = Some((A.into(), Duration::from_millis(40)));
+    let (_app, backend) = with_log(l);
+    let p = CompareDevicesParams {
+        client: Some(vec![A.into(), B.into()]),
+        ..CompareDevicesParams::default()
+    };
+    let bounds = Bounds {
+        rows_per_device: 25_000,
+        read: Duration::from_millis(50),
+    };
+    let out = crate::queries_compare::run(backend, p, bounds)
+        .await
+        .unwrap();
+    assert_eq!(
+        out.devices[1].rows_read, 1,
+        "B read through, though A used the time"
+    );
+    assert!(out.devices[1].stopped.is_none());
+    assert_eq!(out.devices[0].stopped.as_deref(), Some("time"));
+    assert!(
+        out.devices[0].rows_read >= 1000,
+        "A's first page is always read"
+    );
+    assert_eq!(out.stopped_early.as_deref(), Some("time"));
+    assert_eq!(out.unread_devices.len(), 0);
+}
+
+#[tokio::test]
+async fn obs_907_compare_counts_every_device_over_the_span_all_of_them_covered() {
+    // A is noisy: its 25,000-row bound is reached in the newest 20 minutes. B is quiet and read through.
+    // `old.example` was blocked for both 3 hours ago, before A's covered span: it must not be counted for
+    // B alone (that would show it as blocked for B and not for A).
+    let step = 1_200_000_000 / 26_000; // 26,000 rows in 20 minutes
+    let mut rows: Vec<QueryRow> = (0..26_000)
+        .map(|i| row(A, "noisy.example", at(0) - i * step, "ads"))
+        .collect();
+    rows.push(row(A, "old.example", at(3 * 3600), "ads"));
+    rows.push(row(B, "old.example", at(3 * 3600 + 5), "ads"));
+    rows.push(row(B, "noisy.example", at(30), "ads"));
+    rows.sort_by_key(|r| std::cmp::Reverse(r.ts_unix_micros));
+    let (app, _) = with_log(log(rows));
+    let (st, _, v) = get(
+        &app,
+        &format!("/api/v1/queries/compare?client={A}&client={B}&from=-24h"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["stoppedEarly"], "rows");
+    let a_oldest = v["devices"][0]["coveredFromUs"].as_u64().unwrap();
+    assert_eq!(v["covered_from_us"], serde_json::Value::Null);
+    assert_eq!(
+        v["coveredFromUs"].as_u64().unwrap(),
+        a_oldest,
+        "the span is the newest of the floors"
+    );
+    assert_eq!(
+        v["devices"][1]["coveredFromUs"].as_u64().unwrap(),
+        (NOW - 86_400) * 1_000_000,
+        "B was read through"
+    );
+    let names: Vec<&str> = v["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["noisy.example"],
+        "old.example is older than the span A covered"
+    );
+    assert_eq!(v["names"][0]["counts"][1], 1);
+    assert_eq!(v["names"][0]["all"], true);
+}
+
+#[tokio::test]
+async fn obs_907_compare_refuses_two_devices_that_share_an_address() {
+    let (app, _) = with_log(log(fixture()));
+    for q in [
+        format!("client={A},{C4}&client={B},{A}"),
+        format!("client={A}&client={A}"),
+        // The same IPv4 address written as IPv4-mapped IPv6.
+        format!("client={A}&client=::ffff:{A}"),
+    ] {
+        let (st, _, v) = get(&app, &format!("/api/v1/queries/compare?{q}")).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{q}: {v}");
+        assert!(v["detail"].as_str().unwrap().contains(A), "{v}");
+    }
+}
+
+#[test]
+fn obs_907_compare_names_time_before_rows_when_devices_stopped_for_different_reasons() {
+    let d = |s: Option<&str>| crate::queries_compare::CompareDevice {
+        client: "x".into(),
+        rows_read: 0,
+        stopped: s.map(str::to_owned),
+        covered_from_us: 0,
+    };
+    let reason = |v: Vec<Option<&str>>| {
+        let devs: Vec<_> = v.into_iter().map(d).collect();
+        crate::queries_compare::reason_for_test(&devs)
+    };
+    assert_eq!(
+        reason(vec![Some("rows"), Some("time")]).as_deref(),
+        Some("time")
+    );
+    assert_eq!(
+        reason(vec![Some("time"), Some("rows")]).as_deref(),
+        Some("time")
+    );
+    assert_eq!(reason(vec![Some("rows"), None]).as_deref(), Some("rows"));
+    assert_eq!(reason(vec![None, None]), None);
+}
+
+#[test]
+fn obs_907_compare_gives_a_person_one_comparison_at_a_time_and_a_node_four() {
+    use crate::queries_compare::{MAX_CONCURRENT, permit};
+    let first = permit(9_001, 1).unwrap();
+    assert!(permit(9_001, 1).is_err(), "a second of the same person's");
+    let mut others = Vec::new();
+    for who in 0..i64::try_from(MAX_CONCURRENT - 1).unwrap() {
+        others.push(permit(9_100 + who, 1).unwrap());
+    }
+    assert!(permit(9_200, 1).is_err(), "the node's own limit");
+    drop(first);
+    let again = permit(9_001, 1).unwrap();
+    drop(again);
+    drop(others);
+}
+
+#[tokio::test]
+async fn obs_907_compare_narrows_a_group_token_to_its_group_and_refuses_one_without_the_log_scope()
+{
+    let rows = vec![
+        kids_row(A, "kids-a.example", at(60), "kids"),
+        kids_row(B, "kids-a.example", at(70), "kids"),
+        kids_row(C4, "other.example", at(80), "default"),
+        kids_row(B, "other.example", at(90), "kids"),
+    ];
+    let (app, _) = with_log(log(rows));
+    let mint = |scopes: serde_json::Value| {
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({"name": "t", "kind": "agent", "group": "kids", "scopes": scopes}),
+        )
+    };
+    let (s, _, v) = send(&app, mint(serde_json::json!(["querylog:read"]))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let kids = v["token"].as_str().unwrap().to_owned();
+    let call = |uri: String, bearer: String| {
+        Request::get(uri)
+            .header("authorization", format!("Bearer {bearer}"))
+            .header("x-wrendns-reason", "test")
+            .body(Body::empty())
+            .unwrap()
+    };
+    // Asking for another group's device, and for the other group by name, still reads the kids' queries only.
+    let uri = format!("/api/v1/queries/compare?client={A}&client={C4}&group=default");
+    let (s, _, v) = send(&app, call(uri.clone(), kids.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["devices"][0]["rowsRead"], 1);
+    assert_eq!(
+        v["devices"][1]["rowsRead"], 0,
+        "{v}: the default group's device is not seen"
+    );
+    let names: Vec<&str> = v["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["kids-a.example"]);
+    // The admin's own token, asking the same, sees it.
+    let (s, _, v) = get(&app, &uri).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        v["devices"][1]["rowsRead"], 1,
+        "an unrestricted token reads the device"
+    );
+    // A token with no query-log scope is refused, one with it is let in.
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "POST",
+            "/api/v1/tokens",
+            serde_json::json!({"name": "an", "kind": "agent", "scopes": ["analytics:read"]}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let an = v["token"].as_str().unwrap().to_owned();
+    let (s, _, _) = send(
+        &app,
+        call(format!("/api/v1/queries/compare?client={A}&client={B}"), an),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "analytics:read is not the query log"
+    );
+    let (s, _, _) = send(
+        &app,
+        call(
+            format!("/api/v1/queries/compare?client={A}&client={B}"),
+            kids,
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
 }

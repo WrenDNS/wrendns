@@ -8,6 +8,8 @@
     /** An icon name from Icon.svelte (devices, groups, networks…); none when absent or unknown. */
     kind?: string;
     disabled?: boolean;
+    /** REQ: OBS-907 — set when the item is a configured device's own entry (its name is then a valid rule key). */
+    configured?: string;
   }
   /** What a search matches: the label and the secondary text, case-insensitive, every word. */
   export function matches(hay: string, query: string): boolean {

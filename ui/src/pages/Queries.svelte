@@ -299,7 +299,17 @@
   let actionError = $state<unknown>(null);
   // REQ: OBS-907 (T58.4) — every row has a menu: "Blocked around this" and comparing devices only read the log.
   // A device is its picker value: all the addresses of a configured device, comma-separated, else the row's address.
-  let around = $state<{ row: S['QueryRow']; device: string } | null>(null);
+  let around = $state<{ row: S['QueryRow']; device: string; opener: HTMLElement } | null>(null);
+  // The focus goes back to the row's button (found again by its key when new rows moved it) when the drawer closes.
+  function closeAround() {
+    const o = around?.opener;
+    around = null;
+    queueMicrotask(() => {
+      const key = o?.dataset.rowkey;
+      const el = o?.isConnected ? o : key ? document.querySelector<HTMLElement>(`[data-rowkey="${CSS.escape(key)}"]`) : null;
+      el?.focus();
+    });
+  }
   const deviceOf = (r: S['QueryRow']) => devices.find((d) => d.value.split(',').includes(r.client))?.value ?? r.client;
   function done(d: Done, viaKeyboard: boolean, opener: HTMLElement) {
     actionError = null;
@@ -558,12 +568,12 @@
 
 <!-- An each block, so the menu keeps its own row and button while it closes. -->
 {#each menu ? [menu] : [] as m (m)}
-  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} onaround={(r) => (around = { row: r, device: deviceOf(r) })} oncompare={(r) => (location.hash = compareHref([deviceOf(r)]))} ondone={done} onerror={(e) => (actionError = e)} />
+  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} onaround={(r) => (around = { row: r, device: deviceOf(r), opener: m.opener })} oncompare={(r) => (location.hash = compareHref([deviceOf(r)]))} ondone={done} onerror={(e) => (actionError = e)} />
 {/each}
 <Toasts />
 
 {#if around}
-  <BlockedAround row={around.row} device={around.device} onclose={() => (around = null)} />
+  <BlockedAround row={around.row} device={around.device} onclose={closeAround} />
 {/if}
 
 {#if why}

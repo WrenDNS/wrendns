@@ -17,24 +17,28 @@
   const at = $derived(Math.floor(row.tsUnixMicros / 1_000_000));
   const iso = (s: number) => new Date(s * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
   const win = $derived({ from: iso(at - SIDE), to: iso(at + SIDE + 1) });
-  const mine = (r: S['QueryRow']) => device.split(',').includes(r.client);
 
   let others = $state<S['QueryRow'][] | null>(null);
   let sameDevice = $state<S['QueryRow'][] | null>(null);
-  let more = $state(false);
+  // A read that hit its limit has more behind it: its empty or short list is then "none in the newest rows".
+  let moreOthers = $state(false);
+  let moreSame = $state(false);
   let missing = $state<string[]>([]);
   let error = $state<unknown>(null);
 
+  // The server leaves out what this drawer does not show (this device's own rows of the name, and the name's rows
+  // of this device), so a device that retries a name many times cannot fill the limit and hide the rest.
   $effect(() => {
     const seen = new Set<string>();
     Promise.all([
-      api.queries({ name: row.name, match: 'exact', status: 'blocked', ...win, limit: LIMIT }),
-      api.queries({ client: device, status: 'blocked', ...win, limit: LIMIT }),
+      api.queries({ name: row.name, match: 'exact', status: 'blocked', client: device, clientNot: true, ...win, limit: LIMIT }),
+      api.queries({ client: device, status: 'blocked', name: row.name, match: 'exact', nameNot: true, ...win, limit: LIMIT }),
     ])
       .then(([a, b]) => {
-        others = a.items.filter((r) => !mine(r));
-        sameDevice = b.items.filter((r) => r.name.toLowerCase() !== row.name.toLowerCase());
-        more = !!a.nextCursor || !!b.nextCursor;
+        others = a.items;
+        sameDevice = b.items;
+        moreOthers = !!a.nextCursor;
+        moreSame = !!b.nextCursor;
         for (const m of [...(a.missingNodes ?? []), ...(b.missingNodes ?? [])]) seen.add(m);
         missing = [...seen];
       })
@@ -71,7 +75,7 @@
     <section data-testid="around-others">
       <h3>{row.name} blocked for other devices</h3>
       {#if others.length === 0}
-        <p class="empty small">No other device had it blocked in this time.</p>
+        <p class="empty small">{moreOthers ? 'None among the newest' : 'No other device had it blocked in this time.'}</p>
       {:else}
         <table class="around">
           <thead><tr><th>Device</th><th>When</th><th>Blocked by</th></tr></thead>
@@ -90,7 +94,7 @@
     <section data-testid="around-device">
       <h3>Other names blocked for {row.clientName ?? row.client}</h3>
       {#if names.length === 0}
-        <p class="empty small">This device had nothing else blocked in this time.</p>
+        <p class="empty small">{moreSame ? 'None among the newest' : 'This device had nothing else blocked in this time.'}</p>
       {:else}
         <table class="around">
           <thead><tr><th>Name</th><th class="num">Queries</th><th>Blocked by</th></tr></thead>
@@ -106,7 +110,8 @@
         </table>
       {/if}
     </section>
-    {#if more}<p class="notice small" data-testid="around-more">Only the newest {LIMIT} blocked queries of each list are shown; there are more in this time.</p>{/if}
+    {#if moreOthers}<p class="notice small" data-testid="around-more-others">Only the newest {LIMIT} blocked queries of {row.name} from other devices are read; there are more in this time.</p>{/if}
+    {#if moreSame}<p class="notice small" data-testid="around-more-same">Only the newest {LIMIT} other blocked queries of this device are read; there are more in this time.</p>{/if}
     {#if missing.length}<p class="notice warn small" data-testid="around-missing">Not reached: {missing.join(', ')}. Their queries are not listed.</p>{/if}
     <p class="small"><a href={href('/queries', { view: 'compare', device: device, from: '-1h' })} data-testid="around-compare">Compare devices…</a></p>
   {/if}
