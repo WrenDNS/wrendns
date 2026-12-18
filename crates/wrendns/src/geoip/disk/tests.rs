@@ -414,7 +414,7 @@ fn obs_902_geoip_memory_child() {
 }
 
 /// REQ: OBS-902, NFR-001 (T26.9) - the heap of a download does not grow with the body: the peak
-/// resident memory of a process that writes 1 GiB is within 1 MiB of one that writes 16 MiB. Each
+/// resident memory of a process that writes 1 GiB is within 4 MiB of one that writes 16 MiB. Each
 /// size runs in a process of its own, so no other test's memory is in the figure.
 #[cfg(target_os = "linux")]
 #[test]
@@ -446,10 +446,18 @@ fn obs_902_geoip_download_memory_is_flat() {
             .and_then(|v| v.parse().ok())
             .unwrap_or_else(|| panic!("no peak in {text}"))
     };
-    let (small, big) = (run(16), run(1024));
+    // #364: a shared runner moves a process's peak by a few MiB between runs (3.5 MiB seen on CI),
+    // so each size is the median of three runs. The bound is 4 MiB: a heap that grew with the body
+    // would be about 1 GiB apart, so the check still holds.
+    let median = |mb: u64| -> u64 {
+        let mut peaks = [run(mb), run(mb), run(mb)];
+        peaks.sort_unstable();
+        peaks[1]
+    };
+    let (small, big) = (median(16), median(1024));
     assert!(
-        big <= small + 1024,
-        "peak {small} KiB for 16 MiB, {big} KiB for 1 GiB: more than 1 MiB apart"
+        big <= small + 4 * 1024,
+        "peak {small} KiB for 16 MiB, {big} KiB for 1 GiB: more than 4 MiB apart"
     );
 }
 
