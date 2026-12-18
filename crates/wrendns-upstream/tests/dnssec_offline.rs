@@ -26,8 +26,10 @@ use wrendns_upstream::{
     Endpoint, Group, Question, Strategy, TlsOptions, Upstream, UpstreamOptions,
 };
 
+/// A name from presentation form, label by label (hickory's own parser refuses names such as
+/// `-u.z.`, legal in DNS).
 fn n(s: &str) -> Name {
-    Name::from_ascii(s).unwrap()
+    Name::from_labels(NameBuf::from_presentation(s).unwrap().labels()).unwrap()
 }
 
 /// The signed test root: record sets with their signatures, by (owner, type).
@@ -44,6 +46,18 @@ struct Zone {
     lag_ms: AtomicU64,
     /// REQ: DNS-907 (T40.6) — set when the root is signed with an NSEC3 chain instead of NSEC.
     nsec3: Option<Nsec3Fix>,
+    /// REQ: DNS-011 (fork #346) — the DS denials of the unsigned delegations of `z.` come with
+    /// their NSEC3 records unsigned (a forgery).
+    forge_ds_denial: AtomicBool,
+    /// REQ: DNS-011 (fork #346) — spoof the signed child `s.z.`: `www.s.z.` A without its
+    /// signature, and the DS question for `s.z.` denied with real, signed opt-out records of
+    /// `z.` that don't cover it (all an attacker can replay).
+    forge_signed_child: AtomicBool,
+    /// REQ: DNS-011 (fork #346) — NS questions in `-u.z.` get SERVFAIL, as some real unsigned
+    /// zones' servers give (seen for `score.senderscore.com` through a recursive upstream): the
+    /// validator library then can't tell the zone is unsigned and calls its answers bogus, and
+    /// only the unsigned-zone proof (`walk_zones`) can rescue them.
+    ns_servfail: AtomicBool,
 }
 
 /// REQ: DNS-907 (T40.6) — the hash parameters of an NSEC3-signed test root.
@@ -51,12 +65,15 @@ struct Zone {
 struct Nsec3Cfg {
     iterations: u16,
     salt: Vec<u8>,
-    /// Every NSEC3 record carries the opt-out flag and the unsigned delegation `u.` has none.
+    /// Every NSEC3 record carries the opt-out flag.
     opt_out: bool,
+    /// The unsigned delegations (`u.z.`, `-u.z.`) have no NSEC3 record of their own: their DS
+    /// is denied by the span that covers them (with `opt_out`, an opt-out denial).
+    omit_delegations: bool,
 }
 
 /// The names of the NSEC3 root and what exists at each (the chain is made from them).
-const NSEC3_NAMES: [(&str, &[RecordType]); 5] = [
+const NSEC3_NAMES: [(&str, &[RecordType]); 7] = [
     (
         "z.",
         &[
@@ -70,7 +87,21 @@ const NSEC3_NAMES: [(&str, &[RecordType]); 5] = [
     ("b.a.z.", &[RecordType::A, RecordType::RRSIG]),
     ("bad.z.", &[RecordType::A, RecordType::RRSIG]),
     ("u.z.", &[RecordType::NS]),
+    // REQ: DNS-011 (fork #346) — an unsigned delegation whose label starts with a hyphen (it
+    // has data: the zone below), and a signed delegation with a DS (the zone `s.z.`).
+    ("-u.z.", &[RecordType::NS]),
+    ("s.z.", &[RecordType::NS, RecordType::DS, RecordType::RRSIG]),
 ];
+
+/// The unsigned delegations of `z.` (an NS and nothing else).
+fn unsigned_delegation(name: &Name) -> bool {
+    NSEC3_NAMES
+        .iter()
+        .any(|(nm, types)| *types == [RecordType::NS] && n(nm) == *name)
+}
+
+/// The apexes of the unsigned zones the fake server answers for.
+const PLAIN_APEXES: [&str; 2] = ["u.", "-u.z."];
 
 /// The chain: NSEC3 owner hashes, sorted, with the owner names of their records.
 #[derive(Clone)]
@@ -283,6 +314,7 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
     // over the names of `z.` that exist.
     let mut nsec3_fix = None;
     let mut child_signer = None;
+    let mut grandchild_signer = None;
     if let Some(cfg) = nsec3_cfg {
         let ckey =
             Ed25519SigningKey::from_pkcs8(&Ed25519SigningKey::generate_pkcs8().unwrap()).unwrap();
@@ -344,13 +376,55 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
         rrsets.push((n("a.z."), vec![RData::A(A::new(192, 0, 2, 1))]));
         rrsets.push((n("b.a.z."), vec![RData::A(A::new(192, 0, 2, 7))]));
         rrsets.push((n("bad.z."), vec![RData::A(A::new(192, 0, 2, 66))]));
+        // REQ: DNS-011 (fork #346) — `s.z.`, a signed zone delegated from `z.` with a DS: its key,
+        // the DS (signed by `z.`), its SOA, NS and one address.
+        let skey =
+            Ed25519SigningKey::from_pkcs8(&Ed25519SigningKey::generate_pkcs8().unwrap()).unwrap();
+        let sdnskey = DNSKEY::new(true, true, false, skey.to_public_key().unwrap());
+        rrsets.push((
+            n("s.z."),
+            vec![RData::DNSSEC(DNSSECRData::DS(DS::new(
+                sdnskey.calculate_key_tag().unwrap(),
+                Algorithm::ED25519,
+                DigestType::SHA256,
+                sdnskey
+                    .to_digest(&n("s.z."), DigestType::SHA256)
+                    .unwrap()
+                    .as_ref()
+                    .to_vec(),
+            )))],
+        ));
+        rrsets.push((
+            n("s.z."),
+            vec![RData::DNSSEC(DNSSECRData::DNSKEY(sdnskey.clone()))],
+        ));
+        rrsets.push((
+            n("s.z."),
+            vec![RData::SOA(SOA::new(
+                n("ns.s.z."),
+                n("admin.s.z."),
+                1,
+                1800,
+                900,
+                604_800,
+                600,
+            ))],
+        ));
+        rrsets.push((n("s.z."), vec![RData::NS(NS(n("ns.s.z.")))]));
+        rrsets.push((n("www.s.z."), vec![RData::A(A::new(192, 0, 2, 90))]));
+        grandchild_signer = Some(DnssecSigner::new(
+            sdnskey,
+            Box::new(skey),
+            n("s.z."),
+            Duration::from_hours(24),
+        ));
         let mut fix = Nsec3Fix {
             cfg: cfg.clone(),
             chain: Vec::new(),
         };
         let mut hashed: Vec<(Vec<u8>, &[RecordType])> = NSEC3_NAMES
             .iter()
-            .filter(|(nm, _)| !(cfg.opt_out && *nm == "u.z."))
+            .filter(|(nm, _)| !(cfg.omit_delegations && unsigned_delegation(&n(nm))))
             .map(|(nm, types)| (fix.hash(&n(nm)), *types))
             .collect();
         hashed.sort();
@@ -386,11 +460,16 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
         for r in &records {
             rs.insert(r.clone(), 0);
         }
-        // `z.`'s own records are signed by its key; the delegation's DS and NSEC by the root's.
-        let child = n("z.").zone_of(&name)
-            && !(name == n("z.") && matches!(rtype, RecordType::DS | RecordType::NSEC));
-        let sg = match &child_signer {
-            Some(c) if child => c,
+        // Each zone's records are signed by its key (the deepest zone holding the name); a
+        // delegation's DS and NSEC at its apex by the parent's.
+        let in_zone = |zone: &str| {
+            let zone = n(zone);
+            zone.zone_of(&name)
+                && !(name == zone && matches!(rtype, RecordType::DS | RecordType::NSEC))
+        };
+        let sg = match (&grandchild_signer, &child_signer) {
+            (Some(g), _) if in_zone("s.z.") => g,
+            (_, Some(c)) if in_zone("z.") => c,
             _ => &signer,
         };
         let mut sig = RRSIG::from_rrset(&rs, DNSClass::IN, inception, sg).unwrap();
@@ -413,11 +492,18 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
     key_rdata.extend_from_slice(public.public_bytes());
     // The unsigned zone: `www.u.` is a CNAME to `cdn.u.`, which has an address.
     let u_soa = SOA::new(n("ns.u."), n("admin.u."), 1, 1800, 900, 604_800, 300);
+    // REQ: DNS-011 (fork #346) — and `-u.z.`, delegated without a DS from `z.` (when `z.` is
+    // signed with NSEC3), with names whose labels start with a hyphen.
+    let pu_soa = SOA::new(n("ns.-u.z."), n("admin.-u.z."), 1, 1800, 900, 604_800, 300);
     let plain_sets: Vec<(Name, RData)> = vec![
         (n("u."), RData::SOA(u_soa)),
         (n("u."), RData::NS(NS(n("ns.u.")))),
         (n("www.u."), RData::CNAME(CNAME(n("cdn.u.")))),
         (n("cdn.u."), RData::A(A::new(192, 0, 2, 80))),
+        (n("-u.z."), RData::SOA(pu_soa)),
+        (n("-u.z."), RData::NS(NS(n("ns.-u.z.")))),
+        (n("www.-u.z."), RData::A(A::new(192, 0, 2, 81))),
+        (n("-w.www.-u.z."), RData::A(A::new(192, 0, 2, 82))),
     ];
     let mut plain = BTreeMap::new();
     for (name, d) in plain_sets {
@@ -431,18 +517,24 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
         forge: AtomicBool::new(false),
         lag_ms: AtomicU64::new(0),
         nsec3: nsec3_fix,
+        forge_ds_denial: AtomicBool::new(false),
+        forge_signed_child: AtomicBool::new(false),
+        ns_servfail: AtomicBool::new(false),
     }
 }
 
-/// T10.9 — `name` is in the unsigned zone `u.` (the delegation's DS question goes to the root).
-fn in_plain(qn: &Name, qt: RecordType) -> bool {
-    let u = n("u.");
-    (*qn == u && qt != RecordType::DS) || (qn != &u && u.zone_of(qn))
+/// T10.9 — the unsigned zone `name` is in (`u.` or `-u.z.`; the delegation's DS question goes to
+/// the parent).
+fn plain_apex(qn: &Name, qt: RecordType) -> Option<Name> {
+    PLAIN_APEXES
+        .iter()
+        .map(|a| n(a))
+        .find(|apex| (*qn == *apex && qt != RecordType::DS) || (qn != apex && apex.zone_of(qn)))
 }
 
 /// T10.9 — an answer from the unsigned zone, chasing a CNAME the way a recursive resolver
 /// does (also for a DS question about the CNAME's owner).
-fn plain_answer(z: &Zone, m: &mut Message, qn: &Name, qt: RecordType) {
+fn plain_answer(z: &Zone, m: &mut Message, apex: &Name, qn: &Name, qt: RecordType) {
     let mut name = qn.clone();
     for _ in 0..4 {
         if let Some(rs) = z.plain.get(&(name.clone(), qt)) {
@@ -459,7 +551,7 @@ fn plain_answer(z: &Zone, m: &mut Message, qn: &Name, qt: RecordType) {
         name = target;
     }
     if m.answers.is_empty() {
-        m.add_authorities(z.plain[&(n("u."), RecordType::SOA)].clone());
+        m.add_authorities(z.plain[&(apex.clone(), RecordType::SOA)].clone());
     }
 }
 
@@ -512,8 +604,36 @@ async fn serve(z: Arc<Zone>, asked: Arc<AtomicUsize>) -> std::net::SocketAddr {
                     ))
                 };
                 m.add_answers(vec![Record::from_rdata(qn.clone(), 300, data)]);
-            } else if in_plain(&qn, qt) {
-                plain_answer(&z, &mut m, &qn, qt);
+            } else if z.forge_signed_child.load(Ordering::Relaxed)
+                && qn == n("www.s.z.")
+                && qt == RecordType::A
+            {
+                // REQ: DNS-011 (fork #346) — the spoofed address, its signature stripped.
+                let mut rs = z.sets[&(qn.clone(), qt)].clone();
+                rs.retain(|r| r.record_type() != RecordType::RRSIG);
+                m.add_answers(rs);
+            } else if z.ns_servfail.load(Ordering::Relaxed)
+                && qt == RecordType::NS
+                && n("-u.z.").zone_of(&qn)
+            {
+                m.metadata.response_code = ResponseCode::ServFail;
+            } else if let Some(apex) = plain_apex(&qn, qt) {
+                plain_answer(&z, &mut m, &apex, &qn, qt);
+            } else if z.forge_signed_child.load(Ordering::Relaxed)
+                && qn == n("s.z.")
+                && qt == RecordType::DS
+            {
+                // REQ: DNS-011 (fork #346) — the spoofed denial of the signed child's DS: real,
+                // signed records of `z.` (its apex's, and an opt-out span that holds no DS-bearing
+                // delegation, the one covering `-u.z.`), NOERROR like a denial.
+                let chain = z.nsec3.as_ref().unwrap();
+                m.add_authorities(z.sets[&(n("z."), RecordType::SOA)].clone());
+                for o in [
+                    chain.matching(&chain.hash(&n("z."))).unwrap().clone(),
+                    chain.covering(&chain.hash(&n("-u.z."))).clone(),
+                ] {
+                    m.add_authorities(z.sets[&(o, RecordType::NSEC3)].clone());
+                }
             } else if let Some(rs) = z.sets.get(&(qn.clone(), qt)) {
                 m.add_answers(rs.clone());
             } else if let Some(iterations) = NSEC3_ITERATIONS
@@ -528,11 +648,20 @@ async fn serve(z: Arc<Zone>, asked: Arc<AtomicUsize>) -> std::net::SocketAddr {
                 // REQ: DNS-907 (T40.6) — the NSEC3 root: NODATA from the record that matches
                 // the name, NXDOMAIN with the closest encloser proof (RFC 5155 §7.2).
                 m.add_authorities(z.sets[&(n("z."), RecordType::SOA)].clone());
-                let set = |owner: &Name| z.sets[&(owner.clone(), RecordType::NSEC3)].clone();
+                // REQ: DNS-011 (fork #346) — the DS denial of an unsigned delegation: NOERROR,
+                // and with `forge_ds_denial` its NSEC3 records unsigned.
+                let ds_denial = qt == RecordType::DS && unsigned_delegation(&qn);
+                let strip = ds_denial && z.forge_ds_denial.load(Ordering::Relaxed);
+                let set = |owner: &Name| {
+                    let mut rs = z.sets[&(owner.clone(), RecordType::NSEC3)].clone();
+                    if strip {
+                        rs.retain(|r| r.record_type() != RecordType::RRSIG);
+                    }
+                    rs
+                };
                 if let Some(o) = f.matching(&f.hash(&qn)) {
                     m.add_authorities(set(o));
                 } else {
-                    m.metadata.response_code = ResponseCode::NXDomain;
                     let mut enc = qn.base_name();
                     while f.matching(&f.hash(&enc)).is_none() {
                         enc = enc.base_name();
@@ -542,8 +671,13 @@ async fn serve(z: Arc<Zone>, asked: Arc<AtomicUsize>) -> std::net::SocketAddr {
                     let mut owners = vec![
                         f.matching(&f.hash(&enc)).unwrap().clone(),
                         f.covering(&f.hash(&next_closer)).clone(),
-                        f.covering(&f.hash(&wildcard)).clone(),
                     ];
+                    if ds_denial {
+                        // RFC 5155 §7.2.4: the delegation exists; no wildcard proof.
+                    } else {
+                        m.metadata.response_code = ResponseCode::NXDomain;
+                        owners.push(f.covering(&f.hash(&wildcard)).clone());
+                    }
                     owners.dedup();
                     owners.sort();
                     owners.dedup();
@@ -792,11 +926,21 @@ async fn nsec3_setup(
     (v, g, asked, stats, dir, fix)
 }
 
+/// REQ: DNS-011 (fork #346) — an NSEC3-signed root for the unsigned delegation `-u.z.`; with
+/// `ns_servfail`, the library can't prove the zone unsigned itself and the validator's own proof
+/// (`walk_zones`) must.
+fn delegation_zone(cfg: Nsec3Cfg, ns_servfail: bool) -> Arc<Zone> {
+    let z = zone_with(Some(cfg));
+    z.ns_servfail.store(ns_servfail, Ordering::Relaxed);
+    Arc::new(z)
+}
+
 fn nsec3_cfg(iterations: u16, opt_out: bool) -> Nsec3Cfg {
     Nsec3Cfg {
         iterations,
         salt: vec![0x12, 0x34],
         opt_out,
+        omit_delegations: opt_out,
     }
 }
 
@@ -992,14 +1136,17 @@ async fn dns_011_offline_wrong_anchor_is_bogus() {
 }
 
 /// REQ: DNS-011 (fork #362) — a label that starts with a hyphen (legal in DNS, RFC 2181
-/// section 11; only hostname rules forbid it), or holds a byte outside hostname syntax, is
-/// validated like any other: a signed NXDOMAIN, not an early error that the pipeline reported
-/// as SERVFAIL with EDE 22 "no upstream answered".
+/// section 11; only hostname rules forbid it), holds a byte outside hostname syntax, or holds a
+/// dot, is validated like any other: a signed NXDOMAIN, not an early error that the pipeline
+/// reported as SERVFAIL with EDE 22 "no upstream answered". Each name gets a fresh validator (an
+/// empty NSEC cache, RFC 8198) and must reach the upstream itself.
 #[tokio::test]
 async fn dns_011_offline_leading_hyphen_label_validates() {
-    let (v, g, asked, _, _dir) = setup(true).await;
     let budget = Duration::from_secs(5);
-    for name in ["-x", "-abc123", "x\\032y"] {
+    let z = Arc::new(zone());
+    for name in ["-x", "-abc123", "x\\032y", "x\\.y"] {
+        // A fresh validator, group and server per name (the zone is shared).
+        let (v, g, asked, stats, _dir) = setup_zone(true, Arc::clone(&z)).await;
         let r = v
             .resolve(&g, question(name, rtype::A), budget, true, false)
             .await
@@ -1009,8 +1156,216 @@ async fn dns_011_offline_leading_hyphen_label_validates() {
             (Verdict::Secure, wrendns_proto::rcode::NXDOMAIN),
             "{name}"
         );
+        assert!(asked.load(Ordering::Relaxed) > 0, "{name}: asked upstream");
+        assert_eq!(stats.synthesized.load(Ordering::Relaxed), 0, "{name}");
     }
-    assert!(asked.load(Ordering::Relaxed) > 0, "asked upstream");
+}
+
+/// REQ: DNS-011 (fork #362 review) — names of several labels whose labels start with a hyphen or
+/// hold a dot, under a signed delegation (`z.`, NSEC3) and under an unsigned one (`-u.z.`, whose
+/// own label starts with a hyphen; its DS denied by a matching NSEC3 record that shows the cut).
+/// Signed: a secure denial, asked of the upstream by a fresh validator. Unsigned: insecure, an
+/// answer to serve, never bogus.
+#[tokio::test]
+async fn dns_011_offline_multi_label_names_under_delegations() {
+    let budget = Duration::from_secs(5);
+    let signed = Arc::new(zone_with(Some(nsec3_cfg(3, false))));
+    for name in ["-x.a.z", "x\\.y.a.z", "-x.zz.z", "-x.-y.a.z", "x\\.-u.z"] {
+        let (v, g, asked, stats, _dir) = setup_zone(true, Arc::clone(&signed)).await;
+        let r = v
+            .resolve(&g, question(name, rtype::A), budget, true, false)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(
+            (r.verdict, rcode(&r.bytes)),
+            (Verdict::Secure, wrendns_proto::rcode::NXDOMAIN),
+            "{name}"
+        );
+        assert!(asked.load(Ordering::Relaxed) > 0, "{name}: asked upstream");
+        assert_eq!(stats.synthesized.load(Ordering::Relaxed), 0, "{name}");
+    }
+    // Without and with the library's own proof failing (then the validator's walk proves the
+    // zone `-u.z.` unsigned from the matching NSEC3 record that shows the cut, and remembers that
+    // zone only).
+    for ns_servfail in [false, true] {
+        let fixture = delegation_zone(nsec3_cfg(3, false), ns_servfail);
+        for (name, rt, answered) in [
+            ("www.-u.z", rtype::A, true),
+            ("-w.www.-u.z", rtype::A, true),
+            ("x\\.y.www.-u.z", rtype::A, false),
+            ("-u.z", rtype::SOA, true),
+        ] {
+            let (v, g, asked, stats, _dir) = setup_zone(true, Arc::clone(&fixture)).await;
+            let r = v
+                .resolve(&g, question(name, rt), budget, true, false)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(r.verdict, Verdict::Insecure, "{name} ({ns_servfail})");
+            // Insecure without bytes: the pipeline fetches the answer unvalidated (only after
+            // the library failed and the walk proved the zone unsigned).
+            assert!(
+                !r.bytes.is_empty() || ns_servfail,
+                "{name}: an answer to serve"
+            );
+            if !r.bytes.is_empty() {
+                assert!(
+                    !wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad(),
+                    "{name}"
+                );
+                let m = Message::from_vec(&r.bytes).unwrap();
+                assert_eq!(!m.answers.is_empty(), answered, "{name}");
+            }
+            assert!(asked.load(Ordering::Relaxed) > 0, "{name}: asked upstream");
+            assert_eq!(stats.bogus.load(Ordering::Relaxed), 0, "{name}");
+            if ns_servfail {
+                assert!(
+                    v.proven_unsigned("-u.z"),
+                    "{name}: the walk proved -u.z. unsigned"
+                );
+                assert_eq!(v.proven_unsigned_count(), 1, "{name}: and nothing else");
+            }
+        }
+    }
+}
+
+/// REQ: DNS-011 (fork #346; RFC 5155 §8.9 and §6, RFC 6840 §4.4) — `z.` (NSEC3, every record
+/// opt-out) delegates `-u.z.` without a DS and without an NSEC3 record of its own: the DS is
+/// denied by the closest encloser proof whose next closer span has the opt-out flag. Answers in
+/// `-u.z.` are insecure (served, no AD), not bogus with "RRSIGs missing"; the proof walks to the
+/// zone `-u.z.` (its label starts with a hyphen) and remembers that zone and nothing else. A name
+/// in `z.` whose label holds a dot (`x\.-u.z`, two labels) is not under `-u.z.`: still validated.
+#[tokio::test]
+async fn dns_011_offline_nsec3_opt_out_delegation_is_insecure() {
+    let budget = Duration::from_secs(5);
+    for ns_servfail in [false, true] {
+        let fixture = delegation_zone(nsec3_cfg(3, true), ns_servfail);
+        for (name, rt) in [
+            ("www.-u.z", rtype::A),
+            ("-w.www.-u.z", rtype::A),
+            ("-u.z", rtype::SOA),
+        ] {
+            let (v, g, _, stats, _dir) = setup_zone(true, Arc::clone(&fixture)).await;
+            let r = v
+                .resolve(&g, question(name, rt), budget, true, false)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(r.verdict, Verdict::Insecure, "{name} ({ns_servfail})");
+            assert_eq!(r.ede, 0, "{name}");
+            assert_ne!(r.bytes.len(), 0, "{name}: an answer to serve");
+            assert_eq!(rcode(&r.bytes), wrendns_proto::rcode::NOERROR, "{name}");
+            assert!(
+                !wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad(),
+                "{name}"
+            );
+            assert_eq!(stats.bogus.load(Ordering::Relaxed), 0, "{name}");
+            if ns_servfail {
+                assert!(
+                    v.proven_unsigned("-u.z"),
+                    "{name}: the walk proved -u.z. unsigned"
+                );
+                assert_eq!(v.proven_unsigned_count(), 1, "{name}: and nothing else");
+                // A later name below it is known unsigned without another proof.
+                let r = v
+                    .resolve(
+                        &g,
+                        question("-later.www.-u.z", rtype::A),
+                        budget,
+                        true,
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(r.verdict, Verdict::Insecure);
+            }
+            // The escaped-dot name in `z.` itself is validated, not taken as inside `-u.z.`.
+            let r = v
+                .resolve(&g, question("x\\.-u.z", rtype::A), budget, true, false)
+                .await
+                .unwrap();
+            assert_ne!(
+                r.bytes.len(),
+                0,
+                "x\\.-u.z: validated, not fetched as unsigned"
+            );
+            assert_eq!(rcode(&r.bytes), wrendns_proto::rcode::NXDOMAIN);
+            assert_eq!(r.verdict, Verdict::Secure, "x\\.-u.z");
+        }
+    }
+}
+
+/// REQ: DNS-011 (fork #346) — the same delegation, left out of a chain whose records are not
+/// opt-out: the span then proves `-u.z.` doesn't exist, not that it is unsigned, so unsigned
+/// answers for names below it stay bogus and no zone is remembered as unsigned.
+#[tokio::test]
+async fn dns_011_offline_nsec3_span_without_opt_out_is_not_insecure() {
+    let budget = Duration::from_secs(5);
+    for ns_servfail in [false, true] {
+        let cfg = Nsec3Cfg {
+            omit_delegations: true,
+            ..nsec3_cfg(3, false)
+        };
+        let (v, g, _, stats, _dir) = setup_zone(true, delegation_zone(cfg, ns_servfail)).await;
+        let r = v
+            .resolve(&g, question("www.-u.z", rtype::A), budget, true, false)
+            .await
+            .unwrap();
+        assert_eq!(r.verdict, Verdict::Bogus, "({ns_servfail})");
+        assert_eq!(stats.insecure.load(Ordering::Relaxed), 0);
+        assert_eq!(v.proven_unsigned_count(), 0);
+    }
+}
+
+/// REQ: DNS-011 (fork #346) — an opt-out DS denial whose NSEC3 records come unsigned (forged, or
+/// stripped on the way) proves nothing: answers below the delegation stay bogus.
+#[tokio::test]
+async fn dns_011_offline_forged_opt_out_denial_is_bogus() {
+    let budget = Duration::from_secs(5);
+    for ns_servfail in [false, true] {
+        let z = zone_with(Some(nsec3_cfg(3, true)));
+        z.forge_ds_denial.store(true, Ordering::Relaxed);
+        z.ns_servfail.store(ns_servfail, Ordering::Relaxed);
+        let (v, g, _, stats, _dir) = setup_zone(true, Arc::new(z)).await;
+        let r = v
+            .resolve(&g, question("www.-u.z", rtype::A), budget, true, false)
+            .await
+            .unwrap();
+        assert_eq!(r.verdict, Verdict::Bogus, "({ns_servfail})");
+        assert_eq!(stats.insecure.load(Ordering::Relaxed), 0);
+        assert_eq!(v.proven_unsigned_count(), 0);
+    }
+}
+
+/// REQ: DNS-011 (fork #346) — a child with a DS under an opt-out parent (`s.z.` in `z.`) is on
+/// the secure path; and when an attacker strips its signatures and answers its DS question with
+/// real, signed opt-out records of the parent (a span that doesn't hold it), the answer stays
+/// bogus: an opt-out record never proves anything for a name that has a DS.
+#[tokio::test]
+async fn dns_011_offline_opt_out_never_downgrades_a_signed_child() {
+    let budget = Duration::from_secs(5);
+    let z = Arc::new(zone_with(Some(nsec3_cfg(3, true))));
+    let (v, g, _, _, _dir) = setup_zone(true, Arc::clone(&z)).await;
+    let r = v
+        .resolve(&g, question("www.s.z", rtype::A), budget, true, false)
+        .await
+        .unwrap();
+    assert_eq!(r.verdict, Verdict::Secure, "www.s.z. A, signed by s.z.");
+    assert!(wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad());
+
+    z.forge_signed_child.store(true, Ordering::Relaxed);
+    let (v, g, _, stats, _dir2) = setup_zone(true, Arc::clone(&z)).await;
+    for round in 1..=2 {
+        let r = v
+            .resolve(&g, question("www.s.z", rtype::A), budget, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            r.verdict,
+            Verdict::Bogus,
+            "stripped signatures (question {round})"
+        );
+    }
+    assert_eq!(stats.insecure.load(Ordering::Relaxed), 0);
+    assert_eq!(v.proven_unsigned_count(), 0);
 }
 
 /// REQ: DNS-011 (T10.9, ADR-098) — an answer in a zone delegated without a DS, reached through
@@ -1111,10 +1466,18 @@ async fn nfr_004_offline_slow_upstream_ends_within_two_budgets() {
     );
     assert_eq!(stats.insecure.load(Ordering::Relaxed), 0);
     // Asking again once the upstream is quick: the forged answer is still bogus, and the name
-    // that couldn't be proven is not walked again (the proof is skipped for a minute).
+    // that couldn't be proven is not walked again (the proof is skipped for a minute). A roomy
+    // budget here: this half checks the verdict, not the deadline, and a debug build's cold
+    // chain on a busy test host can take more than the short budget's lookup share.
     z.lag_ms.store(0, Ordering::Relaxed);
     let r = v
-        .resolve(&g, question("b.a", rtype::A), budget, true, false)
+        .resolve(
+            &g,
+            question("b.a", rtype::A),
+            Duration::from_secs(5),
+            true,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(r.verdict, Verdict::Bogus, "the forged answer, still bogus");
