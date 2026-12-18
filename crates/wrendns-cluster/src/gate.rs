@@ -406,7 +406,8 @@ mod tests {
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),
-                "match_kinds".to_owned()
+                "match_kinds".to_owned(),
+                "dns_provider_release".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
