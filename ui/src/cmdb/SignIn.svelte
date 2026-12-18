@@ -11,7 +11,7 @@
 
   let { onsignedin }: { onsignedin: (a: HandoffAnswer) => void } = $props();
 
-  type Phase = 'checking' | 'unpaired' | 'ready' | 'starting' | 'waiting' | 'refused';
+  type Phase = 'checking' | 'unpaired' | 'needs-https' | 'ready' | 'starting' | 'waiting' | 'refused';
   let phase = $state<Phase>('checking');
   let label = $state('CMDB');
   let origins = $state<string[]>([]);
@@ -28,6 +28,8 @@
       if (embedded) start();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'not_registered') phase = 'unpaired';
+      // REQ: DSC-918 (T31.24) - on plain HTTP the sign-in endpoints answer 404 `https_required`.
+      else if (e instanceof ApiError && e.code === 'https_required') phase = 'needs-https';
       else {
         problem = e instanceof Error ? e.message : String(e);
         phase = 'refused';
@@ -57,6 +59,14 @@
   </div>
   {#if phase === 'checking'}
     <p class="muted" role="status">Checking the sign-in…</p>
+  {:else if phase === 'needs-https'}
+    <p class="notice warn" role="status" data-testid="cmdb-needs-https">
+      This CMDB is served over plain HTTP, so nobody can sign in here: the sign-in through WrenDNS works only over HTTPS.
+    </p>
+    <ol class="steps">
+      <li>Give the companion its certificate and key: <code>WRENDNS_CMDB_TLS_CERT</code> and <code>WRENDNS_CMDB_TLS_KEY</code>, then restart it and open its <code>https://</code> address.</li>
+      <li>Or, behind your own TLS proxy, set <code>WRENDNS_CMDB_BEHIND_TLS_PROXY=1</code> and the proxy's address in <code>WRENDNS_CMDB_TRUSTED_PROXIES</code>.</li>
+    </ol>
   {:else if phase === 'unpaired'}
     <p class="notice warn" role="status" data-testid="cmdb-unpaired">
       This CMDB is not paired with WrenDNS yet, so nobody can sign in.

@@ -4,7 +4,9 @@
 // unpaired companion (top-level and as the contract's embed entry), the status page with
 // `node_import` and the pull's state, the settings page with its action (skip the node's CMDB
 // import, then forget the skip) and the token's first-run state, the help topics, and the pages'
-// headers.
+// headers. T31.24: the sign-in answers only over HTTPS, so the companion runs here as it would
+// behind a TLS proxy (WRENDNS_CMDB_BEHIND_TLS_PROXY, the proxy being this machine) and the sign-in
+// landing's context sends `X-Forwarded-Proto: https`; without it the landing says HTTPS is needed.
 //
 // The binary is a debug build with the development-only sign-in (a bearer token that signs in as
 // an admin; release builds refuse it): `cargo build -p wrendns-cmdb --features dev-signin`, or set
@@ -46,6 +48,9 @@ test.beforeAll(async () => {
       // A node is named but its token file does not exist yet: the first-run state (T31.11c).
       WRENDNS_CMDB_NODE_URL: `http://127.0.0.1:${portOf('cmdbNode')}`,
       WRENDNS_CMDB_NODE_TOKEN_FILE: resolve(DIR, 'secrets', 'node-token'),
+      // T31.24: plain HTTP behind a declared TLS proxy (this machine).
+      WRENDNS_CMDB_BEHIND_TLS_PROXY: '1',
+      WRENDNS_CMDB_TRUSTED_PROXIES: '127.0.0.1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -68,8 +73,11 @@ test.afterAll(() => {
   proc?.kill();
 });
 
+/** What the TLS proxy in front of the companion would add. */
+const PROXIED = { 'X-Forwarded-Proto': 'https' };
+
 test('dsc_918 the sign-in landing of an unpaired companion says how to pair it', async ({ browser }) => {
-  const ctx = await browser.newContext();
+  const ctx = await browser.newContext({ extraHTTPHeaders: PROXIED });
   const page = await ctx.newPage();
   const r = await page.goto(`${CMDB}/`);
   expect(r?.status()).toBe(200);
@@ -89,6 +97,21 @@ test('dsc_918 the sign-in landing of an unpaired companion says how to pair it',
   await expect(page.getByTestId('help-panel')).toContainText('Sign in to the CMDB through WrenDNS');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('help-panel')).toHaveCount(0);
+  await ctx.close();
+});
+
+test('dsc_918 t31_24 without HTTPS the sign-in landing says the CMDB needs HTTPS', async ({ browser, request }) => {
+  // Not through the proxy (no X-Forwarded-Proto): the sign-in endpoints answer 404.
+  const r = await request.get(`${CMDB}/.well-known/wrendns-companion/v1/session`);
+  expect(r.status()).toBe(404);
+  expect((await r.json()).code).toBe('https_required');
+  const proxied = await request.get(`${CMDB}/.well-known/wrendns-companion/v1/session`, { headers: PROXIED });
+  expect(proxied.status()).toBe(403);
+  const ctx = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-Proto': 'http' } });
+  const page = await ctx.newPage();
+  await page.goto(`${CMDB}/`);
+  await expect(page.getByTestId('cmdb-needs-https')).toContainText('only over HTTPS');
+  await expect(page.getByText('WRENDNS_CMDB_TLS_CERT')).toBeVisible();
   await ctx.close();
 });
 
@@ -147,6 +170,18 @@ test.describe('signed in', () => {
     }
   });
 
+  test('dsc_918 t31_24 the settings page shows how HTTPS is served', async ({ page }) => {
+    await page.goto('/#/settings');
+    const card = page.getByTestId('cmdb-https');
+    await expect(card).toBeVisible();
+    await expect(page.getByTestId('cmdb-https-mode')).toHaveText('plain HTTP behind a TLS proxy');
+    await expect(card).toContainText('127.0.0.1');
+    await expect(page.getByTestId('cmdb-https-off')).toHaveCount(0);
+    await card.locator('[data-help="cmdb-companion-https"]').click();
+    await expect(page.getByTestId('help-panel')).toContainText('Give the CMDB its own HTTPS');
+    await page.keyboard.press('Escape');
+  });
+
   test('dsc_918 the status carries what the pages read', async ({ request }) => {
     const r = await request.get('/api/v1/status');
     expect(r.status()).toBe(200);
@@ -154,6 +189,8 @@ test.describe('signed in', () => {
     expect(v.ui).toBe(true);
     expect(v.settings.node_token).toBe('missing');
     expect(v.node_import).toHaveProperty('waiting');
+    expect(v.https).toMatchObject({ mode: 'behind_tls_proxy', signin: true, certificate: null });
+    expect(v.settings.trusted_proxies).toEqual(['127.0.0.1']);
     const fo = await request.get('/.well-known/wrendns-companion/v1/frame-origins');
     expect(await fo.json()).toEqual({ frame_origins: [] });
   });

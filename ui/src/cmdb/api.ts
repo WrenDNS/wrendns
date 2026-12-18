@@ -66,6 +66,22 @@ export interface Settings {
   pull: boolean;
   max_disk_mib: number;
   skip_node_import: boolean;
+  tls_cert: string | null;
+  tls_key: string | null;
+  https: HttpsMode;
+  trusted_proxies: string[];
+}
+
+/** REQ: DSC-918 (T31.24) - how requests reach the companion. */
+export type HttpsMode = 'tls' | 'behind_tls_proxy' | 'none';
+
+export interface HttpsState {
+  mode: HttpsMode;
+  /** The sign-in endpoints answer (over HTTPS) at all. */
+  signin: boolean;
+  hsts: boolean;
+  signin_off_reason?: string;
+  certificate: { not_after: string; days_left: number; expiring_soon: boolean; expired: boolean } | null;
 }
 
 export interface Status {
@@ -97,6 +113,7 @@ export interface Status {
   ui: boolean;
   dev_signin: boolean;
   signin: { paired: boolean; issuer?: string; members?: string[]; pairing_needed?: boolean };
+  https: HttpsState;
   you: { role: Role; name: string; source: string };
 }
 

@@ -59,6 +59,36 @@ check "on: persistence off is an emptyDir, no PVC" no "kind: PersistentVolumeCla
 check "on: an existing claim is used, no PVC" yes "claimName: old-cmdb" "${on[@]}" --set cmdb.persistence.existingClaim=old-cmdb
 check "on: an existing claim makes no PVC" no "kind: PersistentVolumeClaim" "${on[@]}" --set cmdb.persistence.existingClaim=old-cmdb
 check "on: no service account token" yes "automountServiceAccountToken: false" "${on[@]}"
+# REQ: DSC-918 (T31.24) - the companion's own HTTPS: the TLS Secret mounted read-only, the two
+# paths named, probes over HTTPS; behind a proxy, the setting and its address list; not both.
+tls=(--set cmdb.tls.existingSecret=cmdb-tls)
+check "tls: the cert path is named" yes "value: /etc/wrendns-cmdb-tls/tls.crt" "${on[@]}" "${tls[@]}"
+check "tls: the key path is named" yes "value: /etc/wrendns-cmdb-tls/tls.key" "${on[@]}" "${tls[@]}"
+check "tls: the Secret is mounted" yes "secretName: cmdb-tls" "${on[@]}" "${tls[@]}"
+check "tls: probes over HTTPS" yes "scheme: HTTPS" "${on[@]}" "${tls[@]}"
+check "tls: the Service port is https" yes "name: https" "${on[@]}" "${tls[@]}"
+check "no tls: no TLS paths" no "WRENDNS_CMDB_TLS_CERT" "${on[@]}"
+check "no tls: probes over HTTP" no "scheme: HTTPS" "${on[@]}"
+check "proxy: the setting" yes "WRENDNS_CMDB_BEHIND_TLS_PROXY" "${on[@]}" --set cmdb.behindTlsProxy.enabled=true --set "cmdb.behindTlsProxy.trustedProxies={10.0.0.0/8,192.0.2.7}"
+check "proxy: the address list" yes 'value: "10.0.0.0/8,192.0.2.7"' "${on[@]}" --set cmdb.behindTlsProxy.enabled=true --set "cmdb.behindTlsProxy.trustedProxies={10.0.0.0/8,192.0.2.7}"
+if render "${on[@]}" --set cmdb.behindTlsProxy.enabled=true >/dev/null 2>&1; then
+  echo "FAIL: the proxy setting rendered without an address list"
+  fail=1
+else
+  echo "ok:   the proxy setting needs an address list"
+fi
+if render "${on[@]}" "${tls[@]}" --set cmdb.behindTlsProxy.enabled=true --set "cmdb.behindTlsProxy.trustedProxies={10.0.0.1}" >/dev/null 2>&1; then
+  echo "FAIL: TLS and the proxy setting rendered together"
+  fail=1
+else
+  echo "ok:   TLS and the proxy setting do not go together"
+fi
+if out=$(render "${on[@]}" "${tls[@]}") && grep -A1 "mountPath: /etc/wrendns-cmdb-tls" <<<"$out" | grep -q "readOnly: true"; then
+  echo "ok:   the TLS mount is readOnly"
+else
+  echo "FAIL: the TLS mount is not readOnly"
+  fail=1
+fi
 # The token mount is read-only (the line after its mountPath).
 if out=$(render "${on[@]}") && grep -A1 "mountPath: /etc/wrendns-cmdb-token" <<<"$out" | grep -q "readOnly: true"; then
   echo "ok:   the token mount is readOnly"
@@ -74,7 +104,7 @@ else
   echo "ok:   the schema refuses a node address without a scheme"
 fi
 # Lint, on and with scaled mode (the DNS Service there selects by the node's pod labels).
-for extra in "" "--set mode=scaled"; do
+for extra in "" "--set mode=scaled" "--set cmdb.tls.existingSecret=cmdb-tls"; do
   # shellcheck disable=SC2086
   if helm lint "$chart" --strict "${on[@]}" $extra >/dev/null; then
     echo "ok:   helm lint --strict cmdb.enabled=true $extra"
