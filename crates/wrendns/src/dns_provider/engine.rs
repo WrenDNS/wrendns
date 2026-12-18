@@ -118,6 +118,19 @@ pub(crate) struct Plan {
     dead_code,
     reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
 )]
+/// A record set a release took out of the ledger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Released {
+    pub(crate) name: String,
+    pub(crate) rtype: RecordType,
+    /// Who owned it before the release.
+    pub(crate) previous: Owner,
+    /// Who released it.
+    pub(crate) by: String,
+    /// Unix seconds.
+    pub(crate) at: u64,
+}
+
 /// What an engine call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -147,6 +160,8 @@ pub(crate) enum EngineError {
         dead_code,
         reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
     )]
+    /// The record set is not in the ledger, so there is nothing to release (CLD-919, release).
+    NotInLedger(String),
     /// The entry's own limit on writes: come back after `retry_after`.
     Limited {
         retry_after: Duration,
@@ -163,7 +178,7 @@ pub(crate) enum EngineError {
 impl std::fmt::Display for EngineError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(why) | Self::NotOwned(why) => f.write_str(why),
+            Self::Refused(why) | Self::NotOwned(why) | Self::NotInLedger(why) => f.write_str(why),
             Self::Limited { retry_after, why } => write!(
                 f,
                 "this provider's limit of {why} is reached: try again in {} s",
@@ -694,6 +709,49 @@ impl Engine {
         )
         .await;
         Ok(row)
+    }
+
+    /// REQ: CLD-919 (release, the inverse of adopt) - takes a record set out of the ledger: the node no
+    /// longer changes or deletes it until an admin adopts it again. Nothing is sent to the provider
+    /// (the record stays as it is there), so it works in dry run too, and the provider is not called,
+    /// so a provider with no code or a delegated entry can release too. A record set the ledger does
+    /// not hold is refused (`NotInLedger`). A write that already passed its ownership check when the
+    /// release lands completes; the next write sees the release (no in-flight state is kept).
+    pub(crate) async fn release(
+        &self,
+        ctx: &Arc<Auth>,
+        cfg: &DnsProviderConfig,
+        who: &Who,
+        name: &str,
+        rtype: RecordType,
+    ) -> Result<Released, EngineError> {
+        let name = super::name_in_zone(name, cfg.zone.as_str()).map_err(EngineError::Refused)?;
+        let Some(row) = Self::owned(ctx, cfg.name.as_str(), rtype, &name).await? else {
+            return Err(EngineError::NotInLedger(format!(
+                "`{name}` {} is not owned by this node, so there is nothing to release",
+                rtype.as_str()
+            )));
+        };
+        let (auth, p, n) = (Arc::clone(ctx), cfg.name.as_str().to_owned(), name.clone());
+        blocking(move || Ledger(auth.state()).remove(&p, rtype, &n))
+            .await?
+            .map_err(EngineError::Store)?;
+        Self::audit(
+            ctx,
+            who,
+            "dns_provider.release",
+            target(cfg, &name, rtype),
+            json!({ "outcome": "released", "dry_run": cfg.dry_run,
+                    "previous_owner": row.owner.as_str(), "previous_by": row.by }),
+        )
+        .await;
+        Ok(Released {
+            name,
+            rtype,
+            previous: row.owner,
+            by: who.by(),
+            at: now_secs(),
+        })
     }
 
     /// Checks the credential and reports what it may change. Nothing is written.

@@ -40,7 +40,7 @@ fn entry(name: &str, extra: &Value) -> DnsProviderConfig {
     serde_json::from_value(v).unwrap()
 }
 
-fn set(name: &str, value: &str) -> RecordSet {
+pub(crate) fn set(name: &str, value: &str) -> RecordSet {
     RecordSet {
         name: name.to_owned(),
         rtype: RecordType::Txt,
@@ -49,7 +49,7 @@ fn set(name: &str, value: &str) -> RecordSet {
     }
 }
 
-fn user() -> Who {
+pub(crate) fn user() -> Who {
     Who::User {
         name: "ada".to_owned(),
         kind: "session",
@@ -579,12 +579,12 @@ async fn clu_004_a_deleted_entrys_failure_leaves_the_health_reasons() {
     assert!(!left.iter().any(|(n, _)| n == "fake-gone"), "{left:?}");
 }
 
-fn provider_body(name: &str) -> Value {
+pub(crate) fn provider_body(name: &str) -> Value {
     let _ = name;
     json!({"kind": "cloudflare", "zone": "example.net", "credential_ref": "cf"})
 }
 
-async fn store_secret(h: &Harness) {
+pub(crate) async fn store_secret(h: &Harness) {
     let (s, _, v) = h
         .call(
             "PUT",

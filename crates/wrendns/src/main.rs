@@ -56,6 +56,8 @@ mod dns_provider_delegation_tests;
 #[cfg(test)]
 mod dns_provider_engine_tests;
 mod dns_provider_ops;
+#[cfg(test)]
+mod dns_provider_release_tests;
 mod dns_provider_settings;
 #[cfg(test)]
 mod dns_provider_tests;

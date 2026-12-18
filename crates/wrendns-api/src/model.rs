@@ -1707,6 +1707,20 @@ pub struct DnsProviderAdopted {
     pub at: u64,
 }
 
+/// REQ: CLD-919 (T36.10b, release) - the record set a release took out of the ledger.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsProviderReleased {
+    pub name: String,
+    pub record_type: String,
+    /// Who owned it before the release: `adopted` or `created`.
+    pub previous_owner: String,
+    /// Who released it.
+    pub by: String,
+    /// When it was released, Unix seconds.
+    pub at: u64,
+}
+
 /// REQ: FLT-012 (T7.9) — a blockable service.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
