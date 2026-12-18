@@ -713,10 +713,10 @@
       "id": "dns-provider-ownership",
       "title": "Which records WrenDNS may change",
       "term": "Owned records and Adopt",
-      "summary": "WrenDNS changes or deletes only record sets it created itself or that an admin adopted. The Records table lists the zone's TXT, A and AAAA record sets and who owns each; a record set nobody owns is never touched until you adopt it. Adopting sends nothing to the provider.",
+      "summary": "WrenDNS changes or deletes only record sets it created itself or that an admin adopted. The Records table lists the zone's TXT, A and AAAA record sets and who owns each; a record set nobody owns is never touched until you adopt it. Adopting sends nothing to the provider. Release is the inverse: it takes an owned record set out of WrenDNS's hands, sends nothing to the provider, and the record stays as it is there.",
       "when": "A record set WrenDNS should keep up to date already exists at your DNS host, or you want to see what it manages.",
       "example": "home.example.net A was made by hand: adopt it once, and the dynamic-DNS update may then change it.",
-      "caution": "Adopt only what WrenDNS should manage: after that it can replace or delete the record set. The list is for admins and never an agent.",
+      "caution": "Adopt only what WrenDNS should manage: after that it can replace or delete the record set. Release it again when it should not: the node then refuses to change or delete it (409) until an admin adopts it again. The list is for admins and never an agent.",
       "docs": "dns-providers"
     },
     {
