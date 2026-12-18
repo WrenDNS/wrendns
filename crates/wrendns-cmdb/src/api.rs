@@ -103,10 +103,15 @@ async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, P
         return match si.introspect(got, now).await {
             Ok(Some(p)) => Ok(p),
             Ok(None) => Err(Problem::unauthorized()),
-            Err(crate::signin::NodeUnreachable) => Err(Problem::new(
+            Err(crate::signin::Unchecked::NodeUnreachable) => Err(Problem::new(
                 503,
                 Code::Unavailable,
                 "the token cannot be checked: no WrenDNS node answers",
+            )),
+            Err(crate::signin::Unchecked::Busy) => Err(Problem::new(
+                503,
+                Code::Unavailable,
+                "too many tokens are being checked at once: try again in a moment",
             )),
         };
     }

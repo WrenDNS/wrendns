@@ -351,8 +351,25 @@ pub fn create(
         "{MAGIC}\n{}\n",
         serde_json::to_string(&header).map_err(|e| msg(e.to_string()))?
     );
-    let key = derive(passphrase, &header.kdf)?;
-    let mut buf: Vec<u8> = std::mem::take(&mut *compressed);
+    let file = seal(
+        head,
+        &header.kdf,
+        nonce,
+        std::mem::take(&mut *compressed),
+        passphrase,
+    )?;
+    Ok((file, counts))
+}
+
+/// Seals the compressed plaintext under the two first lines `head` (the associated data).
+fn seal(
+    head: String,
+    kdf: &Kdf,
+    nonce: [u8; aead::NONCE_LEN],
+    mut buf: Vec<u8>,
+    passphrase: &str,
+) -> Result<Vec<u8>, BackupError> {
+    let key = derive(passphrase, kdf)?;
     cipher(&key)?
         .seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key(nonce),
@@ -362,7 +379,42 @@ pub fn create(
         .map_err(|_| msg("the backup could not be sealed"))?;
     let mut file = head.into_bytes();
     file.extend_from_slice(&buf);
-    Ok((file, counts))
+    Ok(file)
+}
+
+/// For tests: a file sealed with the real construction from any first line, header JSON and
+/// plaintext, so the tag verifies and only the semantic checks can refuse it.
+#[cfg(test)]
+pub(crate) fn seal_raw(
+    magic: &str,
+    header: &Value,
+    plain: &[u8],
+    passphrase: &str,
+) -> Result<Vec<u8>, BackupError> {
+    let kdf: Kdf = serde_json::from_value(header["kdf"].clone()).map_err(|e| msg(e.to_string()))?;
+    let nonce: [u8; aead::NONCE_LEN] = header["nonce"]
+        .as_str()
+        .and_then(unhex)
+        .and_then(|n| n.try_into().ok())
+        .ok_or_else(|| msg("nonce"))?;
+    let compressed = zstd::stream::encode_all(plain, 3).map_err(|e| msg(e.to_string()))?;
+    seal(
+        format!("{magic}\n{header}\n"),
+        &kdf,
+        nonce,
+        compressed,
+        passphrase,
+    )
+}
+
+/// For tests: the plaintext of a backup (what [`seal_raw`] would seal again).
+#[cfg(test)]
+pub(crate) fn open_raw(file: &[u8], passphrase: &str) -> Result<(Value, Vec<u8>), BackupError> {
+    let (h, p) = open(file, passphrase)?;
+    Ok((
+        serde_json::to_value(&h).map_err(|e| msg(e.to_string()))?,
+        p.to_vec(),
+    ))
 }
 
 /// Reads a backup's header without the passphrase (what `restore` would load).
@@ -610,8 +662,12 @@ fn restore_in(
     }
     // The derived tables, from the authored ones and the observations restored.
     crate::rebuild::rebuild_in(tx, now_ms).map_err(|e| msg(e.to_string()))?;
-    // A backup without observations: the next pull takes a fresh snapshot from the node.
-    tx.c.execute("DELETE FROM meta WHERE key LIKE 'pull.%'", [])?;
+    // A backup without observations has nothing a pull cursor could continue from: the cursor
+    // goes, so the next pull takes a fresh snapshot from the node. A backup with observations
+    // leaves the cursor as it is (a forced restore emptied it above with the rest).
+    if !header.with_observations {
+        tx.c.execute("DELETE FROM meta WHERE key LIKE 'pull.%'", [])?;
+    }
     Ok(counts)
 }
 

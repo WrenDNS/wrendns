@@ -56,6 +56,9 @@ pub enum ImportError {
     Bad(String),
     #[error("the node: {0}; nothing was imported")]
     Node(String),
+    /// The node answered 404: it has no CMDB to export (or no export route).
+    #[error("the node has no CMDB to export (it answered 404); nothing was imported")]
+    NoCmdb,
     #[error("the store: {0}")]
     Store(String),
 }
@@ -81,7 +84,8 @@ pub struct Imported {
     pub unchanged: u64,
     /// Records the companion already links to another uid: left alone.
     pub conflicts: u64,
-    /// Lines that name a CI the export does not carry, or an alias onto itself: left out.
+    /// Lines that name a CI the export does not carry (an alias: nor the store), or an alias
+    /// onto itself: left out.
     pub skipped: u64,
 }
 
@@ -498,11 +502,15 @@ fn apply_in(tx: &Tx<'_>, ex: &Export, now_ms: i64) -> StoreResult<Imported> {
              VALUES (?1, ?2, ?3, ?4, 'active', ?5)",
             params![c.id, c.ty, c.kind, c.name, c.first_seen],
         )?;
-        if n > 0 {
-            out.cis += 1;
-        } else {
+        if n == 0 {
+            // A CI the store already holds (an earlier import, or the old side of an alias that
+            // moved its rows away): nothing is written for it, neither identity values nor a new
+            // `migrate_ci` decision, so a second run changes nothing and a rebuild, which seeds
+            // from those decisions, gives back exactly what is live (design section 2.4).
             out.unchanged += 1;
+            continue;
         }
+        out.cis += 1;
         let ks = keys.get(c.id.as_str()).cloned().unwrap_or_default();
         for (kind, value) in &ks {
             out.idents += u64::try_from(tx.c.execute(
@@ -547,7 +555,8 @@ fn apply_in(tx: &Tx<'_>, ex: &Export, now_ms: i64) -> StoreResult<Imported> {
             )
             .optional()?;
         match have {
-            Some(u) if u == *ci => out.unchanged += 1,
+            // The row may have moved with an alias of its CI (a second run).
+            Some(u) if u == *ci || u == resolve(tx, ci)? => out.unchanged += 1,
             Some(_) => {
                 out.conflicts += 1;
                 continue;
@@ -608,6 +617,18 @@ fn apply_in(tx: &Tx<'_>, ex: &Export, now_ms: i64) -> StoreResult<Imported> {
     // The aliases: permanent here.
     for a in &ex.aliases {
         if a.old == a.new {
+            out.skipped += 1;
+            continue;
+        }
+        // The CI the alias points at must be in the export or already in the store, like the
+        // target of a key, a record or a pin; otherwise the alias is left out and counted.
+        let target_known = known.contains(a.new.as_str())
+            || tx
+                .c
+                .query_row("SELECT 1 FROM ci WHERE uid = ?1", [&a.new], |_| Ok(()))
+                .optional()?
+                .is_some();
+        if !target_known {
             out.skipped += 1;
             continue;
         }
@@ -863,6 +884,63 @@ pub async fn import<P: Pages>(db: &Db, src: &P, now_ms: i64) -> Result<Imported,
     apply(db, &ex, now_ms)
 }
 
+/// How the first start's import ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstImport {
+    /// Imported (an empty export imports nothing and counts here).
+    Imported(Imported),
+    /// The node has no CMDB (404): there is nothing to import.
+    NoCmdb,
+}
+
+/// REQ: DSC-920 (design section 2.4) - the first start's import, tried until it succeeds or the
+/// node answers that it has no CMDB, waiting `first_wait`, then twice as long each time, up to
+/// `max_wait`. The caller starts the pull loop only after it returns: a pull that ran first would
+/// mint new uids for records the node's CMDB already names, and the import could then only count
+/// them as conflicts.
+pub async fn first_import<P: Pages>(
+    db: &Db,
+    src: &P,
+    first_wait: std::time::Duration,
+    max_wait: std::time::Duration,
+) -> FirstImport {
+    let mut wait = first_wait;
+    let mut tries: u32 = 0;
+    loop {
+        tries = tries.saturating_add(1);
+        match import(db, src, crate::now_ms()).await {
+            Ok(r) => {
+                tracing::info!(
+                    cis = r.cis,
+                    crosswalk_rows = r.crosswalk_rows,
+                    decisions = r.decisions,
+                    conflicts = r.conflicts,
+                    skipped = r.skipped,
+                    tries,
+                    "imported the node's CMDB; the pull of the node's records starts now"
+                );
+                return FirstImport::Imported(r);
+            }
+            Err(ImportError::NoCmdb) => {
+                tracing::info!(
+                    "the node has no CMDB to import (it answered 404); the pull of the node's records starts now"
+                );
+                return FirstImport::NoCmdb;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    reason = %e,
+                    tries,
+                    retry_in_secs = wait.as_secs(),
+                    "the node's CMDB could not be imported: the pull of the node's records waits until it is, so no new uid is made for a record the node's CMDB already names; trying again"
+                );
+                tokio::time::sleep(wait).await;
+                wait = wait.saturating_mul(2).min(max_wait);
+            }
+        }
+    }
+}
+
 impl Pages for crate::client::HttpFeed {
     async fn page(&self, after: Option<&str>) -> Result<String, ImportError> {
         let q = after.map_or(String::new(), |a| {
@@ -872,6 +950,9 @@ impl Pages for crate::client::HttpFeed {
             .get_raw(&format!("{ROUTE}{q}"))
             .await
             .map_err(|e| ImportError::Node(e.to_string()))?;
+        if status == http::StatusCode::NOT_FOUND {
+            return Err(ImportError::NoCmdb);
+        }
         if status != http::StatusCode::OK {
             let v: Value = serde_json::from_slice(&body).unwrap_or_default();
             let code = v

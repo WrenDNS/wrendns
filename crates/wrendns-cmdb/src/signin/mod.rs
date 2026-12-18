@@ -15,9 +15,15 @@
 //!   not keyed (P4, which the owner confirmed and which replaces "(`tenant`, `iss`, `sub`)").
 //! - **Sign-outs.** While a session lives, the companion polls each member's ended sessions every
 //!   minute; an entry ends the sessions of its `sid`, and a member that has not answered for 15
-//!   minutes is **failing**: its sessions end and its tickets are refused.
+//!   minutes (counted from the first session of the current run of its sessions) is **failing**:
+//!   its sessions end and its tickets are refused. A failing member is still polled, and its
+//!   first good answer clears it.
+//! - **The token.** A `token_rotated` answer pulls the new token once in all (single flight);
+//!   `token_already_pulled` reads the token again before it stops the calls, and a transient
+//!   failure of the pull stops nothing.
 //! - **Agents.** A node token is checked with the node's introspection (it answers only for a
 //!   token whose only scope is `companion:cmdb:<role>`, ADR-1121 point 12), cached 60 seconds.
+//!   Only a token of the node's shape is sent, a few at once, and refused tokens are cached apart.
 //!   The node never forwards a full node token, and the companion never asks `GET /api/v1/auth/me`.
 //!
 //! The development-only sign-in (a debug build with the `dev-signin` feature) stays for tests;
@@ -29,7 +35,7 @@ pub mod routes;
 pub mod ticket;
 pub mod tls;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -75,7 +81,25 @@ pub const REFRESH_SECS: i64 = 3600;
 pub const KID_REFRESH_SECS: i64 = 60;
 /// An introspection answer is cached this long.
 pub const INTROSPECT_CACHE_SECS: i64 = 60;
-const INTROSPECT_CACHE_MAX: usize = 1024;
+/// Accepted node tokens held in the cache (the oldest goes when it is full).
+pub const INTROSPECT_CACHE_MAX: usize = 1024;
+/// Refused node tokens held in the negative cache (apart, so refused ones never push out
+/// accepted ones; the oldest goes when it is full).
+pub const INTROSPECT_REFUSED_MAX: usize = 4096;
+/// Introspection calls to the node at once; past it a request waits up to
+/// [`INTROSPECT_WAIT`] and is then answered 503.
+pub const INTROSPECT_CONCURRENCY: usize = 8;
+/// How long a request waits for an introspection slot.
+pub const INTROSPECT_WAIT: Duration = Duration::from_secs(1);
+/// One call to a member: at most this long for each address.
+const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// The key refresh: at most this long for one member in all, whatever its addresses
+/// (section 7.14.5).
+pub const REFRESH_MEMBER_TIMEOUT: Duration = Duration::from_secs(2);
+/// The key refresh: at most this long in all; the answers that came in time are merged.
+pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(3);
+const KEYS_PATH: &str = "/api/v1/companions/self/keys";
+const ROTATED_PATH: &str = "/api/v1/companions/self/token/rotated";
 /// The most bytes of a bearer token the companion passes on.
 pub const MAX_TOKEN: usize = 512;
 
@@ -166,7 +190,10 @@ struct Inner {
     sessions: HashMap<[u8; 32], Session>,
     poll: BTreeMap<String, Poll>,
     rate: HashMap<String, (i64, u32)>,
-    introspect: HashMap<[u8; 32], (i64, Option<Principal>)>,
+    /// Accepted node tokens: hash -> (when, the principal).
+    introspect: HashMap<[u8; 32], (i64, Principal)>,
+    /// Refused node tokens: hash -> when.
+    refused: HashMap<[u8; 32], i64>,
     keys_at: i64,
     kid_refresh_at: i64,
     pre_seq: u64,
@@ -179,11 +206,15 @@ struct Inner {
 pub struct Signin {
     path: PathBuf,
     db: Arc<Db>,
-    bundle: Mutex<Bundle>,
-    keyset: Mutex<KeySet>,
+    bundle: Arc<Mutex<Bundle>>,
+    keyset: Arc<Mutex<KeySet>>,
     origin: String,
-    client: NodeClient,
+    client: Arc<NodeClient>,
     inner: Mutex<Inner>,
+    /// Held while the rotated token is pulled, so it is pulled once in all (single flight), by
+    /// the task that pulls it: a caller that stops waiting does not release it early.
+    rotation: Arc<tokio::sync::Mutex<()>>,
+    introspect_slots: tokio::sync::Semaphore,
 }
 
 impl std::fmt::Debug for Signin {
@@ -279,9 +310,74 @@ pub fn client_key(ip: Option<std::net::IpAddr>) -> String {
     }
 }
 
-/// No member of the cluster answered (a token could not be checked).
+/// Why a node token could not be checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NodeUnreachable;
+pub enum Unchecked {
+    /// No member of the cluster answered.
+    NodeUnreachable,
+    /// Too many tokens are being checked at once.
+    Busy,
+}
+
+/// Whether `t` has the shape of a node API token, `tt_<16-character id>_<secret>` (base64url),
+/// the only kind the node's introspection can vouch for; anything else never reaches the node.
+pub fn node_token_shape(t: &str) -> bool {
+    let b64 = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let Some((id, secret)) = t.strip_prefix("tt_").and_then(|r| r.split_at_checked(16)) else {
+        return false;
+    };
+    let Some(secret) = secret.strip_prefix('_') else {
+        return false;
+    };
+    b64(id) && (20..=128).contains(&secret.len()) && b64(secret)
+}
+
+/// Inserts into a bounded cache: when it is full, the expired entries go, then the oldest.
+pub(crate) fn cache_insert<V>(
+    map: &mut HashMap<[u8; 32], V>,
+    key: [u8; 32],
+    value: V,
+    at: impl Fn(&V) -> i64,
+    max: usize,
+    now: i64,
+) {
+    if !map.contains_key(&key) && map.len() >= max {
+        map.retain(|_, v| now - at(v) < INTROSPECT_CACHE_SECS);
+        while map.len() >= max {
+            let Some(oldest) = map.iter().min_by_key(|(_, v)| at(v)).map(|(k, _)| *k) else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+    }
+    map.insert(key, value);
+}
+
+fn persist_to(path: &Path, bundle: &Mutex<Bundle>, keyset: &Mutex<KeySet>) {
+    let stored = Stored {
+        bundle: bundle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+        keyset: keyset
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+    };
+    if let Ok(json) = serde_json::to_vec_pretty(&stored) {
+        let json = Zeroizing::new(json);
+        if let Err(e) = write_private(path, &json) {
+            tracing::warn!(error = %e, "the sign-in's file could not be written");
+        }
+    }
+}
+
+fn token_usable(t: &str) -> bool {
+    t.len() >= 16 && t.len() <= MAX_TOKEN && t.is_ascii()
+}
 
 /// A refusal of a sign-in endpoint: its status and code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -430,10 +526,12 @@ impl Signin {
             path,
             db,
             origin: bundle.upstream.clone(),
-            bundle: Mutex::new(bundle),
-            keyset: Mutex::new(keyset),
-            client: NodeClient::new(extra_ca),
+            bundle: Arc::new(Mutex::new(bundle)),
+            keyset: Arc::new(Mutex::new(keyset)),
+            client: Arc::new(NodeClient::new(extra_ca)),
             inner: Mutex::new(inner),
+            rotation: Arc::new(tokio::sync::Mutex::new(())),
+            introspect_slots: tokio::sync::Semaphore::new(INTROSPECT_CONCURRENCY),
         }
     }
 
@@ -475,24 +573,7 @@ impl Signin {
     }
 
     fn persist(&self) {
-        let stored = Stored {
-            bundle: self
-                .bundle
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-            keyset: self
-                .keyset
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-        };
-        if let Ok(json) = serde_json::to_vec_pretty(&stored) {
-            let json = Zeroizing::new(json);
-            if let Err(e) = write_private(&self.path, &json) {
-                tracing::warn!(error = %e, "the sign-in's file could not be written");
-            }
-        }
+        persist_to(&self.path, &self.bundle, &self.keyset);
     }
 
     /// Whether the companion needs a new pairing bundle.
@@ -669,34 +750,37 @@ impl Signin {
     }
 
     /// Refreshes the key set and the member list from every member (section 7.14.5): one call a
-    /// member, in parallel, 2 s each and 3 s in all. Whether anything changed.
+    /// member, in parallel, at most 2 s for each member in all (whatever its addresses) and 3 s
+    /// in all; the answers that came in time are merged. Whether anything changed.
     pub async fn refresh_keys(&self, now: i64) -> bool {
         if self.pairing_needed() {
             return false;
         }
         self.inner().keys_at = now;
-        let token = self.token();
         let members = self.members();
-        let calls = members.iter().map(|m| {
-            let token = token.clone();
-            async move {
-                let r = self
-                    .call_member(m, &token, "GET", "/api/v1/companions/self/keys", None)
-                    .await;
-                (m.node.clone(), r)
-            }
-        });
-        let all = tokio::time::timeout(Duration::from_secs(3), futures_join(calls)).await;
-        let Ok(results) = all else { return false };
-        let mut answers: Vec<(String, KeysAnswer)> = Vec::new();
-        for (node, r) in results {
-            if let Ok(body) = r
-                && let Ok(a) = serde_json::from_slice::<KeysAnswer>(&body)
-                && a.schema == "wrendns.companion.keys/1"
-            {
-                answers.push((node, a));
-            }
+        let got: Mutex<Vec<(String, KeysAnswer)>> = Mutex::new(Vec::new());
+        {
+            let got = &got;
+            let calls = members.iter().map(|m| async move {
+                let r = tokio::time::timeout(
+                    REFRESH_MEMBER_TIMEOUT,
+                    self.call_member(m, "GET", KEYS_PATH, None),
+                )
+                .await;
+                if let Ok(Ok(body)) = r
+                    && let Ok(a) = serde_json::from_slice::<KeysAnswer>(&body)
+                    && a.schema == "wrendns.companion.keys/1"
+                {
+                    got.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((m.node.clone(), a));
+                }
+            });
+            // Past 3 s the members still out are not waited for; what came in is kept.
+            let _ = tokio::time::timeout(REFRESH_TIMEOUT, futures_join(calls)).await;
         }
+        let mut answers = got.into_inner().unwrap_or_else(PoisonError::into_inner);
+        answers.sort_by(|a, b| a.0.cmp(&b.0));
         let changed = self
             .keyset
             .lock()
@@ -708,75 +792,131 @@ impl Signin {
         changed
     }
 
-    /// One call to a member with the companion token, with the token reactions of section
-    /// 7.14.5: `token_rotated` pulls the new token once and retries; `token_invalid` and
-    /// `companion_removed` stop all calls until a new bundle.
-    #[allow(clippy::items_after_statements)]
+    /// One call to a member with the companion token as it is now, with the token reactions of
+    /// section 7.14.5: `token_rotated` gets the new token (pulled once in all, [`Self::fresh_token`])
+    /// and retries once; `token_invalid` and `companion_removed` stop all calls until a new bundle.
     async fn call_member(
         &self,
         m: &Member,
-        token: &str,
         method: &str,
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<bytes::Bytes, CallError> {
-        let first = self
+        let used = self.token();
+        let (status, b) = self
             .client
-            .call(m, token, method, path, body.clone(), Duration::from_secs(2))
+            .call(m, &used, method, path, body.clone(), CALL_TIMEOUT)
             .await?;
-        let (status, b) = first;
         if status.is_success() {
             return Ok(b);
         }
-        let code = code_of(&b);
-        if status.as_u16() == 401 && code == "token_rotated" {
-            let (s2, b2) = self
+        let (mut status, mut code) = (status.as_u16(), code_of(&b));
+        if status == 401 && code == "token_rotated" {
+            let fresh = self.fresh_token(m, &used).await?;
+            let (s3, b3) = self
                 .client
-                .call(
-                    m,
-                    token,
-                    "POST",
-                    "/api/v1/companions/self/token/rotated",
-                    None,
-                    Duration::from_secs(2),
-                )
+                .call(m, &fresh, method, path, body, CALL_TIMEOUT)
                 .await?;
-            #[derive(Deserialize)]
-            struct Rotated {
-                token: String,
+            if s3.is_success() {
+                return Ok(b3);
             }
-            if s2.is_success()
-                && let Ok(r) = serde_json::from_slice::<Rotated>(&b2)
-                && r.token.len() >= 16
-                && r.token.len() <= MAX_TOKEN
-                && r.token.is_ascii()
-            {
-                self.bundle
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .token
-                    .clone_from(&r.token);
-                self.persist();
-                tracing::info!("the node rotated the companion token; the new one is stored");
-                let (s3, b3) = self
-                    .client
-                    .call(m, &r.token, method, path, body, Duration::from_secs(2))
-                    .await?;
-                return if s3.is_success() {
-                    Ok(b3)
-                } else {
-                    Err(CallError::Status(s3.as_u16(), code_of(&b3)))
-                };
-            }
-            // `token_already_pulled` (someone else used the old token) or no usable answer.
-            self.stop_calls("the companion token was rotated and the new one was taken elsewhere");
-            return Err(CallError::Status(s2.as_u16(), code_of(&b2)));
+            (status, code) = (s3.as_u16(), code_of(&b3));
         }
-        if status.as_u16() == 401 && matches!(code.as_str(), "token_invalid" | "companion_removed")
-        {
+        if status == 401 && matches!(code.as_str(), "token_invalid" | "companion_removed") {
             self.stop_calls("the node refused the companion token");
         }
-        Err(CallError::Status(status.as_u16(), code))
+        Err(CallError::Status(status, code))
+    }
+
+    /// The token to use after `used` drew `token_rotated`. Pulled once in all: under the rotation
+    /// lock, a token that already differs from `used` (another call pulled it) is the answer;
+    /// otherwise one task pulls it and stores it, and keeps the lock until it is done even if
+    /// this caller stops waiting. `409 token_already_pulled`: the token is read again (here and
+    /// in `signin.json`), and only when no newer one is found do the calls stop. A 5xx, a 429
+    /// or no answer stops nothing: the next call tries again.
+    async fn fresh_token(&self, m: &Member, used: &str) -> Result<Zeroizing<String>, CallError> {
+        #[derive(Deserialize)]
+        struct Rotated {
+            token: String,
+        }
+        let guard = self.rotation.clone().lock_owned().await;
+        let cur = self.token();
+        if cur.as_str() != used {
+            return Ok(cur);
+        }
+        let (client, member, old) = (
+            self.client.clone(),
+            m.clone(),
+            Zeroizing::new(used.to_owned()),
+        );
+        let (bundle, keyset, path) = (self.bundle.clone(), self.keyset.clone(), self.path.clone());
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            let (s, b) = client
+                .call(&member, &old, "POST", ROTATED_PATH, None, CALL_TIMEOUT)
+                .await?;
+            if !s.is_success() {
+                return Err(CallError::Status(s.as_u16(), code_of(&b)));
+            }
+            let token = serde_json::from_slice::<Rotated>(&b)
+                .ok()
+                .map(|r| Zeroizing::new(r.token))
+                .filter(|t| token_usable(t))
+                .ok_or_else(|| CallError::Status(s.as_u16(), "bad_answer".into()))?;
+            bundle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .token
+                .clone_from(&token);
+            persist_to(&path, &bundle, &keyset);
+            tracing::info!("the node rotated the companion token; the new one is stored");
+            Ok(token)
+        });
+        let r = task
+            .await
+            .map_err(|_| CallError::Transport("the token pull stopped".into()))?;
+        match r {
+            Ok(t) => Ok(t),
+            Err(CallError::Status(409, c)) if c == "token_already_pulled" => {
+                if let Some(t) = self.reread_token(used) {
+                    return Ok(t);
+                }
+                self.stop_calls(
+                    "the companion token was rotated and the new one was pulled elsewhere",
+                );
+                Err(CallError::Status(409, c))
+            }
+            Err(CallError::Status(401, c))
+                if matches!(c.as_str(), "token_invalid" | "companion_removed") =>
+            {
+                self.stop_calls("the node refused the companion token");
+                Err(CallError::Status(401, c))
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the rotated companion token could not be pulled; the next call tries again");
+                Err(e)
+            }
+        }
+    }
+
+    /// A token newer than `used`: the one held now, else the one in `signin.json` (adopted).
+    fn reread_token(&self, used: &str) -> Option<Zeroizing<String>> {
+        let cur = self.token();
+        if cur.as_str() != used {
+            return Some(cur);
+        }
+        let text = Zeroizing::new(std::fs::read_to_string(&self.path).ok()?);
+        let stored: Stored = serde_json::from_str(&text).ok()?;
+        let t = Zeroizing::new(stored.bundle.token.clone());
+        if t.as_str() == used || !token_usable(&t) {
+            return None;
+        }
+        self.bundle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .token
+            .clone_from(&t);
+        Some(t)
     }
 
     fn stop_calls(&self, why: &str) {
@@ -860,9 +1000,18 @@ impl Signin {
         let c = &v.claims;
         let role = Role::parse(&c.role).ok_or(Refused::from(Code::TicketInvalid))?;
         if let Some(t) = &v.record_tenant {
+            // The first-seen tenant is pinned in the store, or the sign-in fails: a pin held only
+            // in memory would be lost at the next start and accept another tenant then.
+            let k = format!("signin.tenant.{}", c.iss);
+            if let Err(e) = self.db.write(|tx| tx.set_meta(&k, t)) {
+                tracing::warn!(error = %e, "the tenant of a first sign-in could not be stored; the sign-in is refused");
+                return Err(Refusal::new(
+                    500,
+                    "internal",
+                    "The CMDB could not sign you in.",
+                ));
+            }
             g.state.tenants.insert(c.iss.clone(), t.clone());
-            let (k, t) = (format!("signin.tenant.{}", c.iss), t.clone());
-            let _ = self.db.write(|tx| tx.set_meta(&k, &t));
         }
         let name = c.name.clone().unwrap_or_else(|| c.sub.clone());
         // Rules 2 and 3 of section 7.14.6: the same user and `sid` updates the session in place;
@@ -931,12 +1080,15 @@ impl Signin {
             expires_at: c.session_exp.min(now + SESSION_MAX_SECS),
             step_up: None,
         };
-        let had_from_node = g.sessions.values().any(|x| x.node == s.node);
+        let had_from_node = g
+            .sessions
+            .values()
+            .any(|x| x.node == s.node && x.expires_at > now);
         g.sessions.insert(hash(&value), s.clone());
-        // The 15 minutes of the poll rule count from the first live session of a member.
-        let p = g.poll.entry(s.node.clone()).or_default();
-        if !had_from_node && p.first_live < now - FAILING_SECS {
-            p.first_live = now;
+        // The 15 minutes of the poll rule count from the first live session of a run of sessions
+        // from a member: a new run starts them again, never from an older run's session or answer.
+        if !had_from_node {
+            g.poll.entry(s.node.clone()).or_default().first_live = now;
         }
         drop(g);
         tracing::info!(node = %s.node, role = s.role.as_str(), amr = ?s.amr, "signed in through WrenDNS");
@@ -976,43 +1128,54 @@ impl Signin {
         }
     }
 
-    /// One round of the ended-sessions poll over the members that hold sessions; marks the
-    /// failing ones and ends their sessions.
+    /// One round of the ended-sessions poll over the members that hold live sessions and the
+    /// failing ones (section 7.14.6: failing lasts until the member answers again, so a failing
+    /// member is polled although it holds no session). Marks the members that have not answered
+    /// for 15 minutes failing and ends their sessions; a good answer clears it.
     pub async fn poll_once(&self, now: i64) {
-        let nodes: Vec<String> = {
+        let nodes: BTreeSet<String> = {
             let g = self.inner();
-            let mut v: Vec<String> = g.sessions.values().map(|s| s.node.clone()).collect();
-            v.sort();
-            v.dedup();
-            v
+            g.sessions
+                .values()
+                .filter(|s| s.expires_at > now)
+                .map(|s| s.node.clone())
+                .chain(g.state.failing.iter().cloned())
+                .collect()
         };
         if nodes.is_empty() {
             return;
         }
         let members = self.members();
-        let token = self.token();
         for node in nodes {
             let Some(m) = members.iter().find(|m| m.node == node) else {
-                // A removed member: its sessions end at once.
-                self.inner().sessions.retain(|_, s| s.node != node);
+                // A removed member: its sessions end at once, and its tickets fail check 3, so
+                // it is no longer polled or failing.
+                let mut g = self.inner();
+                g.sessions.retain(|_, s| s.node != node);
+                g.state.failing.remove(&node);
+                g.poll.remove(&node);
                 continue;
             };
-            let ok = self.poll_member(m, &token, now).await;
+            let ok = self.poll_member(m, now).await;
             let mut g = self.inner();
             let p = g.poll.entry(node.clone()).or_default();
             if ok {
                 p.last_ok = now;
-                g.state.failing.remove(&node);
-            } else if now - p.last_ok.max(p.first_live) >= FAILING_SECS {
-                if g.state.failing.insert(node.clone()) {
-                    tracing::warn!(node = %node, "the node has not answered the sign-out poll for 15 minutes: its sessions end and its sign-ins are refused until it answers");
+            }
+            let quiet_since = p.last_ok.max(p.first_live);
+            if ok {
+                if g.state.failing.remove(&node) {
+                    tracing::info!(node = %node, "the node answers the sign-out poll again: its sign-ins are accepted again");
                 }
+            } else if !g.state.failing.contains(&node) && now - quiet_since >= FAILING_SECS {
+                g.state.failing.insert(node.clone());
+                tracing::warn!(node = %node, "the node has not answered the sign-out poll for 15 minutes: its sessions end and its sign-ins are refused until it answers");
                 g.sessions.retain(|_, s| s.node != node);
             }
         }
     }
 
-    async fn poll_member(&self, m: &Member, token: &str, now: i64) -> bool {
+    async fn poll_member(&self, m: &Member, now: i64) -> bool {
         #[derive(Deserialize)]
         struct Entry {
             sid: String,
@@ -1040,7 +1203,7 @@ impl Signin {
                     )
                 },
             );
-            match self.call_member(m, token, "GET", &path, None).await {
+            match self.call_member(m, "GET", &path, None).await {
                 Ok(body) => {
                     let Ok(a) = serde_json::from_slice::<Answer>(&body) else {
                         return false;
@@ -1075,22 +1238,46 @@ impl Signin {
         true
     }
 
-    /// Checks a node token with the node's introspection (cached 60 s, by the token's hash).
-    /// `Ok(None)`: not a token the companion accepts. `Err`: the node could not be asked.
+    /// The cached answer for a token's hash, if fresh: `Some(Some(p))` accepted, `Some(None)`
+    /// refused.
+    #[allow(clippy::option_option)]
+    fn cached(&self, h: &[u8; 32], now: i64) -> Option<Option<Principal>> {
+        let g = self.inner();
+        if let Some((at, p)) = g.introspect.get(h)
+            && now - at < INTROSPECT_CACHE_SECS
+        {
+            return Some(Some(p.clone()));
+        }
+        if let Some(at) = g.refused.get(h)
+            && now - at < INTROSPECT_CACHE_SECS
+        {
+            return Some(None);
+        }
+        None
+    }
+
+    /// Checks a node token with the node's introspection (cached 60 s by the token's hash, the
+    /// refused ones apart). Bounded: only a token of the node's shape ([`node_token_shape`]) is
+    /// sent, at most [`INTROSPECT_CONCURRENCY`] calls run at once, and both caches drop their
+    /// oldest entry when full. `Ok(None)`: not a token the companion accepts. `Err`: it could
+    /// not be checked.
     #[allow(clippy::items_after_statements)]
-    pub async fn introspect(
-        &self,
-        token: &str,
-        now: i64,
-    ) -> Result<Option<Principal>, NodeUnreachable> {
-        if token.is_empty() || token.len() > MAX_TOKEN || !token.is_ascii() {
+    pub async fn introspect(&self, token: &str, now: i64) -> Result<Option<Principal>, Unchecked> {
+        if token.len() > MAX_TOKEN || !node_token_shape(token) {
             return Ok(None);
         }
         let h = hash(token);
-        if let Some((at, p)) = self.inner().introspect.get(&h)
-            && now - at < INTROSPECT_CACHE_SECS
-        {
-            return Ok(p.clone());
+        if let Some(c) = self.cached(&h, now) {
+            return Ok(c);
+        }
+        let Ok(Ok(_slot)) =
+            tokio::time::timeout(INTROSPECT_WAIT, self.introspect_slots.acquire()).await
+        else {
+            return Err(Unchecked::Busy);
+        };
+        // Another request may have asked for the same token while this one waited.
+        if let Some(c) = self.cached(&h, now) {
+            return Ok(c);
         }
         #[derive(Deserialize)]
         struct Answer {
@@ -1105,14 +1292,12 @@ impl Signin {
             exp: Option<i64>,
         }
         let body = serde_json::to_vec(&serde_json::json!({ "token": token }))
-            .map_err(|_| NodeUnreachable)?;
-        let own = self.token();
-        let mut result = Err(NodeUnreachable);
+            .map_err(|_| Unchecked::NodeUnreachable)?;
+        let mut result = Err(Unchecked::NodeUnreachable);
         for m in self.members() {
             match self
                 .call_member(
                     &m,
-                    &own,
                     "POST",
                     "/api/v1/companions/self/introspect",
                     Some(body.clone()),
@@ -1146,16 +1331,25 @@ impl Signin {
         }
         if let Ok(p) = &result {
             let mut g = self.inner();
-            if g.introspect.len() >= INTROSPECT_CACHE_MAX {
-                g.introspect
-                    .retain(|_, (at, _)| now - *at < INTROSPECT_CACHE_SECS);
-                if g.introspect.len() >= INTROSPECT_CACHE_MAX {
-                    g.introspect.clear();
-                }
+            match p {
+                Some(p) => cache_insert(
+                    &mut g.introspect,
+                    h,
+                    (now, p.clone()),
+                    |v| v.0,
+                    INTROSPECT_CACHE_MAX,
+                    now,
+                ),
+                None => cache_insert(&mut g.refused, h, now, |v| *v, INTROSPECT_REFUSED_MAX, now),
             }
-            g.introspect.insert(h, (now, p.clone()));
         }
         result
+    }
+
+    /// For tests: the introspection slots.
+    #[cfg(test)]
+    pub(crate) fn introspect_slots(&self) -> &tokio::sync::Semaphore {
+        &self.introspect_slots
     }
 
     /// The background work: the hourly key refresh and the ended-sessions poll every minute.

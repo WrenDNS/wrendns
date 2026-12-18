@@ -585,3 +585,359 @@ fn dsc_920_backup_passphrase_sources() {
         );
     }
 }
+
+// -- the review's fixes (T31.11b) ---------------------------------------------------------------------
+
+/// An export that carries the old side of an alias as a CI of its own, with a key and a record.
+fn aliased_export() -> String {
+    page(
+        &[
+            json!({"type": "ci", "id": CI_A, "ty": "device", "kind": "phone", "name": "alice-phone", "first_seen": 900}),
+            json!({"type": "ci", "id": CI_OLD, "ty": "device", "name": "old-phone", "first_seen": 800}),
+            json!({"type": "key", "ci": CI_A, "kind": "mac", "value": "020000000001"}),
+            json!({"type": "key", "ci": CI_OLD, "kind": "serial", "value": "SN-OLD"}),
+            record(CI_A, "client:aa", 1000, 2000),
+            record(CI_OLD, "client:old", 800, 900),
+            json!({"type": "alias", "old": CI_OLD, "new": CI_A, "until": 99_999}),
+        ],
+        None,
+        node_import::SCHEMA,
+    )
+}
+
+/// REQ: DSC-920 (design section 2.4) - a second run is idempotent when an exported CI is also the
+/// old side of an alias: the rows the alias moved are not put back under the old uid, and the
+/// record that moved with them is no conflict.
+#[test]
+fn dsc_920_node_import_reimport_with_an_aliased_ci_changes_nothing() {
+    let (_d, db) = db();
+    let ex = node_import::from_text(&aliased_export()).unwrap();
+    let r = node_import::apply(&db, &ex, 5_000).unwrap();
+    assert_eq!((r.cis, r.aliases), (2, 1));
+    assert_eq!(
+        count(
+            &db,
+            &format!("SELECT COUNT(*) FROM ci_ident WHERE uid = '{CI_OLD}'")
+        ),
+        0,
+        "the alias moved the old CI's identity values"
+    );
+    let before = identity(&db);
+    let again = node_import::apply(&db, &ex, 6_000).unwrap();
+    assert_eq!(
+        (
+            again.cis,
+            again.idents,
+            again.crosswalk_rows,
+            again.decisions,
+            again.aliases,
+            again.conflicts
+        ),
+        (0, 0, 0, 0, 0, 0)
+    );
+    assert_eq!(identity(&db), before, "a second run changes nothing");
+    crate::rebuild::rebuild(&db, 7_000).unwrap();
+    assert_eq!(identity(&db), before, "a rebuild agrees");
+}
+
+/// REQ: DSC-920 (design section 2.4) - a re-import of a CI the store already holds writes
+/// nothing for it (no new `migrate_ci` decision, no new identity value), so the live store and a
+/// rebuild agree.
+#[test]
+fn dsc_920_node_import_reimport_writes_nothing_for_an_existing_ci() {
+    let (_d, db) = db();
+    let ex = node_import::from_text(&export_pages(node_import::SCHEMA).concat()).unwrap();
+    node_import::apply(&db, &ex, 5_000).unwrap();
+    let before = identity(&db);
+    let decisions = count(&db, "SELECT COUNT(*) FROM decision");
+    // The node renamed CI_A and learned another key for it.
+    let changed = export_pages(node_import::SCHEMA)
+        .concat()
+        .replace("alice-phone", "bob-phone")
+        .replace("SN123", "SN999");
+    let ex2 = node_import::from_text(&changed).unwrap();
+    let r = node_import::apply(&db, &ex2, 6_000).unwrap();
+    assert_eq!((r.cis, r.idents, r.decisions), (0, 0, 0));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM decision"), decisions);
+    assert_eq!(identity(&db), before);
+    crate::rebuild::rebuild(&db, 7_000).unwrap();
+    assert_eq!(identity(&db), before, "a rebuild gives back what is live");
+    assert_eq!(
+        count(
+            &db,
+            &format!("SELECT COUNT(*) FROM ci WHERE uid = '{CI_A}' AND name = 'alice-phone'")
+        ),
+        1
+    );
+}
+
+/// REQ: DSC-920 - an alias onto a CI that is neither in the export nor in the store is left out
+/// and counted, like a key, a record or a pin of an unknown CI.
+#[test]
+fn dsc_920_node_import_skips_an_alias_onto_an_unknown_ci() {
+    let (_d, db) = db();
+    let text = page(
+        &[
+            json!({"type": "ci", "id": CI_A, "ty": "device", "first_seen": 900}),
+            json!({"type": "alias", "old": CI_OLD, "new": CI_B}),
+        ],
+        None,
+        node_import::SCHEMA,
+    );
+    let r = node_import::apply(&db, &node_import::from_text(&text).unwrap(), 5_000).unwrap();
+    assert_eq!((r.aliases, r.skipped, r.decisions), (0, 1, 1));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM ci_alias"), 0);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM decision WHERE kind = 'alias'"),
+        0
+    );
+    // An alias onto a CI the store already holds is taken.
+    let text = page(
+        &[json!({"type": "alias", "old": CI_OLD, "new": CI_A})],
+        None,
+        node_import::SCHEMA,
+    );
+    let r = node_import::apply(&db, &node_import::from_text(&text).unwrap(), 6_000).unwrap();
+    assert_eq!((r.aliases, r.skipped), (1, 0));
+}
+
+/// A source of pages that fails `fail` times, then serves `pages`.
+struct Flaky {
+    fail: std::sync::Mutex<u32>,
+    calls: std::sync::Mutex<u32>,
+    pages: Vec<String>,
+}
+
+impl node_import::Pages for Flaky {
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn page(&self, after: Option<&str>) -> Result<String, ImportError> {
+        *self.calls.lock().unwrap() += 1;
+        if after.is_none() {
+            let mut f = self.fail.lock().unwrap();
+            if *f > 0 {
+                *f -= 1;
+                return Err(ImportError::Node("connection refused".into()));
+            }
+        }
+        Ok(match after {
+            None => self.pages[0].clone(),
+            Some(_) => self.pages[1].clone(),
+        })
+    }
+}
+
+/// REQ: DSC-920 (design section 2.4) - the first start's import is tried again until it
+/// succeeds (the pull waits for it), and ends at once when the node has no CMDB (404) or an
+/// empty export.
+#[tokio::test]
+async fn dsc_920_first_import_retries_until_it_succeeds() {
+    let (_d, db) = db();
+    let src = Flaky {
+        fail: std::sync::Mutex::new(2),
+        calls: std::sync::Mutex::new(0),
+        pages: export_pages(node_import::SCHEMA),
+    };
+    let r = node_import::first_import(
+        &db,
+        &src,
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    let node_import::FirstImport::Imported(r) = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(r.cis, 2);
+    assert_eq!(
+        *src.calls.lock().unwrap(),
+        4,
+        "two failures, then two pages"
+    );
+    assert!(
+        db.read(|tx| tx.meta("node_import.last_ms"))
+            .unwrap()
+            .is_some()
+    );
+    // A node without a CMDB answers 404: no retry.
+    let app = Router::new().route(
+        node_import::ROUTE,
+        get(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                "{\"code\":\"not_found\"}",
+            )
+        }),
+    );
+    let addr = serve(app).await;
+    let (_d2, db2) = crate::tests_11b::db();
+    let r = node_import::first_import(
+        &db2,
+        &feed(addr, &reader()),
+        std::time::Duration::from_secs(3600),
+        std::time::Duration::from_secs(3600),
+    )
+    .await;
+    assert_eq!(r, node_import::FirstImport::NoCmdb);
+    // An empty export imports nothing and ends the wait.
+    let empty = Flaky {
+        fail: std::sync::Mutex::new(0),
+        calls: std::sync::Mutex::new(0),
+        pages: vec![page(&[], None, node_import::SCHEMA)],
+    };
+    let r = node_import::first_import(
+        &db2,
+        &empty,
+        std::time::Duration::from_secs(3600),
+        std::time::Duration::from_secs(3600),
+    )
+    .await;
+    assert!(matches!(r, node_import::FirstImport::Imported(ref i) if i.lines == 0));
+}
+
+/// REQ: DSC-920 (T31.11 criterion 6) - a backup made by a newer schema is refused, and nothing is
+/// written.
+#[test]
+fn dsc_920_backup_from_a_newer_schema_is_refused() {
+    let (_d, src) = filled();
+    let schema: i64 = src
+        .read(|tx| tx.meta("schema"))
+        .unwrap()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    src.write(|tx| tx.set_meta("schema", &(schema + 1).to_string()))
+        .unwrap();
+    let (bytes, _) = backup::create(&src, PASS, false, 1).unwrap();
+    let (_d2, dst) = db();
+    let e = backup::restore(&dst, &bytes, PASS, false, 2).unwrap_err();
+    assert!(e.to_string().contains("newer"), "{e}");
+    assert_eq!(count(&dst, "SELECT COUNT(*) FROM decision"), 0);
+}
+
+/// The plaintext with a row added right after the `meta` table's line.
+fn with_meta_row(text: &str, row: &str) -> String {
+    let mut out = String::new();
+    let mut added = false;
+    for l in text.lines() {
+        out.push_str(l);
+        out.push('\n');
+        if !added && l.starts_with('{') && l.contains("\"table\":\"meta\"") {
+            out.push_str(row);
+            out.push('\n');
+            added = true;
+        }
+    }
+    assert!(added, "the plaintext has a meta table");
+    out
+}
+
+/// REQ: DSC-920 (T31.11 criterion 6) - with --force into a store that holds data, a wrong
+/// passphrase, a changed byte or a refused content leaves the store as it was.
+#[test]
+fn dsc_920_backup_force_into_a_full_store_keeps_it_on_failure() {
+    let (_d, src) = filled();
+    let (bytes, _) = backup::create(&src, PASS, true, 1).unwrap();
+    let (_d2, dst) = filled();
+    let before = identity(&dst);
+    let decisions = count(&dst, "SELECT COUNT(*) FROM decision");
+    assert_eq!(
+        backup::restore(&dst, &bytes, "another passphrase!", true, 2).unwrap_err(),
+        BackupError::Wrong
+    );
+    let mut b = bytes.clone();
+    let last = b.len() - 1;
+    b[last] ^= 0x01;
+    assert_eq!(
+        backup::restore(&dst, &b, PASS, true, 2).unwrap_err(),
+        BackupError::Wrong
+    );
+    // Authentic, but refused by a check made after the store was emptied: rolled back.
+    let (header, plain) = backup::open_raw(&bytes, PASS).unwrap();
+    let text = with_meta_row(
+        &String::from_utf8(plain).unwrap(),
+        "[\"pull.cursor\",\"x\"]",
+    );
+    let sealed = backup::seal_raw(backup::MAGIC, &header, text.as_bytes(), PASS).unwrap();
+    assert!(backup::restore(&dst, &sealed, PASS, true, 2).is_err());
+    assert_eq!(identity(&dst), before, "the store is as it was");
+    assert_eq!(count(&dst, "SELECT COUNT(*) FROM decision"), decisions);
+}
+
+/// REQ: DSC-920 (T31.11 criterion 6) - an authenticated backup (sealed with the real
+/// construction, so the tag verifies) is still refused for its content: a `meta` key it may not
+/// set, a column the store does not have, another first line, format or version.
+#[test]
+fn dsc_920_backup_semantic_checks_refuse_an_authentic_file() {
+    let (_d, src) = filled();
+    let (bytes, _) = backup::create(&src, PASS, false, 1).unwrap();
+    let (header, plain) = backup::open_raw(&bytes, PASS).unwrap();
+    let text = String::from_utf8(plain).unwrap();
+    let restore = |magic: &str, h: &Value, t: &str| {
+        let (_d2, dst) = db();
+        let f = backup::seal_raw(magic, h, t.as_bytes(), PASS).unwrap();
+        let r = backup::restore(&dst, &f, PASS, false, 2).map(|_| ());
+        assert_eq!(
+            count(&dst, "SELECT COUNT(*) FROM decision"),
+            if r.is_ok() {
+                count(&src, "SELECT COUNT(*) FROM decision")
+            } else {
+                0
+            }
+        );
+        r
+    };
+    // The control: the same plaintext sealed again restores.
+    restore(backup::MAGIC, &header, &text).unwrap();
+    let forbidden = with_meta_row(&text, "[\"pull.cursor\",\"x\"]");
+    let e = restore(backup::MAGIC, &header, &forbidden).unwrap_err();
+    assert!(e.to_string().contains("meta key"), "{e}");
+    let unknown = text.replacen("\"cols\":[\"", "\"cols\":[\"evil_column\",\"", 1);
+    let unknown = {
+        // Give the first table's rows a value for the extra column.
+        let mut out = String::new();
+        let mut in_first = false;
+        let mut seen_table = false;
+        for l in unknown.lines() {
+            if l.starts_with('{') {
+                in_first = !seen_table;
+                seen_table = true;
+                out.push_str(l);
+            } else if in_first {
+                out.push_str(&l.replacen('[', "[null,", 1));
+            } else {
+                out.push_str(l);
+            }
+            out.push('\n');
+        }
+        out
+    };
+    let e = restore(backup::MAGIC, &header, &unknown).unwrap_err();
+    assert!(e.to_string().contains("evil_column"), "{e}");
+    let e = restore("WRENDNS-OTHER-BACKUP", &header, &text).unwrap_err();
+    assert!(e.to_string().contains("not a CMDB companion backup"), "{e}");
+    let mut h = header.clone();
+    h["format"] = json!("another-format");
+    let e = restore(backup::MAGIC, &h, &text).unwrap_err();
+    assert!(e.to_string().contains("format"), "{e}");
+    let mut h = header.clone();
+    h["version"] = json!(backup::VERSION + 1);
+    let e = restore(backup::MAGIC, &h, &text).unwrap_err();
+    assert!(e.to_string().contains("version"), "{e}");
+}
+
+/// REQ: DSC-920 (design section 6.4) - restore drops the pull cursor only for a backup without
+/// observations; with them the cursor stays.
+#[test]
+fn dsc_920_restore_drops_the_pull_cursor_only_without_observations() {
+    let (_d, src) = filled();
+    for with in [true, false] {
+        let (bytes, _) = backup::create(&src, PASS, with, 1).unwrap();
+        let (_d2, dst) = db();
+        dst.write(|tx| tx.set_meta("pull.cursor", "c-42")).unwrap();
+        backup::restore(&dst, &bytes, PASS, false, 2).unwrap();
+        assert_eq!(
+            count(&dst, "SELECT COUNT(*) FROM meta WHERE key = 'pull.cursor'"),
+            i64::from(with),
+            "with observations: {with}"
+        );
+    }
+}

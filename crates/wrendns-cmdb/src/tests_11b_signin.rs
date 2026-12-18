@@ -193,7 +193,15 @@ fn companion_cred() -> String {
     "c".repeat(28)
 }
 fn agent_cred() -> String {
-    "a".repeat(20)
+    format!("tt_{}_{}", "A".repeat(16), "a".repeat(43))
+}
+/// A node token of the node's shape that the fake node does not vouch for.
+fn tt(c: char) -> String {
+    format!("tt_{}_{}", "B".repeat(16), c.to_string().repeat(43))
+}
+/// The token the fake node rotates the companion's to.
+fn rotated_cred() -> String {
+    "n".repeat(28)
 }
 fn auth(cred: &str) -> String {
     format!("Bearer {cred}")
@@ -225,12 +233,37 @@ struct Fake {
     down: bool,
     keys_calls: usize,
     introspect_calls: usize,
+    /// The node rotated the companion token to this one: the old one draws `401 token_rotated`
+    /// everywhere but the pull.
+    rotated_to: Option<String>,
+    /// Pulls of the rotated token (the second is `409 token_already_pulled`).
+    pulls: usize,
+    /// The pull answers this status instead (a transient failure).
+    rotate_fail: Option<u16>,
 }
 
 type FakeState = Arc<Mutex<Fake>>;
 
-fn authorised(h: &axum::http::HeaderMap) -> bool {
-    h.get("authorization").and_then(|v| v.to_str().ok()) == Some(auth(&companion_cred()).as_str())
+/// `None` when the call may go on; else the answer.
+fn gate(g: &Fake, h: &axum::http::HeaderMap) -> Option<axum::response::Response> {
+    if g.down {
+        return Some((axum::http::StatusCode::SERVICE_UNAVAILABLE, "").into_response());
+    }
+    let got = h.get("authorization").and_then(|v| v.to_str().ok());
+    let cur = g.rotated_to.clone().unwrap_or_else(companion_cred);
+    if got == Some(auth(&cur).as_str()) {
+        return None;
+    }
+    if g.rotated_to.is_some() && got == Some(auth(&companion_cred()).as_str()) {
+        return Some(
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                axum::Json(json!({"code": "token_rotated"})),
+            )
+                .into_response(),
+        );
+    }
+    Some((axum::http::StatusCode::SERVICE_UNAVAILABLE, "").into_response())
 }
 
 async fn fake_node(f: FakeState) -> std::net::SocketAddr {
@@ -240,8 +273,8 @@ async fn fake_node(f: FakeState) -> std::net::SocketAddr {
     ) -> axum::response::Response {
         let mut g = f.lock().unwrap();
         g.keys_calls += 1;
-        if g.down || !authorised(&h) {
-            return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "").into_response();
+        if let Some(r) = gate(&g, &h) {
+            return r;
         }
         axum::Json(json!({"schema": "wrendns.companion.keys/1", "node": "node-a", "keys": g.keys, "members": g.members, "time": "2026-12-18T00:00:00Z"})).into_response()
     }
@@ -250,8 +283,8 @@ async fn fake_node(f: FakeState) -> std::net::SocketAddr {
         h: axum::http::HeaderMap,
     ) -> axum::response::Response {
         let g = f.lock().unwrap();
-        if g.down || !authorised(&h) {
-            return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "").into_response();
+        if let Some(r) = gate(&g, &h) {
+            return r;
         }
         let ended: Vec<Value> = g
             .ended
@@ -268,8 +301,8 @@ async fn fake_node(f: FakeState) -> std::net::SocketAddr {
     ) -> axum::response::Response {
         let mut g = f.lock().unwrap();
         g.introspect_calls += 1;
-        if g.down || !authorised(&h) {
-            return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "").into_response();
+        if let Some(r) = gate(&g, &h) {
+            return r;
         }
         let v: Value = serde_json::from_str(&body).unwrap();
         if v["token"].as_str() == Some(agent_cred().as_str()) {
@@ -278,7 +311,39 @@ async fn fake_node(f: FakeState) -> std::net::SocketAddr {
             axum::Json(json!({"active": false})).into_response()
         }
     }
+    async fn rotated(
+        State(f): State<FakeState>,
+        h: axum::http::HeaderMap,
+    ) -> axum::response::Response {
+        let mut g = f.lock().unwrap();
+        let got = h.get("authorization").and_then(|v| v.to_str().ok());
+        if g.down || g.rotated_to.is_none() || got != Some(auth(&companion_cred()).as_str()) {
+            return (
+                axum::http::StatusCode::UNAUTHORIZED,
+                axum::Json(json!({"code": "token_invalid"})),
+            )
+                .into_response();
+        }
+        if let Some(st) = g.rotate_fail {
+            return (
+                axum::http::StatusCode::from_u16(st).unwrap(),
+                axum::Json(json!({"code": "unavailable"})),
+            )
+                .into_response();
+        }
+        g.pulls += 1;
+        if g.pulls == 1 {
+            axum::Json(json!({"token": g.rotated_to})).into_response()
+        } else {
+            (
+                axum::http::StatusCode::CONFLICT,
+                axum::Json(json!({"code": "token_already_pulled"})),
+            )
+                .into_response()
+        }
+    }
     let app = Router::new()
+        .route("/api/v1/companions/self/token/rotated", post(rotated))
         .route("/api/v1/companions/self/keys", get(keys))
         .route("/api/v1/companions/self/ended-sessions", get(ended))
         .route("/api/v1/companions/self/introspect", post(introspect))
@@ -311,7 +376,9 @@ fn bundle(members: Vec<Member>, keys: Vec<Jwk>) -> Bundle {
 }
 
 struct Rig {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
+    db: Arc<Db>,
+    node: std::net::SocketAddr,
     signin: Arc<Signin>,
     fake: FakeState,
     key: NodeKey,
@@ -341,14 +408,16 @@ async fn rig() -> Rig {
         .unwrap()
         .unwrap();
     let app = crate::api::App {
-        db,
+        db: db.clone(),
         dev_token: None,
         max_disk_mib: 1024,
         signin: Some(signin.clone()),
     };
     let addr = serve(crate::api::router(app)).await;
     Rig {
-        _dir: dir,
+        dir,
+        db,
+        node,
         signin,
         fake,
         key,
@@ -851,33 +920,47 @@ async fn dsc_918_agents_by_introspection() {
         1,
         "the second is answered from the cache"
     );
-    let full = auth(&"f".repeat(30));
-    let (st, _, _) = call(
-        r.addr,
-        "GET",
-        "/api/v1/status",
-        &[("Authorization", full.as_str())],
-        "",
-    )
-    .await;
-    assert_eq!(st, 401);
-    let long = auth(&"x".repeat(600));
-    let (st, _, _) = call(
-        r.addr,
-        "GET",
-        "/api/v1/status",
-        &[("Authorization", long.as_str())],
-        "",
-    )
-    .await;
-    assert_eq!(st, 401);
+    // A token of the node's shape the node does not vouch for: 401, and remembered (the
+    // negative cache), so the second try does not reach the node.
+    let full = auth(&tt('f'));
+    for _ in 0..2 {
+        let (st, _, _) = call(
+            r.addr,
+            "GET",
+            "/api/v1/status",
+            &[("Authorization", full.as_str())],
+            "",
+        )
+        .await;
+        assert_eq!(st, 401);
+    }
+    assert_eq!(r.fake.lock().unwrap().introspect_calls, 2);
+    // Not the node's shape, or oversized: 401 without asking the node.
+    for bad in [
+        "f".repeat(30),
+        "x".repeat(600),
+        format!("tt_{}_{}", "A".repeat(15), "a".repeat(44)),
+        format!("tt_{}_{}", "A".repeat(16), "a b".repeat(10)),
+        format!("wdt_{}_{}", "A".repeat(16), "a".repeat(43)),
+    ] {
+        let h = auth(&bad);
+        let (st, _, _) = call(
+            r.addr,
+            "GET",
+            "/api/v1/status",
+            &[("Authorization", h.as_str())],
+            "",
+        )
+        .await;
+        assert_eq!(st, 401, "{bad}");
+    }
     assert_eq!(
         r.fake.lock().unwrap().introspect_calls,
         2,
-        "an oversized token never reaches the node"
+        "a token not of the node's shape never reaches the node"
     );
     r.fake.lock().unwrap().down = true;
-    let other = auth(&"o".repeat(30));
+    let other = auth(&tt('o'));
     let (st, _, _) = call(
         r.addr,
         "GET",
@@ -1098,4 +1181,345 @@ fn dsc_918_helpers() {
     assert!(signin::route_ok("/ci/ci_1?x=%2F#a"));
     assert!(!signin::route_ok("/.WELL-KNOWN/wrendns-companion/v1/x"));
     assert_eq!(Code::PollFailing.status(), 503);
+}
+
+// -- the review's fixes (T31.11b) ---------------------------------------------------------------------
+
+/// Signs in once through the rig: the cookie value.
+async fn sign_in(r: &Rig, now: i64, sid: &str) -> String {
+    let (n, b, _) = r
+        .signin
+        .pre_session(&frame_req(), None, None, "127.0.0.1", now)
+        .unwrap();
+    let t = sign(&r.key, &n, now, |c| c["sid"] = json!(sid));
+    r.signin
+        .handoff(&t, Some(&b), None, now)
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+}
+
+/// A ticket for a fresh pre-session of the rig, with `edit` applied: (ticket, binding).
+fn ticket_for(r: &Rig, now: i64, edit: impl FnOnce(&mut Value)) -> (String, String) {
+    let (n, b, _) = r
+        .signin
+        .pre_session(&frame_req(), None, None, "127.0.0.1", now)
+        .unwrap();
+    (sign(&r.key, &n, now, edit), b)
+}
+
+/// REQ: DSC-918 (section 7.14.6) - failing lasts until the member answers again: a failing member
+/// that holds no session is still polled, and a good answer clears it, so its tickets are
+/// accepted again.
+#[tokio::test]
+async fn dsc_918_a_failing_node_recovers_when_it_answers_again() {
+    let r = rig().await;
+    let now = signin::now_secs();
+    let c = sign_in(&r, now, "HAWk6XM3-70z9P-3LPuHuw").await;
+    r.fake.lock().unwrap().down = true;
+    let later = now + signin::FAILING_SECS;
+    r.signin.poll_once(later).await;
+    assert!(r.signin.session(&c, later).is_none());
+    r.signin
+        .with_state(|s| assert!(s.failing.contains("node-a")));
+    // The node answers again: the next poll clears it, though no session is left to poll for.
+    r.fake.lock().unwrap().down = false;
+    r.signin.poll_once(later + 60).await;
+    r.signin
+        .with_state(|s| assert!(s.failing.is_empty(), "failing clears on a good answer"));
+    sign_in(&r, later + 61, "JW1f1oLRIyP5FkcjMVa8ag").await;
+}
+
+/// REQ: DSC-918 (section 7.14.6) - the 15 minutes count from the first session of a new run of
+/// sessions from a member, never from a session of an earlier run.
+#[tokio::test]
+async fn dsc_918_failing_counts_from_the_new_run_of_sessions() {
+    let r = rig().await;
+    let now = signin::now_secs();
+    let c = sign_in(&r, now, "HAWk6XM3-70z9P-3LPuHuw").await;
+    r.signin.poll_once(now + 1).await;
+    assert!(r.signin.end(Some(&c), "HAWk6XM3-70z9P-3LPuHuw"));
+    // Ten minutes later a new session; the node has stopped answering.
+    r.fake.lock().unwrap().down = true;
+    let t2 = now + 600;
+    let c2 = sign_in(&r, t2, "JW1f1oLRIyP5FkcjMVa8ag").await;
+    // Sixteen minutes after the first run, six after the new one: not failing yet.
+    let t3 = now + 16 * 60;
+    r.signin.poll_once(t3).await;
+    assert!(
+        r.signin.session(&c2, t3).is_some(),
+        "the new run's session is only six minutes old"
+    );
+    r.signin
+        .with_state(|s| assert!(!s.failing.contains("node-a")));
+    // Fifteen minutes after the new run started: failing.
+    let t4 = t2 + signin::FAILING_SECS;
+    r.signin.poll_once(t4).await;
+    assert!(r.signin.session(&c2, t4).is_none());
+}
+
+/// A sign-in whose members are `members` (each with its own addresses), on the rig's fake node.
+fn signin_with(dir: &std::path::Path, members: Vec<Member>, keys: Vec<Jwk>) -> Arc<Signin> {
+    let b = bundle(members, keys);
+    signin::pair(dir, &serde_json::to_string(&b).unwrap()).unwrap();
+    let db = Arc::new(Db::open(&dir.join("cmdb.db")).unwrap());
+    Signin::load(dir, db, Vec::new()).unwrap().unwrap()
+}
+
+fn member_at(n: &str, addrs: &[std::net::SocketAddr]) -> Member {
+    Member {
+        node: n.into(),
+        api: addrs.iter().map(|a| format!("http://{a}")).collect(),
+        tls_pins: vec!["webpki".into()],
+    }
+}
+
+/// REQ: DSC-918 (section 7.14.5) - a rotated token is pulled once in all, even when several
+/// calls draw `token_rotated` at once (the refresh asks every member in parallel); the calls go
+/// on with the new token and nothing stops.
+#[tokio::test]
+async fn dsc_918_a_rotated_token_is_pulled_once() {
+    let r = rig().await;
+    let dir = tempfile::tempdir().unwrap();
+    let members = vec![
+        member_at("node-a", &[r.node]),
+        member_at("node-b", &[r.node]),
+        member_at("node-c", &[r.node]),
+    ];
+    r.fake.lock().unwrap().members = members.clone();
+    let si = signin_with(dir.path(), members, vec![r.key.jwk.clone()]);
+    r.fake.lock().unwrap().rotated_to = Some(rotated_cred());
+    si.refresh_keys(signin::now_secs()).await;
+    assert_eq!(r.fake.lock().unwrap().pulls, 1, "pulled once in all");
+    assert!(!si.pairing_needed());
+    // The new token is in use (only it passes the fake node now) and stored.
+    let p = si
+        .introspect(&agent_cred(), signin::now_secs())
+        .await
+        .unwrap();
+    assert!(p.is_some());
+    let stored = std::fs::read_to_string(dir.path().join(signin::FILE_NAME)).unwrap();
+    assert!(stored.contains(&rotated_cred()));
+}
+
+/// REQ: DSC-918 (section 7.14.5) - a transient failure of the pull (a 5xx) is not
+/// `token_already_pulled`: nothing stops, and the next call pulls the token.
+#[tokio::test]
+async fn dsc_918_a_transient_pull_failure_stops_nothing() {
+    let r = rig().await;
+    {
+        let mut g = r.fake.lock().unwrap();
+        g.rotated_to = Some(rotated_cred());
+        g.rotate_fail = Some(503);
+    }
+    let now = signin::now_secs();
+    r.signin.refresh_keys(now).await;
+    assert!(!r.signin.pairing_needed(), "a 503 stops nothing");
+    assert_eq!(r.fake.lock().unwrap().pulls, 0);
+    r.fake.lock().unwrap().rotate_fail = None;
+    r.signin.refresh_keys(now + 3600).await;
+    assert_eq!(r.fake.lock().unwrap().pulls, 1);
+    assert!(!r.signin.pairing_needed());
+    assert!(
+        r.signin
+            .introspect(&agent_cred(), now + 3600)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// REQ: DSC-918 (section 7.14.5) - `409 token_already_pulled`: the token is read again; a newer
+/// one (here written to `signin.json` by another pairing) is used, and only without one do the
+/// calls stop.
+#[tokio::test]
+async fn dsc_918_token_already_pulled_reads_the_token_again() {
+    let r = rig().await;
+    {
+        let mut g = r.fake.lock().unwrap();
+        g.rotated_to = Some(rotated_cred());
+        g.pulls = 1;
+    }
+    let mut b: Bundle = bundle(
+        r.fake.lock().unwrap().members.clone(),
+        vec![r.key.jwk.clone()],
+    );
+    b.token = rotated_cred();
+    signin::pair(r.dir.path(), &serde_json::to_string(&b).unwrap()).unwrap();
+    let now = signin::now_secs();
+    let p = r.signin.introspect(&agent_cred(), now).await.unwrap();
+    assert!(p.is_some(), "the token in signin.json is used");
+    assert!(!r.signin.pairing_needed());
+    // Without a newer token anywhere: the calls stop (the contract's reaction).
+    let r = rig().await;
+    {
+        let mut g = r.fake.lock().unwrap();
+        g.rotated_to = Some(rotated_cred());
+        g.pulls = 1;
+    }
+    r.signin.refresh_keys(now).await;
+    assert!(r.signin.pairing_needed());
+}
+
+/// REQ: DSC-918 (section 7.14.5) - the key refresh waits at most 2 s for a member in all (not
+/// 2 s for each of its addresses) and 3 s in all, and merges the answers that came in time.
+#[tokio::test]
+async fn dsc_918_key_refresh_bounds_and_keeps_partial_answers() {
+    let r = rig().await;
+    // A member whose two addresses accept and never answer.
+    let mut held = Vec::new();
+    let mut addrs = Vec::new();
+    for _ in 0..2 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        addrs.push(l.local_addr().unwrap());
+        held.push(tokio::spawn(async move {
+            let mut socks = Vec::new();
+            loop {
+                if let Ok((s, _)) = l.accept().await {
+                    socks.push(s);
+                }
+            }
+        }));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let members = vec![member_at("node-a", &[r.node]), member_at("node-b", &addrs)];
+    let rotated = node_key("node-a");
+    {
+        let mut g = r.fake.lock().unwrap();
+        g.members = members.clone();
+        g.keys = vec![r.key.jwk.clone(), rotated.jwk.clone()];
+    }
+    let si = signin_with(dir.path(), members, vec![r.key.jwk.clone()]);
+    let started = std::time::Instant::now();
+    let changed = si.refresh_keys(signin::now_secs()).await;
+    let took = started.elapsed();
+    assert!(
+        changed,
+        "node-a's answer is merged although node-b never answered"
+    );
+    assert!(
+        took < std::time::Duration::from_millis(2900),
+        "took {took:?}: 2 s for the silent member in all"
+    );
+    // node-a's new key verifies a ticket now.
+    let now = signin::now_secs();
+    let (n, b, _) = si
+        .pre_session(&frame_req(), None, None, "127.0.0.1", now)
+        .unwrap();
+    si.handoff(&sign(&rotated, &n, now, |_| {}), Some(&b), None, now)
+        .await
+        .unwrap();
+    for h in held {
+        h.abort();
+    }
+}
+
+/// REQ: DSC-918 (ADR-1121 point 12) - introspection is bounded: past the concurrency limit a
+/// token is answered 503 without asking the node; full caches drop their oldest entry, not
+/// everything.
+#[tokio::test]
+async fn dsc_918_introspection_is_bounded() {
+    let r = rig().await;
+    let now = signin::now_secs();
+    let held = r
+        .signin
+        .introspect_slots()
+        .try_acquire_many(u32::try_from(signin::INTROSPECT_CONCURRENCY).unwrap())
+        .unwrap();
+    assert_eq!(
+        r.signin.introspect(&agent_cred(), now).await,
+        Err(signin::Unchecked::Busy)
+    );
+    assert_eq!(r.fake.lock().unwrap().introspect_calls, 0);
+    drop(held);
+    assert!(
+        r.signin
+            .introspect(&agent_cred(), now)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    // The cache at its limit drops the oldest entry only.
+    let mut m: std::collections::HashMap<[u8; 32], i64> = std::collections::HashMap::new();
+    for i in 0..3u8 {
+        signin::cache_insert(&mut m, [i; 32], i64::from(i) + 1, |v| *v, 3, 10);
+    }
+    signin::cache_insert(&mut m, [9; 32], 10, |v| *v, 3, 10);
+    assert_eq!(m.len(), 3);
+    assert!(!m.contains_key(&[0; 32]), "the oldest went");
+    assert!(m.contains_key(&[1; 32]) && m.contains_key(&[9; 32]));
+    // Expired entries go first.
+    signin::cache_insert(&mut m, [8; 32], 100, |v| *v, 3, 100);
+    assert_eq!(m.len(), 1);
+    assert!(signin::node_token_shape(&agent_cred()));
+    assert!(!signin::node_token_shape("tt_short_x"));
+}
+
+/// REQ: DSC-918 (P4) - the first-seen tenant must be stored: when the store refuses the write,
+/// the sign-in fails and no tenant is pinned in memory only.
+#[tokio::test]
+async fn dsc_918_a_tenant_that_cannot_be_stored_fails_the_signin() {
+    let r = rig().await;
+    r.db.write(|tx| {
+        tx.c.execute_batch(
+            "CREATE TRIGGER no_tenant BEFORE INSERT ON meta WHEN NEW.key LIKE 'signin.tenant.%'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let now = signin::now_secs();
+    let (t, b) = ticket_for(&r, now, |c| c["tenant"] = json!("acme"));
+    let e = r.signin.handoff(&t, Some(&b), None, now).await.unwrap_err();
+    assert_eq!((e.status, e.code), (500, "internal"));
+    assert_eq!(r.signin.status(now)["sessions"], 0);
+    // Nothing was pinned: once the store takes writes, another tenant is the first one seen.
+    r.db.write(|tx| {
+        tx.c.execute_batch("DROP TRIGGER no_tenant")?;
+        Ok(())
+    })
+    .unwrap();
+    let (t, b) = ticket_for(&r, now, |c| c["tenant"] = json!("other"));
+    r.signin.handoff(&t, Some(&b), None, now).await.unwrap();
+    assert_eq!(
+        crate::tests_11b::count(
+            &r.db,
+            "SELECT COUNT(*) FROM meta WHERE key LIKE 'signin.tenant.%' AND value = 'other'"
+        ),
+        1
+    );
+}
+
+/// REQ: DSC-918 (section 7.14.4 checks 4 and 6) - through `handoff`: a late ticket and a ticket
+/// whose signature is not its known key's are refused, and no session is made.
+#[tokio::test]
+async fn dsc_918_handoff_refuses_late_and_forged_tickets() {
+    let r = rig().await;
+    let now = signin::now_secs();
+    let (t, b) = ticket_for(&r, now, |c| {
+        c["auth_time"] = json!(now - 300);
+        c["iat"] = json!(now - 200);
+        c["exp"] = json!(now - 140);
+    });
+    let e = r.signin.handoff(&t, Some(&b), None, now).await.unwrap_err();
+    assert_eq!(e.code, "ticket_expired");
+    // The known key's `kid`, signed by another key.
+    let (t, b) = ticket_for(&r, now, |_| {});
+    let (input, _) = t.rsplit_once('.').unwrap();
+    let other = node_key("node-a");
+    let forged = format!(
+        "{input}.{}",
+        URL_SAFE_NO_PAD.encode(other.pair.sign(input.as_bytes()).as_ref())
+    );
+    let e = r
+        .signin
+        .handoff(&forged, Some(&b), None, now)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "ticket_invalid");
+    assert_eq!(r.signin.status(now)["sessions"], 0);
+    // The genuine ticket still passes (the forgery consumed nothing it needed).
+    let (t, b) = ticket_for(&r, now, |_| {});
+    r.signin.handoff(&t, Some(&b), None, now).await.unwrap();
 }

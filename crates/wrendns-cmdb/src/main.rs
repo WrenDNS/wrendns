@@ -359,30 +359,28 @@ async fn serve(db: Db, cfg: Config) {
         None => {}
     }
     if let Some(feed) = feed_of(&cfg) {
-        // REQ: DSC-920 (T31.11b; design section 2.4) - the first start against a node that
-        // answers the export imports its CMDB, before the pull loop mints anything.
-        if db
+        // REQ: DSC-920 (T31.11b; design section 2.4) - the first start against a node imports its
+        // CMDB before the pull loop mints anything. A failed import is tried again (30 s, then
+        // twice as long each time, at most an hour apart) and the pull waits for it; it starts
+        // once the import succeeds or the node answers that it has no CMDB (404).
+        let needs_import = db
             .read(|tx| tx.meta("node_import.last_ms"))
             .ok()
             .flatten()
-            .is_none()
-        {
-            match node_import::import(&db, &feed, now_ms()).await {
-                Ok(r) => {
-                    tracing::info!(
-                        cis = r.cis,
-                        crosswalk_rows = r.crosswalk_rows,
-                        decisions = r.decisions,
-                        conflicts = r.conflicts,
-                        "imported the node's CMDB"
-                    );
-                }
-                Err(e) => {
-                    tracing::info!(reason = %e, "the node's CMDB was not imported (it is tried again at the next start, or with `wrendns-cmdb import-node`)");
-                }
+            .is_none();
+        let (db2, peer) = (db.clone(), cfg.peer.clone());
+        tokio::spawn(async move {
+            if needs_import {
+                node_import::first_import(
+                    &db2,
+                    &feed,
+                    std::time::Duration::from_secs(30),
+                    std::time::Duration::from_secs(3600),
+                )
+                .await;
             }
-        }
-        tokio::spawn(pull::run(db.clone(), feed, cfg.peer.clone()));
+            pull::run(db2, feed, peer).await;
+        });
     } else {
         tracing::info!("no node is configured: the companion takes records through its API only");
     }
