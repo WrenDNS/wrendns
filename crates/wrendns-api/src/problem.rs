@@ -335,6 +335,9 @@ pub enum Code {
     /// REQ: API-906 (T31.27, §8.7) — pass-through concurrency cap (per pass, companion, node, or
     /// relay) reached after queue wait.
     CompanionBusy,
+    /// REQ: OBS-907 (T58.4) — a person already has a device comparison being read, or the node has as many as it
+    /// allows. Not the query log being off.
+    CompareBusy,
 }
 
 impl Code {
@@ -472,6 +475,7 @@ impl Code {
             Self::RedirectOffCompanion => "https://wrendns.com/problems/redirect_off_companion",
             Self::CompanionTimeout => "https://wrendns.com/problems/companion_timeout",
             Self::CompanionBusy => "https://wrendns.com/problems/companion_busy",
+            Self::CompareBusy => "https://wrendns.com/problems/compare_busy",
         }
     }
 
@@ -602,6 +606,7 @@ impl Code {
             Self::RedirectOffCompanion => "Companion redirected outside its prefix",
             Self::CompanionTimeout => "Companion timed out",
             Self::CompanionBusy => "Companion proxy is busy",
+            Self::CompareBusy => "A device comparison is already being read",
         }
     }
 
@@ -624,7 +629,8 @@ impl Code {
             | Self::NodeUnreachable
             | Self::SecretsLocked
             | Self::ProviderUnreachable
-            | Self::CompanionBusy => StatusCode::SERVICE_UNAVAILABLE,
+            | Self::CompanionBusy
+            | Self::CompareBusy => StatusCode::SERVICE_UNAVAILABLE,
             Self::CompanionUnreachable | Self::RedirectOffCompanion => StatusCode::BAD_GATEWAY,
             Self::CompanionTimeout => StatusCode::GATEWAY_TIMEOUT,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,

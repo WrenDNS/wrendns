@@ -7,7 +7,7 @@
 import { api, ApiError, type S } from './api';
 import { href } from './router.svelte';
 import { canPerm } from './session.svelte';
-import { routerKey, routerLabel } from './router-name';
+import { deviceKey } from './device-keys';
 
 export type Scope = 'device' | 'group' | 'everyone';
 export type Span = '60' | 'today' | 'always';
@@ -49,48 +49,9 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
 /** A name of one or two labels: it may be a whole top-level domain, a public suffix or a big shared domain, so it is confirmed first. */
 export const isBroadName = (name: string) => norm(name).split('.').length <= 2;
 
-/**
- * The device a row stands for: how to name it in a rule and in the log exclusions, and every key that means it.
- * `hostname` is set when the rule names a router's host name (it then applies to every device that has that
- * name); `warn` when a lookup failed and the address was used.
- */
-export type Device = { label: string; rule: string; log: string; ids: string[]; hostname?: string; warn?: string };
-
-/**
- * The row's `clientName` is the best name WrenDNS has, not always a configured `[[client]]`, and a device
- * sets its own DHCP and mDNS names, so a name is trusted only when it is a configured device. A router's
- * name (`hostname:<label>`) is used only for a block, only when a live router lease at the row's own
- * address gave it, and only when no other live lease carries the same label; an allow, and everything
- * else, is keyed by address.
- */
-export async function deviceFor(r: S['QueryRow'], action: Action = 'block'): Promise<Device> {
-  const addr = r.client;
-  const name = r.clientName;
-  if (!name) return { label: addr, rule: addr, log: addr, ids: [addr] };
-  let warn: string | undefined;
-  const read = async <T>(f: () => Promise<{ items: T[] }>): Promise<T[]> => {
-    try {
-      return (await f()).items;
-    } catch {
-      warn = 'Could not read the devices, so this uses the address.';
-      return [];
-    }
-  };
-  const clients = await read(() => api.clients());
-  const configured = clients.find((c) => norm(c.name) === norm(name));
-  if (configured) {
-    const rk = routerLabel(configured.name) ? [routerKey(configured.name)] : [];
-    return { label: configured.name, rule: configured.name, log: configured.name, ids: [configured.name, ...rk, addr] };
-  }
-  const live = (await read(() => api.dhcpLeases())).filter((l) => l.source === 'router' && !l.offline && l.hostname);
-  const mine = live.filter((l) => l.ip === addr);
-  const label = mine.length === 1 ? routerLabel(mine[0].hostname!) : '';
-  const shared = label && live.some((l) => l !== mine[0] && routerLabel(l.hostname!) === label);
-  if (action === 'block' && label && !shared) {
-    return { label: name, rule: routerKey(mine[0].hostname!), log: addr, ids: [routerKey(mine[0].hostname!), addr], hostname: label, warn };
-  }
-  return { label: name, rule: addr, log: addr, ids: [addr], warn };
-}
+export type { Device } from './device-keys';
+/** The device a row stands for, and how to name it (see `deviceKey`). */
+export const deviceFor = (r: S['QueryRow'], action: Action = 'block') => deviceKey(r.client, r.clientName ?? null, action);
 
 type Rule = S['RuleInfo'];
 /** The rule made through the API that already covers this name for exactly this scope, and whether only a file rule does. */

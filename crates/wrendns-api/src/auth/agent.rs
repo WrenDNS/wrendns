@@ -458,6 +458,7 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/queries/stream"
             // REQ: FLT-005, OBS-903 (T58.3) — which recent logged names a match would catch.
             | "/api/v1/queries/match-preview"
+            | "/api/v1/queries/compare"
             | "/api/v1/analytics/vqlog"
             | "/api/v1/stats/latency/exemplars" => {
                 return Need::Scope("querylog:read");
@@ -942,6 +943,7 @@ pub fn group_aware(method: &Method, path: &str) -> bool {
         "/api/v1/auth/me"
         | "/api/v1/auth/status"
         | "/api/v1/queries"
+        | "/api/v1/queries/compare"
         | "/api/v1/stats/top"
         | "/api/v1/clients" => read,
         "/mcp" => true,

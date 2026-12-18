@@ -15980,6 +15980,98 @@
         }
       }
     },
+    "/api/v1/queries/compare": {
+      "get": {
+        "tags": [
+          "queries"
+        ],
+        "summary": "Compare devices.",
+        "description": "What two to eight devices had blocked in a window (last hour by default, at most 7 days): one\nrow for each blocked name with a count for each device, the names every device had blocked\nfirst (`all`), and the list or rule that blocked each. It reads the cluster's query log like\n`GET /queries` (same role, same exclusions), one page of each device in turn, at most 25,000 blocked\nqueries for each device and 8 seconds in all (each device's first page is always read); `stoppedEarly` says when a bound ended the read\n(`time` before `rows`). Then every device is counted over the same span, newer than `coveredFromUs`. Repeat `client` for each device. Example:\n`GET /api/v1/queries/compare?client=192.0.2.10&client=192.0.2.11&from=-1h`.",
+        "operationId": "queries_compare",
+        "parameters": [
+          {
+            "name": "client",
+            "in": "query",
+            "description": "A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or\nseveral addresses of one device, comma-separated. Repeat it for each device: two to eight. Two\ndevices may not name the same address; only addresses written out are compared (a router name or\nworkload is not resolved for that check).",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start: RFC 3339 or relative. Default: `-1h`. At most 7 days before `to`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End. Default: now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "Only devices in this group (a group name).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "`cluster` (default, every node), `site:<name>`, `node:<name or ID>`, or `node:local`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The names, with a count for each device.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceCompare"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request: problem+json says which parameter and how to fix it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The query log is off (`unavailable`), or a comparison of yours (or four on this node) is still being read (`compare_busy`, with Retry-After).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/queries/match-preview": {
       "get": {
         "tags": [
@@ -27725,7 +27817,8 @@
           "upgrade_unsupported",
           "redirect_off_companion",
           "companion_timeout",
-          "companion_busy"
+          "companion_busy",
+          "compare_busy"
         ]
       },
       "CompanionCertInfo": {
@@ -29064,6 +29157,114 @@
           }
         }
       },
+      "CompareBlock": {
+        "type": "object",
+        "description": "A list or rule that blocked a name, and how many of the compared queries it blocked.",
+        "required": [
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "list": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`domain`, `modifier`, `regex`, `cname`, or `allow`."
+          }
+        }
+      },
+      "CompareDevice": {
+        "type": "object",
+        "description": "One device of a comparison, as it was named.",
+        "required": [
+          "client",
+          "rowsRead",
+          "coveredFromUs"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "description": "The `client` value, as given."
+          },
+          "coveredFromUs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The oldest time (Unix microseconds) this device's read reached: the start of the window when it was\nread through, else the oldest row read (a device that stopped has nothing older counted).",
+            "minimum": 0
+          },
+          "rowsRead": {
+            "type": "integer",
+            "description": "Blocked queries read for it.",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whether the read ended before the window was read through (`rows` or `time`)."
+          }
+        }
+      },
+      "CompareName": {
+        "type": "object",
+        "description": "One blocked name.",
+        "required": [
+          "name",
+          "counts",
+          "all",
+          "blocks",
+          "firstUs",
+          "lastUs"
+        ],
+        "properties": {
+          "all": {
+            "type": "boolean",
+            "description": "Every compared device had it blocked."
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompareBlock"
+            },
+            "description": "The lists or rules that blocked it (at most five, most queries first)."
+          },
+          "counts": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "Blocked queries of this name for each device, in the order of `devices`."
+          },
+          "firstUs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first and last of the blocked queries read (Unix microseconds).",
+            "minimum": 0
+          },
+          "lastUs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "ConfigChange": {
         "type": "object",
         "description": "What a change to local names or forwarded domains did (or would do, with `dryRun`).",
@@ -29766,6 +29967,95 @@
             "format": "int64",
             "description": "Monotonic version number for this `(router, deviceKey)`.",
             "minimum": 0
+          }
+        }
+      },
+      "DeviceCompare": {
+        "type": "object",
+        "description": "The answer.",
+        "required": [
+          "from",
+          "to",
+          "devices",
+          "names",
+          "shared",
+          "rowsRead",
+          "coveredFromUs",
+          "scanned"
+        ],
+        "properties": {
+          "clientTruncated": {
+            "type": "boolean",
+            "description": "A device named a Kubernetes workload with more pods than were searched."
+          },
+          "coveredFromUs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The counts, `all` and `shared` cover queries newer than this (Unix microseconds): the window's\nstart when every device was read through, else the newest of the devices' oldest rows read, so\nevery device is counted over the same span.",
+            "minimum": 0
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompareDevice"
+            }
+          },
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The window, Unix seconds.",
+            "minimum": 0
+          },
+          "missingNodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cluster nodes that couldn't be read."
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompareName"
+            },
+            "description": "Blocked names: those every device had blocked first, then by queries."
+          },
+          "namesTruncated": {
+            "type": "boolean",
+            "description": "More names than the answer holds were seen."
+          },
+          "rowsRead": {
+            "type": "integer",
+            "description": "Rows read over all devices.",
+            "minimum": 0
+          },
+          "scanned": {
+            "$ref": "#/components/schemas/ScanStats",
+            "description": "How much of the log was looked at, over every page."
+          },
+          "shared": {
+            "type": "integer",
+            "description": "How many names every device had blocked.",
+            "minimum": 0
+          },
+          "stoppedEarly": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the read ended early: `rows` (a device's row bound) or `time` (the read took too long).\nAbsent when the whole window was read: the counts are then complete."
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unreadDevices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices that stopped before any row was read (the time bound): their counts are 0 for no reason."
           }
         }
       },

@@ -15,6 +15,7 @@
   import Tabs, { activeTab, type TabItem } from '../lib/components/Tabs.svelte';
   import TabPanel from '../lib/components/TabPanel.svelte';
   import Drawer from '../lib/components/Drawer.svelte';
+  import { compareHref } from '../lib/compare-actions';
   import RhythmStrip from '../lib/components/RhythmStrip.svelte';
   import PolicyPanel from '../lib/components/PolicyPanel.svelte';
   import DeviceTimeline from '../lib/components/DeviceTimeline.svelte';
@@ -375,7 +376,7 @@
                     <td class="small" data-testid="affinity" title={a ? a.nodes.map((n) => `${n.node}: ${num(n.queries)}`).join('\n') : ''}>{a?.label ?? ''}</td>
                   {/if}
                   <td class="num">{num(c.count)}</td>
-                  <td class="num"><a href={href('/queries', { client: c.key })}>Queries</a> · <a href={href('/heatmap', { kind: 'client', key: c.key })}>When</a> · <button type="button" class="link small" onclick={() => openDevice(c.key, 'rhythm')} data-testid="open-rhythm">Rhythm</button> · <button type="button" class="link small" onclick={() => openDevice(c.key, 'timeline')} data-testid="open-timeline">Day</button> · <button type="button" class="link small" onclick={() => openDevice(c.key, 'policy')} data-testid="open-policy-seen">Policy</button></td>
+                  <td class="num"><a href={href('/queries', { client: c.key })}>Queries</a> · <a href={compareHref([c.key])} data-testid="seen-compare" aria-label={`Compare ${c.name ?? c.key} with other devices`}>Compare</a> · <a href={href('/heatmap', { kind: 'client', key: c.key })}>When</a> · <button type="button" class="link small" onclick={() => openDevice(c.key, 'rhythm')} data-testid="open-rhythm">Rhythm</button> · <button type="button" class="link small" onclick={() => openDevice(c.key, 'timeline')} data-testid="open-timeline">Day</button> · <button type="button" class="link small" onclick={() => openDevice(c.key, 'policy')} data-testid="open-policy-seen">Policy</button></td>
                 </tr>
               {/each}
             </tbody>
@@ -611,6 +612,8 @@
         <button type="button" aria-pressed={view === 'timeline'} onclick={() => openDevice(rhythmFor, 'timeline')} data-testid="device-timeline">Timeline</button>
         <button type="button" aria-pressed={view === 'policy'} onclick={() => openDevice(rhythmFor, 'policy')} data-testid="device-policy">Policy</button>
       </div>
+      <!-- REQ: OBS-907 (T58.4) — from a device's page: what it had blocked, next to another device. -->
+      <p class="small"><a href={compareHref([rhythmFor])} data-testid="device-compare">Compare what this device had blocked with another device</a><HelpButton id="compare-devices" /></p>
       {#if drawerRes || drawerLease}
         <p class="small muted" data-testid="drawer-dhcp">
           {#if drawerRes}

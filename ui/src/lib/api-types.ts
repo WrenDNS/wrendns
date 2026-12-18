@@ -5440,6 +5440,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queries/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare devices.
+         * @description What two to eight devices had blocked in a window (last hour by default, at most 7 days): one
+         *     row for each blocked name with a count for each device, the names every device had blocked
+         *     first (`all`), and the list or rule that blocked each. It reads the cluster's query log like
+         *     `GET /queries` (same role, same exclusions), one page of each device in turn, at most 25,000 blocked
+         *     queries for each device and 8 seconds in all (each device's first page is always read); `stoppedEarly` says when a bound ended the read
+         *     (`time` before `rows`). Then every device is counted over the same span, newer than `coveredFromUs`. Repeat `client` for each device. Example:
+         *     `GET /api/v1/queries/compare?client=192.0.2.10&client=192.0.2.11&from=-1h`.
+         */
+        get: operations["queries_compare"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queries/match-preview": {
         parameters: {
             query?: never;
@@ -9657,7 +9683,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy";
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -10036,6 +10062,46 @@ export interface components {
              */
             homeDomain?: string | null;
         };
+        /** @description A list or rule that blocked a name, and how many of the compared queries it blocked. */
+        CompareBlock: {
+            /** Format: int64 */
+            count: number;
+            list?: string | null;
+            /** @description `domain`, `modifier`, `regex`, `cname`, or `allow`. */
+            rule?: string | null;
+        };
+        /** @description One device of a comparison, as it was named. */
+        CompareDevice: {
+            /** @description The `client` value, as given. */
+            client: string;
+            /**
+             * Format: int64
+             * @description The oldest time (Unix microseconds) this device's read reached: the start of the window when it was
+             *     read through, else the oldest row read (a device that stopped has nothing older counted).
+             */
+            coveredFromUs: number;
+            /** @description Blocked queries read for it. */
+            rowsRead: number;
+            /** @description Whether the read ended before the window was read through (`rows` or `time`). */
+            stopped?: string | null;
+        };
+        /** @description One blocked name. */
+        CompareName: {
+            /** @description Every compared device had it blocked. */
+            all: boolean;
+            /** @description The lists or rules that blocked it (at most five, most queries first). */
+            blocks: components["schemas"]["CompareBlock"][];
+            /** @description Blocked queries of this name for each device, in the order of `devices`. */
+            counts: number[];
+            /**
+             * Format: int64
+             * @description The first and last of the blocked queries read (Unix microseconds).
+             */
+            firstUs: number;
+            /** Format: int64 */
+            lastUs: number;
+            name: string;
+        };
         /** @description What a change to local names or forwarded domains did (or would do, with `dryRun`). */
         ConfigChange: {
             /** @description The entry after (absent after a delete). */
@@ -10328,6 +10394,45 @@ export interface components {
              * @description Monotonic version number for this `(router, deviceKey)`.
              */
             version: number;
+        };
+        /** @description The answer. */
+        DeviceCompare: {
+            /** @description A device named a Kubernetes workload with more pods than were searched. */
+            clientTruncated?: boolean;
+            /**
+             * Format: int64
+             * @description The counts, `all` and `shared` cover queries newer than this (Unix microseconds): the window's
+             *     start when every device was read through, else the newest of the devices' oldest rows read, so
+             *     every device is counted over the same span.
+             */
+            coveredFromUs: number;
+            devices: components["schemas"]["CompareDevice"][];
+            /**
+             * Format: int64
+             * @description The window, Unix seconds.
+             */
+            from: number;
+            /** @description Cluster nodes that couldn't be read. */
+            missingNodes?: string[];
+            /** @description Blocked names: those every device had blocked first, then by queries. */
+            names: components["schemas"]["CompareName"][];
+            /** @description More names than the answer holds were seen. */
+            namesTruncated?: boolean;
+            /** @description Rows read over all devices. */
+            rowsRead: number;
+            /** @description How much of the log was looked at, over every page. */
+            scanned: components["schemas"]["ScanStats"];
+            /** @description How many names every device had blocked. */
+            shared: number;
+            /**
+             * @description Why the read ended early: `rows` (a device's row bound) or `time` (the read took too long).
+             *     Absent when the whole window was read: the counts are then complete.
+             */
+            stoppedEarly?: string | null;
+            /** Format: int64 */
+            to: number;
+            /** @description Devices that stopped before any row was read (the time bound): their counts are 0 for no reason. */
+            unreadDevices?: string[];
         };
         /**
          * @description REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
@@ -30828,6 +30933,60 @@ export interface operations {
             };
         };
     };
+    queries_compare: {
+        parameters: {
+            query?: {
+                /**
+                 * @description A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or
+                 *     several addresses of one device, comma-separated. Repeat it for each device: two to eight. Two
+                 *     devices may not name the same address; only addresses written out are compared (a router name or
+                 *     workload is not resolved for that check).
+                 */
+                client?: string[];
+                /** @description Start: RFC 3339 or relative. Default: `-1h`. At most 7 days before `to`. */
+                from?: string;
+                /** @description End. Default: now. */
+                to?: string;
+                /** @description Only devices in this group (a group name). */
+                group?: string;
+                /** @description `cluster` (default, every node), `site:<name>`, `node:<name or ID>`, or `node:local`. */
+                scope?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The names, with a count for each device. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceCompare"];
+                };
+            };
+            /** @description Invalid request: problem+json says which parameter and how to fix it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The query log is off (`unavailable`), or a comparison of yours (or four on this node) is still being read (`compare_busy`, with Retry-After). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     match_preview: {
         parameters: {
             query: {
@@ -30858,6 +31017,15 @@ export interface operations {
             };
             /** @description The pattern is not valid, with the reason. */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 20 previews in ten seconds. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

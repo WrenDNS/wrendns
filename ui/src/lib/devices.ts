@@ -21,6 +21,8 @@ export function typedClient(typed: string): PickItem | null {
 interface Acc {
   label: string;
   rank: number;
+  /** The configured device's name when the address is in its own entry (a name from a lease or a top list is not). */
+  configured?: string;
   ips: Set<string>;
   macs: Set<string>;
 }
@@ -43,6 +45,7 @@ export async function deviceItems(): Promise<PickItem[]> {
     if (rank > a.rank) {
       a.label = label;
       a.rank = rank;
+      a.configured = rank === 4 ? label : undefined;
     }
     if (mac) a.macs.add(mac.toLowerCase());
     byIp.set(ip, a);
@@ -74,6 +77,7 @@ export async function deviceItems(): Promise<PickItem[]> {
     label: m.label,
     secondary: [m.ips.join(', '), ...m.macs, m.ips.every((ip) => offline.has(ip)) ? 'offline' : ''].filter(Boolean).join(' · '),
     kind: 'clients',
+    configured: m.label,
     rank: 4,
   }));
   return [...[...byIp.entries()].filter(([ip]) => !grouped.has(ip))
@@ -82,6 +86,7 @@ export async function deviceItems(): Promise<PickItem[]> {
       label: a.label,
       secondary: [ip === a.label ? '' : isRouterKey(ip) ? 'router name' : ip, ...a.macs, offline.has(ip) ? 'offline' : ''].filter(Boolean).join(' · '),
       kind: 'clients',
+      configured: a.configured,
       rank: a.rank,
     })), ...groups]
     .sort((x, y) => y.rank - x.rank || x.label.localeCompare(y.label))

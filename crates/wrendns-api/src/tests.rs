@@ -16,6 +16,7 @@ mod dsc_001_device_backups;
 mod flt_901_content;
 mod obs_901_map;
 mod obs_902_geoip;
+mod obs_907_compare;
 mod ops_008_dhcp_mcp;
 mod t36_6_hosted_auth;
 
@@ -2946,7 +2947,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 276 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
     // 278 with API-004's /roles and /roles/{name} (T36.3).
     // 279 with FLT-005/OBS-903's /queries/match-preview (T58.3).
-    assert_eq!(paths.len(), 279);
+    // 280 with OBS-907's /queries/compare (T58.4).
+    assert_eq!(paths.len(), 280);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

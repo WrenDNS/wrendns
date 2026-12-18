@@ -562,7 +562,7 @@ test('api_005 row menu: in the live view the focus still finds the row\'s button
   await clearRules();
 });
 
-test('api_004 row menu: a viewer sees Why? but no menu', async ({ browser }) => {
+test('api_004 row menu: a viewer sees Why? and a menu of the read-only entries, with no Allow, Block or Hide', async ({ browser }) => {
   const vctx = await browser.newContext();
   const v = await vctx.newPage();
   await v.goto('/');
@@ -572,6 +572,10 @@ test('api_004 row menu: a viewer sees Why? but no menu', async ({ browser }) => 
   await expect(v.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
   await openLog(v);
   await expect(v.getByRole('button', { name: 'Why?' }).first()).toBeVisible();
-  await expect(v.getByTestId('row-menu-btn')).toHaveCount(0);
+  // REQ: OBS-907 (T58.4) — "Blocked around this" and comparing devices only read the log, so a viewer has them.
+  await v.getByTestId('row-menu-btn').first().click();
+  await expect(v.getByRole('menuitem', { name: 'Blocked around this…' })).toBeVisible();
+  await expect(v.getByRole('menuitem', { name: 'Compare with other devices…' })).toBeVisible();
+  await expect(v.getByRole('menuitem')).toHaveCount(2);
   await vctx.close();
 });
