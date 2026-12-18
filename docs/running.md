@@ -2244,7 +2244,8 @@ negative_trust_anchors = ["corp.example"]   # internal zones that aren't signed
   NSEC3 opt-out such as `com`, `net` and `org`, a signed closest encloser proof whose next
   closer span is marked opt-out, RFC 5155 section 8.9), and if so serves it as
   insecure. A denial whose NSEC3 records hash with more iterations than the validation
-  library accepts (100) proves nothing here: it only makes that one answer unsigned. This
+  library accepts (100) proves no unsigned zone, and in 1.0.x such an answer is refused as
+  bogus (SERVFAIL, EDE 6), as in 1.0.0. This
   corrects the validation library's verdict on CNAME chains in unsigned zones
   (`www.netflix.com`, `www.amazon.com`) and on unsigned zones whose servers fail some
   questions (`score.senderscore.com`); proven zones are remembered for 15 minutes (ADR-098).
