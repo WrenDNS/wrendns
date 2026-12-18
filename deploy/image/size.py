@@ -13,6 +13,9 @@ import sys
 import tarfile
 
 LIMIT = 25 * 1024 * 1024  # ADR-916: the fork raised upstream's 15 MiB
+# REQ: DSC-918 (T31.11c) - each image has its own gate, MiB compressed per architecture. The node
+# keeps ADR-916's 25 MiB; the CMDB companion (its own image, its own binary) has 12 MiB.
+IMAGE_LIMITS_MIB = {"node": LIMIT // (1024 * 1024), "companion": 12}
 ATTESTATION = "unknown/unknown"
 
 
@@ -59,8 +62,13 @@ def main():
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--oci", help="OCI layout tarball")
     src.add_argument("--remote", help="pushed image reference")
-    ap.add_argument("--limit-mib", type=float, default=LIMIT / 1024 / 1024)
+    ap.add_argument("--image", choices=sorted(IMAGE_LIMITS_MIB), default="node",
+                    help="which image's gate applies (default: node)")
+    ap.add_argument("--limit-mib", type=float, default=None,
+                    help="override the image's gate (default: %(default)s per --image)")
     args = ap.parse_args()
+    if args.limit_mib is None:
+        args.limit_mib = IMAGE_LIMITS_MIB[args.image]
 
     limit = args.limit_mib * 1024 * 1024
     manifests = from_tar(args.oci) if args.oci else from_remote(args.remote)
@@ -72,7 +80,7 @@ def main():
         ok = size <= limit
         fail |= not ok
         seen += 1
-        print(f"{'ok  ' if ok else 'FAIL'} {plat:<16} {size / 1024 / 1024:6.2f} MiB compressed (limit {args.limit_mib:g} MiB)")
+        print(f"{'ok  ' if ok else 'FAIL'} {args.image} {plat:<16} {size / 1024 / 1024:6.2f} MiB compressed (limit {args.limit_mib:g} MiB)")
     if not seen:
         sys.exit("no platform manifests found")
     sys.exit(1 if fail else 0)

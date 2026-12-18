@@ -608,3 +608,16 @@ Decided 2026-11-28 through the question tool: the owner chose "Accept all recomm
 - **History of merged values belongs to T31.15** (section 6.4 corrected to agree with section 6.2 and `docs/design/cmdb.md`).
 - **T31.14's mirror of the T25.18 group link** (its step 6 and criterion 10) is conditional: T25.18 is not built, so whichever of T31.14 and T25.18 lands second builds the mirror.
 - **The splits of T31.9 and T31.10** (T31.9a to T31.9d, T31.10a and T31.10b) and their merge points with T44.0 and with each other, as `spec/10` lists them.
+
+## Packaging sizes and gates (T31.11c, built 2026-12-18)
+
+*Partial: the image, Helm, `install.sh --with-cmdb`, the release leg and the companion's UI are not built yet (see the T31.11c note in `spec/10`). Measured here, in the build container, on a glibc release build of `wrendns-cmdb` (the shipped image is a static musl build, so CI must re-measure):*
+
+| Measure | Measured | Gate | Where checked |
+|---|---|---|---|
+| Stripped release binary | 6,671,120 bytes | none (input to the image) | local build |
+| Gzip of the stripped binary, `-9` | 3,156,229 bytes (3.01 MiB) | 12 MiB compressed per architecture | `deploy/image/size.py --image companion` on the OCI layout of the `companion` stage (not yet run on an image) |
+| Idle RSS, unpaired | 6.7 to 7.2 MiB (earlier measurement) | 24 MiB | not yet a CI check |
+| RSS at the 2,000-device fixture | not measured | 96 MiB | not yet built |
+
+The image is `FROM scratch` with the binary, the 65532 user and an empty `/var/lib/wrendns-cmdb`; it carries no zoneinfo and no CA bundle (the companion uses the compiled-in Mozilla roots, as the node does). The node's gate stays 25 MiB (ADR-916). `deploy/image/size.py` takes `--image node|companion` and prints the image name on each line. The companion's compose service is in `deploy/compose/compose.yaml` under the `cmdb` profile.

@@ -44,3 +44,28 @@ services:
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
+
+  # REQ: DSC-918, DSC-920 (T31.11c, ADR-1118 point 9) - the optional CMDB companion. Off unless the
+  # profile is named: `docker compose --profile cmdb up -d`. Its own image (the companion's gate is
+  # 12 MiB compressed per architecture), its own data directory, no DNS and no privileges. It sits
+  # on the host network like the node, so its default listener is the loopback address
+  # (127.0.0.1:8090); a reverse proxy or the node's UI reaches it from there. The node's token for
+  # the pull goes in a file, never in this file (WRENDNS_CMDB_NODE_TOKEN_FILE).
+  wrendns-cmdb:
+    profiles: ["cmdb"]
+    image: ghcr.io/nbacheller/wrendns-cmdb:${WRENDNS_CMDB_TAG:-latest}
+    command: ["serve"]
+    network_mode: host
+    restart: unless-stopped
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    volumes:
+      - ./cmdb:/var/lib/wrendns-cmdb
+    environment:
+      WRENDNS_LOG: info
+      WRENDNS_CMDB_NODE_TOKEN_FILE: /var/lib/wrendns-cmdb/node-token
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

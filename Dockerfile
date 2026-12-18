@@ -201,6 +201,19 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     # healthcheck written for it (`/usr/local/bin/<old name> health`) still passes.
     ln -s wrendns /out/usr/local/bin/telltale; : rebrand:keep; \
     cp -a /zoneinfo /out/usr/share/zoneinfo; \
+    # REQ: DSC-918, DSC-920 (T31.11c, ADR-1118 point 9) - the CMDB companion, its own program and
+    # its own image (`companion` below). Built with the same flags as the node, but without the
+    # node's features: the companion has none, and the development-only sign-in is a feature that
+    # release builds must not have. Split the same way as the node's binary (stripped copy plus a
+    # debug file kept out of the image).
+    cargo auditable zigbuild --locked --profile "${PROFILE}" -p wrendns-cmdb --target "$t"; \
+    "$oc" --only-keep-debug "target/$t/${PROFILE}/wrendns-cmdb" /debug/wrendns-cmdb.debug; \
+    mkdir -p /out-companion/usr/local/bin /out-companion/var/lib/wrendns-cmdb /out-companion/etc; \
+    "$oc" --strip-all --keep-section=.dep-v0 --add-gnu-debuglink=/debug/wrendns-cmdb.debug \
+      "target/$t/${PROFILE}/wrendns-cmdb" /out-companion/usr/local/bin/wrendns-cmdb; \
+    printf 'root:x:0:0:root:/:/sbin/nologin\nwrendns:x:65532:65532:wrendns:/var/lib/wrendns-cmdb:/sbin/nologin\n' > /out-companion/etc/passwd; \
+    printf 'root:x:0:\nwrendns:x:65532:\n' > /out-companion/etc/group; \
+    chown 65532:65532 /out-companion/var/lib/wrendns-cmdb; \
     printf 'root:x:0:0:root:/:/sbin/nologin\nwrendns:x:65532:65532:wrendns:/var/lib/wrendns:/sbin/nologin\n' > /out/etc/passwd; \
     printf 'root:x:0:\nwrendns:x:65532:\n' > /out/etc/group; \
     # The data directory belongs to the image's user. Owned here, because `COPY --from` keeps
@@ -212,6 +225,28 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM scratch AS bin
 COPY --from=build /out/usr/local/bin/wrendns /wrendns
 COPY --from=build /debug/wrendns.debug /wrendns.debug
+
+# REQ: DSC-918, DSC-920 (T31.11c) - the CMDB companion's image: the one static binary, the 65532
+# user and its data directory, nothing else (no DNS ports, no zoneinfo). It has its own size gate
+# (deploy/image/size.py --image companion, 12 MiB compressed per architecture). Built with
+#   docker buildx build --target companion --load -t wrendns-cmdb:dev .
+# The node's image stays the last stage, so a plain build still produces the node's image.
+FROM scratch AS companion
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="WrenDNS CMDB companion" \
+      org.opencontainers.image.description="The WrenDNS CMDB companion: observations in, configuration items out." \
+      org.opencontainers.image.source="https://github.com/nbacheller/wrendns" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+COPY --from=build /out-companion/ /
+ENV WRENDNS_INSTALL=container
+USER 65532:65532
+# The only writable path (the store and its backups); a read-only root filesystem works as for the node.
+VOLUME ["/var/lib/wrendns-cmdb"]
+ENTRYPOINT ["/usr/local/bin/wrendns-cmdb"]
+CMD ["serve"]
 
 FROM scratch
 ARG VERSION=dev
