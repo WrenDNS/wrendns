@@ -97,6 +97,10 @@ fn fit(s: &str) -> String {
 /// A short token (`[a-z0-9_-]`, at most `max` bytes) as the reader takes it: another character
 /// becomes `_` (an upper case letter, lower case).
 fn tok(s: &str, max: usize) -> String {
+    // The reader refuses an empty token, so an empty or wholly dropped kind becomes `unknown`.
+    if s.is_empty() {
+        return "unknown".to_owned();
+    }
     s.chars()
         .take(max)
         .map(|c| {
@@ -359,6 +363,12 @@ fn pin_line(ctx: &Ctx<'_>, kind: &str, a: &str, b: &str, at: i64, by: &str, reas
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dsc_918_an_empty_kind_becomes_a_token_the_reader_accepts() {
+        assert_eq!(super::tok("", 64), "unknown");
+        assert_eq!(super::tok("Wi Fi", 64), "wi_fi");
+    }
+
     use super::*;
     use crate::cmdb::model::SourceId;
     use wrendns_store::cmdb::{CiRow, Pin, RecordWrite};
