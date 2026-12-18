@@ -1171,3 +1171,26 @@ async fn dsc_918_a_registered_cmdb_companion_refuses_links_splits_and_settings()
         assert_ne!(v["reason"], "companion_owns_cmdb", "{method} {path}: {v}");
     }
 }
+
+// REQ: DSC-918 (#361) - the 409 `companion_owns_cmdb` on the CMDB settings comes after the role
+// check: a viewer, an operator or an agent token gets 403, and learns nothing of the companion.
+#[tokio::test]
+async fn dsc_918_the_companion_409_on_cmdb_settings_follows_the_role_check() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![sample_entry("cmdb", "viewer", true)];
+    for (name, role) in [("vera", auth::Role::Viewer), ("olga", auth::Role::Operator)] {
+        let token = super::obs_901_map::bearer_for(&app, name, role, "write");
+        for (method, body) in [("PUT", "{\"enabled\":true}"), ("DELETE", "")] {
+            let req = Request::builder()
+                .method(method)
+                .uri("/api/v1/cmdb-settings/default")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let (s, _, v) = send(&app, req).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{name} {method}: {v}");
+            assert_ne!(v["reason"], "companion_owns_cmdb", "{name} {method}: {v}");
+        }
+    }
+}

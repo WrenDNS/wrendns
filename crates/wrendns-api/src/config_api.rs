@@ -2789,7 +2789,7 @@ pub(crate) async fn put_cmdb_settings(
     ext: axum::http::Extensions,
     b: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    if let Some(refused) = cmdb_settings_owned(&backend) {
+    if let Some(refused) = cmdb_settings_owned(&backend, &ext) {
         return refused;
     }
     put_settings(
@@ -2821,7 +2821,7 @@ pub(crate) async fn delete_cmdb_settings(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
-    if let Some(refused) = cmdb_settings_owned(&backend) {
+    if let Some(refused) = cmdb_settings_owned(&backend, &ext) {
         return refused;
     }
     delete_settings(
@@ -4014,7 +4014,35 @@ async fn put_settings(
 /// REQ: DSC-918 (#361; owner decision 2026-12-18) - while a CMDB companion is registered and enabled,
 /// it owns the CMDB's settings too: the node refuses a change to them (409 `companion_owns_cmdb`, a
 /// dry run included), as the built-in CMDB page shows them read-only.
-fn cmdb_settings_owned(backend: &Arc<dyn Backend>) -> Option<Response> {
+///
+/// The caller's authority is judged first (admin only, no agent, as the write itself is), so a
+/// caller who may not change the settings gets 403 and learns nothing of the companion.
+fn cmdb_settings_owned(
+    backend: &Arc<dyn Backend>,
+    ext: &axum::http::Extensions,
+) -> Option<Response> {
+    let p = match principal(ext) {
+        Ok(p) => p,
+        Err(e) => return Some(e.into_response()),
+    };
+    if p.agent.is_some() {
+        return Some(
+            Problem::new(
+                Code::AgentNotAllowed,
+                "agent tokens can't change the CMDB's settings",
+            )
+            .into_response(),
+        );
+    }
+    if p.is_custom_role || p.role != crate::auth::Role::Admin {
+        return Some(
+            Problem::new(
+                Code::Forbidden,
+                "only an admin can change the CMDB's settings",
+            )
+            .into_response(),
+        );
+    }
     crate::cmdb_api::companion_owns_cmdb(backend).then(|| {
         Problem::new(
             Code::Conflict,

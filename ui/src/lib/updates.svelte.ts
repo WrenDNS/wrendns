@@ -21,6 +21,29 @@ export const updates = $state({
 /** How long the start answer stands in for a status that does not carry the rollout yet. */
 const STARTED_GRACE_MS = 120_000;
 
+/**
+ * REQ: API-910 (#339) - whether the start answer no longer stands in for the status: the status
+ * carries that rollout or a newer one, every node it lists runs the rollout's target (it finished
+ * between two reads and the status dropped it), or the grace has passed.
+ */
+function standInDone(o: S['UpdateOverview'] | null, s: S['UpdateRolloutInfo'], now: number): boolean {
+  if (now - updates.startedAt > STARTED_GRACE_MS) return true;
+  const carried = o?.rollout;
+  if (carried && (carried.id === s.id || carried.startedUnixSeconds > s.startedUnixSeconds)) return true;
+  return !!o && o.nodes.length > 0 && o.nodes.every((n) => n.version === s.targetVersion);
+}
+
+/** The rollout the progress view shows: the status's, or while it lags the one just started. */
+export function shownRollout(o: S['UpdateOverview'] | null): S['UpdateRolloutInfo'] | null {
+  const s = updates.started;
+  if (s && !standInDone(o, s, Date.now())) {
+    const carried = o?.rollout;
+    // An older (finished) rollout in the status does not mask the one just started.
+    if (!carried || carried.startedUnixSeconds <= s.startedUnixSeconds) return s;
+  }
+  return o?.rollout ?? null;
+}
+
 /** Reads the status (viewers and up); a failure keeps the last answer. */
 export async function refreshUpdates(): Promise<void> {
   try {
@@ -29,8 +52,7 @@ export async function refreshUpdates(): Promise<void> {
   } catch (e) {
     updates.error = e;
   }
-  const carried = updates.overview?.rollout;
-  if (updates.started && (carried?.id === updates.started.id || Date.now() - updates.startedAt > STARTED_GRACE_MS)) {
+  if (updates.started && standInDone(updates.overview, updates.started, Date.now())) {
     updates.started = null;
   }
 }

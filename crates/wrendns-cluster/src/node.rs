@@ -29,6 +29,11 @@ pub struct Meta {
     pub advertise: Vec<String>,
     /// URLs of the primary (what this node dials; empty on the primary).
     pub primary_urls: Vec<String>,
+    /// REQ: CLU-001 (#356) — where the running node last believed the primary to be, written by
+    /// its sweep for the offline `cluster status`. Kept apart from `primary_urls`, the seed from
+    /// joining that a restart dials, so the sweep never loses a seed. Empty on the primary.
+    #[serde(default)]
+    pub live_primary_urls: Vec<String>,
     /// Highest epoch seen (CLU-005).
     pub epoch: u64,
     /// This node's role in `epoch` (ADR-051). Absent in files from before roles existed:
@@ -53,6 +58,11 @@ pub struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined_via: Option<String>,
 }
+
+/// REQ: CLU-001 (#356) — serializes the read-modify-write of `cluster.json` (the sweep's record of
+/// the primary, the authority, the failover mode, a role change), so one writer can't revert
+/// another's field. The write itself is atomic (a temporary file, then a rename).
+static META_LOCK: Mutex<()> = Mutex::new(());
 
 fn default_authority() -> String {
     "api".into()
@@ -742,6 +752,7 @@ impl Identity {
 
     /// Records the cluster's config authority (from the primary's manifests).
     pub fn save_authority(&self, authority: &str) -> Result<(), String> {
+        let _guard = META_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let mut id = self.reload();
         if id.meta.config_authority == authority {
             return Ok(());
@@ -751,15 +762,16 @@ impl Identity {
         write(&id.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())
     }
 
-    /// REQ: CLU-001 (#356) — records where the primary is believed to be (`primary_urls`), so the
-    /// offline `cluster status` names the same primary as the running node. Written only when it
-    /// changed; returns whether it did.
+    /// REQ: CLU-001 (#356) — records where the primary is believed to be (`live_primary_urls`), so
+    /// the offline `cluster status` names the same primary as the running node. The join seeds
+    /// (`primary_urls`) are left as they are. Written only when it changed; returns whether it did.
     pub fn save_primary_urls(&self, urls: &[String]) -> Result<bool, String> {
+        let _guard = META_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let mut id = self.reload();
-        if id.meta.primary_urls == urls {
+        if id.meta.live_primary_urls == urls {
             return Ok(false);
         }
-        id.meta.primary_urls = urls.to_vec();
+        id.meta.live_primary_urls = urls.to_vec();
         let b = serde_json::to_string_pretty(&id.meta).map_err(|e| e.to_string())?;
         write(&id.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())?;
         Ok(true)
@@ -770,6 +782,7 @@ impl Identity {
         if !matches!(mode, "manual" | "auto") {
             return Err(format!("failover must be `manual` or `auto`, not `{mode}`"));
         }
+        let _guard = META_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let mut id = self.reload();
         if id.meta.failover == mode {
             return Ok(());
@@ -814,6 +827,7 @@ impl Identity {
 
     /// Persists a new role and epoch (promotion or fencing).
     pub fn save_role(&mut self, role: Role, epoch: u64) -> Result<(), String> {
+        let _guard = META_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         self.meta.role = Some(role);
         self.meta.epoch = epoch;
         let b = serde_json::to_string_pretty(&self.meta).map_err(|e| e.to_string())?;
@@ -903,6 +917,7 @@ impl Identity {
             eligible: true,
             advertise,
             primary_urls: Vec::new(),
+            live_primary_urls: Vec::new(),
             epoch: 1,
             role: Some(Role::Primary),
             config_authority: config_authority.to_owned(),
@@ -1125,6 +1140,7 @@ impl Identity {
             eligible,
             advertise,
             primary_urls: r.primary_urls.clone(),
+            live_primary_urls: Vec::new(),
             epoch: 1,
             role: Some(Role::Replica),
             config_authority: default_authority(),
@@ -1563,7 +1579,7 @@ mod tests {
         };
         let resp = p.accept_join(&req, None).unwrap();
         let r = Identity::save_joined(b.path(), &key.key_pem, &resp, "r", false, vec![]).unwrap();
-        let recorded = |id: &Identity| id.reload().meta.primary_urls;
+        let recorded = |id: &Identity| id.reload().meta.live_primary_urls;
         let moved = vec!["https://new-primary:8443".to_owned()];
         assert!(
             r.save_primary_urls(&moved).unwrap(),
@@ -1577,6 +1593,10 @@ mod tests {
         let back = vec!["https://p:8443".to_owned()];
         assert!(r.save_primary_urls(&back).unwrap());
         assert_eq!(recorded(&r), back);
+        // The join seed a restart dials is never replaced, not even by an empty record.
+        assert!(r.save_primary_urls(&[]).unwrap());
+        assert_eq!(r.reload().meta.primary_urls, ["https://p:8443"]);
+        assert_eq!(r.reload().meta.live_primary_urls, Vec::<String>::new());
     }
 
     // REQ: CLU-005 (ADR-1141) — a joined node keeps the ID of the node whose certificate it joined

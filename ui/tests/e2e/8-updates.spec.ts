@@ -315,6 +315,29 @@ test('api_910 a start from a replica shows its rollout before the status carries
   await page.context().close();
 });
 
+// REQ: API-910 (#339) - a rollout that starts and finishes between two reads, and that the status then
+// drops, does not stay "under way": every node runs the target, so the stand-in is let go.
+test('api_910 a rollout that finished between two reads is not shown as under way', async ({ browser }) => {
+  const { page, m, problems } = await open(browser, 'admin', {
+    me: { totpEnabled: false },
+    overview: cluster4(),
+  });
+  const dialog = await dialogFromSettings(page);
+  await dialog.getByTestId('update-bake').fill('10');
+  await dialog.getByTestId('update-reason').fill('monthly update');
+  await dialog.getByTestId('update-password').fill(ADMIN.pass);
+  await dialog.getByTestId('update-proof-go').click();
+  const view = page.getByRole('dialog').getByTestId('update-progress');
+  await expect(view.getByTestId('update-rollout-state')).toHaveText('running');
+  // It finished: every node runs the target and the status no longer carries the rollout.
+  const done = cluster4();
+  done.nodes = (done.nodes as Json[]).map((n) => ({ ...n, version: '1.4.0' }));
+  m.overview = done;
+  await expect(view).toContainText('No update is under way', { timeout: 15_000 });
+  expect(problems).toEqual([]);
+  await page.context().close();
+});
+
 test('api_910 totp admin enters the code', async ({ browser }) => {
   const { page, m } = await open(browser, 'admin', { me: { totpEnabled: true } });
   const dialog = await dialogFromSettings(page);

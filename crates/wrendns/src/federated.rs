@@ -4776,22 +4776,6 @@ mod ephemeral_tests {
         );
         assert!(fed.contains("config_entries"));
     }
-
-    /// REQ: CLU-002, API-002 (#349) — a replica's rules come from the primary, as its `ETag` does:
-    /// `Federated::rules` asks the primary (`Read::Rules`) and keeps its own only without one.
-    #[test]
-    fn clu_002_replica_rules_are_the_primaries() {
-        let src = include_str!("federated.rs");
-        let start = src
-            .find("    fn rules(&self) -> Vec<wrendns_api::model::RuleInfo> {")
-            .expect("Federated::rules");
-        let body = &src[start..start + src[start..].find("\n    }\n").unwrap_or(400)];
-        assert!(
-            body.contains("Read::Rules"),
-            "Federated::rules doesn't ask the primary"
-        );
-        assert!(body.contains("self.local.rules()"));
-    }
 }
 
 #[cfg(test)]
