@@ -412,7 +412,12 @@ async fn rig() -> Rig {
         dev_token: None,
         max_disk_mib: 1024,
         signin: Some(signin.clone()),
-        settings: std::sync::Arc::default(),
+        // The sign-in endpoints answer only over HTTPS (T31.24): the rig's server is plain TCP
+        // with the settings of the companion's own TLS listener, which serves HTTPS only.
+        settings: std::sync::Arc::new(crate::config::Settings {
+            transport: crate::transport::Transport::Tls,
+            ..Default::default()
+        }),
     };
     let addr = serve(crate::api::router(app)).await;
     Rig {
@@ -1568,4 +1573,62 @@ fn dsc_918_concurrent_persists_keep_the_latest_state() {
         1,
         "nothing left beside it"
     );
+}
+
+/// REQ: DSC-918, API-906 (T31.24, owner decision 2026-12-18; contract v1 section 7.14) - a paired
+/// companion on plain HTTP: the sign-in endpoints answer 404 (`https_required`) and the health
+/// says why nobody can sign in (`signin_off_no_https`); `frame-origins` still answers.
+#[tokio::test]
+async fn dsc_918_a_paired_companion_on_plain_http_has_no_signin() {
+    let r = rig().await;
+    let app = crate::api::App {
+        db: r.db.clone(),
+        dev_token: None,
+        max_disk_mib: 1024,
+        signin: Some(r.signin.clone()),
+        settings: std::sync::Arc::default(),
+    };
+    let addr = serve(crate::api::router(app)).await;
+    let own = [("Origin", "https://cmdb.example.test")];
+    for (m, p, b) in [
+        (
+            "POST",
+            "pre-session",
+            r#"{"purpose":"signin","mode":"frame"}"#,
+        ),
+        ("POST", "handoff", r#"{"ticket":"x"}"#),
+        ("GET", "session", ""),
+        ("POST", "end", r#"{"sid":"x"}"#),
+    ] {
+        let (st, cookies, body) = call(
+            addr,
+            m,
+            &format!("{}/{p}", crate::signin::routes::PREFIX),
+            &own,
+            b,
+        )
+        .await;
+        assert_eq!(st, 404, "{p}");
+        assert_eq!(body["code"], "https_required", "{p}");
+        assert!(cookies.is_empty(), "{p}");
+    }
+    let (st, _, body) = call(
+        addr,
+        "GET",
+        &format!("{}/frame-origins", crate::signin::routes::PREFIX),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(st, 200);
+    assert!(body["frame_origins"].is_array());
+    let (st, _, h) = call(addr, "GET", crate::api::HEALTH_PATH, &[], "").await;
+    assert_eq!(st, 200);
+    assert_eq!(h["status"], "degraded");
+    assert_eq!(h["reason"], crate::api::REASON_SIGNIN_NO_HTTPS);
+    assert_eq!(h["https"], "none");
+    // The rig itself (the settings of the companion's own TLS) is healthy.
+    let (_, _, h) = call(r.addr, "GET", crate::api::HEALTH_PATH, &[], "").await;
+    assert_eq!(h["status"], "ok");
+    assert_eq!(h["https"], "tls");
 }

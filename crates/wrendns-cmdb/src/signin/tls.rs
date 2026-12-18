@@ -21,9 +21,9 @@ use crate::http::ct_eq;
 
 /// One DER element: its tag, and the whole element and its contents.
 /// A DER element: (tag, the whole element, its contents, what follows).
-type Tlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+pub(crate) type Tlv<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
 
-fn tlv(b: &[u8]) -> Option<Tlv<'_>> {
+pub(crate) fn tlv(b: &[u8]) -> Option<Tlv<'_>> {
     let tag = *b.first()?;
     let first = *b.get(1)?;
     let (len, hdr) = if first < 0x80 {
@@ -155,7 +155,7 @@ pub fn client_config(
     pins: &[String],
     extra_ca: &[CertificateDer<'static>],
 ) -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = crate::tls::provider();
     let webpki = if pins.iter().any(|p| p == "webpki") {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

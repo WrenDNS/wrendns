@@ -35,14 +35,22 @@ pub const PREFIX: &str = "/.well-known/wrendns-companion/v1";
 /// The most bytes of a sign-in request body.
 const MAX_BODY: usize = 8 * 1024;
 
-/// The routes.
+/// The sign-in routes. REQ: DSC-918 (T31.24, owner decision 2026-12-18) - they answer only over
+/// HTTPS: [`crate::api::router`] puts [`crate::transport::signin_gate`] in front of them, so on
+/// plain HTTP they answer 404 (contract v1 section 7.14). `callback` and `launch` belong here when
+/// they are built.
 pub fn router() -> Router<App> {
     Router::new()
         .route(&format!("{PREFIX}/pre-session"), post(pre_session))
         .route(&format!("{PREFIX}/handoff"), post(handoff))
         .route(&format!("{PREFIX}/session"), get(session))
         .route(&format!("{PREFIX}/end"), post(end))
-        .route(&format!("{PREFIX}/frame-origins"), get(frame_origins))
+}
+
+/// The routes that answer on plain HTTP too: `frame-origins` (it says nothing the pages'
+/// `frame-ancestors` header does not).
+pub fn open_router() -> Router<App> {
+    Router::new().route(&format!("{PREFIX}/frame-origins"), get(frame_origins))
 }
 
 /// REQ: DSC-918 (T31.11c; contract section 7.14.7, table row `GET frame-origins`) - the node

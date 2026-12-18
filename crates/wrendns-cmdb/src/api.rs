@@ -68,7 +68,13 @@ pub fn router(app: App) -> Router {
             &format!("{}/embed", crate::signin::routes::PREFIX),
             get(crate::ui::embed),
         )
-        .merge(crate::signin::routes::router())
+        .merge(
+            crate::signin::routes::router().route_layer(axum::middleware::from_fn_with_state(
+                app.clone(),
+                crate::transport::signin_gate,
+            )),
+        )
+        .merge(crate::signin::routes::open_router())
         .fallback(crate::ui::fallback)
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
@@ -85,6 +91,40 @@ pub const REASON_IMPORT_WAITING: &str = "node_import_failing_pull_waits";
 /// REQ: DSC-918 (T31.11c) - the health reason while a node is configured but its token file is
 /// missing or unreadable: the companion runs, the pull is off.
 pub const REASON_NODE_TOKEN: &str = "node_token_missing_pull_off";
+/// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the health reasons of the HTTPS listener:
+/// the served certificate has ended, or ends within 14 days.
+pub const REASON_TLS_EXPIRED: &str = "tls_certificate_expired";
+pub const REASON_TLS_EXPIRING: &str = "tls_certificate_expires_soon";
+/// A paired companion on plain HTTP (no TLS of its own and no declared TLS proxy): its sign-in
+/// endpoints answer 404, so nobody can sign in.
+pub const REASON_SIGNIN_NO_HTTPS: &str = "signin_off_no_https";
+
+/// REQ: DSC-918 (T31.24) - how HTTPS stands, for the status (`https`) and the settings page.
+pub fn https_view(app: &App, now: i64) -> Value {
+    let s = &app.settings;
+    let cert = s.tls.as_ref().and_then(|t| t.view(now));
+    let mut v = json!({
+        "mode": s.transport.mode(),
+        "signin": s.transport.signin_possible(),
+        "hsts": matches!(s.transport, crate::transport::Transport::Tls),
+        "certificate": cert,
+    });
+    if !s.transport.signin_possible() {
+        v["signin_off_reason"] = json!("no_https");
+    }
+    v
+}
+
+/// The health reason of the HTTPS listener, if any.
+fn https_reason(app: &App, now: i64) -> Option<&'static str> {
+    let s = &app.settings;
+    match s.tls.as_ref().and_then(|t| t.view(now)) {
+        Some(c) if c.expired => return Some(REASON_TLS_EXPIRED),
+        Some(c) if c.expiring_soon => return Some(REASON_TLS_EXPIRING),
+        _ => {}
+    }
+    (app.signin.is_some() && !s.transport.signin_possible()).then_some(REASON_SIGNIN_NO_HTTPS)
+}
 
 /// REQ: DSC-920 (T31.11b review, item 1; contract v1 section 8.8) - `GET
 /// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "version", "time"}`, always
@@ -97,11 +137,16 @@ async fn health(State(app): State<App>) -> Response {
         .ok()
         .and_then(Result::ok)
         .flatten();
+    let now = crate::signin::now_secs();
     let mut v = json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-        "time": crate::signin::routes::rfc3339(crate::signin::now_secs()),
+        "time": crate::signin::routes::rfc3339(now),
+        "https": app.settings.transport.mode(),
     });
+    if let Some(na) = app.settings.tls.as_ref().and_then(|t| t.not_after()) {
+        v["tls_not_after"] = json!(crate::signin::routes::rfc3339(na));
+    }
     if let Some((state, _)) = wait {
         v["status"] = json!("degraded");
         v["reason"] = json!(if state == "refused" {
@@ -114,6 +159,9 @@ async fn health(State(app): State<App>) -> Response {
     {
         v["status"] = json!("degraded");
         v["reason"] = json!(REASON_NODE_TOKEN);
+    } else if let Some(r) = https_reason(&app, now) {
+        v["status"] = json!("degraded");
+        v["reason"] = json!(r);
     }
     Json(v).into_response()
 }
@@ -229,6 +277,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
         || json!({ "paired": false }),
         |s| s.status(crate::signin::now_secs()),
     );
+    let https = https_view(&app, crate::signin::now_secs());
     let db = app.db.clone();
     let r = blocking(move || {
         db.read(|tx| {
@@ -269,6 +318,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                 "settings": &*app.settings,
                 "ui": crate::ui::built(),
                 "signin": signin,
+                "https": https,
                 "you": who,
             }))
         })

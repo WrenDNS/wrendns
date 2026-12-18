@@ -16,12 +16,14 @@
 //!                     WRENDNS_CMDB_BACKUP_PASSPHRASE, or asked at the terminal; never an argument)
 //! wrendns-cmdb pair --bundle F          store the node's pairing bundle (the real sign-in)
 //! wrendns-cmdb accept-tenant --iss ISS (--tenant T | --none)
-//! wrendns-cmdb health [--url http://127.0.0.1:8090/healthz]   exit 0 when the companion
-//!                     answers (the image's HEALTHCHECK, the compose healthcheck)
+//! wrendns-cmdb health [--url http://127.0.0.1:8090/healthz] [--listen A] [--tls-cert F]
+//!                     exit 0 when the companion answers (the image's HEALTHCHECK, the compose
+//!                     healthcheck); with a certificate, over https:// pinned to it
 //! ```
 //!
 //! Settings: `--data-dir`, `--listen`, `--node-url`, `--node-token-file`, `--node-ca`,
-//! `--max-disk-mib`, `--skip-node-import` (each also `WRENDNS_CMDB_*` in the environment).
+//! `--max-disk-mib`, `--skip-node-import`, `--tls-cert` and `--tls-key` (HTTPS only),
+//! `--behind-tls-proxy` with `--trusted-proxies` (each also `WRENDNS_CMDB_*` in the environment).
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -70,17 +72,11 @@ async fn main() {
     // REQ: DSC-918 (T31.11c) - the health check needs no data directory and no store: a
     // container's HEALTHCHECK runs it beside the serving process.
     if cmd == "health" {
-        let url = value_of(rest, "--url").unwrap_or_else(|| {
-            let listen = value_of(rest, "--listen")
-                .or_else(|| std::env::var("WRENDNS_CMDB_LISTEN").ok())
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| wrendns_cmdb::config::DEFAULT_LISTEN.into());
-            match listen.trim().parse() {
-                Ok(a) => wrendns_cmdb::health::url_of(a),
-                Err(e) => fail(&format!("--listen `{listen}`: {e}")),
-            }
-        });
-        match wrendns_cmdb::health::probe(&url, std::time::Duration::from_secs(5)) {
+        match wrendns_cmdb::health::run(
+            rest,
+            |k| std::env::var(k).ok(),
+            std::time::Duration::from_secs(5),
+        ) {
             Ok(()) => out("ok"),
             Err(e) => fail(&format!("health: {e}")),
         }
@@ -411,12 +407,15 @@ async fn serve(db: Db, cfg: Config) {
         .unwrap_or_default();
     let signin =
         signin::Signin::load(&cfg.data_dir, db.clone(), extra_ca).unwrap_or_else(|e| fail(&e));
+    let tls = tls_store(&cfg);
+    let mut settings = cfg.settings();
+    settings.tls.clone_from(&tls);
     let app = App {
         db: db.clone(),
         dev_token: cfg.dev_token.as_deref().map(Arc::from),
         max_disk_mib: cfg.max_disk_mib,
         signin: signin.clone(),
-        settings: Arc::new(cfg.settings()),
+        settings: Arc::new(settings),
     };
     // REQ: DSC-918 (T31.11c) - a missing or unreadable token file is said once, here and in the
     // status; the companion still starts (a first start comes before the token exists).
@@ -479,20 +478,82 @@ async fn serve(db: Db, cfg: Config) {
         tracing::info!("no node is configured: the companion takes records through its API only");
     }
     tokio::spawn(upkeep(db.clone(), cfg.max_disk_mib));
+    listen(app, &cfg, tls).await;
+}
+
+/// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the served certificate, when
+/// `--tls-cert` and `--tls-key` name it: loaded now (a pair that does not load stops the start)
+/// and watched for a change every 30 s.
+fn tls_store(cfg: &Config) -> Option<Arc<wrendns_cmdb::tls::CertStore>> {
+    let (Some(cert), Some(key)) = (&cfg.tls_cert, &cfg.tls_key) else {
+        return None;
+    };
+    let store = wrendns_cmdb::tls::CertStore::load(cert, key)
+        .unwrap_or_else(|e| fail(&format!("the TLS certificate: {e}")));
+    if let Some(v) = store.view(signin::now_secs()) {
+        if v.expiring_soon {
+            tracing::warn!(not_after = %v.not_after, days_left = v.days_left, "the TLS certificate ends soon: renew it");
+        } else {
+            tracing::info!(not_after = %v.not_after, "the TLS certificate");
+        }
+    }
+    wrendns_cmdb::tls::watch(store.clone(), wrendns_cmdb::tls::RELOAD_EVERY);
+    Some(store)
+}
+
+/// The listener: HTTPS only with a certificate, else plain HTTP; until Ctrl-C or SIGTERM.
+async fn listen(app: App, cfg: &Config, tls: Option<Arc<wrendns_cmdb::tls::CertStore>>) {
+    use wrendns_cmdb::transport::Transport;
     let listener = tokio::net::TcpListener::bind(cfg.listen)
         .await
         .unwrap_or_else(|e| fail(&format!("{}: {e}", cfg.listen)));
-    tracing::info!(listen = %cfg.listen, "wrendns-cmdb is up");
-    let stop = async {
-        let _ = tokio::signal::ctrl_c().await;
+    match &cfg.transport {
+        Transport::Tls => tracing::info!(listen = %cfg.listen, "wrendns-cmdb is up (HTTPS only)"),
+        Transport::Proxy(p) => tracing::info!(
+            listen = %cfg.listen,
+            proxies = %p.iter().map(ToString::to_string).collect::<Vec<_>>().join(","),
+            "wrendns-cmdb is up (plain HTTP behind a TLS proxy: the sign-in answers only through the listed proxies)"
+        ),
+        Transport::Plain => tracing::warn!(
+            listen = %cfg.listen,
+            "wrendns-cmdb is up on plain HTTP: the sign-in through WrenDNS is off (its routes answer 404) until --tls-cert and --tls-key are set, or --behind-tls-proxy with --trusted-proxies"
+        ),
+    }
+    let router = api::router(app);
+    let r = match tls {
+        Some(store) => wrendns_cmdb::https::serve(listener, router, &store, stop()).await,
+        None => axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(stop())
+        .await
+        .map_err(|e| e.to_string()),
     };
-    if let Err(e) = axum::serve(
-        listener,
-        api::router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(stop)
-    .await
+    if let Err(e) = r {
+        fail(&e);
+    }
+}
+
+/// Resolves at Ctrl-C, or at SIGTERM on Unix (a container's stop).
+async fn stop() {
+    #[cfg(unix)]
     {
-        fail(&e.to_string());
+        let term = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut s) => {
+                    s.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            () = term => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
