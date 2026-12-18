@@ -68,14 +68,15 @@ pub fn router(app: App) -> Router {
             &format!("{}/embed", crate::signin::routes::PREFIX),
             get(crate::ui::embed),
         )
-        .merge(
-            crate::signin::routes::router().route_layer(axum::middleware::from_fn_with_state(
-                app.clone(),
-                crate::transport::signin_gate,
-            )),
-        )
+        .merge(crate::signin::routes::router())
         .merge(crate::signin::routes::open_router())
         .fallback(crate::ui::fallback)
+        // REQ: DSC-918, API-906 (T31.24 review, item 5) - every contract path but `manifest`,
+        // `health` and `revoke` answers 404 on plain HTTP, the fallback's included.
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            crate::transport::contract_gate,
+        ))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
 }
@@ -115,21 +116,41 @@ pub fn https_view(app: &App, now: i64) -> Value {
     v
 }
 
-/// The health reason of the HTTPS listener, if any.
-fn https_reason(app: &App, now: i64) -> Option<&'static str> {
+/// The health reasons of the HTTPS listener: the certificate's, then the sign-in's.
+fn https_reasons(app: &App, now: i64) -> Vec<&'static str> {
     let s = &app.settings;
+    let mut out = Vec::new();
     match s.tls.as_ref().and_then(|t| t.view(now)) {
-        Some(c) if c.expired => return Some(REASON_TLS_EXPIRED),
-        Some(c) if c.expiring_soon => return Some(REASON_TLS_EXPIRING),
+        Some(c) if c.expired => out.push(REASON_TLS_EXPIRED),
+        Some(c) if c.expiring_soon => out.push(REASON_TLS_EXPIRING),
         _ => {}
     }
-    (app.signin.is_some() && !s.transport.signin_possible()).then_some(REASON_SIGNIN_NO_HTTPS)
+    if app.signin.is_some() && !s.transport.signin_possible() {
+        out.push(REASON_SIGNIN_NO_HTTPS);
+    }
+    out
 }
 
+/// REQ: DSC-918 (T31.24 review, item 4) - the health reasons, most severe first: what stops
+/// people now (an ended certificate, then no sign-in), then what stops the pull (the node refuses
+/// the import, then no node token), then what waits (a failing import), then what warns (a
+/// certificate that ends soon).
+const SEVERITY: [&str; 6] = [
+    REASON_TLS_EXPIRED,
+    REASON_SIGNIN_NO_HTTPS,
+    REASON_IMPORT_REFUSED,
+    REASON_NODE_TOKEN,
+    REASON_IMPORT_WAITING,
+    REASON_TLS_EXPIRING,
+];
+
 /// REQ: DSC-920 (T31.11b review, item 1; contract v1 section 8.8) - `GET
-/// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "version", "time"}`, always
-/// `200`, no sign-in and nothing sensitive (a reason code only). `degraded` while the first
-/// start's import of the node's CMDB holds the pull back.
+/// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "reasons"?, "version",
+/// "time"}`, always `200`, no sign-in and nothing sensitive (reason codes only). `degraded` while
+/// the first start's import of the node's CMDB holds the pull back, the node token is missing, or
+/// the HTTPS listener has a problem. REQ: DSC-918 (T31.24 review, item 4) - `reasons` lists every
+/// reason, most severe first, so a certificate's end is never hidden behind another; `reason` is
+/// the first of them, as before.
 async fn health(State(app): State<App>) -> Response {
     let db = app.db.clone();
     let wait = tokio::task::spawn_blocking(move || db.read(crate::node_import::wait_state))
@@ -147,21 +168,23 @@ async fn health(State(app): State<App>) -> Response {
     if let Some(na) = app.settings.tls.as_ref().and_then(|t| t.not_after()) {
         v["tls_not_after"] = json!(crate::signin::routes::rfc3339(na));
     }
+    let mut reasons = https_reasons(&app, now);
     if let Some((state, _)) = wait {
-        v["status"] = json!("degraded");
-        v["reason"] = json!(if state == "refused" {
+        reasons.push(if state == "refused" {
             REASON_IMPORT_REFUSED
         } else {
             REASON_IMPORT_WAITING
         });
-    } else if app.settings.node_url.is_some()
-        && app.settings.node_token != crate::config::TokenState::Set
+    }
+    if app.settings.node_url.is_some() && app.settings.node_token != crate::config::TokenState::Set
     {
+        reasons.push(REASON_NODE_TOKEN);
+    }
+    reasons.sort_by_key(|r| SEVERITY.iter().position(|s| s == r));
+    if let Some(first) = reasons.first() {
         v["status"] = json!("degraded");
-        v["reason"] = json!(REASON_NODE_TOKEN);
-    } else if let Some(r) = https_reason(&app, now) {
-        v["status"] = json!("degraded");
-        v["reason"] = json!(r);
+        v["reason"] = json!(first);
+        v["reasons"] = json!(reasons);
     }
     Json(v).into_response()
 }

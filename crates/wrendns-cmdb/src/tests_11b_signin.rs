@@ -387,6 +387,11 @@ struct Rig {
 
 /// A paired companion (its bundle naming the fake node) and its API on a socket.
 async fn rig() -> Rig {
+    rig_with(crate::transport::Transport::Tls).await
+}
+
+/// [`rig`] with how requests reach the companion.
+async fn rig_with(transport: crate::transport::Transport) -> Rig {
     let key = node_key("node-a");
     let fake: FakeState = Arc::new(Mutex::new(Fake::default()));
     let node = fake_node(fake.clone()).await;
@@ -415,7 +420,7 @@ async fn rig() -> Rig {
         // The sign-in endpoints answer only over HTTPS (T31.24): the rig's server is plain TCP
         // with the settings of the companion's own TLS listener, which serves HTTPS only.
         settings: std::sync::Arc::new(crate::config::Settings {
-            transport: crate::transport::Transport::Tls,
+            transport,
             ..Default::default()
         }),
     };
@@ -1576,8 +1581,8 @@ fn dsc_918_concurrent_persists_keep_the_latest_state() {
 }
 
 /// REQ: DSC-918, API-906 (T31.24, owner decision 2026-12-18; contract v1 section 7.14) - a paired
-/// companion on plain HTTP: the sign-in endpoints answer 404 (`https_required`) and the health
-/// says why nobody can sign in (`signin_off_no_https`); `frame-origins` still answers.
+/// companion on plain HTTP: the sign-in endpoints, `frame-origins` and `embed` answer 404
+/// (`https_required`) and the health says why nobody can sign in (`signin_off_no_https`).
 #[tokio::test]
 async fn dsc_918_a_paired_companion_on_plain_http_has_no_signin() {
     let r = rig().await;
@@ -1612,16 +1617,18 @@ async fn dsc_918_a_paired_companion_on_plain_http_has_no_signin() {
         assert_eq!(body["code"], "https_required", "{p}");
         assert!(cookies.is_empty(), "{p}");
     }
-    let (st, _, body) = call(
-        addr,
-        "GET",
-        &format!("{}/frame-origins", crate::signin::routes::PREFIX),
-        &[],
-        "",
-    )
-    .await;
-    assert_eq!(st, 200);
-    assert!(body["frame_origins"].is_array());
+    // T31.24 review, item 5: `frame-origins` and `embed` too.
+    for p in ["frame-origins", "embed"] {
+        let (st, _, body) = call(
+            addr,
+            "GET",
+            &format!("{}/{p}", crate::signin::routes::PREFIX),
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!((st, body["code"].as_str()), (404, Some("https_required")));
+    }
     let (st, _, h) = call(addr, "GET", crate::api::HEALTH_PATH, &[], "").await;
     assert_eq!(st, 200);
     assert_eq!(h["status"], "degraded");
@@ -1631,4 +1638,66 @@ async fn dsc_918_a_paired_companion_on_plain_http_has_no_signin() {
     let (_, _, h) = call(r.addr, "GET", crate::api::HEALTH_PATH, &[], "").await;
     assert_eq!(h["status"], "ok");
     assert_eq!(h["https"], "tls");
+}
+
+/// REQ: DSC-918 (T31.24 review, item 1) - behind a declared proxy the sign-in's rate limit counts
+/// the client the proxy reports (`X-Forwarded-For`), not the proxy: one client's limit leaves
+/// another's alone. On the companion's own TLS a client's `X-Forwarded-For` is never read: changing
+/// it does not escape the limit.
+#[tokio::test]
+async fn dsc_918_pre_session_limits_count_the_client_behind_the_proxy() {
+    let proxy =
+        crate::transport::Transport::Proxy(crate::transport::parse_list("127.0.0.1").unwrap());
+    let r = rig_with(proxy).await;
+    let from = |c: &'static str| {
+        [
+            ("Origin", ORIGIN),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("X-Forwarded-Proto", "https"),
+            ("X-Forwarded-For", c),
+        ]
+    };
+    for _ in 0..signin::PRE_RATE {
+        let (st, _, v) = call(r.addr, "POST", PRE, &from("198.51.100.1"), SIGNIN).await;
+        assert_eq!(st, 200, "{v}");
+    }
+    let (st, _, v) = call(r.addr, "POST", PRE, &from("198.51.100.1"), SIGNIN).await;
+    assert_eq!((st, v["code"].as_str()), (429, Some("rate_limited")));
+    // A forged entry on the left does not move the client.
+    let (st, _, _) = call(
+        r.addr,
+        "POST",
+        PRE,
+        &from("203.0.113.66, 198.51.100.1"),
+        SIGNIN,
+    )
+    .await;
+    assert_eq!(st, 429);
+    let (st, _, v) = call(r.addr, "POST", PRE, &from("198.51.100.2"), SIGNIN).await;
+    assert_eq!(st, 200, "another client behind the proxy: {v}");
+    let waiting = r.signin.with_state(|s| {
+        s.pre
+            .values()
+            .filter(|p| p.client == "198.51.100.2")
+            .count()
+    });
+    assert_eq!(waiting, 1, "the pending store keys on the reported client");
+
+    // On the companion's own TLS, `X-Forwarded-For` is the client's to write: it is not read.
+    let r = rig().await;
+    let own = |c: String| {
+        [
+            ("Origin", ORIGIN.to_owned()),
+            ("Sec-Fetch-Site", "same-origin".to_owned()),
+            ("X-Forwarded-For", c),
+        ]
+    };
+    for i in 0..signin::PRE_RATE {
+        let h = own(format!("198.51.100.{i}"));
+        let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        assert_eq!(call(r.addr, "POST", PRE, &h, SIGNIN).await.0, 200);
+    }
+    let h = own("198.51.100.200".into());
+    let h: Vec<(&str, &str)> = h.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    assert_eq!(call(r.addr, "POST", PRE, &h, SIGNIN).await.0, 429);
 }

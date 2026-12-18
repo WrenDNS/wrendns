@@ -2,8 +2,7 @@
 //! REQ: DSC-918, API-906 (T31.24, the companion's own HTTPS origin; owner decision 2026-12-18;
 //! contract v1, `docs/design/companion-plugins.md` section 7.14: "On plain HTTP, the other
 //! companion endpoints answer 404") - how a request reached the companion, and the gate of the
-//! sign-in endpoints (`pre-session`, `handoff`, `session`, `end`; `callback` and `launch` join
-//! them when they are built).
+//! contract endpoints.
 //!
 //! - **TLS** (`--tls-cert` and `--tls-key`): the listener serves HTTPS only, so every request
 //!   came over TLS and the sign-in is on.
@@ -12,6 +11,16 @@
 //! - **Behind a TLS proxy** (`--behind-tls-proxy` with `--trusted-proxies`): plain HTTP, but a
 //!   sign-in request counts as HTTPS only when it comes from a listed proxy address and carries
 //!   exactly one `X-Forwarded-Proto: https`. Anything else gets the 404.
+//!
+//! REQ: DSC-918, API-906 (T31.24 review, item 5; contract v1 section 7.14: "Every companion
+//! endpoint below answers only over HTTPS, except `manifest`, `health` and `revoke`") - the gate
+//! covers every path under `/.well-known/wrendns-companion/v1/` but those three: the sign-in
+//! endpoints, `embed`, `frame-origins` and any later contract endpoint (an unknown one too).
+//!
+//! REQ: DSC-918 (T31.24 review, item 1) - the client address the sign-in's limits count
+//! ([`Transport::client_ip`]): behind a declared proxy, the right-most `X-Forwarded-For` entry
+//! that is not itself a listed proxy, read only when the peer is a listed proxy; otherwise, and
+//! when the header is absent or cannot be read, the peer.
 //!
 //! The development-only sign-in (a bearer token, debug builds with `dev-signin`) is not a sign-in
 //! endpoint and is unchanged.
@@ -156,6 +165,50 @@ impl Transport {
     }
 }
 
+impl Transport {
+    /// REQ: DSC-918 (T31.24 review, item 1) - the client address a request comes from, for the
+    /// sign-in's rate limit and the caps of its pending store. Behind a declared proxy, and only
+    /// when the peer is one of the listed addresses, the `X-Forwarded-For` entries (every such
+    /// header, in order) are read from the right: listed proxies are skipped and the first other
+    /// address is the client. An entry that is not an address (with or without a port) before
+    /// that one, or no such entry at all, leaves the peer. A peer that is not listed, and every
+    /// other mode, never has its `X-Forwarded-For` read: the client is the peer.
+    pub fn client_ip(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<IpAddr> {
+        let Self::Proxy(nets) = self else { return peer };
+        let p = peer?;
+        if !nets.iter().any(|n| n.contains(p)) {
+            return peer;
+        }
+        let mut entries = Vec::new();
+        for v in headers.get_all("x-forwarded-for") {
+            let Ok(v) = v.to_str() else { return peer };
+            entries.extend(v.split(',').map(str::trim));
+        }
+        for e in entries.iter().rev() {
+            let Some(ip) = forwarded_addr(e) else {
+                return peer;
+            };
+            if !nets.iter().any(|n| n.contains(ip)) {
+                return Some(ip.to_canonical());
+            }
+        }
+        peer
+    }
+}
+
+/// One `X-Forwarded-For` entry: `192.0.2.1`, `2001:db8::1`, `192.0.2.1:4711` or
+/// `[2001:db8::1]:4711`.
+fn forwarded_addr(e: &str) -> Option<IpAddr> {
+    e.parse::<IpAddr>()
+        .ok()
+        .or_else(|| e.parse::<SocketAddr>().ok().map(|s| s.ip()))
+        .or_else(|| {
+            e.strip_prefix('[')
+                .and_then(|r| r.strip_suffix(']'))
+                .and_then(|r| r.parse::<IpAddr>().ok())
+        })
+}
+
 /// Serializes a transport as its [`Mode`] (the settings' `https`).
 pub fn serialize_mode<S: serde::Serializer>(t: &Transport, s: S) -> Result<S::Ok, S::Error> {
     t.mode().serialize(s)
@@ -176,8 +229,29 @@ pub fn https_required() -> Response {
     r
 }
 
-/// The gate in front of the sign-in endpoints: 404 unless the request came over HTTPS.
-pub async fn signin_gate(State(app): State<App>, req: Request, next: Next) -> Response {
+/// The contract paths that answer on plain HTTP too: the node probes them over the registered
+/// upstream (contract v1 section 7.14).
+const OPEN_ON_HTTP: [&str; 3] = ["manifest", "health", "revoke"];
+
+/// Whether `path` is a contract path that answers only over HTTPS.
+pub fn https_only(path: &str) -> bool {
+    let prefix = crate::signin::routes::PREFIX;
+    let Some(rest) = path.strip_prefix(prefix) else {
+        return false;
+    };
+    match rest.strip_prefix('/') {
+        Some(name) => !OPEN_ON_HTTP.contains(&name),
+        None => rest.is_empty(),
+    }
+}
+
+/// REQ: DSC-918, API-906 (T31.24 review, item 5) - the gate in front of every contract endpoint
+/// but `manifest`, `health` and `revoke`: 404 (`https_required`) unless the request came over
+/// HTTPS. Other paths (the API, the pages) pass.
+pub async fn contract_gate(State(app): State<App>, req: Request, next: Next) -> Response {
+    if !https_only(req.uri().path()) {
+        return next.run(req).await;
+    }
     let peer = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()

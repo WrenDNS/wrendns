@@ -572,6 +572,55 @@ async fn dsc_918_signin_routes_answer_404_without_https() {
     assert_eq!(st, 404);
 }
 
+/// REQ: DSC-918, API-906 (T31.24 review, item 5; contract v1 section 7.14) - every other
+/// contract endpoint but `manifest`, `health` and `revoke` answers 404 on plain HTTP through the
+/// same gate as the sign-in: `embed`, `frame-origins`, and an unknown one; behind the declared
+/// proxy, with its `X-Forwarded-Proto: https`, they answer.
+#[tokio::test]
+async fn dsc_918_contract_endpoints_answer_404_without_https() {
+    let plain = serve_plain(app(Settings::default())).await;
+    let proxied = serve_plain(app(Settings {
+        transport: Transport::Proxy(crate::transport::parse_list("127.0.0.1").unwrap()),
+        ..Default::default()
+    }))
+    .await;
+    let p = crate::signin::routes::PREFIX;
+    let gated = [
+        format!("{p}/embed?route=%2F"),
+        format!("{p}/frame-origins"),
+        format!("{p}/nothing"),
+    ];
+    for path in &gated {
+        let (st, v) = raw(plain, "GET", path, &[("X-Forwarded-Proto", "https")], "").await;
+        assert_eq!(
+            (st, v["code"].as_str()),
+            (404, Some("https_required")),
+            "{path}"
+        );
+        let (st, v) = raw(proxied, "GET", path, &[], "").await;
+        assert_eq!(
+            (st, v["code"].as_str()),
+            (404, Some("https_required")),
+            "{path}"
+        );
+    }
+    let xfp = [("X-Forwarded-Proto", "https")];
+    assert_eq!(raw(proxied, "GET", &gated[0], &xfp, "").await.0, 200);
+    let (st, v) = raw(proxied, "GET", &gated[1], &xfp, "").await;
+    assert_eq!((st, &v["frame_origins"]), (200, &serde_json::json!([])));
+    let (st, v) = raw(proxied, "GET", &gated[2], &xfp, "").await;
+    assert_eq!(st, 404);
+    assert_ne!(
+        v["code"], "https_required",
+        "past the gate, an unknown path"
+    );
+    // The node's probe answers on plain HTTP.
+    assert_eq!(
+        raw(plain, "GET", &format!("{p}/health"), &[], "").await.0,
+        200
+    );
+}
+
 /// Today plus `days`, as (year, month, day).
 fn ymd_in(days: i64) -> (i32, u8, u8) {
     let s = crate::signin::routes::rfc3339(crate::signin::now_secs() + days * 86_400);
@@ -683,4 +732,234 @@ async fn dsc_918_health_probes_over_tls_pinned_to_the_served_certificate() {
         crate::health::url_for("0.0.0.0:8490".parse().unwrap(), true),
         "https://127.0.0.1:8490/healthz"
     );
+}
+
+/// REQ: DSC-918 (T31.24 review, item 1) - the client address behind a declared proxy: the
+/// right-most `X-Forwarded-For` entry that is not a listed proxy, read only from a listed peer;
+/// the peer when the header is absent, or unreadable before that entry; never from an unlisted
+/// peer, and never in the other modes.
+#[test]
+fn dsc_918_client_ip_reads_x_forwarded_for_only_from_a_listed_proxy() {
+    let t = Transport::Proxy(crate::transport::parse_list("127.0.0.1, 10.0.0.0/8").unwrap());
+    let ip = |s: &str| -> std::net::IpAddr { s.parse().unwrap() };
+    let with = |vals: &[&str]| {
+        let mut h = HeaderMap::new();
+        for v in vals {
+            h.append("x-forwarded-for", HeaderValue::from_str(v).unwrap());
+        }
+        h
+    };
+    let proxy = Some(ip("127.0.0.1"));
+    for (vals, want) in [
+        (&[][..], "127.0.0.1"),
+        (&["198.51.100.7"][..], "198.51.100.7"),
+        (&["203.0.113.1, 198.51.100.7"][..], "198.51.100.7"),
+        (&["198.51.100.7, 10.1.2.3"][..], "198.51.100.7"),
+        (
+            &["203.0.113.1", "198.51.100.7, 10.1.2.3"][..],
+            "198.51.100.7",
+        ),
+        (&["not-an-address, 198.51.100.7"][..], "198.51.100.7"),
+        (&["198.51.100.7, not-an-address"][..], "127.0.0.1"),
+        (&["198.51.100.7,,10.1.2.3"][..], "127.0.0.1"),
+        (&["198.51.100.7:4711"][..], "198.51.100.7"),
+        (&["[2001:db8::1]:443"][..], "2001:db8::1"),
+        (&["[2001:db8::2]"][..], "2001:db8::2"),
+        (&["::ffff:198.51.100.9"][..], "198.51.100.9"),
+        (&["10.0.0.5, 127.0.0.1"][..], "127.0.0.1"),
+    ] {
+        assert_eq!(t.client_ip(&with(vals), proxy), Some(ip(want)), "{vals:?}");
+    }
+    let mut bad = HeaderMap::new();
+    bad.insert("x-forwarded-for", HeaderValue::from_bytes(b"\xff").unwrap());
+    assert_eq!(t.client_ip(&bad, proxy), proxy);
+    // An unlisted peer's header is never read; nor in the other modes.
+    let other = Some(ip("192.0.2.50"));
+    assert_eq!(t.client_ip(&with(&["198.51.100.7"]), other), other);
+    assert_eq!(t.client_ip(&with(&["198.51.100.7"]), None), None);
+    for m in [Transport::Tls, Transport::Plain] {
+        assert_eq!(m.client_ip(&with(&["198.51.100.7"]), proxy), proxy);
+    }
+
+    // Which contract paths need HTTPS.
+    let p = crate::signin::routes::PREFIX;
+    for (path, gated) in [
+        (format!("{p}/embed"), true),
+        (format!("{p}/frame-origins"), true),
+        (format!("{p}/session"), true),
+        (format!("{p}/nothing"), true),
+        (p.to_owned(), true),
+        (format!("{p}/health"), false),
+        (format!("{p}/manifest"), false),
+        (format!("{p}/revoke"), false),
+        (format!("{p}/health/x"), true),
+        (format!("{p}x"), false),
+        ("/api/v1/status".to_owned(), false),
+        ("/".to_owned(), false),
+    ] {
+        assert_eq!(crate::transport::https_only(&path), gated, "{path}");
+    }
+}
+
+/// Serves `app` over the TLS listener with `limits`.
+async fn serve_tls_with(
+    store: &Arc<CertStore>,
+    app: crate::api::App,
+    limits: crate::https::Limits,
+) -> std::net::SocketAddr {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    let store = store.clone();
+    tokio::spawn(async move {
+        crate::https::serve_with(
+            l,
+            crate::api::router(app),
+            &store,
+            std::future::pending::<()>(),
+            limits,
+        )
+        .await
+        .unwrap();
+    });
+    addr
+}
+
+/// A TLS handshake that may fail.
+async fn try_connect(addr: std::net::SocketAddr, leaf: &[u8]) -> bool {
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let c = tokio_rustls::TlsConnector::from(crate::tls::pinned_client(leaf).unwrap())
+        .connect(ServerName::try_from("localhost").unwrap(), tcp);
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), c).await,
+        Ok(Ok(_))
+    )
+}
+
+/// REQ: DSC-918 (T31.24 review, item 2) - the listener holds at most `max_connections` at once:
+/// one more is closed before its handshake, and a place that frees up is given again.
+#[tokio::test]
+async fn dsc_918_tls_listener_caps_its_connections() {
+    assert_eq!(crate::https::Limits::default().max_connections, 1_024);
+    let dir = tempfile::tempdir().unwrap();
+    let pair = cert(None);
+    let (c, k) = write_pair(dir.path(), &pair);
+    let store = CertStore::load(&c, &k).unwrap();
+    let limits = crate::https::Limits {
+        max_connections: 2,
+        ..Default::default()
+    };
+    let addr = serve_tls_with(&store, app(tls_settings(&store)), limits).await;
+    let a = connect_pinned(addr, &pair.2).await;
+    let b = connect_pinned(addr, &pair.2).await;
+    assert!(!try_connect(addr, &pair.2).await, "a third is refused");
+    drop(a);
+    let mut again = false;
+    for _ in 0..50 {
+        if try_connect(addr, &pair.2).await {
+            again = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(again, "a freed place is given again");
+    drop(b);
+}
+
+/// REQ: DSC-918 (T31.24 review, item 2) - a connection with no request or HTTP/2 stream open is
+/// closed once idle past the limit (HTTP/1.1 keep-alive and HTTP/2 alike); before it, it stays.
+/// The default limits name the idle time and HTTP/2's keep-alive pings.
+#[tokio::test]
+async fn dsc_918_tls_listener_closes_idle_connections() {
+    let d = crate::https::Limits::default();
+    assert_eq!(d.idle, std::time::Duration::from_secs(60));
+    assert_eq!(d.h2_ping_interval, std::time::Duration::from_secs(20));
+    assert_eq!(d.h2_ping_timeout, std::time::Duration::from_secs(20));
+    let dir = tempfile::tempdir().unwrap();
+    let pair = cert(None);
+    let (c, k) = write_pair(dir.path(), &pair);
+    let store = CertStore::load(&c, &k).unwrap();
+    let limits = crate::https::Limits {
+        idle: std::time::Duration::from_millis(400),
+        ..Default::default()
+    };
+    let addr = serve_tls_with(&store, app(tls_settings(&store)), limits).await;
+    for (alpn, h2) in [(&b"h2"[..], true), (&b"http/1.1"[..], false)] {
+        let (s, _, _) = connect(addr, &pair.2, alpn).await;
+        let io = TokioIo::new(s);
+        let req = || {
+            Request::get("https://localhost/healthz")
+                .header("host", "localhost")
+                .body(Empty::<bytes::Bytes>::new())
+                .unwrap()
+        };
+        let (status, conn) = if h2 {
+            let (mut tx, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
+                .await
+                .unwrap();
+            let conn = tokio::spawn(conn);
+            let r = tx.send_request(req()).await.unwrap();
+            let st = r.status().as_u16();
+            r.into_body().collect().await.unwrap();
+            std::mem::forget(tx);
+            (st, conn)
+        } else {
+            let (mut tx, conn) = hyper::client::conn::http1::handshake(io).await.unwrap();
+            let conn = tokio::spawn(conn);
+            let r = tx.send_request(req()).await.unwrap();
+            let st = r.status().as_u16();
+            r.into_body().collect().await.unwrap();
+            std::mem::forget(tx);
+            (st, conn)
+        };
+        assert_eq!(status, 200, "h2={h2}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!conn.is_finished(), "open before the limit (h2={h2})");
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), conn).await;
+        assert!(ended.is_ok(), "the idle connection was closed (h2={h2})");
+    }
+}
+
+/// REQ: DSC-918 (T31.24 review, item 4) - the health lists every reason, most severe first, and
+/// `reason` is the first: an ended or ending certificate shows beside a missing node token.
+#[tokio::test]
+async fn dsc_918_health_lists_every_degraded_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    for (when, want) in [
+        (
+            (2020, 1, 1),
+            vec![
+                crate::api::REASON_TLS_EXPIRED,
+                crate::api::REASON_NODE_TOKEN,
+            ],
+        ),
+        (
+            ymd_in(5),
+            vec![
+                crate::api::REASON_NODE_TOKEN,
+                crate::api::REASON_TLS_EXPIRING,
+            ],
+        ),
+    ] {
+        let pair = cert(Some(when));
+        let (c, k) = write_pair(dir.path(), &pair);
+        let store = CertStore::load(&c, &k).unwrap();
+        let settings = Settings {
+            node_url: Some("https://node-a.example.test:8443".into()),
+            node_token: crate::config::TokenState::Missing,
+            ..tls_settings(&store)
+        };
+        let addr = serve_tls(&store, app(settings)).await;
+        let s = connect_pinned(addr, &pair.2).await;
+        let (st, _, body) = get(s, false, crate::api::HEALTH_PATH).await;
+        assert_eq!(st, 200);
+        let h: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(h["status"], "degraded");
+        assert_eq!(h["reason"], want[0]);
+        assert_eq!(h["reasons"], serde_json::json!(want));
+    }
+    // A healthy companion carries neither.
+    let plain = serve_plain(app(Settings::default())).await;
+    let (_, h) = raw(plain, "GET", crate::api::HEALTH_PATH, &[], "").await;
+    assert_eq!(h["status"], "ok");
+    assert!(h.get("reason").is_none() && h.get("reasons").is_none());
 }

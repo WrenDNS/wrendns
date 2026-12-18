@@ -107,6 +107,9 @@ test('dsc_918 t31_24 without HTTPS the sign-in landing says the CMDB needs HTTPS
   expect((await r.json()).code).toBe('https_required');
   const proxied = await request.get(`${CMDB}/.well-known/wrendns-companion/v1/session`, { headers: PROXIED });
   expect(proxied.status()).toBe(403);
+  // T31.24 review, item 5: the embed entry too answers 404 on plain HTTP.
+  const embed = await request.get(`${CMDB}/.well-known/wrendns-companion/v1/embed?route=%2F`);
+  expect(embed.status()).toBe(404);
   const ctx = await browser.newContext({ extraHTTPHeaders: { 'X-Forwarded-Proto': 'http' } });
   const page = await ctx.newPage();
   await page.goto(`${CMDB}/`);
@@ -191,7 +194,11 @@ test.describe('signed in', () => {
     expect(v.node_import).toHaveProperty('waiting');
     expect(v.https).toMatchObject({ mode: 'behind_tls_proxy', signin: true, certificate: null });
     expect(v.settings.trusted_proxies).toEqual(['127.0.0.1']);
-    const fo = await request.get('/.well-known/wrendns-companion/v1/frame-origins');
+    // T31.24 review, item 5: `frame-origins` answers only over HTTPS, like the sign-in.
+    const fo = await request.get('/.well-known/wrendns-companion/v1/frame-origins', { headers: PROXIED });
     expect(await fo.json()).toEqual({ frame_origins: [] });
+    const plain = await request.get('/.well-known/wrendns-companion/v1/frame-origins');
+    expect(plain.status()).toBe(404);
+    expect((await plain.json()).code).toBe('https_required');
   });
 });

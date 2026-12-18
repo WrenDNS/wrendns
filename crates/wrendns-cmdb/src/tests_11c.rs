@@ -280,10 +280,15 @@ async fn dsc_920_the_settings_page_skips_the_node_import() {
 
 /// REQ: DSC-918 (T31.11c) - the pages: `/` is a page with a strict CSP and, unpaired, nothing may
 /// frame it; an unknown API path is 404 (never a page), a path that climbs is 404, a write is 405;
-/// `GET frame-origins` answers an empty list while unpaired.
+/// `GET frame-origins` answers an empty list while unpaired. The contract's `embed` and
+/// `frame-origins` answer over HTTPS only (T31.24 review, item 5): the companion's own TLS here.
 #[tokio::test]
 async fn dsc_918_the_pages_are_served_with_their_headers() {
-    let addr = serve(app_with(crate::config::Settings::default(), None)).await;
+    let tls = crate::config::Settings {
+        transport: crate::transport::Transport::Tls,
+        ..Default::default()
+    };
+    let addr = serve(app_with(tls, None)).await;
     let (st, head, body) = raw(addr, "GET", "/", "", "").await;
     assert_eq!(st, 200);
     assert!(head.contains("content-type: text/html"), "{head}");
@@ -327,6 +332,17 @@ async fn dsc_918_the_pages_are_served_with_their_headers() {
     assert_eq!(st, 200);
     assert!(head.contains("cache-control: max-age=60"), "{head}");
     assert_eq!(json(&body)["frame_origins"], serde_json::json!([]));
+    // On plain HTTP both answer 404; the pages still answer.
+    let plain = serve(app_with(crate::config::Settings::default(), None)).await;
+    for p in [
+        "/.well-known/wrendns-companion/v1/embed?route=%2F",
+        "/.well-known/wrendns-companion/v1/frame-origins",
+    ] {
+        let (st, _, body) = raw(plain, "GET", p, "", "").await;
+        assert_eq!(st, 404, "{p}");
+        assert_eq!(json(&body)["code"], "https_required", "{p}");
+    }
+    assert_eq!(raw(plain, "GET", "/", "", "").await.0, 200);
 }
 
 /// REQ: DSC-918 (T31.11c) - framed only by the bundle's node origins.

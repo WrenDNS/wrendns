@@ -2685,7 +2685,7 @@
       "summary": "People sign in to the CMDB through WrenDNS only over HTTPS. With a certificate and key the companion serves HTTPS only and re-reads renewed files within 30 seconds; on plain HTTP its sign-in answers 404.",
       "when": "Before people open the CMDB from WrenDNS: set WRENDNS_CMDB_TLS_CERT and WRENDNS_CMDB_TLS_KEY (both PEM files), or WRENDNS_CMDB_BEHIND_TLS_PROXY=1 with the proxy's address in WRENDNS_CMDB_TRUSTED_PROXIES, and restart the companion.",
       "example": "Beside another web server: listen on 0.0.0.0:8490 with a certificate for cmdb.example.net renewed by an ACME DNS-01 timer, and register https://cmdb.example.net:8490 in WrenDNS.",
-      "caution": "Behind a proxy, list only the proxy's own address: X-Forwarded-Proto is believed from the listed addresses only. Renew the certificate before it ends; the status warns 14 days ahead."
+      "caution": "Behind a proxy, list only the proxy's own address: X-Forwarded-Proto and X-Forwarded-For are believed from the listed addresses only, and the sign-in's limits count the client the proxy reports. HSTS holds for the name on every port, so do not serve plain HTTP on the companion's name anywhere else. Renew the certificate before it ends; the status warns 14 days ahead."
     },
     {
       "id": "cmdb-export",
