@@ -134,6 +134,8 @@ pub(crate) fn start(
                     "cluster: dropped ephemeral members no longer heard from"
                 );
             }
+            // REQ: CLU-001 (#356) — `cluster status` reads the primary from cluster.json.
+            c.record_primary_urls();
         }
     });
     Some(cluster)
@@ -1465,8 +1467,17 @@ pub(crate) fn status(cfg: &wrendns_config::Config, out: &mut impl Write) -> Exit
             m.advertise.join(", ")
         }
     );
+    // REQ: CLU-001 (#356) — the primary as the running node last recorded it; the file is rewritten
+    // at each sweep, so an empty line means it has not learned of one yet.
     if !id.is_primary() {
-        let _ = writeln!(out, "primary    {}", m.primary_urls.join(", "));
+        if m.primary_urls.is_empty() {
+            let _ = writeln!(
+                out,
+                "primary    unknown (not learned yet; the API lists the members)"
+            );
+        } else {
+            let _ = writeln!(out, "primary    {}", m.primary_urls.join(", "));
+        }
     }
     let _ = writeln!(
         out,

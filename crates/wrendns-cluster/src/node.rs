@@ -751,6 +751,20 @@ impl Identity {
         write(&id.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())
     }
 
+    /// REQ: CLU-001 (#356) — records where the primary is believed to be (`primary_urls`), so the
+    /// offline `cluster status` names the same primary as the running node. Written only when it
+    /// changed; returns whether it did.
+    pub fn save_primary_urls(&self, urls: &[String]) -> Result<bool, String> {
+        let mut id = self.reload();
+        if id.meta.primary_urls == urls {
+            return Ok(false);
+        }
+        id.meta.primary_urls = urls.to_vec();
+        let b = serde_json::to_string_pretty(&id.meta).map_err(|e| e.to_string())?;
+        write(&id.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
     /// Records how the cluster fails over (`manual` or `auto`, ADR-056).
     pub fn save_failover(&self, mode: &str) -> Result<(), String> {
         if !matches!(mode, "manual" | "auto") {
@@ -1525,6 +1539,44 @@ mod tests {
             ]),
             ["pi.lan", "fd00::1", "10.0.0.1"]
         );
+    }
+
+    // REQ: CLU-001 (#356) — the primary a replica records in `cluster.json` follows the primary it
+    // learns of, not the one it joined through; a change is written, a repeat is not.
+    #[test]
+    fn clu_001_primary_urls_recorded_in_cluster_json_follow_the_live_primary() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let p = Identity::init(a.path(), "home", vec!["https://p:8443".into()], "x").unwrap();
+        let t = p
+            .create_token_for(60, None, TokenGrants::default())
+            .unwrap();
+        let key = pki::new_node_key().unwrap();
+        let req = JoinRequest {
+            witness: false,
+            ephemeral: false,
+            secret: t.secret,
+            csr_pem: key.csr_pem.clone(),
+            advertise: vec![],
+            site: "r".into(),
+            eligible: false,
+            version: "0.1.0".into(),
+        };
+        let resp = p.accept_join(&req, None).unwrap();
+        let r = Identity::save_joined(b.path(), &key.key_pem, &resp, "r", false, vec![]).unwrap();
+        let recorded = |id: &Identity| id.reload().meta.primary_urls;
+        let moved = vec!["https://new-primary:8443".to_owned()];
+        assert!(
+            r.save_primary_urls(&moved).unwrap(),
+            "a new primary is written"
+        );
+        assert_eq!(recorded(&r), moved);
+        assert!(
+            !r.save_primary_urls(&moved).unwrap(),
+            "the same primary is not rewritten"
+        );
+        let back = vec!["https://p:8443".to_owned()];
+        assert!(r.save_primary_urls(&back).unwrap());
+        assert_eq!(recorded(&r), back);
     }
 
     // REQ: CLU-005 (ADR-1141) — a joined node keeps the ID of the node whose certificate it joined
