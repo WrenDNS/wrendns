@@ -6,9 +6,9 @@
 //!
 //! REQ: FLT-005 (T58.3, ADR-1148 point 4) — a rule's `match` kind: `subdomains` (the default),
 //! `exact` (the name only, so only the probe at the name's own start counts) or `regex` (a
-//! regular expression matched against the whole lower-case dotted name). All the regexes of a
-//! configuration are one [`NameSet`] built when it loads; a query asks the set once
-//! (allocation-free) and only a query that matches some pattern goes on to read which. Within
+//! regular expression matched against the whole dotted name). The regexes of each scope kind
+//! (everyone, groups, devices) are one automaton built when the configuration loads; a query
+//! walks only the automata its client can reach, one table step a byte, allocation-free. Within
 //! one scope a name rule beats a regex rule (it is the more specific), then allow beats block.
 //!
 //! Lookups lowercase the query name into a stack buffer and probe each suffix in a hash map
@@ -124,10 +124,75 @@ pub struct QuickRules {
     /// REQ: FLT-006 (T24.9, ADR-973) — the router names, when a rule names a device that way
     /// (else `None`: a query reads nothing extra).
     router_names: Option<Arc<RouterNames>>,
-    /// REQ: FLT-005 (T58.3) — the regex rules' patterns, compiled once per configuration; the
-    /// position in the set → the rule's index in `rules`.
-    regex: Option<NameSet>,
-    regex_rules: Vec<u32>,
+    /// REQ: FLT-005 (T58.3) — the regex rules, one automaton per scope (everyone, groups,
+    /// devices), built once per configuration.
+    regex: Vec<RegexSet>,
+}
+
+/// The regex rules of one scope kind as one automaton, and who they can apply to.
+#[derive(Debug, Clone)]
+struct RegexSet {
+    set: NameSet,
+    /// The position in the set → the rule's index in `rules`.
+    rules: Vec<u32>,
+    /// The groups, devices and networks of all its rules together; a client outside it never
+    /// reaches the automaton. `None` for the rules that apply to everyone.
+    reach: Option<RuleScope>,
+}
+
+/// The regex rules of each scope kind as automata, each with the clients it can reach.
+/// Validation built the same sets under the same limits; one that still fails leaves its rules
+/// unapplied rather than the node unstarted.
+fn regex_sets(rules: &[QuickRule], at: &[Vec<(u32, String)>; 3]) -> Vec<RegexSet> {
+    let mut out = Vec::new();
+    for (class, at) in at.iter().enumerate() {
+        let Ok(Some(set)) = NameSet::build(at.iter().map(|(_, p)| p.as_str())) else {
+            continue;
+        };
+        let idx: Vec<u32> = at.iter().map(|(i, _)| *i).collect();
+        let scopes = idx
+            .iter()
+            .filter_map(|i| rules.get(*i as usize))
+            .map(|r| &r.scope);
+        let reach = match class {
+            0 => None,
+            1 => Some(RuleScope::Groups(
+                scopes
+                    .filter_map(|s| match s {
+                        RuleScope::Groups(g) => Some(g.iter().copied()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect(),
+            )),
+            _ => {
+                let (mut clients, mut nets, mut hosts) = (Vec::new(), Vec::new(), Vec::new());
+                for s in scopes {
+                    if let RuleScope::Devices {
+                        clients: c,
+                        nets: n,
+                        hosts: h,
+                    } = s
+                    {
+                        clients.extend(c.iter().copied());
+                        nets.extend(n.iter().copied());
+                        hosts.extend(h.iter().cloned());
+                    }
+                }
+                Some(RuleScope::Devices {
+                    clients,
+                    nets,
+                    hosts,
+                })
+            }
+        };
+        out.push(RegexSet {
+            set,
+            rules: idx,
+            reach,
+        });
+    }
+    out
 }
 
 /// `example.com` → `\x07example\x03com\x00` (the wire form a query name has).
@@ -156,7 +221,7 @@ impl QuickRules {
         {
             t.router_names = Some(clients.router_names_handle());
         }
-        let mut regex_at: Vec<(u32, String)> = Vec::new();
+        let mut regex_at: [Vec<(u32, String)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for r in &cfg.rule {
             let is_regex = r.match_kind == MatchKind::Regex;
             // A regex is kept as written: lower-casing would turn `\S` into `\s`.
@@ -234,17 +299,12 @@ impl QuickRules {
                 wire: key.clone(),
             });
             if is_regex {
-                regex_at.push((idx, domain));
+                regex_at[r.scope_class()].push((idx, domain));
             } else {
                 t.by_domain.entry(xxh3_64(&key)).or_default().push(idx);
             }
         }
-        // Validation compiled the same patterns under the same limits; a set that still fails
-        // leaves the regex rules unapplied rather than the node unstarted.
-        if let Ok(set) = NameSet::build(regex_at.iter().map(|(_, p)| p.as_str())) {
-            t.regex = set;
-            t.regex_rules = regex_at.iter().map(|(i, _)| *i).collect();
-        }
+        t.regex = regex_sets(&t.rules, &regex_at);
         t
     }
 
@@ -341,30 +401,42 @@ impl QuickRules {
             }
             at += len + 1;
         }
-        // REQ: FLT-005 (T58.3) — the regex rules: one allocation-free scan of the set; only a name
-        // some pattern matches reads which ones (and may allocate).
-        if let Some(set) = &self.regex {
+        // REQ: FLT-005 (T58.3) — the regex rules: a set is walked only when its scope can reach this
+        // client, and a walk is one table step a byte, however the patterns are written. No
+        // allocation.
+        if !self.regex.is_empty() {
             let mut text_buf = [0u8; 255];
-            if let Some(text) = dotted(name, &mut text_buf)
-                && set.is_match(text)
-            {
-                for k in set.matching(text) {
-                    let Some(&i) = self.regex_rules.get(k) else {
-                        continue;
-                    };
+            let mut text_len: Option<Option<usize>> = None;
+            for rs in &self.regex {
+                if rs
+                    .reach
+                    .as_ref()
+                    .is_some_and(|s| !applies(s, who, peer, groups, host.as_deref()))
+                {
+                    continue;
+                }
+                // The dotted name is written once, and only if some set can be asked.
+                let Some(len) =
+                    *text_len.get_or_insert_with(|| dotted(name, &mut text_buf).map(<[u8]>::len))
+                else {
+                    break;
+                };
+                let t = &text_buf[..len];
+                rs.set.for_each_match(t, |k| {
+                    let Some(&i) = rs.rules.get(k) else { return };
                     let Some(r) = self.rules.get(i as usize) else {
-                        continue;
+                        return;
                     };
                     if r.expires.is_some_and(|e| now >= e)
                         || !applies(&r.scope, who, peer, groups, host.as_deref())
                     {
-                        continue;
+                        return;
                     }
                     let rank = (r.scope.rank(), 0, 0, r.allow);
                     if best.is_none_or(|(b, _)| rank > b) {
                         best = Some((rank, i));
                     }
-                }
+                });
             }
         }
         best.map(|((_, _, _, allow), rule)| QuickMatch { allow, rule })

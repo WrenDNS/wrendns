@@ -1943,6 +1943,18 @@ pub struct RuleConfig {
     pub created: Option<SafeString>,
 }
 
+impl RuleConfig {
+    /// REQ: FLT-005 (T58.3) — which of the three sets a regular-expression rule belongs to: 0 for
+    /// everyone, 1 for groups, 2 for devices (the scope the rule applies to, as the engine reads it).
+    pub fn scope_class(&self) -> usize {
+        if self.devices.is_empty() {
+            usize::from(!self.groups.is_empty())
+        } else {
+            2
+        }
+    }
+}
+
 /// What a quick rule does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

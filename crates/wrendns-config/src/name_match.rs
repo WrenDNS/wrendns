@@ -3,14 +3,20 @@
 //! of a log exclusion: a name and its subdomains (the default, and what both always meant), the
 //! name only, or a regular expression matched against the whole lower-case name.
 //!
-//! A regular expression is the `regex` crate's: linear time, no backreferences and no look-around.
-//! It is at most [`MAX_PATTERN_CHARS`] characters and compiles under [`PATTERN_SIZE_LIMIT`]; a
-//! pattern that does not is refused where it is written, with the reason. All patterns of one
-//! scope compile once, into one [`NameSet`], when a configuration loads, never per query.
+//! A regular expression is `regex-syntax`'s (no backreferences, no look-around), read as bytes
+//! with ASCII classes, `.` matching every byte, and upper case matching both. It is at most
+//! [`MAX_PATTERN_CHARS`] characters and must become a deterministic automaton under
+//! [`PATTERN_DFA_LIMIT`]: matching is then one table step per byte, whatever the pattern, so a
+//! pattern that would need too many states (`.*a.{30}`) is refused where it is written, with the
+//! reason, instead of being slow at query time. All patterns of one scope are one [`NameSet`],
+//! built when a configuration loads, never per query.
 
 use std::fmt;
 
-use regex::bytes::{RegexBuilder, RegexSet, RegexSetBuilder};
+use regex_automata::dfa::dense::{Config as DfaConfig, DFA as Dfa};
+use regex_automata::dfa::{Automaton, StartKind};
+use regex_automata::nfa::thompson;
+use regex_automata::{Anchored, Input, MatchKind as SearchKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -62,42 +68,88 @@ impl fmt::Display for MatchKind {
 /// Most characters in one pattern.
 pub const MAX_PATTERN_CHARS: usize = 256;
 
-/// The compiled size one pattern may reach (the `regex` crate's `size_limit`, in bytes).
-pub const PATTERN_SIZE_LIMIT: usize = 256 * 1024;
+/// Most regular-expression quick rules in a configuration, and most regular-expression names in
+/// the log exclusions.
+pub const MAX_REGEX_RULES: usize = 200;
 
-/// The compiled size all the patterns of one set may reach together.
-pub const SET_SIZE_LIMIT: usize = 16 * 1024 * 1024;
+/// The bytes of automaton one pattern may need (the table of its deterministic automaton).
+pub const PATTERN_DFA_LIMIT: usize = 1024 * 1024;
 
-/// The pattern as it is matched: the whole name, from its first byte to its last.
-fn anchored(pattern: &str) -> String {
-    format!(r"\A(?:{pattern})\z")
+/// The bytes of automaton all the patterns of one set may need together.
+pub const SET_DFA_LIMIT: usize = 8 * 1024 * 1024;
+
+/// The bytes the pattern's program (before it is made deterministic) may take.
+const NFA_LIMIT: usize = 256 * 1024;
+
+/// How a pattern is read: bytes, not code points (a label may hold any byte), ASCII classes
+/// (`\w` is `[0-9A-Za-z_]`), `.` matches every byte, and upper case in the pattern matches both.
+fn syntax() -> regex_automata::util::syntax::Config {
+    regex_automata::util::syntax::Config::new()
+        .unicode(false)
+        .utf8(false)
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
 }
 
-/// The one-line reason a pattern did not compile.
-fn reason(e: &regex::Error) -> String {
-    match e {
-        regex::Error::Syntax(text) => {
-            // The crate's message is a multi-line picture of the pattern; its last `error:` line
-            // is the reason.
-            let line = text
-                .lines()
-                .rev()
-                .find_map(|l| l.trim().strip_prefix("error:"))
-                .unwrap_or_else(|| text.lines().next().unwrap_or("syntax error"));
-            line.trim().to_owned()
-        }
-        regex::Error::CompiledTooBig(limit) => {
-            format!("too complex: it compiles to more than {} KiB", limit / 1024)
-        }
-        _ => "it can't be used".to_owned(),
-    }
+/// The one-line reason a pattern was refused.
+fn parse_reason(pattern: &str) -> Option<String> {
+    let e = regex_syntax::ParserBuilder::new()
+        .unicode(false)
+        .utf8(false)
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
+        .build()
+        .parse(pattern)
+        .err()?;
+    // The parser's message is a picture of the pattern; its last `error:` line is the reason.
+    let text = e.to_string();
+    let line = text
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("error:"))
+        .unwrap_or_else(|| text.lines().next().unwrap_or("syntax error"));
+    Some(line.trim().to_owned())
+}
+
+/// A deterministic automaton over `patterns` that reads a name from its first byte and reports
+/// every pattern that matches the whole of it (the table is walked once, a step a byte: the time
+/// to match cannot grow with the pattern, which is why a pattern that needs too many states is
+/// refused instead).
+fn automaton(patterns: &[&str], limit: usize, what: &str) -> Result<Dfa<Vec<u32>>, String> {
+    Dfa::builder()
+        .configure(
+            DfaConfig::new()
+                .match_kind(SearchKind::All)
+                .start_kind(StartKind::Anchored)
+                .dfa_size_limit(Some(limit))
+                .determinize_size_limit(Some(limit)),
+        )
+        .syntax(syntax())
+        .thompson(thompson::Config::new().utf8(false).nfa_size_limit(Some(NFA_LIMIT)))
+        .build_many(patterns)
+        .map_err(|e| {
+            if let Some(why) = patterns.iter().find_map(|p| parse_reason(p)) {
+                why
+            } else if e.is_size_limit_exceeded()
+                || std::error::Error::source(&e)
+                    .and_then(|s| s.downcast_ref::<thompson::BuildError>())
+                    .is_some_and(|n| n.size_limit().is_some())
+            {
+                format!(
+                    "{what} too complex to match in bounded time: it needs more than {} KiB of states (a long repetition like `{{30}}` after `.*` does that)",
+                    limit / 1024
+                )
+            } else {
+                format!("{what} can't be used: {e}")
+            }
+        })
 }
 
 /// `Ok` when `pattern` may be saved as a regular expression, else the reason in words.
 ///
 /// # Errors
-/// An empty pattern, one over [`MAX_PATTERN_CHARS`], one that does not compile (backreferences and
-/// look-around do not exist in the engine), or one over [`PATTERN_SIZE_LIMIT`] compiled.
+/// An empty pattern, one over [`MAX_PATTERN_CHARS`], one that does not parse (backreferences and
+/// look-around do not exist in the engine), or one whose automaton is over [`PATTERN_DFA_LIMIT`].
 pub fn check_pattern(pattern: &str) -> Result<(), String> {
     if pattern.is_empty() {
         return Err("the regular expression is empty".to_owned());
@@ -108,23 +160,14 @@ pub fn check_pattern(pattern: &str) -> Result<(), String> {
             "the regular expression is {chars} characters; the limit is {MAX_PATTERN_CHARS}"
         ));
     }
-    // The pattern alone first: a stray `)` would otherwise close the wrapper's group below.
-    RegexBuilder::new(pattern)
-        .size_limit(PATTERN_SIZE_LIMIT)
-        .build()
-        .map_err(|e| reason(&e))?;
-    RegexBuilder::new(&anchored(pattern))
-        .size_limit(PATTERN_SIZE_LIMIT)
-        .build()
-        .map_err(|e| reason(&e))?;
-    Ok(())
+    automaton(&[pattern], PATTERN_DFA_LIMIT, "the regular expression is").map(|_| ())
 }
 
-/// Several patterns compiled together; the index of a match is the position in the list given
-/// to [`NameSet::build`].
+/// Several patterns made one automaton; the index of a match is the position in the list given to
+/// [`NameSet::build`]. A name is matched whole, in one step per byte.
 #[derive(Clone)]
 pub struct NameSet {
-    set: RegexSet,
+    dfa: Dfa<Vec<u32>>,
     patterns: Vec<Box<str>>,
 }
 
@@ -149,13 +192,13 @@ impl NameSet {
         for p in &patterns {
             check_pattern(p).map_err(|e| format!("`{p}`: {e}"))?;
         }
-        let wrapped: Vec<String> = patterns.iter().map(|p| anchored(p)).collect();
-        let set = RegexSetBuilder::new(&wrapped)
-            .size_limit(SET_SIZE_LIMIT)
-            .build()
-            .map_err(|e| format!("the regular expressions together: {}", reason(&e)))?;
+        let dfa = automaton(
+            &patterns,
+            SET_DFA_LIMIT,
+            "the regular expressions together are",
+        )?;
         Ok(Some(Self {
-            set,
+            dfa,
             patterns: patterns.into_iter().map(Into::into).collect(),
         }))
     }
@@ -175,22 +218,50 @@ impl NameSet {
         self.patterns.is_empty()
     }
 
-    /// Whether any pattern matches the dotted lower-case name `text`. Allocation-free.
-    pub fn is_match(&self, text: &[u8]) -> bool {
-        self.set.is_match(text)
+    /// The state after the whole of `text`, if some pattern matches all of it. At most one table
+    /// step a byte, and it stops at the first byte no pattern can follow.
+    fn finish(&self, text: &[u8]) -> Option<regex_automata::util::primitives::StateID> {
+        let input = Input::new(text).anchored(Anchored::Yes);
+        let mut sid = self.dfa.start_state_forward(&input).ok()?;
+        for &b in text {
+            sid = self.dfa.next_state(sid, b);
+            if self.dfa.is_dead_state(sid) {
+                return None;
+            }
+        }
+        sid = self.dfa.next_eoi_state(sid);
+        self.dfa.is_match_state(sid).then_some(sid)
     }
 
-    /// The indexes of the patterns that match `text`, in order. Allocates; ask
-    /// [`is_match`](Self::is_match) first on a hot path.
+    /// Whether any pattern matches the whole of `text` (dotted, no final dot). Allocation-free.
+    pub fn is_match(&self, text: &[u8]) -> bool {
+        self.finish(text).is_some()
+    }
+
+    /// Calls `f` with the index of every pattern that matches the whole of `text`, in order.
+    /// Allocation-free.
+    pub fn for_each_match(&self, text: &[u8], mut f: impl FnMut(usize)) {
+        if let Some(sid) = self.finish(text) {
+            for i in 0..self.dfa.match_len(sid) {
+                f(self.dfa.match_pattern(sid, i).as_usize());
+            }
+        }
+    }
+
+    /// The indexes of the patterns that match `text`, in order (allocates; for tests and the
+    /// preview).
     pub fn matching(&self, text: &[u8]) -> Vec<usize> {
-        self.set.matches(text).into_iter().collect()
+        let mut out = Vec::new();
+        self.for_each_match(text, |i| out.push(i));
+        out.sort_unstable();
+        out
     }
 
     /// [`is_match`](Self::is_match) for a name in wire format (labels with length bytes): it is
     /// written out dotted, lower case and without the final dot, in a stack buffer.
     pub fn is_match_wire(&self, wire: &[u8]) -> bool {
         let mut buf = [0u8; 255];
-        dotted(wire, &mut buf).is_some_and(|t| self.set.is_match(t))
+        dotted(wire, &mut buf).is_some_and(|t| self.is_match(t))
     }
 }
 
@@ -266,14 +337,67 @@ mod tests {
         assert!(check_pattern(r"(?=a)b").is_err());
         let e = check_pattern(r"(\w{100}){100}").unwrap_err();
         assert!(e.contains("too complex"), "{e}");
-        // The Perl classes and case folding are in; the Unicode property tables are not.
-        let s = set(&[r"\w+\.test", r"(?i)ABC\.test"]);
-        assert!(s.is_match(b"abc.test") && s.is_match(b"x9.test"));
-        let e = check_pattern(r"\p{Greek}+").unwrap_err();
-        assert!(!e.is_empty(), "{e}");
-        // The wrapper cannot be closed early by the pattern.
-        assert!(check_pattern("a)(b").is_err());
+        // The pattern is not wrapped, so a stray `)` is what it is, and a comment is a comment.
+        let e = check_pattern("a)(b").unwrap_err();
+        assert!(!e.contains("too complex"), "{e}");
+        assert!(check_pattern("(?x) a \\. test # the name").is_ok());
+        assert!(
+            NameSet::build(["(?x) a \\. test # the name"])
+                .unwrap()
+                .unwrap()
+                .is_match(b"a.test")
+        );
         assert!(check_pattern("").is_err());
+    }
+
+    /// Time to match is a table step a byte whatever the pattern, so a pattern that needs too many
+    /// states to be a table is refused: these made the lazy engine take 0.1 to 5 ms a name.
+    #[test]
+    fn flt_005_regex_states_are_bounded() {
+        for p in [
+            r".*a.{29}",
+            r".*[a-m].{249}",
+            r"(?:i|).*a.{199}",
+            r".*[a-m].{99}",
+        ] {
+            let e = check_pattern(p).unwrap_err();
+            assert!(
+                e.contains("too complex to match in bounded time"),
+                "{p}: {e}"
+            );
+        }
+        // A short repetition, and a long one with no `.*` before it, are fine.
+        for p in [r".*a.{8}", r"^[a-z]{60}\.test$", r"^([a-z0-9-]+\.)*a.{12}$"] {
+            assert!(check_pattern(p).is_ok(), "{p}");
+        }
+        // Many fine patterns together can be too much for one set.
+        let many: Vec<String> = (0..200).map(|i| format!(r".*a{i}.{{7}}b{i}")).collect();
+        let r = NameSet::build(many.iter().map(String::as_str));
+        assert!(
+            r.is_ok() || r.unwrap_err().contains("together"),
+            "a set is built or refused whole"
+        );
+    }
+
+    /// Names are bytes: `.` matches a raw newline and a byte that is not UTF-8; classes are ASCII;
+    /// upper case in a pattern matches both cases.
+    #[test]
+    fn flt_005_regex_reads_names_as_bytes() {
+        let s = set(&[
+            r".*\.tracker\.com",
+            r"^ABC\.test$",
+            r"\w+\.test",
+            r"(?-i)^Y\.test$",
+        ]);
+        assert!(s.is_match(b"\xff.tracker.com"));
+        assert!(s.is_match(b"a\nb.tracker.com"));
+        assert_eq!(s.matching(b"abc.test"), vec![1, 2]);
+        assert_eq!(s.matching(b"x9_.test"), vec![2]);
+        assert_eq!(s.matching(b"y.test"), vec![2], "(?-i) turns it off");
+        assert_eq!(s.matching(b"Y.test"), vec![2, 3]);
+        let wire = b"\x04\xffabc\x07tracker\x03com\x00";
+        assert!(s.is_match_wire(wire));
+        assert!(check_pattern(r"\bword\b").is_ok());
     }
 
     #[test]

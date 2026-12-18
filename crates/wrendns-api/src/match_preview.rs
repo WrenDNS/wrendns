@@ -10,9 +10,30 @@ use axum::extract::{Query, State};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use crate::auth::routes::principal;
 use crate::model::QueryParams;
+use crate::problem::Code;
 use crate::problem::Problem;
 use crate::{Shared, blocking, pick, request_backend};
+
+/// REQ: FLT-005 (T58.3) — at most this many previews per person in ten seconds: each reads the
+/// newest 1,000 logged queries (the form asks again after a pause in typing).
+const PREVIEWS_PER_TEN_SECONDS: usize = if cfg!(test) { 1000 } else { 20 };
+
+fn admit(user: i64) -> Result<(), Problem> {
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+    static ASKED: Mutex<Vec<(i64, Instant)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = Instant::now();
+    asked.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(10));
+    if asked.iter().filter(|(u, _)| *u == user).count() >= PREVIEWS_PER_TEN_SECONDS {
+        return Err(Problem::new(Code::RateLimited, "too many previews")
+            .hint("Wait a few seconds, then type again."));
+    }
+    asked.push((user, now));
+    Ok(())
+}
 
 /// How many of the newest logged queries one preview reads.
 pub const PREVIEW_ROWS: usize = 1000;
@@ -74,16 +95,24 @@ pub struct MatchPreview {
 #[utoipa::path(get, path = "/api/v1/queries/match-preview", tag = "queries", params(MatchPreviewParams),
     responses((status = 200, body = MatchPreview, description = "The matching names."),
         (status = 400, body = Problem, description = "The pattern is not valid, with the reason."),
+        (status = 429, body = Problem, description = "More than 20 previews in ten seconds."),
         (status = 503, body = Problem, description = "The query log is off.")))]
 pub(crate) async fn match_preview(
     State(shared): State<Shared>,
+    ext: axum::http::Extensions,
     Query(p): Query<MatchPreviewParams>,
 ) -> Result<Json<MatchPreview>, Problem> {
-    let matcher = Matcher::new(p.kind.as_deref(), &p.pattern)?;
+    admit(principal(&ext)?.user_id)?;
     let b = pick(&request_backend(&shared), p.scope.as_deref())?;
     let now_us = b.now_unix_seconds().saturating_mul(1_000_000) + 1_000_000;
-    let q = QueryParams::default();
-    let page = blocking(move || b.queries(&q, 0, now_us, PREVIEW_ROWS)).await?;
+    // The pattern is built and the rows are read and searched off the async runtime.
+    let (kind, pattern) = (p.kind, p.pattern);
+    let (matcher, page) = blocking(move || {
+        let matcher = Matcher::new(kind.as_deref(), &pattern)?;
+        let page = b.queries(&QueryParams::default(), 0, now_us, PREVIEW_ROWS)?;
+        Ok((matcher, page))
+    })
+    .await?;
     let mut counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut scanned = 0u64;
     for row in page.items.iter().take(PREVIEW_ROWS) {
@@ -116,7 +145,7 @@ pub(crate) async fn match_preview(
 enum Matcher {
     Exact(String),
     Under(String),
-    Regex(wrendns_config::NameSet),
+    Regex(Box<wrendns_config::NameSet>),
 }
 
 impl Matcher {
@@ -131,12 +160,10 @@ impl Matcher {
             })?,
         };
         if kind == wrendns_config::MatchKind::Regex {
-            wrendns_config::check_pattern(pattern)
-                .map_err(|why| Problem::invalid(format!("`pattern`: {why}")))?;
             let set = wrendns_config::NameSet::build([pattern])
                 .map_err(|why| Problem::invalid(format!("`pattern`: {why}")))?
                 .ok_or_else(|| Problem::invalid("`pattern`: empty"))?;
-            return Ok(Self::Regex(set));
+            return Ok(Self::Regex(Box::new(set)));
         }
         let name = wrendns_config::lower_name(pattern.trim_start_matches("*."));
         if name.is_empty() || name.len() > 253 || name.contains([' ', '/', '*']) {
@@ -168,6 +195,15 @@ impl Matcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flt_005_regex_preview_is_limited_per_person() {
+        for _ in 0..PREVIEWS_PER_TEN_SECONDS {
+            admit(9_001).unwrap();
+        }
+        assert!(admit(9_001).is_err(), "the next one is refused");
+        assert!(admit(9_002).is_ok(), "another person is not");
+    }
 
     #[test]
     fn flt_005_regex_preview_matchers() {

@@ -5,13 +5,17 @@
   // pattern the server would refuse shows the reason. Nothing is changed.
   import { api, ApiError, type S } from '../api';
 
-  let { entries }: { entries: { kind: string; pattern: string }[] } = $props();
+  let { entries, id = `match-preview-${Math.random().toString(36).slice(2, 8)}` }: { entries: { kind: string; pattern: string }[]; id?: string } = $props();
+
+  // How many patterns are previewed at once (the server limits how often a person may ask).
+  const max = 3;
+  const skipped = $derived(Math.max(0, entries.filter((e) => e.pattern.trim()).length - max));
 
   type Row = { kind: string; pattern: string; res?: S['MatchPreview']; error?: string };
   let rows = $state<Row[]>([]);
 
   $effect(() => {
-    const list = entries.filter((e) => e.pattern.trim()).slice(0, 5);
+    const list = entries.filter((e) => e.pattern.trim()).slice(0, max);
     if (!list.length) {
       rows = [];
       return;
@@ -38,19 +42,24 @@
   const shown = 8;
 </script>
 
-{#each rows as r (r.kind + r.pattern)}
-  <div class="small" data-testid="match-preview">
-    <code>{r.pattern}</code>:
-    {#if r.error}
-      <span class="bad-text" data-testid="match-preview-error">{r.error}</span>
-    {:else if r.res}
-      {#if r.res.names.length === 0}
-        <span class="muted">matches none of the last {r.res.scanned} logged queries.</span>
-      {:else}
-        matches {r.res.names.length}{r.res.more ? '+' : ''} of {r.res.distinctNames} names ({r.res.matchedQueries} of {r.res.scanned}
-        recent queries):
-        <span class="mono">{r.res.names.slice(0, shown).map((n) => n.name).join(', ')}{r.res.names.length > shown ? ', …' : ''}</span>
+<div id={id} role="status" aria-live="polite" data-testid="match-preview-box">
+  {#each rows as r, i (i)}
+    <div class="small" data-testid="match-preview">
+      <code>{r.pattern}</code>:
+      {#if r.error}
+        <span class="bad-text" data-testid="match-preview-error">{r.error}</span>
+      {:else if r.res}
+        {#if r.res.names.length === 0}
+          <span class="muted">matches none of the last {r.res.scanned} logged queries.</span>
+        {:else}
+          matches {r.res.names.length}{r.res.more ? '+' : ''} of {r.res.distinctNames} names ({r.res.matchedQueries} of {r.res.scanned}
+          recent queries):
+          <span class="mono">{r.res.names.slice(0, shown).map((n) => n.name).join(', ')}{r.res.names.length > shown ? ', …' : ''}</span>
+        {/if}
       {/if}
-    {/if}
-  </div>
-{/each}
+    </div>
+  {/each}
+  {#if skipped > 0}
+    <div class="muted small">Previewing the first {max} patterns; the other {skipped} are checked when you apply.</div>
+  {/if}
+</div>

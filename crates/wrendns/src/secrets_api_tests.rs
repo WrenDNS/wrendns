@@ -497,6 +497,17 @@ pub(crate) async fn pair_features(
     replica_version: &str,
     features: Option<Vec<String>>,
 ) -> Pair {
+    pair_both_features(version, replica_version, None, features).await
+}
+
+/// [`pair_features`], the primary announcing `primary_features` too (`None`: every feature this
+/// build knows): a replica's view of an older primary.
+pub(crate) async fn pair_both_features(
+    version: &str,
+    replica_version: &str,
+    primary_features: Option<Vec<String>>,
+    features: Option<Vec<String>>,
+) -> Pair {
     use wrendns_cluster::net::{dial, join, serve};
     use wrendns_cluster::node::{Identity, JoinRequest, TokenGrants};
     let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -517,6 +528,9 @@ pub(crate) async fn pair_features(
         )
         .unwrap();
     let primary = Cluster::new(pid, version);
+    if let Some(f) = primary_features {
+        primary.set_features(f);
+    }
     let (stop_tx, stop) = tokio::sync::watch::channel(false);
     tokio::spawn(serve(Arc::clone(&primary), addr, stop.clone()));
     let key = wrendns_cluster::pki::new_node_key().unwrap();

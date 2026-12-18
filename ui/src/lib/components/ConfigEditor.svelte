@@ -549,9 +549,10 @@
                 placeholder={f.placeholder}
                 aria-label={f.label}
                 bind:value={texts[f.key]}
+                aria-describedby={f.matchPreview ? `preview-${f.key}` : undefined}
                 disabled={f.enabledWhen ? !f.enabledWhen(editing.values) : false}
               ></textarea>
-              {#if f.matchPreview}<MatchPreview entries={f.matchPreview(texts[f.key] ?? '')} />{/if}
+              {#if f.matchPreview && canPerm('querylog', 'read')}<MatchPreview id={`preview-${f.key}`} entries={f.matchPreview(texts[f.key] ?? '')} />{/if}
             {:else if f.type === 'lines'}
               <textarea
                 rows="4"

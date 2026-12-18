@@ -16038,6 +16038,16 @@
               }
             }
           },
+          "429": {
+            "description": "More than 20 previews in ten seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The query log is off.",
             "content": {

@@ -576,6 +576,16 @@ fn exclusions(cfg: &Config, r: &mut Report<'_>) {
             );
         }
     }
+    if log_regex.len() > crate::MAX_REGEX_RULES {
+        r.err(
+            "exclusions.log.names",
+            format!(
+                "at most {} names may be regular expressions ({} are)",
+                crate::MAX_REGEX_RULES,
+                log_regex.len()
+            ),
+        );
+    }
     if let Err(why) = crate::NameSet::build(log_regex.iter().copied()) {
         r.err("exclusions.log.names", why);
     }
@@ -1577,7 +1587,7 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
         .map(|c| c.name.to_ascii_lowercase())
         .collect();
     let mut ids = HashSet::new();
-    let mut regex_domains: Vec<&str> = Vec::new();
+    let mut regex_domains: [Vec<&str>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (i, rule) in cfg.rule.iter().enumerate() {
         let p = format!("rule[{i}]");
         if rule.id.is_empty() || !ids.insert(rule.id.as_str()) {
@@ -1590,7 +1600,7 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
         if rule.match_kind == crate::MatchKind::Regex {
             // REQ: FLT-005 (T58.3, ADR-1148 point 4) — a regular expression, refused with the reason.
             match crate::check_pattern(&rule.domain) {
-                Ok(()) => regex_domains.push(rule.domain.as_str()),
+                Ok(()) => regex_domains[rule.scope_class()].push(rule.domain.as_str()),
                 Err(why) => r.err(format!("{p}.domain"), why),
             }
         } else if d.is_empty()
@@ -1633,8 +1643,21 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
         }
     }
     // The regular expressions of all the rules compile as one set when the configuration loads.
-    if let Err(why) = crate::NameSet::build(regex_domains.iter().copied()) {
-        r.err("rule", why);
+    // Each of the three sets (everyone, groups, devices) is one automaton, as the engine builds them.
+    let total: usize = regex_domains.iter().map(Vec::len).sum();
+    if total > crate::MAX_REGEX_RULES {
+        r.err(
+            "rule",
+            format!(
+                "at most {} quick rules may be regular expressions ({total} are)",
+                crate::MAX_REGEX_RULES
+            ),
+        );
+    }
+    for set in &regex_domains {
+        if let Err(why) = crate::NameSet::build(set.iter().copied()) {
+            r.err("rule", why);
+        }
     }
 }
 

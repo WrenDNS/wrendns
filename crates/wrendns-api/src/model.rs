@@ -2915,6 +2915,15 @@ pub struct CacheFlushResult {
     pub nodes: Vec<CacheFlushNode>,
 }
 
+/// REQ: FLT-005 (T58.3) — a rule's `match` is sent on (to a primary, stored) only when it names a
+/// kind other than the default: an older primary refuses the key, and a plain rule must still reach it.
+#[allow(clippy::ref_option)] // serde's `skip_serializing_if` passes `&Option<_>`
+fn match_is_default(m: &Option<String>) -> bool {
+    m.as_deref()
+        .map(str::trim)
+        .is_none_or(|k| k.is_empty() || k == "subdomains")
+}
+
 /// REQ: FLT-005 (T6.12, ADR-067) — a quick rule to create or replace
 /// (`PUT /api/v1/rules/{id}`).
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -2930,7 +2939,7 @@ pub struct RuleInput {
     pub domain: String,
     /// What `domain` matches: `subdomains` (the name and everything under it; the default),
     /// `exact` (only the name) or `regex`.
-    #[serde(default, rename = "match")]
+    #[serde(default, rename = "match", skip_serializing_if = "match_is_default")]
     #[schema(example = "subdomains")]
     pub match_kind: Option<String>,
     /// Device names, IPs, or CIDRs it applies to.

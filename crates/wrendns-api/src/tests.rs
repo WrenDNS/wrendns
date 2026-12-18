@@ -7572,3 +7572,29 @@ async fn flt_005_regex_preview_lists_the_matching_logged_names() {
         "{v}"
     );
 }
+
+/// REQ: FLT-005, CLU-010 (T58.3) - a rule body that names no kind (or the default) carries no
+/// `match` key when it is forwarded to a primary: an older primary refuses the key.
+#[test]
+fn flt_005_a_plain_rule_body_has_no_match_key() {
+    use crate::model::RuleInput;
+    let plain: RuleInput =
+        serde_json::from_value(serde_json::json!({"action": "block", "domain": "a.example"}))
+            .unwrap();
+    assert!(serde_json::to_value(&plain).unwrap().get("match").is_none());
+    let spelled: RuleInput = serde_json::from_value(
+        serde_json::json!({"action": "block", "domain": "a.example", "match": "subdomains"}),
+    )
+    .unwrap();
+    assert!(
+        serde_json::to_value(&spelled)
+            .unwrap()
+            .get("match")
+            .is_none()
+    );
+    let regex: RuleInput = serde_json::from_value(
+        serde_json::json!({"action": "block", "domain": "a", "match": "regex"}),
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_value(&regex).unwrap()["match"], "regex");
+}

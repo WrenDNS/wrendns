@@ -11,6 +11,7 @@
   import ErrorNote from './ErrorNote.svelte';
   import Picker from './Picker.svelte';
   import MatchPreview from './MatchPreview.svelte';
+  import { canPerm } from '../session.svelte';
   import SimulationCard from './SimulationCard.svelte';
   import { isRouterKey, routerKey, routerLabel, routerLabelOf } from '../router-name';
   import { isHashed } from '../icons/map';
@@ -33,6 +34,9 @@
 
   // One datalist per form: the page can hold the new-rule form and an edit form together.
   const listId = `quick-devices-${Math.random().toString(36).slice(2, 8)}`;
+  // The preview reads the query log: only for a person who may.
+  const previewId = `${listId}-preview`;
+  const canPreview = $derived(canPerm('querylog', 'read'));
 
   let action = $state<'allow' | 'block'>('allow');
   let name = $state('');
@@ -167,6 +171,7 @@
       <option value="regex">regular expression</option>
     </select>
     <input class="grow mono" aria-label={match === 'regex' ? 'Regular expression' : 'Domain'}
+      aria-describedby={match === 'regex' && canPreview ? previewId : undefined}
       placeholder={match === 'regex' ? '^([a-z0-9-]+\\.)*events\\.data\\.microsoft\\.com$' : 'game.example.com'} bind:value={name} required />
   </div>
   <div class="row">
@@ -205,14 +210,14 @@
     {#if rule}<button type="button" class="link" onclick={oncancel}>Cancel</button>{/if}
   </div>
   <p class="muted small">
-    {#if match === 'regex'}Matched against the whole lower-case name; at most 256 characters, no backreferences or look-around.
+    {#if match === 'regex'}Matched against the whole name; at most 256 characters, no backreferences or look-around.
     {:else if match === 'exact'}Only this name.
     {:else}Includes subdomains.{/if} Decides before any list. Devices may keep an old answer for a few minutes.{#if rule} Saving keeps who made the
     rule and when.{/if}
   </p>
   <ErrorNote {error} />
   {#if saved && !rule}<div class="notice ok small" data-testid="quick-rule-saved">{saved}</div>{/if}
-  {#if match === 'regex' && name.trim()}<MatchPreview entries={[{ kind: match, pattern: name }]} />{/if}
+  {#if match === 'regex' && name.trim() && canPreview}<MatchPreview id={previewId} entries={[{ kind: match, pattern: name }]} />{/if}
   {#if name.trim() && (scope !== 'device' || who.trim())}<SimulationCard run={simulateRule} />{/if}
 </form>
 

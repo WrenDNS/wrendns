@@ -325,6 +325,82 @@ fn flt_005_regex_cost() {
     }
 }
 
+/// REQ: FLT-005 (T58.3) — the worst case the limits allow: 253-byte random names against regex
+/// rules built to make an engine work hardest (a class, then a repetition after `.*`, at the most
+/// the state limit lets through), every rule for one device. Time a query takes from a client the
+/// rules do not reach, and from one they do. Run on demand:
+/// `cargo test --release -p wrendns-policy regex_worst_case -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing measurement, not a check"]
+#[allow(clippy::cast_precision_loss)] // nanoseconds, for display
+fn flt_005_regex_worst_case() {
+    use std::fmt::Write as _;
+    // Largest repetition after `.*` that the state limit lets through (it is refused above).
+    let widest = (1..40)
+        .rev()
+        .find(|n| wrendns_config::check_pattern(&format!(r".*[a-m].{{{n}}}x")).is_ok())
+        .expect("some width is allowed");
+    println!("widest `.*[a-m].{{n}}x` allowed: n = {widest}");
+    let pattern = |i: usize| format!(".*[a-m].{{{widest}}}x{}", "y".repeat(i % 5));
+    // The most such rules one set takes (more are refused, as the write would).
+    let count = [200usize, 100, 50, 25, 12, 6, 3, 1]
+        .into_iter()
+        .find(|n| {
+            let p: Vec<String> = (0..*n).map(pattern).collect();
+            wrendns_config::NameSet::build(p.iter().map(String::as_str)).is_ok()
+        })
+        .expect("one rule fits");
+    println!("most worst-case rules one set takes: {count}");
+    let mut rules = String::new();
+    for i in 0..count {
+        let _ = writeln!(
+            rules,
+            "[[rule]]\nid = \"h{i}\"\naction = \"block\"\ndomain = '{}'\nmatch = \"regex\"\ndevices = [\"192.0.2.{}\"]",
+            pattern(i),
+            i % 250 + 1
+        );
+    }
+    // Four labels of 61 random letters: 247 bytes dotted.
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut label = || {
+        (0..61)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (b'a' + (x % 23) as u8) as char
+            })
+            .collect::<String>()
+    };
+    let names: Vec<Vec<u8>> = (0..64)
+        .map(|_| q(&format!("{}.{}.{}.{}", label(), label(), label(), label())))
+        .collect();
+    let s = setup(&rules);
+    for (what, ip) in [
+        ("a client no rule reaches", GUEST),
+        ("a client whose device the rules name", "192.0.2.1"),
+    ] {
+        let peer: IpAddr = ip.parse().unwrap();
+        let who = s
+            .table
+            .identify(peer, None, None, &s.neighbors, crate::Workloads::none());
+        let groups = s.table.group_ids(who).to_vec();
+        let n = 200_000u32;
+        let t = std::time::Instant::now();
+        for i in 0..n {
+            let name = &names[(i as usize) % names.len()];
+            std::hint::black_box(
+                s.rules
+                    .decide(std::hint::black_box(name), who, peer, &groups, 0),
+            );
+        }
+        let ns = t.elapsed().as_nanos() as f64 / f64::from(n);
+        println!(
+            "{count} worst-case regex rules, 247-byte names, {what}: {ns:8.1} ns per decision"
+        );
+    }
+}
+
 // REQ: FLT-006 (T24.9, ADR-973) — a quick rule for a router name applies to the address that name
 // is given now, to no other, and stops once the name is gone.
 #[test]

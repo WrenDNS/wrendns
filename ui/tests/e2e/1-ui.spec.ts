@@ -2563,7 +2563,7 @@ test('flt_005 regex quick rule: refusal, preview and effect', async () => {
   // The browser logs the preview's 400 as a resource error: the refusal is what this test expects.
   for (let i = problems.length - 1; i >= 0; i--) if (/status of 400 \(/.test(problems[i])) problems.splice(i, 1);
   await pattern.fill('^ads\\.e2e\\.test$');
-  await expect(form.getByTestId('match-preview')).toBeVisible();
+  await expect(form.getByTestId('match-preview')).toContainText('ads.e2e.test');
   await expect(form.getByTestId('match-preview-error')).toHaveCount(0);
   await form.getByRole('combobox', { name: 'Applies to' }).selectOption('everyone');
   await form.getByRole('button', { name: 'Save rule' }).click();
@@ -6002,7 +6002,11 @@ test('obs_903 regex log exclusion from Settings', async () => {
   await names.fill('regex a(b');
   await expect(page.getByTestId('match-preview-error')).toContainText('unclosed group');
   for (let i = problems.length - 1; i >= 0; i--) if (/status of 400 \(/.test(problems[i])) problems.splice(i, 1);
+  // The same line twice must not break the list.
+  await names.fill('regex ^rx-[a-z]+\\.cache\\.e2e\\.test$\nregex ^rx-[a-z]+\\.cache\\.e2e\\.test$');
+  await expect(page.getByTestId('match-preview').first()).toContainText('rx-before.cache.e2e.test');
   await names.fill('regex ^rx-[a-z]+\\.cache\\.e2e\\.test$');
+  await expect(page.getByTestId('match-preview')).toHaveCount(1);
   await expect(page.getByTestId('match-preview')).toContainText('rx-before.cache.e2e.test');
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await expect(page.getByTestId('entry-preview')).toBeVisible();

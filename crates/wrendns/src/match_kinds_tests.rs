@@ -11,7 +11,7 @@ use serde_json::json;
 use wrendns_cluster::gate::Feature;
 
 use crate::credential_tests::harness_in;
-use crate::secrets_api_tests::{GATE, pair, pair_features};
+use crate::secrets_api_tests::{GATE, pair, pair_both_features, pair_features};
 
 const DOMAIN: &str = "[local]\ndevice_domain = \"home.arpa\"\n";
 const MS: &str = r"^([a-z0-9-]+\.)*events\.data\.microsoft\.com$";
@@ -253,4 +253,46 @@ async fn flt_005_match_kinds_wait_for_every_members_build() {
         wrendns_config::MatchKind::Regex
     );
     let _ = new.stop.send(true);
+}
+
+/// A replica of this build with a primary of an older one: the replica says 409 `upgrade_required`
+/// itself, before it forwards (the older primary would answer 400 "unknown field"), and a plain
+/// rule still goes through and carries no `match` key.
+#[tokio::test]
+async fn flt_005_a_replica_refuses_match_kinds_an_older_primary_would_not_read() {
+    let _turn = GATE.lock().await;
+    let old = pair_both_features("1.1.0-edge.40", "1.1.0", Some(without_match_kinds()), None).await;
+    let rh = harness_in(DOMAIN, Some(Arc::clone(&old.replica)));
+    crate::http::serve_peers(&rh.src);
+    let ph = harness_in(DOMAIN, Some(Arc::clone(&old.primary)));
+    crate::http::serve_peers(&ph.src);
+    for body in [
+        json!({ "action": "block", "domain": MS, "match": "regex" }),
+        json!({ "action": "block", "domain": "example.org", "match": "exact" }),
+    ] {
+        let (s, _, v) = rh.call("PUT", "/api/v1/rules/m", Some(&body)).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["code"], "upgrade_required", "{v}");
+        assert!(
+            v["detail"]
+                .as_str()
+                .unwrap()
+                .contains("version 1.1.0-edge.40"),
+            "{v}"
+        );
+    }
+    let names = json!({ "log": { "names": [{ "name": MS, "match": "regex" }] } });
+    let (s, _, v) = rh
+        .call("PUT", "/api/v1/exclusions/default", Some(&names))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    // A plain rule is forwarded, with and without the default kind spelled out.
+    for body in [
+        json!({ "action": "block", "domain": "example.org" }),
+        json!({ "action": "block", "domain": "example.net", "match": "subdomains" }),
+    ] {
+        let (s, _, v) = rh.call("PUT", "/api/v1/rules/plain", Some(&body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let _ = old.stop.send(true);
 }
