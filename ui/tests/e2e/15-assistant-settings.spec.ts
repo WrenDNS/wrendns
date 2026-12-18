@@ -68,13 +68,16 @@ test('agt_904 an admin turns the assistant on with a monthly cap', async () => {
   expect(v.settings.monthly_cap_usd).toBe(12);
   expect(v.dailyBudgetEffectiveUsd).toBeCloseTo(2.4);
   await expect(card().getByTestId('assistant-daily')).toHaveAttribute('placeholder', /2\.40/);
-  await expect(card().getByTestId('assistant-usage')).toContainText('spent of $12.00');
+  await expect(card().getByTestId('assistant-usage')).toContainText('spent on this node since it started, of $12.00');
+  // Until the cluster-wide count lands, the card says the caps are counted per node.
+  await expect(card().getByTestId('assistant-per-node')).toContainText('on each node separately');
 });
 
 test('agt_904 the card has its help topic', async () => {
   await page.goto('/#/settings?tab=assistant');
   await card().getByRole('button', { name: 'Help: Set up the troubleshooting assistant' }).click();
   await expect(page.getByTestId('help-panel')).toContainText('assistant.anthropic_key');
+  await expect(page.getByTestId('help-panel')).toContainText('counted on each node separately');
   await page.keyboard.press('Escape');
 });
 
@@ -97,10 +100,10 @@ test('agt_904 the routes refuse an API token', async () => {
 test('agt_904 budgets below one call are flagged and refused with the reason', async () => {
   await page.goto('/#/');
   await page.goto('/#/settings?tab=assistant');
-  await expect(card().getByTestId('assistant-floor')).toContainText('$0.4250');
+  await expect(card().getByTestId('assistant-floor')).toContainText('$0.8250');
   await expect(card().getByTestId('assistant-enabled')).toBeChecked();
   await expect(card().getByTestId('assistant-floor-warning')).toHaveCount(0);
-  // A $2 cap leaves a default daily budget of $0.40, under one call's $0.425.
+  // A $2 cap leaves a default daily budget of $0.40, under one call's $0.825.
   await card().getByTestId('assistant-cap').fill('2');
   await expect(card().getByTestId('assistant-floor-warning')).toContainText('20 % of the cap');
   await card().getByTestId('assistant-save').click();
@@ -173,7 +176,7 @@ function view(over: Record<string, unknown> = {}) {
       pricesChecked: '2026-12-18',
       pricesStale: false,
       usage: { month: '2026-12', monthSpentUsd: 1.25, monthReservedUsd: 0, today: [], allowanceInUse: false, allowanceSpentUsd: 0 },
-      callFloorUsd: 0.425,
+      callFloorUsd: 0.825,
       conversationFloorUsd: 0.34,
       remoteChat: false,
       remoteApprove: false,
@@ -225,7 +228,7 @@ test('agt_904 the usage view shows each person, the allowance and a stale table'
   await mockView(v);
   await page.goto('/#/');
   await page.goto('/#/settings?tab=assistant');
-  await expect(card().getByTestId('assistant-usage')).toContainText('$3.50 spent of $10.00');
+  await expect(card().getByTestId('assistant-usage')).toContainText('$3.50 spent on this node since it started, of $10.00');
   await expect(card().getByTestId('assistant-usage')).toContainText('$0.4000 reserved by running calls');
   await expect(card().getByTestId('assistant-allowance')).toContainText('local allowance');
   await expect(card().getByTestId('assistant-today')).toContainText('0.7500');

@@ -4,8 +4,10 @@
 //! case reserved at the price table's ceiling from the primary's ledgers (or this node's local
 //! allowance when the primary is unreachable), the call, and its settlement. 429 and 529 are
 //! retried twice after `retry-after`, each retry reserving again; nothing else is retried. The
-//! worst case reads the input twice (a refusal fallback bills its own pass,
-//! [`price::INPUT_PASSES`]), and a cancelled call settles its reservation as a cut stream.
+//! month's and the day's reservation reads the input twice and writes the output twice (a refusal
+//! fallback bills its own passes, [`price::INPUT_PASSES`] and [`price::OUTPUT_PASSES`]), a
+//! failure after the request was sent keeps the whole reservation (it may have been billed), and
+//! a cancelled call settles its reservation as a cut stream.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -163,8 +165,9 @@ pub(crate) async fn call(
             used: plan.conversation_spent,
         }));
     }
-    // The month and the day, at the ceiling: a fallback may answer from a dearer model.
-    let worst = price::worst_case(est, plan.max_tokens, &price::ceiling());
+    // The month and the day, at the ceiling: a fallback may answer from a dearer model, and a
+    // refusal mid-output bills output on both attempts (`price::reservation`).
+    let worst = price::reservation(est, plan.max_tokens);
     let mut attempt = 0;
     loop {
         attempt += 1;

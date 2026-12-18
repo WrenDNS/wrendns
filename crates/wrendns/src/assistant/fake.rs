@@ -33,6 +33,9 @@ pub(crate) enum Reply {
     Stall(Vec<String>),
     /// A status with headers and a body.
     Status(u16, Vec<(&'static str, String)>, String),
+    /// The request is read in full, then the connection is closed with no response at all (the
+    /// API got the request; the client never learns what it did).
+    Hangup,
 }
 
 /// A request the fake server got.
@@ -87,7 +90,7 @@ impl Fake {
                     let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
                         let (seen, queue, key) =
                             (Arc::clone(&seen), Arc::clone(&queue), Arc::clone(&key));
-                        async move { Ok::<_, Infallible>(answer(req, &seen, &queue, &key).await) }
+                        async move { answer(req, &seen, &queue, &key).await }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(tcp), svc)
@@ -100,6 +103,25 @@ impl Fake {
 }
 
 async fn answer(
+    req: Request<Incoming>,
+    seen: &Mutex<Vec<Seen>>,
+    queue: &Mutex<VecDeque<Reply>>,
+    key: &str,
+) -> Result<Response<Chan>, std::io::Error> {
+    let r = respond(req, seen, queue, key).await;
+    // A service error makes hyper close the connection without writing a response.
+    if r.status().as_u16() == HANGUP {
+        return Err(std::io::Error::other("hang up"));
+    }
+    Ok(r)
+}
+
+/// The status [`respond`] gives for [`Reply::Hangup`]; [`answer`] turns it into a closed
+/// connection.
+const HANGUP: u16 = 599;
+
+/// The reply to one request.
+async fn respond(
     req: Request<Incoming>,
     seen: &Mutex<Vec<Seen>>,
     queue: &Mutex<VecDeque<Reply>>,
@@ -179,6 +201,7 @@ async fn answer(
         }
         Some(Reply::Sse(chunks)) => stream(chunks, false),
         Some(Reply::Stall(chunks)) => stream(chunks, true),
+        Some(Reply::Hangup) => status(HANGUP, &[], ""),
         None => status(
             500,
             &[],

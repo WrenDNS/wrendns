@@ -194,7 +194,7 @@
       </label>
     </fieldset>
     <p class="small muted" data-testid="assistant-floor">
-      One call reserves up to {usd(view.status.callFloorUsd)} (16,000 output tokens at the dearest rate): while it is on, the
+      One call reserves up to {usd(view.status.callFloorUsd)} (16,000 output tokens on each of a refusal fallback's two attempts, at the dearest rate): while it is on, the
       monthly cap and each person's daily budget must hold at least that, and a conversation budget at least
       {usd(view.status.conversationFloorUsd)}.
     </p>
@@ -240,8 +240,13 @@
     </div>
 
     <h4>Usage</h4>
+    <div class="notice warn small" role="note" data-testid="assistant-per-node">
+      For now the monthly cap and each person's daily budget are counted on each node separately, in memory: every node
+      may spend up to the cap, and a restart (an upgrade too) starts its count again. Until the cluster-wide count lands,
+      set a spend limit in the Anthropic Console as the cap that holds.
+    </div>
     <p class="small" data-testid="assistant-usage">
-      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent of
+      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent on this node since it started, of
       {txt(draft.monthly_cap_usd) ? usd(Number(draft.monthly_cap_usd)) : 'no cap'}{#if view.status.usage.monthReservedUsd > 0},
         {usd(view.status.usage.monthReservedUsd)} reserved by running calls{/if}.
       {#if view.status.usage.allowanceInUse}

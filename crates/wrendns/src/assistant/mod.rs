@@ -107,9 +107,7 @@ pub(crate) fn status(
             allowance_in_use: b.primary_unreachable,
             allowance_spent_usd: dollars(a.month_spent),
         },
-        call_floor_usd: wrendns_config::assistant::call_floor_usd(
-            wrendns_config::assistant::CEILING_RATES_USD_PER_MTOK,
-        ),
+        call_floor_usd: wrendns_config::assistant::reservation_floor_usd(),
         conversation_floor_usd: wrendns_config::assistant::call_floor_usd(
             wrendns_config::assistant::DEAREST_MODEL_RATES_USD_PER_MTOK,
         ),

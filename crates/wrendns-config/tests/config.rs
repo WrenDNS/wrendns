@@ -3488,3 +3488,19 @@ header_refs = { x-api-key = "assistant.other" }
         .replace("assistant.other", "otlp");
     assert!(load_str(&ok).is_ok(), "{:?}", load_str(&ok).err());
 }
+
+/// REQ: AGT-904, API-913 (T59.2) - `[api] assistant_remote_approve` needs `assistant_remote_chat`
+/// in the configuration file too, not only in the guarded row.
+#[test]
+fn agt_904_remote_approve_needs_remote_chat_in_the_file() {
+    let errs = load_str("[api]\nassistant_remote_approve = true\n").unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.path == "api.assistant_remote_approve"
+            && e.message.contains("assistant_remote_chat")),
+        "{errs:?}"
+    );
+    assert!(
+        load_str("[api]\nassistant_remote_chat = true\nassistant_remote_approve = true\n").is_ok()
+    );
+    assert!(load_str("[api]\nassistant_remote_chat = true\n").is_ok());
+}

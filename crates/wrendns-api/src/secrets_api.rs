@@ -523,10 +523,11 @@ fn refuse_relayed_secret(ext: &axum::http::Extensions) -> Result<(), Problem> {
     Ok(())
 }
 
-/// REQ: AGT-904 (T59.2; ADR-1149 decision 2; design section 5 items 1 to 3) - the assistant's
-/// Anthropic key is set or cleared only from a session signed in within the last 10 minutes (403
-/// `reauth_required`; a token, Basic credential or companion never has one). The name is compared
-/// trimmed and case-folded, so `assistant.anthropic_key ` or a case variant gets the same gate.
+/// REQ: AGT-904 (T59.2; ADR-1149 decision 2; design section 5 items 1 to 3) - a secret reserved
+/// for the assistant (its Anthropic key, and every other name under `assistant.`) is set or
+/// cleared only from a session signed in within the last 10 minutes (403 `reauth_required`; a
+/// token, Basic credential or companion never has one). The name is compared trimmed and
+/// case-folded, so `assistant.anthropic_key `, `Assistant.Other` or a case variant gets the gate.
 /// The relay refusal of every secret write ([`refuse_relayed_secret`]) runs before this.
 async fn assistant_key_gate(
     auth: &Arc<Auth>,
@@ -534,7 +535,7 @@ async fn assistant_key_gate(
     p: &Principal,
     name: &str,
 ) -> Result<(), Problem> {
-    if !wrendns_config::assistant::is_anthropic_key_name(name) {
+    if !wrendns_config::assistant::is_assistant_secret_name(name) {
         return Ok(());
     }
     let (a2, p2, now) = (Arc::clone(auth), p.clone(), backend.now_unix_seconds());

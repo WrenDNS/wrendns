@@ -103,6 +103,7 @@ pub(crate) fn validate(
     cluster(cfg, &mut r);
     secret_references(cfg, &mut r);
     assistant_secret_references(cfg, &mut r);
+    assistant_remote(cfg, &mut r);
     discovery(cfg, &mut r);
     cmdb(cfg, &mut r);
     cmdb_feed(cfg, &mut r);
@@ -3407,6 +3408,19 @@ fn assistant_secret_references(cfg: &Config, r: &mut Report<'_>) {
         r.err(
             at,
             "this secret is reserved for the assistant, which sends it only to the Anthropic API; a credential field can't name it (store this service's own credential under another name)",
+        );
+    }
+}
+
+/// REQ: AGT-904, API-913 (T59.2; design section 11.1) - approving the assistant's proposals
+/// through the cloud relay needs chatting through it: `[api] assistant_remote_approve` without
+/// `assistant_remote_chat` is refused here as it is by the guarded row `assistant-remote`, so the
+/// configuration file can't hold a combination the UI could not repair.
+fn assistant_remote(cfg: &Config, r: &mut Report<'_>) {
+    if cfg.api.assistant_remote_approve && !cfg.api.assistant_remote_chat {
+        r.err(
+            "api.assistant_remote_approve",
+            "approving the assistant's proposals through the remote connection needs `assistant_remote_chat = true` too",
         );
     }
 }

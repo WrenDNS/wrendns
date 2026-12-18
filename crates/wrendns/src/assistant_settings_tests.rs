@@ -334,11 +334,14 @@ async fn agt_904_raising_the_cap_needs_a_recent_sign_in() {
 async fn agt_904_the_key_needs_a_recent_sign_in_whatever_its_spelling() {
     let h = harness("");
     let body = json!({"value": KEY_VALUE, "kind": "text"});
-    // An admin token, with the exact, a padded and a case-changed name: 403 reauth_required.
+    // An admin token, with the exact, a padded and a case-changed name, and any other name
+    // reserved for the assistant (`assistant.*`): 403 reauth_required.
     for name in [
         "assistant.anthropic_key",
         "%20assistant.anthropic_key%20",
         "Assistant.Anthropic_KEY",
+        "assistant.other",
+        "Assistant.Later_Key",
     ] {
         let (s, _, v) = h
             .call("PUT", &format!("/api/v1/secrets/{name}"), Some(&body))
@@ -558,7 +561,7 @@ async fn agt_904_budgets_below_one_call_are_refused_with_the_reason() {
             Some(&b),
         )
     };
-    // A $2 cap: the default daily budget (20 %, $0.40) holds no call at the ceiling ($0.425).
+    // A $2 cap: the default daily budget (20 %, $0.40) holds no reservation at the ceiling ($0.825).
     let (s, v, _) = send(&h, put(settings(Some(2.0), true))).await;
     assert!(s.is_client_error(), "{s} {v}");
     let text = v.to_string();

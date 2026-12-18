@@ -37,8 +37,9 @@ pub fn is_assistant_secret_name(name: &str) -> bool {
 /// REQ: AGT-904 (T59.2; design section 9) - the floor of one call's worst-case reservation, in US
 /// dollars, at a model's rates: a minimal prompt of [`FLOOR_PROMPT_TOKENS`] read twice (the
 /// refusal fallback's second input pass) at the cache-write rate, and [`CALL_MAX_TOKENS`] of
-/// output. A budget or cap below it refuses every call, so the settings refuse it. The node's
-/// price table must agree (`agt_904_call_floor_matches_the_price_table` in the node crate).
+/// output (twice for the month and the day, [`RESERVED_OUTPUT_PASSES`]). A budget or cap below it
+/// refuses every call, so the settings refuse it. The node's price table must agree
+/// (`agt_904_call_floor_matches_the_price_table` in the node crate).
 pub const CALL_MAX_TOKENS: u64 = 16_000;
 /// The smallest prompt a call carries (tool list, system prompt and a short message).
 pub const FLOOR_PROMPT_TOKENS: u64 = 2_000;
@@ -50,11 +51,32 @@ pub const CEILING_RATES_USD_PER_MTOK: (f64, f64) = (6.25, 25.0);
 /// output), at which the conversation budget is checked.
 pub const DEAREST_MODEL_RATES_USD_PER_MTOK: (f64, f64) = (5.0, 20.0);
 
-/// One call's worst case at `(cache_write, output)` dollars per million tokens.
+/// How many times one call's output is reserved from the month and the day: a refusal mid-output
+/// bills the first model's output, and the fallback model writes up to `max_tokens` again (design
+/// section 4). The conversation budget counts one pass, at the requested model's price.
+pub const RESERVED_OUTPUT_PASSES: u64 = 2;
+
+/// One call's worst case at `(cache_write, output)` dollars per million tokens, with one output
+/// pass: the conversation budget's floor at the dearest model a conversation asks for.
 pub fn call_floor_usd(rates: (f64, f64)) -> f64 {
+    floor_usd(rates, 1)
+}
+
+/// REQ: AGT-904 (T59.2; design section 9) - one call's reservation from the month and the day at
+/// the price table's ceiling: the prompt read twice and [`CALL_MAX_TOKENS`] of output on
+/// [`RESERVED_OUTPUT_PASSES`] passes ($0.825). A monthly cap or daily budget below it refuses
+/// every call.
+pub fn reservation_floor_usd() -> f64 {
+    floor_usd(CEILING_RATES_USD_PER_MTOK, RESERVED_OUTPUT_PASSES)
+}
+
+fn floor_usd(rates: (f64, f64), output_passes: u64) -> f64 {
     // REQ: AGT-904 - token counts far below 2^52, exact in f64.
     #[allow(clippy::cast_precision_loss)]
-    let (input, output) = ((2 * FLOOR_PROMPT_TOKENS) as f64, CALL_MAX_TOKENS as f64);
+    let (input, output) = (
+        (2 * FLOOR_PROMPT_TOKENS) as f64,
+        (output_passes * CALL_MAX_TOKENS) as f64,
+    );
     (input * rates.0 + output * rates.1) / 1_000_000.0
 }
 
@@ -235,7 +257,7 @@ impl AssistantConfig {
 
 impl AssistantConfig {
     fn floor_problems(&self, out: &mut Vec<(&'static str, String)>) {
-        let at_ceiling = call_floor_usd(CEILING_RATES_USD_PER_MTOK);
+        let at_ceiling = reservation_floor_usd();
         let per_conversation = call_floor_usd(DEAREST_MODEL_RATES_USD_PER_MTOK);
         if let Some(c) = self.monthly_cap_usd
             && c < at_ceiling
@@ -243,7 +265,7 @@ impl AssistantConfig {
             out.push((
                 "assistant.monthly_cap_usd",
                 format!(
-                    "at least ${at_ceiling:.3}: one call reserves up to that (16,000 output tokens at the dearest rate), so a smaller cap refuses every call"
+                    "at least ${at_ceiling:.3}: one call reserves up to that (16,000 output tokens on each of a refusal fallback's two attempts, at the dearest rate), so a smaller cap refuses every call"
                 ),
             ));
         }
@@ -351,7 +373,9 @@ mod tests {
         };
         let fields =
             |c: AssistantConfig| -> Vec<&str> { c.problems().into_iter().map(|p| p.0).collect() };
-        // One call: 4,000 input tokens at $6.25 and 16,000 output at $25 per million = $0.425.
+        // One call's reservation from the month and the day: 4,000 input tokens at $6.25 and
+        // 2 x 16,000 output (a refusal fallback's two attempts) at $25 per million = $0.825.
+        assert!((reservation_floor_usd() - 0.825).abs() < 1e-9);
         assert!((call_floor_usd(CEILING_RATES_USD_PER_MTOK) - 0.425).abs() < 1e-9);
         assert!((call_floor_usd(DEAREST_MODEL_RATES_USD_PER_MTOK) - 0.34).abs() < 1e-9);
         // The review's cases: a $0.10 conversation budget, a $2 cap (daily default $0.40).
@@ -364,14 +388,20 @@ mod tests {
         assert_eq!(two[0].0, "assistant.daily_budget_usd");
         assert!(two[0].1.contains("20 %"), "{}", two[0].1);
         assert_eq!(fields(on(0.30, None, 0.5)), ["assistant.monthly_cap_usd"]);
+        assert_eq!(fields(on(0.80, None, 0.5)), ["assistant.monthly_cap_usd"]);
         assert_eq!(
-            fields(on(20.0, Some(0.2), 0.5)),
+            fields(on(20.0, Some(0.8), 0.5)),
             ["assistant.daily_budget_usd"]
         );
         // Enough for one call everywhere: accepted (the default $0.50 conversation budget too).
-        assert_eq!(on(2.2, None, 0.5).problems(), Vec::<(&str, String)>::new());
+        assert_eq!(on(4.2, None, 0.5).problems(), Vec::<(&str, String)>::new());
         assert_eq!(
-            on(1.0, Some(0.5), 0.34).problems(),
+            fields(on(4.0, None, 0.5)),
+            ["assistant.daily_budget_usd"],
+            "a $4 cap's default day ($0.80) is under one reservation"
+        );
+        assert_eq!(
+            on(1.0, Some(0.83), 0.34).problems(),
             Vec::<(&str, String)>::new()
         );
         // Off, the floors don't apply (the stored values do nothing).

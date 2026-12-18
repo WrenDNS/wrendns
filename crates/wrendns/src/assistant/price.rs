@@ -176,13 +176,36 @@ pub(crate) fn response_cost(
 /// own pass over the same input (design section 4: the cost is summed over `usage.iterations`).
 pub(crate) const INPUT_PASSES: u64 = 2;
 
-/// The worst case of one call: every input token written to the cache (the dearest input rate)
-/// on each of [`INPUT_PASSES`] passes, and `max_tokens` of output, at `p`.
+/// How many times one call's output may be billed: a refusal mid-output bills what the first
+/// model wrote, and the fallback model then writes up to `max_tokens` again (design section 4).
+/// The month and the day are reserved for both ([`reservation`]); the conversation budget is
+/// checked at one pass at the requested model's price (design section 9, T59.1).
+pub(crate) const OUTPUT_PASSES: u64 = wrendns_config::assistant::RESERVED_OUTPUT_PASSES;
+
+/// The worst case of one call at `p` with one output pass: every input token written to the
+/// cache (the dearest input rate) on each of [`INPUT_PASSES`] passes, and `max_tokens` of output.
+/// The conversation budget is checked against it at the requested model's price.
 pub(crate) fn worst_case(input_tokens: u64, max_tokens: u64, p: &Price) -> u64 {
     input_tokens
         .saturating_mul(INPUT_PASSES)
         .saturating_mul(p.cache_write.max(p.input))
         .saturating_add(max_tokens.saturating_mul(p.output))
+}
+
+/// REQ: AGT-904 (T59.2; design section 9) - what one call reserves from the month and the day:
+/// the input on [`INPUT_PASSES`] passes and `max_tokens` of output on [`OUTPUT_PASSES`] passes,
+/// at the table's ceiling. A refusal fallback that bills output on both attempts, at any model
+/// the table holds, settles within it, so a call the caps admit never passes them.
+pub(crate) fn reservation(input_tokens: u64, max_tokens: u64) -> u64 {
+    let c = ceiling();
+    input_tokens
+        .saturating_mul(INPUT_PASSES)
+        .saturating_mul(c.cache_write.max(c.input))
+        .saturating_add(
+            max_tokens
+                .saturating_mul(OUTPUT_PASSES)
+                .saturating_mul(c.output),
+        )
 }
 
 /// A rough count of the tokens in a request body: a byte count over 3, rounded up (the
@@ -280,9 +303,10 @@ mod tests {
         );
     }
 
-    /// REQ: AGT-904 - the settings' floor (`wrendns_config::assistant::call_floor_usd`) is the
-    /// worst case of a minimal call at this table's ceiling and at the dearest model a
-    /// conversation asks for, so a budget the settings accept holds at least one call.
+    /// REQ: AGT-904 - the settings' floors are a minimal call's reservation at this table's
+    /// ceiling (`reservation_floor_usd`, for the month and the day) and its worst case at the
+    /// dearest model a conversation asks for (`call_floor_usd`), so a budget the settings accept
+    /// holds at least one call.
     #[test]
     fn agt_904_call_floor_matches_the_price_table() {
         use wrendns_config::assistant as a;
@@ -310,8 +334,8 @@ mod tests {
             assert!(price_of(m.id()).0.output <= o.output, "{}", m.id());
         }
         assert_eq!(a::CALL_MAX_TOKENS, super::super::request::MAX_TOKENS);
-        let floor = worst_case(a::FLOOR_PROMPT_TOKENS, a::CALL_MAX_TOKENS, &c);
-        assert!((usd(floor) - a::call_floor_usd(a::CEILING_RATES_USD_PER_MTOK)).abs() < 1e-9);
+        let floor = reservation(a::FLOOR_PROMPT_TOKENS, a::CALL_MAX_TOKENS);
+        assert!((usd(floor) - a::reservation_floor_usd()).abs() < 1e-9);
         let conv = worst_case(a::FLOOR_PROMPT_TOKENS, a::CALL_MAX_TOKENS, &o);
         assert!((usd(conv) - a::call_floor_usd(a::DEAREST_MODEL_RATES_USD_PER_MTOK)).abs() < 1e-9);
     }
@@ -323,6 +347,13 @@ mod tests {
         // 16,000 output: 2 x $0.0375 + $0.16.
         assert_eq!(worst_case(15_000, 16_000, &s), 2 * 37_500_000 + 160_000_000);
         assert_eq!(worst_case(u64::MAX, 2, &s), u64::MAX);
+        // The month's and the day's reservation: the input twice and the output twice at the
+        // ceiling ($6.25 and $25 per million): 2 x $0.09375 + 2 x $0.40.
+        assert_eq!(
+            reservation(15_000, 16_000),
+            2 * 93_750_000 + 2 * 400_000_000
+        );
+        assert_eq!(reservation(1, u64::MAX), u64::MAX);
         assert_eq!(estimate_tokens(10), 4);
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         let checked = days_from_civil(2026, 12, 18);

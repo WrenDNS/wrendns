@@ -391,13 +391,108 @@ async fn agt_904_401_is_not_retried_and_the_key_is_in_no_error() {
         "error",
         &json!({"type": "error", "error": {"type": "api_error", "message": format!("bad {KEY} and {real}")}}),
     ));
+    // What `on_event` (the browser's feed in T59.3) gets is masked before the callback.
     let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
-    let r = run(&f, &books, &plan(roomy())).await.unwrap_err();
+    let c = client(&f);
+    let mut fed = Vec::new();
+    let mut on = |e: &super::sse::Event| fed.push(e.clone());
+    let r = call(&c, &key(), &books, &plan(roomy()), &|| NOW, &mut on)
+        .await
+        .unwrap_err();
     let shown = format!("{r:?}");
     assert!(
         !shown.contains(KEY) && !shown.contains("PlantedShape"),
         "{shown}"
     );
+    assert!(fed.iter().any(|e| e.event == "error"), "{fed:?}");
+    for e in &fed {
+        assert!(
+            !e.data.contains(KEY) && !e.data.contains("PlantedShape"),
+            "on_event got an unmasked key: {e:?}"
+        );
+    }
+    // A text delta that quotes both keys: the callback gets it masked (the assembled message keeps
+    // the blocks as the API sent them, for passing back unchanged).
+    let f = Fake::start(
+        KEY,
+        vec![Reply::Sse(text_reply(
+            "claude-sonnet-5-5",
+            &format!("echo {KEY} {real}"),
+            10,
+            10,
+        ))],
+    )
+    .await;
+    let c = client(&f);
+    let mut fed = Vec::new();
+    let mut on = |e: &super::sse::Event| fed.push(e.clone());
+    call(&c, &key(), &books, &plan(roomy()), &|| NOW, &mut on)
+        .await
+        .unwrap();
+    assert!(
+        fed.iter().any(|e| e.event == "content_block_delta"),
+        "{fed:?}"
+    );
+    for e in &fed {
+        assert!(
+            !e.data.contains(KEY) && !e.data.contains("PlantedShape"),
+            "on_event got an unmasked key: {e:?}"
+        );
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&e.data).is_ok(),
+            "{e:?}"
+        );
+    }
+}
+
+/// REQ: AGT-904 (design section 9) - a connection that fails after the request was sent, before
+/// any response, may have been billed: the call keeps its whole reservation (charged as a cut
+/// stream is), is not retried, and nothing stays reserved.
+#[tokio::test]
+async fn agt_904_a_failure_after_the_request_was_sent_keeps_its_reservation() {
+    let f = Fake::start(KEY, vec![Reply::Hangup]).await;
+    let books = Mutex::new(Books::default());
+    let p = plan(roomy());
+    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
+    let r = run(&f, &books, &p).await.unwrap_err();
+    let Failure::Call { error, charged } = &r else {
+        panic!("{r:?}")
+    };
+    assert!(matches!(error, CallError::Sent(_)), "{r:?}");
+    assert!(error.maybe_billed() && !error.retryable());
+    assert_eq!(*charged, worst, "maybe billed: the reservation is kept");
+    assert_eq!(
+        f.count(),
+        1,
+        "the API got the request; it was not sent again"
+    );
+    assert_eq!(spent(&books), (worst, 0));
+    // A connection refused before anything was sent is not billed.
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let c = Client::new(
+        Endpoint::from_base(&format!("http://{closed}")).unwrap(),
+        crate::node_resolver::shared(),
+    )
+    .unwrap();
+    let books = Mutex::new(Books::default());
+    let mut on = |_: &super::sse::Event| {};
+    let r = call(&c, &key(), &books, &p, &|| NOW, &mut on)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            r,
+            Failure::Call {
+                error: CallError::Connect(_),
+                charged: 0
+            }
+        ),
+        "{r:?}"
+    );
+    assert_eq!(spent(&books), (0, 0));
 }
 
 #[tokio::test]
@@ -545,11 +640,7 @@ async fn agt_904_a_cut_stream_keeps_its_reservation() {
     let books = Mutex::new(Books::default());
     let p = plan(roomy());
     let r = run(&f, &books, &p).await.unwrap_err();
-    let worst = price::worst_case(
-        price::estimate_tokens(p.body.len()),
-        p.max_tokens,
-        &price::ceiling(),
-    );
+    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
     let Failure::Call {
         error: CallError::Cut { partial, .. },
         charged,
@@ -703,11 +794,7 @@ async fn agt_904_a_costlier_fallback_is_reserved_at_the_ceiling_and_priced_at_it
     let books = Mutex::new(Books::default());
     let p = plan(roomy());
     // The month cap must hold the reservation at the ceiling: one nano-dollar under it refuses.
-    let worst = price::worst_case(
-        price::estimate_tokens(p.body.len()),
-        p.max_tokens,
-        &price::ceiling(),
-    );
+    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
     let mut q = p.clone();
     q.caps = Caps {
         month: worst - 1,
@@ -764,16 +851,17 @@ async fn agt_904_local_allowance_when_the_primary_is_unreachable() {
     );
 }
 
-/// REQ: AGT-904 (design section 4) - a refusal fallback bills the input twice (the first attempt
-/// and the fallback's own pass): the reservation holds both, so a month cap that admits the call
-/// is never passed when it settles.
+/// REQ: AGT-904 (design sections 4 and 9) - a refusal fallback bills the input twice (the first
+/// attempt and the fallback's own pass) and, when the refusal comes mid-output, the output twice
+/// (what the first model wrote, then up to `max_tokens` from the fallback): the reservation holds
+/// both, so a month and day cap that admit the call are never passed when it settles.
 #[tokio::test]
-async fn agt_904_the_reservation_covers_a_fallbacks_second_input_pass() {
+async fn agt_904_the_reservation_covers_a_fallbacks_input_and_output_on_both_attempts() {
     let p = plan(roomy());
     let est = price::estimate_tokens(p.body.len());
-    let worst = price::worst_case(est, p.max_tokens, &price::ceiling());
-    // Both passes write the whole prompt to the cache at the ceiling's rate; the fallback answers
-    // with all 16,000 output tokens.
+    let worst = price::reservation(est, p.max_tokens);
+    // Both passes write the whole prompt to the cache at the ceiling's rate; the first model
+    // writes all 16,000 output tokens before it is refused, and the fallback all 16,000 again.
     let s = vec![
         ev(
             "message_start",
@@ -790,7 +878,7 @@ async fn agt_904_the_reservation_covers_a_fallbacks_second_input_pass() {
         ev(
             "message_delta",
             &json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": p.max_tokens, "iterations": [
-                {"type": "message", "model": "claude-opus-5", "cache_creation_input_tokens": est, "output_tokens": 0},
+                {"type": "message", "model": "claude-opus-5", "cache_creation_input_tokens": est, "output_tokens": p.max_tokens},
                 {"type": "fallback_message", "model": "claude-opus-5", "cache_creation_input_tokens": est, "output_tokens": p.max_tokens}
             ]}}),
         ),
@@ -804,7 +892,11 @@ async fn agt_904_the_reservation_covers_a_fallbacks_second_input_pass() {
         day: worst,
     };
     let d = run(&f, &books, &q).await.unwrap();
-    assert_eq!(d.cost.nanos, 2 * est * 6_250 + p.max_tokens * 25_000);
+    assert_eq!(d.cost.nanos, 2 * est * 6_250 + 2 * p.max_tokens * 25_000);
+    assert_eq!(
+        d.cost.nanos, worst,
+        "the worst case is exactly what was reserved"
+    );
     let (month, reserved) = spent(&books);
     assert!(
         month <= q.caps.month,
@@ -822,11 +914,7 @@ async fn agt_904_caps_count_earlier_spending() {
     let f = Fake::start(KEY, vec![ok(), ok(), ok()]).await;
     let books = Mutex::new(Books::default());
     let p = plan(roomy());
-    let worst = price::worst_case(
-        price::estimate_tokens(p.body.len()),
-        p.max_tokens,
-        &price::ceiling(),
-    );
+    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
     let first = run(&f, &books, &p).await.unwrap().cost.nanos;
     // Ann's day: what she spent plus one more worst case, less a nano-dollar, refuses.
     let mut q = p.clone();
@@ -875,11 +963,7 @@ async fn agt_904_in_flight_reservations_count_and_a_cancelled_call_settles() {
     .await;
     let books = std::sync::Arc::new(Mutex::new(Books::default()));
     let p = plan(roomy());
-    let worst = price::worst_case(
-        price::estimate_tokens(p.body.len()),
-        p.max_tokens,
-        &price::ceiling(),
-    );
+    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
     let task = {
         let (c, b, p) = (client(&f), std::sync::Arc::clone(&books), p.clone());
         tokio::spawn(async move {

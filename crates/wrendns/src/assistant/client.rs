@@ -122,8 +122,12 @@ pub(crate) enum CallError {
     },
     /// A 3xx: never followed.
     Redirect(u16),
-    /// Resolving, connecting or the TLS handshake failed.
+    /// Resolving, connecting or the TLS handshake failed, or the request could not be built:
+    /// nothing was sent.
     Connect(String),
+    /// The request was being sent, or was sent, and the connection failed before the response's
+    /// status arrived. The API may have started the generation and billed it.
+    Sent(String),
     /// The stream ended, broke, or sent an `error` event before `message_stop`; what had arrived.
     Cut { partial: Box<Message>, why: String },
     /// No bytes for [`IDLE`].
@@ -148,12 +152,18 @@ impl CallError {
         }
     }
 
-    /// Whether the call may have been billed: a stream that started and did not finish keeps its
-    /// whole reservation (design section 9).
+    /// Whether the call may have been billed: a request that may have reached the API and a
+    /// stream that started and did not finish keep their whole reservation (design section 9).
+    /// Only a failure before anything was sent ([`Self::Connect`], [`Self::Redirect`]) or an
+    /// error status the API answered with is known not to be billed.
     pub(crate) fn maybe_billed(&self) -> bool {
         matches!(
             self,
-            Self::Cut { .. } | Self::Idle { .. } | Self::Deadline { .. } | Self::TooLarge { .. }
+            Self::Sent(_)
+                | Self::Cut { .. }
+                | Self::Idle { .. }
+                | Self::Deadline { .. }
+                | Self::TooLarge { .. }
         )
     }
 }
@@ -213,7 +223,9 @@ impl Client {
     }
 
     /// Sends one request body (JSON, already holding `"stream": true`) and assembles the stream.
-    /// `on_event` sees each event as it arrives (for the browser's stream in T59.3).
+    /// `on_event` sees each event as it arrives (for the browser's stream in T59.3), masked first
+    /// ([`super::mask::mask_event`]): the key sent and any `sk-ant-` key never reach it, and an
+    /// `error` event's text is masked as a returned error's is.
     #[allow(clippy::too_many_lines)] // connect, send, read the stream: one call's path
     pub(crate) async fn send(
         &self,
@@ -252,7 +264,8 @@ impl Client {
         let first_by = (Instant::now() + idle).min(deadline);
         let resp = match tokio::time::timeout_at(first_by, sender.send_request(req)).await {
             Ok(Ok(r)) => r,
-            Ok(Err(e)) => return Err(CallError::Connect(format!("sending: {e}"))),
+            // REQ: AGT-904 (design section 9) - the body may have been written: maybe billed.
+            Ok(Err(e)) => return Err(CallError::Sent(format!("sending: {e}"))),
             Err(_) => {
                 let partial = Box::default();
                 return Err(if first_by >= deadline {
@@ -320,7 +333,7 @@ impl Client {
                 });
             }
             for ev in events.drain(..) {
-                on_event(&ev);
+                on_event(&super::mask::mask_event(&ev, key.0.as_str()));
                 match acc.apply(&ev) {
                     Step::More => {}
                     Step::Done => return Ok(acc.finish()),

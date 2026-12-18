@@ -36,6 +36,39 @@ pub(crate) fn mask_key(text: &str, key: &str) -> String {
     }
 }
 
+/// REQ: AGT-904 (T59.2; design section 5 item 5) - a stream event as the caller's `on_event` gets
+/// it: an `error` event's data masked as error text is ([`mask_key`]); any other event with the
+/// key sent replaced and every `sk-ant-` key masked, which keeps its JSON valid. An event with
+/// neither is passed through unchanged (no copy).
+pub(crate) fn mask_event<'a>(
+    ev: &'a super::sse::Event,
+    key: &str,
+) -> std::borrow::Cow<'a, super::sse::Event> {
+    use std::borrow::Cow;
+    let k = key.trim();
+    let has_key = k.len() >= 8 && ev.data.contains(k);
+    if ev.event == "error" {
+        return Cow::Owned(super::sse::Event {
+            event: ev.event.clone(),
+            data: mask_key(&ev.data, key),
+        });
+    }
+    if !has_key && !ev.data.contains("sk-ant-") {
+        return Cow::Borrowed(ev);
+    }
+    let replaced = if has_key {
+        ev.data.replace(k, "[masked]")
+    } else {
+        ev.data.clone()
+    };
+    let mut data = String::with_capacity(replaced.len());
+    mask_keys(&replaced, &mut data);
+    Cow::Owned(super::sse::Event {
+        event: ev.event.clone(),
+        data,
+    })
+}
+
 fn mask_keys(text: &str, out: &mut String) {
     let mut rest = text;
     while let Some(at) = rest.find("sk-ant-") {
@@ -80,5 +113,41 @@ mod tests {
         assert_eq!(mask("plain text"), "plain text");
         assert_eq!(public_message(401), public_message(403));
         assert_ne!(public_message(500), "");
+    }
+
+    #[test]
+    fn agt_904_events_are_masked_before_the_caller_sees_them() {
+        use super::super::sse::Event;
+        let key = "planted-model-key-5a1f";
+        let e = |event: &str, data: &str| Event {
+            event: event.into(),
+            data: data.into(),
+        };
+        // An error event: the key, a real-shape key and an x-api-key line are masked.
+        let err = e(
+            "error",
+            "{\"error\":{\"message\":\"bad planted-model-key-5a1f sk-ant-api03-Zz9\"}}\nx-api-key: secret",
+        );
+        let m = mask_event(&err, key);
+        assert!(!m.data.contains(key) && !m.data.contains("Zz9") && !m.data.contains("secret"));
+        // A text delta that quotes the key: replaced, the JSON still parses.
+        let d = e(
+            "content_block_delta",
+            &serde_json::json!({"delta": {"text": format!("{key} and sk-ant-api03-Abc")}})
+                .to_string(),
+        );
+        let m = mask_event(&d, key);
+        assert!(
+            !m.data.contains(key) && !m.data.contains("Abc"),
+            "{}",
+            m.data
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&m.data).is_ok());
+        // Nothing to mask: the very event, no copy.
+        let plain = e("ping", "{\"type\":\"ping\"}");
+        assert!(matches!(
+            mask_event(&plain, key),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }
