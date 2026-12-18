@@ -35,7 +35,8 @@
   });
 
   const o = $derived(updates.overview);
-  const r = $derived(o?.rollout ?? null);
+  // REQ: API-910 (#339) - until the status carries a rollout just started, the start answer's.
+  const r = $derived(o?.rollout ?? updates.started ?? null);
   const nodeOf = (id: string) => o?.nodes.find((n) => n.node === id);
   const name = (id: string) => nodeOf(id)?.site || id;
   const guardOf = (id: string) => cluster?.nodes.find((n) => n.nodeId === id || (id === 'local' && n.thisNode));

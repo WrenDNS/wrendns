@@ -13,7 +13,13 @@ import { navigate, route } from './router.svelte';
 export const updates = $state({
   overview: null as S['UpdateOverview'] | null,
   error: null as unknown,
+  /** The rollout the start answered with (REQ: API-910, #339), until the overview carries it. */
+  started: null as S['UpdateRolloutInfo'] | null,
+  startedAt: 0,
 });
+
+/** How long the start answer stands in for a status that does not carry the rollout yet. */
+const STARTED_GRACE_MS = 120_000;
 
 /** Reads the status (viewers and up); a failure keeps the last answer. */
 export async function refreshUpdates(): Promise<void> {
@@ -23,6 +29,20 @@ export async function refreshUpdates(): Promise<void> {
   } catch (e) {
     updates.error = e;
   }
+  const carried = updates.overview?.rollout;
+  if (updates.started && (carried?.id === updates.started.id || Date.now() - updates.startedAt > STARTED_GRACE_MS)) {
+    updates.started = null;
+  }
+}
+
+/**
+ * REQ: API-910 (#339) - a replica's start is forwarded to the primary, and the rollout reaches the
+ * replica's status with the next heartbeat. The start answer is the rollout, so the progress view
+ * shows it at once rather than "No update is under way" for those seconds.
+ */
+export function noteStarted(r: S['UpdateRolloutInfo']): void {
+  updates.started = r;
+  updates.startedAt = Date.now();
 }
 
 /** Which view of the update chunk is open. */
