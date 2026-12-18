@@ -2094,9 +2094,17 @@ A quick rule allows or blocks a site, and everything under it, for one device, a
 **How they decide:**
 - Quick rules decide **before any list**, on the next query. The lists aren't recompiled.
 - When several match, a rule for the **device** beats a rule for its **group**, which beats a rule for **everyone**.
-- Within one of those, the more specific site wins (`docs.example.com` over `example.com`), then allow over block.
+- Within one of those, the more specific site wins (`docs.example.com` over `example.com`; for the same name an exact rule over a subdomains rule), then allow over block. A rule that names a site beats a regular-expression rule in the same scope; of two regular-expression rules, allow beats block.
 - They also decide CNAME targets, so blocking `videos.example` catches a name that's a CNAME to it.
 - A group whose blocking is paused gets no blocks from quick rules either.
+
+**What a rule matches (`match`):**
+- `subdomains` (the default, and what every rule before this option meant): the name and everything under it.
+- `exact`: only that name, not its subdomains.
+- `regex`: a regular expression, matched against the **whole name** as WrenDNS holds it (lower case, dotted, no final dot; an internationalized name is in its `xn--` form). It is read as bytes with ASCII classes (`\w` is `[0-9A-Za-z_]`), `.` matches every byte (a raw newline or a byte that is not UTF-8 too), and upper case in the pattern matches both cases (`(?-i)` turns that off), so `\S` keeps its meaning. Unicode is refused: `(?u)`, `\p{..}` and Unicode classes. It is at most 256 characters, with no backreferences or look-around, and it must become a table of states under a size limit, so that matching is one step a byte whatever the pattern: `.*a.{30}` (a long repetition after `.*`) is refused, with the reason, where `.*a.{8}` is fine. At most 200 quick rules, and 200 log-exclusion names, may be regular expressions. `^([a-z0-9-]+\.)*events\.data\.microsoft\.com$` blocks `mobile.events.data.microsoft.com` and `events.data.microsoft.com`, and not `events.data.microsoft.com.example`. Explain and the query log name the expression that matched.
+- The quick rule form has a **Match** choice, and for a regular expression it shows, before you save, which of the last 1,000 logged names the pattern matches (`GET /api/v1/queries/match-preview?match=regex&pattern=...`, viewer role).
+- The regular expressions of each scope (everyone, groups, devices) are one automaton, built once when the configuration loads and checked together; a query reaches only the automata of its own client's scopes. Measured per query, 200 expressions that match nothing cost about 0.1 µs more than 200 name rules (a query one of them blocks, about 0.15 µs more), and the worst the limits allow (50 expressions at the widest repetition, 247-byte names, a client they apply to) costs 0.8 µs.
+- **In a cluster**, `exact` and `regex` rules (and `names` in the log exclusions) wait until every member runs a build that knows them: the API answers 409 `upgrade_required` naming the member, and a config-file reload that adds one is held the same way. A rule that keeps the default is never held.
 
 **Expiry and history:**
 - A rule with an end time stops applying at that moment on every node, by each node's clock (the Cluster page flags clock drift).
@@ -2117,10 +2125,16 @@ In a config file (useful with GitOps), `[[rule]]` takes the same fields. The API
 [[rule]]
 id = "kids-videos"
 action = "block"                 # or "allow"
-domain = "videos.example.com"    # and its subdomains
+domain = "videos.example.com"    # and its subdomains (match = "exact" for this name only)
 groups = ["kids"]                # or devices = ["Mom phone", "192.168.1.40"]; neither = everyone
 expires = "2026-10-06T07:00:00Z" # optional (RFC 3339)
 note = "school night"
+
+[[rule]]
+id = "ms-telemetry"
+action = "block"
+domain = '^([a-z0-9-]+\.)*events\.data\.microsoft\.com$'   # a regular expression (single quotes keep the backslashes)
+match = "regex"
 ```
 Through the API (operators, or agent tokens with `config:write:rules`):
 ```sh
@@ -3719,10 +3733,14 @@ Some queries you want counted but not listed: the node's own lookups. keepalived
 own_lookups = true                          # loopback and this node's own addresses
 clients = ["kitchen-tablet", "10.20.0.0/24"]  # device names, addresses or networks
 domains = ["localhost", "*.lan"]            # localhost is that name only; *.lan is every name under lan
+
+[[exclusions.log.names]]                    # a name with a match kind (ADR-1148)
+name = '^([a-z0-9-]+\.)*events\.data\.microsoft\.com$'
+match = "regex"                             # "subdomains" (the default), "exact" or "regex"
 ```
 - **What stays out:** the query log, the live view and the event sinks. **What still counts:** the dashboard, top lists, device pages, anomalies, the live map and Prometheus (`wrendns_queries_total`). `wrendns_queries_log_excluded_total` counts what the log skipped. To remove a query from the statistics too, use `[exclusions]` above (ADR-1014).
 - **`own_lookups`** (off by default) covers `127.0.0.0/8`, `::1`, the addresses this node's listeners are bound to, `WRENDNS_NODE_IPS` (the Helm chart sets it), and the address the kernel would use to reach the outside. It does not cover the addresses of other nodes or of the gateway.
-- **Device names** are the names under Clients (`[[client]] name`, any case); a name no client has matches nothing. Domains are exact (`localhost`) or `*.` for everything below a name, never the name itself.
+- **Device names** are the names under Clients (`[[client]] name`, any case); a name no client has matches nothing. Domains are exact (`localhost`) or `*.` for everything below a name, never the name itself. `[[exclusions.log.names]]` entries say what they match: `subdomains` (the name and everything under it; the default), `exact`, or `regex` (a regular expression matched against the whole lower-case name, with the limits of a quick rule's; refused with the reason when it does not compile). In the UI each is one line of **Log only: names by match** (`regex <pattern>`, `exact <name>` or a name), with the same preview of the last 1,000 logged names. An older cluster member refuses `names` until it is upgraded.
 - It applies when the event is written, on the node's background thread: nothing is added to answering a query beyond what was there. It takes effect on the next query on every node (`[exclusions]` is shared); queries logged before stay.
 - In the UI: **Settings → Query handling → Kept out of the log**, the three "Log only" fields. API: the `log` object of `PUT /api/v1/exclusions/default`; MCP: `plan_set_exclusions` (`log`). The Pi-hole importer maps Pi-hole's excluded domains and clients here (`webserver.api.excludeDomains` and `excludeClients`, or `API_EXCLUDE_DOMAINS` and `API_EXCLUDE_CLIENTS`) and lists them in its preview; patterns that aren't plain are named as not imported.
 - **A health check that is never logged:** point keepalived, a load balancer or a monitor at `GET /readyz` (or run `wrendns health`) instead of querying the node's DNS yourself: see [`/readyz` asks the listener](#readyz-asks-the-listener).

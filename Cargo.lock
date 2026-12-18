@@ -3510,6 +3510,8 @@ name = "wrendns-config"
 version = "1.1.0"
 dependencies = [
  "jiff",
+ "regex-automata",
+ "regex-syntax",
  "rustls-pki-types",
  "schemars",
  "serde",

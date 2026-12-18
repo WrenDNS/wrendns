@@ -32,6 +32,8 @@
      *  windows as `weekdays 21:00-07:00`). `fromText` throws to report a bad line. */
     toText?: (v: unknown) => string;
     fromText?: (s: string) => unknown;
+    /** REQ: OBS-903 (T58.3) — the patterns to preview against the newest logged names while typing. */
+    matchPreview?: (s: string) => { kind: string; pattern: string }[];
     /** REQ: FLT-008 (T27.4) — the field applies only while this holds for the entry's values (the
      *  others are shown disabled and left out of the body): `block_ips` only with `custom_ip`. */
     enabledWhen?: (values: Record<string, unknown>) => boolean;
@@ -53,6 +55,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import Picker from './Picker.svelte';
+  import MatchPreview from './MatchPreview.svelte';
   import { api, ApiError, type S } from '../api';
   import GuardedChange from './GuardedChange.svelte';
   import { can, canPerm, isCustomRole, permReason } from '../session.svelte';
@@ -546,8 +549,10 @@
                 placeholder={f.placeholder}
                 aria-label={f.label}
                 bind:value={texts[f.key]}
+                aria-describedby={f.matchPreview && canPerm('querylog', 'read') ? `preview-${f.key}` : undefined}
                 disabled={f.enabledWhen ? !f.enabledWhen(editing.values) : false}
               ></textarea>
+              {#if f.matchPreview && canPerm('querylog', 'read')}<MatchPreview id={`preview-${f.key}`} entries={f.matchPreview(texts[f.key] ?? '')} />{/if}
             {:else if f.type === 'lines'}
               <textarea
                 rows="4"

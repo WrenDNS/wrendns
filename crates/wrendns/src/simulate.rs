@@ -680,7 +680,7 @@ impl Decider {
                 .decide(wire, ident, row.ip, clients.group_ids(ident), row.ts_s)
         {
             let r = self.policy.quick.rules().get(m.rule as usize);
-            let desc = r.map_or("?", |r| r.note.as_deref().unwrap_or(&r.domain));
+            let desc = r.map_or_else(|| "?".to_owned(), wrendns_policy::quick::QuickRule::label);
             if !m.allow {
                 return Verdict::Blocked(Arc::from(format!("quick rule: {desc}")));
             }

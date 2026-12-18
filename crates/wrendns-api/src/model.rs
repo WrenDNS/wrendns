@@ -2915,6 +2915,14 @@ pub struct CacheFlushResult {
     pub nodes: Vec<CacheFlushNode>,
 }
 
+/// REQ: FLT-005 (T58.3) — a rule's `match` is sent on (to a primary, stored) only when the caller
+/// named one: an older primary refuses the key, and a plain rule must still reach it. A change that
+/// names no kind keeps the rule's kind; naming `subdomains` is how a regex rule becomes a name rule.
+#[allow(clippy::ref_option)] // serde's `skip_serializing_if` passes `&Option<_>`
+fn match_is_default(m: &Option<String>) -> bool {
+    m.as_deref().map(str::trim).is_none_or(str::is_empty)
+}
+
 /// REQ: FLT-005 (T6.12, ADR-067) — a quick rule to create or replace
 /// (`PUT /api/v1/rules/{id}`).
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -2923,9 +2931,16 @@ pub struct RuleInput {
     /// `allow` or `block`.
     #[schema(example = "allow")]
     pub action: String,
-    /// The domain; its subdomains are included.
+    /// The domain; with the default `match` its subdomains are included. With `match` `regex`,
+    /// a regular expression for the whole lower-case name (at most 256 characters; no
+    /// backreferences or look-around).
     #[schema(example = "game.example.com")]
     pub domain: String,
+    /// What `domain` matches: `subdomains` (the name and everything under it; the default),
+    /// `exact` (only the name) or `regex`.
+    #[serde(default, rename = "match", skip_serializing_if = "match_is_default")]
+    #[schema(example = "subdomains")]
+    pub match_kind: Option<String>,
     /// Device names, IPs, or CIDRs it applies to.
     #[serde(default)]
     pub devices: Vec<String>,
@@ -2951,6 +2966,9 @@ pub struct RuleInfo {
     /// `allow` or `block`.
     pub action: String,
     pub domain: String,
+    /// `exact`, `subdomains` or `regex`: what `domain` matches.
+    #[serde(rename = "match")]
+    pub match_kind: String,
     pub devices: Vec<String>,
     pub groups: Vec<String>,
     /// RFC 3339, when it stops applying.

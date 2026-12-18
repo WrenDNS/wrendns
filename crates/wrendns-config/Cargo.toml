@@ -32,6 +32,12 @@ wrendns-observation = { path = "../wrendns-observation" }
 wrendns-snmp = { path = "../wrendns-snmp" }
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
+# REQ: FLT-005, OBS-903 (T58.3, ADR-1148 point 4) — regular-expression match kind for quick rules and
+# log exclusions: a deterministic automaton (one table step a byte). Both crates are already in the
+# tree through wrendns-filter; the Unicode tables are not used (patterns are read as bytes).
+regex-automata = { version = "0.4.18", default-features = false, features = ["std", "syntax", "dfa-build", "dfa-search"] }
+regex-syntax = "0.8.11"
+
 [features]
 # REQ: API-902 (T27.13, ADR-956 §3) — the guarded registry's test rows (`e2e-immediate`,
 # `e2e-window`, `e2e-staged`). Never in a release build: only the end-to-end server is built

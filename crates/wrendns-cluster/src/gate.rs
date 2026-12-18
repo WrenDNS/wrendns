@@ -106,11 +106,17 @@ pub enum Feature {
     /// member would drop custom roles and fall back on unknown role names, so creating or
     /// assigning a custom role waits until every member announces this.
     CustomRoles,
+    /// REQ: FLT-005, OBS-903, CLU-010 (T58.3; ADR-1148 point 4) — a `match` on a quick rule other
+    /// than the default, and `names` in the log exclusions (the match kinds `exact` and `regex`).
+    /// `[[rule]]` and the exclusions refuse unknown fields, so an older member refuses the whole
+    /// section, and would read a regular expression as a plain name were it lenient. The first
+    /// entry that uses a kind waits for every member to announce this.
+    MatchKinds,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 24] = [
+    pub const ALL: [Feature; 25] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -135,6 +141,7 @@ impl Feature {
         Self::Cloud,
         Self::Companions,
         Self::CustomRoles,
+        Self::MatchKinds,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -164,6 +171,7 @@ impl Feature {
             Self::Cloud => "cloud",
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
+            Self::MatchKinds => "match_kinds",
         }
     }
 
@@ -196,6 +204,9 @@ impl Feature {
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
             Self::CustomRoles => "custom roles",
+            Self::MatchKinds => {
+                "exact and regular-expression matches in quick rules and log exclusions"
+            }
         }
     }
 }
@@ -210,7 +221,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 24] = [
+const ANNOUNCED: [Feature; 25] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -235,6 +246,7 @@ const ANNOUNCED: [Feature; 24] = [
     Feature::Cloud,
     Feature::Companions,
     Feature::CustomRoles,
+    Feature::MatchKinds,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -385,7 +397,8 @@ mod tests {
                 "dhcp_relay".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
-                "custom_roles".to_owned()
+                "custom_roles".to_owned(),
+                "match_kinds".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

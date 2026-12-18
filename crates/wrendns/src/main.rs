@@ -97,6 +97,8 @@ mod managed_adopt_t2440_tests;
 #[cfg(test)]
 mod managed_adopt_tests;
 mod masking;
+#[cfg(test)]
+mod match_kinds_tests;
 mod mcp_stdio;
 mod mdns;
 mod names;

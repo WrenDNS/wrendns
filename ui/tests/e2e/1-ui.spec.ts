@@ -2547,6 +2547,37 @@ test('flt_005 quick rule: allow for 1 hour from the query log', async () => {
   expect(await query('ads.e2e.test')).toBe(0);
 });
 
+// REQ: FLT-005 (T58.3, ADR-1148 point 4) — a quick rule by regular expression: the form refuses
+// a pattern that does not compile with the reason before anything is saved, previews a good one
+// against the newest logged names, and the saved rule decides at once (and says `regex` on the
+// Rules page); removing it blocks the name again.
+test('flt_005 regex quick rule: refusal, preview and effect', async () => {
+  test.setTimeout(90_000);
+  expect(await query('ads.e2e.test')).toBe(0); // blocked: 0.0.0.0
+  await page.goto('/#/rules');
+  const form = page.getByTestId('quick-rule-form');
+  await form.getByRole('combobox', { name: 'Match' }).selectOption('regex');
+  const pattern = form.getByRole('textbox', { name: 'Regular expression' });
+  await pattern.fill('a(b');
+  await expect(form.getByTestId('match-preview-error')).toContainText('unclosed group');
+  // The browser logs the preview's 400 as a resource error: the refusal is what this test expects.
+  for (let i = problems.length - 1; i >= 0; i--) if (/status of 400 \(/.test(problems[i])) problems.splice(i, 1);
+  await pattern.fill('^ads\\.e2e\\.test$');
+  await expect(form.getByTestId('match-preview')).toContainText('ads.e2e.test');
+  await expect(form.getByTestId('match-preview-error')).toHaveCount(0);
+  await form.getByRole('combobox', { name: 'Applies to' }).selectOption('everyone');
+  await form.getByRole('button', { name: 'Save rule' }).click();
+  await expect(page.getByTestId('quick-rule-saved')).toBeVisible();
+  // Allowed now: it goes upstream (unreachable in this test, so not a 0.0.0.0 answer).
+  expect(await query('ads.e2e.test').catch(() => -1)).not.toBe(0);
+  const table = page.getByTestId('rules-table');
+  await expect(table).toContainText('regex');
+  await expect(table).toContainText('^ads\\.e2e\\.test$');
+  await table.getByRole('button', { name: 'Remove' }).click();
+  await expect(page.locator('main')).toContainText('No quick rules');
+  expect(await query('ads.e2e.test')).toBe(0);
+});
+
 // REQ: FLT-005 (T20.1, ADR-162, GitHub issue #57) — Edit a quick rule in place: the form starts
 // from the rule, the end time stays unless a new duration is picked, the rule keeps its ID and
 // its start, DNS follows at once (the old domain is no longer allowed, and there is no second
@@ -5948,6 +5979,43 @@ test('obs_903 log-only exclusions from Settings', async () => {
   await page.getByRole('button', { name: 'Help: Kept out of the query log only' }).click();
   await expect(page.getByTestId('help-panel')).toContainText('never written to the query log');
   await page.keyboard.press('Escape');
+  await row.getByRole('button', { name: 'Revert to the file' }).click();
+  await expect(row).toContainText('nothing excluded');
+});
+
+// REQ: OBS-903 (T58.3, ADR-1148 point 4) — a log exclusion by regular expression from Settings: a
+// line that does not compile is refused with the reason, a good one shows the logged names it
+// matches, and the names it matches are answered and counted but not logged.
+test('obs_903 regex log exclusion from Settings', async () => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  expect(await query('rx-before.cache.e2e.test')).toBe(0);
+  const logged = async () =>
+    ((await (await page.request.get('/api/v1/queries?name=.cache.e2e.test&from=-10m')).json()).items as { name: string }[]).map(
+      (r) => r.name,
+    );
+  await expect.poll(logged, { timeout: 20_000 }).toContain('rx-before.cache.e2e.test');
+  await page.goto('/#/settings?tab=queries');
+  const editor = page.getByTestId('editor-exclusions');
+  const row = editor.getByTestId('entry-row');
+  await row.getByRole('button', { name: 'Edit' }).click();
+  const names = page.getByRole('textbox', { name: 'Log only: names by match', exact: true });
+  await names.fill('regex a(b');
+  await expect(page.getByTestId('match-preview-error')).toContainText('unclosed group');
+  for (let i = problems.length - 1; i >= 0; i--) if (/status of 400 \(/.test(problems[i])) problems.splice(i, 1);
+  // The same line twice must not break the list.
+  await names.fill('regex ^rx-[a-z]+\\.cache\\.e2e\\.test$\nregex ^rx-[a-z]+\\.cache\\.e2e\\.test$');
+  await expect(page.getByTestId('match-preview').first()).toContainText('rx-before.cache.e2e.test');
+  await names.fill('regex ^rx-[a-z]+\\.cache\\.e2e\\.test$');
+  await expect(page.getByTestId('match-preview')).toHaveCount(1);
+  await expect(page.getByTestId('match-preview')).toContainText('rx-before.cache.e2e.test');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await expect(page.getByTestId('entry-preview')).toBeVisible();
+  await page.getByRole('button', { name: 'Apply' }).click();
+  await expect(row).toContainText('log only: 1 domains');
+  expect(await query('rx-after.cache.e2e.test')).toBe(0);
+  expect(await query('other.cache.e2e.test')).toBe(0);
+  await expect.poll(logged, { timeout: 20_000 }).toContain('other.cache.e2e.test');
+  expect(await logged()).not.toContain('rx-after.cache.e2e.test');
   await row.getByRole('button', { name: 'Revert to the file' }).click();
   await expect(row).toContainText('nothing excluded');
 });

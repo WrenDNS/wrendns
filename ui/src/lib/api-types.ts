@@ -5466,6 +5466,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queries/match-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview what a match would catch.
+         * @description Reads the newest 1,000 logged queries and says which names `pattern` matches, with the kind
+         *     of match a quick rule or a log exclusion takes: `exact` (that name), `subdomains` (the name
+         *     and everything under it) or `regex` (a regular expression matched against the whole
+         *     lower-case name). A pattern that a write would refuse is a 400 with the same reason. Nothing
+         *     is changed. Needs the viewer role (agents: `querylog:read`; not a token restricted to a group).
+         */
+        get: operations["match_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queries/stream": {
         parameters: {
             query?: never;
@@ -13956,6 +13980,8 @@ export interface components {
                 expiresInSeconds?: number | null;
                 groups: string[];
                 id: string;
+                /** @description `exact`, `subdomains` or `regex`: what `domain` matches. */
+                match: string;
                 note?: string | null;
                 /** @description `file` (read-only here) or `api`. */
                 source: string;
@@ -15226,10 +15252,43 @@ export interface components {
             /** @description Start of that window (RFC 3339). */
             windowStart: string;
         };
+        /** @description What a pattern would match among the newest logged queries. */
+        MatchPreview: {
+            /**
+             * Format: int64
+             * @description Distinct names among them.
+             */
+            distinctNames: number;
+            /**
+             * Format: int64
+             * @description Queries whose name the pattern matches.
+             */
+            matchedQueries: number;
+            /** @description Cluster nodes that couldn't be read. */
+            missingNodes?: string[];
+            /** @description More matching names than the list holds. */
+            more: boolean;
+            /** @description The matching names, most asked first (at most 100). */
+            names: components["schemas"]["MatchedName"][];
+            /**
+             * Format: int64
+             * @description Logged queries read (at most 1,000, newest first).
+             */
+            scanned: number;
+        };
         MatchedDomain: {
             name: string;
             /** Format: float */
             weight: number;
+        };
+        /** @description One logged name a pattern matches. */
+        MatchedName: {
+            name: string;
+            /**
+             * Format: int64
+             * @description How many of the scanned queries asked for it.
+             */
+            queries: number;
         };
         /** @description The signed-in user. */
         Me: {
@@ -16831,6 +16890,8 @@ export interface components {
             expiresInSeconds?: number | null;
             groups: string[];
             id: string;
+            /** @description `exact`, `subdomains` or `regex`: what `domain` matches. */
+            match: string;
             note?: string | null;
             /** @description `file` (read-only here) or `api`. */
             source: string;
@@ -16848,7 +16909,9 @@ export interface components {
             /** @description Device names, IPs, or CIDRs it applies to. */
             devices?: string[];
             /**
-             * @description The domain; its subdomains are included.
+             * @description The domain; with the default `match` its subdomains are included. With `match` `regex`,
+             *     a regular expression for the whole lower-case name (at most 256 characters; no
+             *     backreferences or look-around).
              * @example game.example.com
              */
             domain: string;
@@ -16861,6 +16924,12 @@ export interface components {
             forMinutes?: number | null;
             /** @description Groups it applies to. With neither devices nor groups: everyone. */
             groups?: string[];
+            /**
+             * @description What `domain` matches: `subdomains` (the name and everything under it; the default),
+             *     `exact` (only the name) or `regex`.
+             * @example subdomains
+             */
+            match?: string | null;
             /** @description Why it exists, shown with every decision it makes. */
             note?: string | null;
         };
@@ -30908,6 +30977,63 @@ export interface operations {
                 };
             };
             /** @description The query log is off (`unavailable`), or a comparison of yours (or four on this node) is still being read (`compare_busy`, with Retry-After). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    match_preview: {
+        parameters: {
+            query: {
+                /**
+                 * @description What `pattern` matches: `subdomains` (the name and everything under it; the default),
+                 *     `exact`, or `regex`.
+                 */
+                match?: string;
+                /** @description The domain, or with `match=regex` the regular expression (at most 256 characters). */
+                pattern: string;
+                /** @description `cluster` (default) or `node:local`, as for the query log. */
+                scope?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The matching names. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchPreview"];
+                };
+            };
+            /** @description The pattern is not valid, with the reason. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 20 previews in ten seconds. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The query log is off. */
             503: {
                 headers: {
                     [name: string]: unknown;

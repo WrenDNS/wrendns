@@ -915,9 +915,41 @@ pub(crate) async fn managed(
         markers_understood(&cluster, p, kind, w.body.as_ref())?;
         settings_kinds_understood(&cluster, p, kind, w.body.as_ref())?;
     }
+    match_kinds_understood(&cluster, kind, w.body.as_ref())?;
     let mut c: ConfigChange = send(&cluster, primary, w.into()).await?;
     crate::redact::change(kind, &mut c);
     Ok(c)
+}
+
+/// REQ: FLT-005, OBS-903, CLU-010 (T58.3) - a replica says 409 `upgrade_required` itself, before it
+/// forwards, when the write names an `exact` or `regex` match (a rule) or `names` (the log
+/// exclusions) and a member's build does not read them: the primary of an older build would answer
+/// 400 "unknown field" instead, and its own check is never reached.
+fn match_kinds_understood(
+    cluster: &Cluster,
+    kind: ManagedKind,
+    body: Option<&serde_json::Value>,
+) -> Result<(), Problem> {
+    let uses = match (kind, body) {
+        (ManagedKind::Rule, Some(b)) => b
+            .get("match")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|m| !m.trim().is_empty()),
+        (ManagedKind::Exclusions, Some(b)) => b
+            .pointer("/log/names")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|a| !a.is_empty()),
+        _ => false,
+    };
+    if uses {
+        crate::upgrade_gate::enforce(Some(cluster), wrendns_cluster::gate::Feature::MatchKinds)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then make this change again. DNS is unaffected.",
+                )
+            })?;
+    }
+    Ok(())
 }
 
 /// REQ: OBS-014 — forwards an acknowledge or unacknowledge.

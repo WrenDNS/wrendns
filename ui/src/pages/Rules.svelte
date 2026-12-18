@@ -90,6 +90,7 @@
               <tr>
                 <td>
                   <span class="badge {r.action === 'allow' ? 'ok' : 'bad'}">{r.action}</span>
+                  {#if r.match === 'regex'}<span class="badge" title="Matched as a regular expression against the whole name">regex</span>{:else if r.match === 'exact'}<span class="badge" title="This name only, not its subdomains">exact</span>{/if}
                   <span class="mono">{r.domain}</span>
                 </td>
                 <td>{whom(r)}</td>

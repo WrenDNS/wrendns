@@ -86,7 +86,38 @@
   );
   // REQ: DNS-014, OBS-022, OBS-024, DNS-019 — static field metadata served from `/data/ui-data.json`.
   const rateLimitFields = $derived<Field[]>(uiData.settingsFields.rateLimit);
-  const exclusionFields = $derived<Field[]>(uiData.settingsFields.exclusion);
+  // REQ: OBS-903 (T58.3, ADR-1148 point 4) — `log.names`: one line each, `regex <pattern>`,
+  // `exact <name>` or `<name>` (the name and its subdomains).
+  type LogName = { name: string; match?: string };
+  const logNamesText = (v: unknown) =>
+    ((v as LogName[] | undefined) ?? []).map((n) => (n.match && n.match !== 'subdomains' ? `${n.match} ${n.name}` : n.name)).join('\n');
+  function logNamesFrom(s: string): LogName[] {
+    return s
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const m = /^(regex|exact|subdomains)\s+(\S.*)$/.exec(l);
+        if (m) return m[1] === 'subdomains' ? { name: m[2] } : { name: m[2], match: m[1] };
+        if (/\s/.test(l)) throw new Error(`"${l}": write regex, exact or subdomains, then the name`);
+        return { name: l };
+      });
+  }
+  const exclusionFields = $derived<Field[]>(
+    patchFields(uiData.settingsFields.exclusion, {
+      'log.names': {
+        toText: logNamesText,
+        fromText: logNamesFrom,
+        matchPreview: (t) => {
+          try {
+            return logNamesFrom(t).filter((n) => n.match === 'regex').map((n) => ({ kind: 'regex', pattern: n.name }));
+          } catch {
+            return [];
+          }
+        },
+      },
+    }),
+  );
   const simulateFields = $derived<Field[]>(uiData.settingsFields.simulate);
   const specialFields = $derived<Field[]>(uiData.settingsFields.special);
   // REQ: OBS-901, OBS-902 — bumped when the GeoIP card saves `[map]`, to remount the map card.
@@ -1208,10 +1239,10 @@
         const n = (k: string) => (Array.isArray(d[k]) ? (d[k] as unknown[]).length : 0);
         const log = (d.log ?? {}) as Record<string, unknown>;
         const ln = (k: string) => (Array.isArray(log[k]) ? (log[k] as unknown[]).length : 0);
-        const logOnly = ln('clients') + ln('domains') + (log.own_lookups ? 1 : 0);
+        const logOnly = ln('clients') + ln('domains') + ln('names') + (log.own_lookups ? 1 : 0);
         if (n('names') + n('clients') + logOnly === 0) return 'nothing excluded';
         const own = log.own_lookups ? ", this node's own lookups" : '';
-        return `${d.enabled === false ? 'off: ' : ''}${n('names')} names, ${n('clients')} devices; log only: ${ln('domains')} domains, ${ln('clients')} devices${own}`;
+        return `${d.enabled === false ? 'off: ' : ''}${n('names')} names, ${n('clients')} devices; log only: ${ln('domains') + ln('names')} domains, ${ln('clients')} devices${own}`;
       }} />
     <p class="muted small">
       Their queries are still answered and still counted in <code>/metrics</code>, but left out of the query log, the live view,

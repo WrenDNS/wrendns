@@ -4,6 +4,13 @@
 //! apply to the client, a device rule beats a group rule beats an everyone rule; within one
 //! scope the longer domain wins, then allow beats block.
 //!
+//! REQ: FLT-005 (T58.3, ADR-1148 point 4) — a rule's `match` kind: `subdomains` (the default),
+//! `exact` (the name only, so only the probe at the name's own start counts) or `regex` (a
+//! regular expression matched against the whole dotted name). The regexes of each scope kind
+//! (everyone, groups, devices) are one automaton built when the configuration loads; a query
+//! walks only the automata its client can reach, one table step a byte, allocation-free. Within
+//! one scope a name rule beats a regex rule (it is the more specific), then allow beats block.
+//!
 //! Lookups lowercase the query name into a stack buffer and probe each suffix in a hash map
 //! keyed by the suffix's xxh3 (at most one probe per label; a hit is confirmed byte for byte,
 //! so a hash collision can't misattribute). Nothing is allocated. With no rules it's one branch.
@@ -14,7 +21,7 @@ use std::net::IpAddr;
 
 use xxhash_rust::xxh3::xxh3_64;
 
-use wrendns_config::{Cidr, Config, RuleAction};
+use wrendns_config::{Cidr, Config, MatchKind, NameSet, RuleAction, dotted};
 
 use crate::clients::{ClientTable, Identity, RouterNames, is_router_key};
 use std::sync::Arc;
@@ -50,8 +57,10 @@ impl RuleScope {
 pub struct QuickRule {
     pub id: Box<str>,
     pub allow: bool,
-    /// Lowercase, without the final dot.
+    /// Lowercase, without the final dot. For a regex rule, the pattern as written.
     pub domain: Box<str>,
+    /// REQ: FLT-005 (T58.3) — what `domain` matches.
+    pub kind: MatchKind,
     pub scope: RuleScope,
     /// Unix seconds; the rule stops applying at this time.
     pub expires: Option<i64>,
@@ -61,6 +70,22 @@ pub struct QuickRule {
     labels: u8,
     /// The domain in lowercase wire format (what a probe's hit is confirmed against).
     wire: Box<[u8]>,
+}
+
+impl QuickRule {
+    /// How explanations and the query log name the rule: its note, else its domain; an exact rule
+    /// says so, and a regex rule names the regular expression (so Explain shows what matched).
+    pub fn label(&self) -> String {
+        let base = self.note.as_deref().unwrap_or(&self.domain);
+        match self.kind {
+            MatchKind::Subdomains => base.to_owned(),
+            MatchKind::Exact => format!("{base} (exact)"),
+            MatchKind::Regex => match &self.note {
+                Some(n) => format!("{n} (regex {})", self.domain),
+                None => format!("regex {}", self.domain),
+            },
+        }
+    }
 }
 
 /// Keys are already xxh3 hashes: pass them through (`SipHash` per suffix cost ~120 ns/query
@@ -99,6 +124,75 @@ pub struct QuickRules {
     /// REQ: FLT-006 (T24.9, ADR-973) — the router names, when a rule names a device that way
     /// (else `None`: a query reads nothing extra).
     router_names: Option<Arc<RouterNames>>,
+    /// REQ: FLT-005 (T58.3) — the regex rules, one automaton per scope (everyone, groups,
+    /// devices), built once per configuration.
+    regex: Vec<RegexSet>,
+}
+
+/// The regex rules of one scope kind as one automaton, and who they can apply to.
+#[derive(Debug, Clone)]
+struct RegexSet {
+    set: Arc<NameSet>,
+    /// The position in the set → the rule's index in `rules`.
+    rules: Vec<u32>,
+    /// The groups, devices and networks of all its rules together; a client outside it never
+    /// reaches the automaton. `None` for the rules that apply to everyone.
+    reach: Option<RuleScope>,
+}
+
+/// The regex rules of each scope kind as automata, each with the clients it can reach.
+/// Validation built the same sets under the same limits; one that still fails leaves its rules
+/// unapplied rather than the node unstarted.
+fn regex_sets(rules: &[QuickRule], at: &[Vec<(u32, String)>; 3]) -> Vec<RegexSet> {
+    let mut out = Vec::new();
+    for (class, at) in at.iter().enumerate() {
+        let Ok(Some(set)) = NameSet::build(at.iter().map(|(_, p)| p.as_str())) else {
+            continue;
+        };
+        let idx: Vec<u32> = at.iter().map(|(i, _)| *i).collect();
+        let scopes = idx
+            .iter()
+            .filter_map(|i| rules.get(*i as usize))
+            .map(|r| &r.scope);
+        let reach = match class {
+            0 => None,
+            1 => Some(RuleScope::Groups(
+                scopes
+                    .filter_map(|s| match s {
+                        RuleScope::Groups(g) => Some(g.iter().copied()),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect(),
+            )),
+            _ => {
+                let (mut clients, mut nets, mut hosts) = (Vec::new(), Vec::new(), Vec::new());
+                for s in scopes {
+                    if let RuleScope::Devices {
+                        clients: c,
+                        nets: n,
+                        hosts: h,
+                    } = s
+                    {
+                        clients.extend(c.iter().copied());
+                        nets.extend(n.iter().copied());
+                        hosts.extend(h.iter().cloned());
+                    }
+                }
+                Some(RuleScope::Devices {
+                    clients,
+                    nets,
+                    hosts,
+                })
+            }
+        };
+        out.push(RegexSet {
+            set,
+            rules: idx,
+            reach,
+        });
+    }
+    out
 }
 
 /// `example.com` → `\x07example\x03com\x00` (the wire form a query name has).
@@ -127,9 +221,22 @@ impl QuickRules {
         {
             t.router_names = Some(clients.router_names_handle());
         }
+        let mut regex_at: [Vec<(u32, String)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         for r in &cfg.rule {
-            let domain = r.domain.trim_end_matches('.').to_ascii_lowercase();
-            let Some(key) = wire(&domain) else { continue };
+            let is_regex = r.match_kind == MatchKind::Regex;
+            // A regex is kept as written: lower-casing would turn `\S` into `\s`.
+            let domain = if is_regex {
+                r.domain.to_string()
+            } else {
+                r.domain.trim_end_matches('.').to_ascii_lowercase()
+            };
+            let key = if is_regex {
+                Box::default()
+            } else if let Some(key) = wire(&domain) {
+                key
+            } else {
+                continue;
+            };
             let scope = if !r.devices.is_empty() {
                 let mut ids = Vec::new();
                 let mut nets = Vec::new();
@@ -173,8 +280,13 @@ impl QuickRules {
             t.rules.push(QuickRule {
                 id: r.id.as_str().into(),
                 allow: r.action == RuleAction::Allow,
-                labels: u8::try_from(domain.split('.').count()).unwrap_or(u8::MAX),
-                domain: domain.into(),
+                labels: if is_regex {
+                    0
+                } else {
+                    u8::try_from(domain.split('.').count()).unwrap_or(u8::MAX)
+                },
+                kind: r.match_kind,
+                domain: domain.as_str().into(),
                 scope,
                 expires: r.expires.as_deref().and_then(wrendns_config::parse_rfc3339),
                 note: r.note.as_deref().map(Into::into),
@@ -186,8 +298,13 @@ impl QuickRules {
                     .collect(),
                 wire: key.clone(),
             });
-            t.by_domain.entry(xxh3_64(&key)).or_default().push(idx);
+            if is_regex {
+                regex_at[r.scope_class()].push((idx, domain));
+            } else {
+                t.by_domain.entry(xxh3_64(&key)).or_default().push(idx);
+            }
         }
+        t.regex = regex_sets(&t.rules, &regex_at);
         t
     }
 
@@ -249,7 +366,7 @@ impl QuickRules {
         name.make_ascii_lowercase();
         // REQ: FLT-006 (T24.9, ADR-973) — the device's router name, read only when a rule uses one.
         let host = peer.and_then(|p| self.router_names.as_ref().and_then(|n| n.get(p)));
-        let mut best: Option<((u8, u8, bool), u32)> = None;
+        let mut best: Option<((u8, u8, u8, bool), u32)> = None;
         let mut at = 0usize;
         while at < name.len() {
             let suffix = &name[at..];
@@ -259,12 +376,20 @@ impl QuickRules {
                         continue;
                     };
                     if *r.wire != *suffix
+                        || (r.kind == MatchKind::Exact && at != 0)
                         || r.expires.is_some_and(|e| now >= e)
                         || !applies(&r.scope, who, peer, groups, host.as_deref())
                     {
                         continue;
                     }
-                    let rank = (r.scope.rank(), r.labels, r.allow);
+                    // The longer domain wins; at the same length the exact rule is the more
+                    // specific; then allow beats block.
+                    let rank = (
+                        r.scope.rank(),
+                        r.labels,
+                        u8::from(r.kind == MatchKind::Exact) + 1,
+                        r.allow,
+                    );
                     if best.is_none_or(|(b, _)| rank > b) {
                         best = Some((rank, i));
                     }
@@ -276,7 +401,45 @@ impl QuickRules {
             }
             at += len + 1;
         }
-        best.map(|((_, _, allow), rule)| QuickMatch { allow, rule })
+        // REQ: FLT-005 (T58.3) — the regex rules: a set is walked only when its scope can reach this
+        // client, and a walk is one table step a byte, however the patterns are written. No
+        // allocation.
+        if !self.regex.is_empty() {
+            let mut text_buf = [0u8; 255];
+            let mut text_len: Option<Option<usize>> = None;
+            for rs in &self.regex {
+                if rs
+                    .reach
+                    .as_ref()
+                    .is_some_and(|s| !applies(s, who, peer, groups, host.as_deref()))
+                {
+                    continue;
+                }
+                // The dotted name is written once, and only if some set can be asked.
+                let Some(len) =
+                    *text_len.get_or_insert_with(|| dotted(name, &mut text_buf).map(<[u8]>::len))
+                else {
+                    break;
+                };
+                let t = &text_buf[..len];
+                rs.set.for_each_match(t, |k| {
+                    let Some(&i) = rs.rules.get(k) else { return };
+                    let Some(r) = self.rules.get(i as usize) else {
+                        return;
+                    };
+                    if r.expires.is_some_and(|e| now >= e)
+                        || !applies(&r.scope, who, peer, groups, host.as_deref())
+                    {
+                        return;
+                    }
+                    let rank = (r.scope.rank(), 0, 0, r.allow);
+                    if best.is_none_or(|(b, _)| rank > b) {
+                        best = Some((rank, i));
+                    }
+                });
+            }
+        }
+        best.map(|((_, _, _, allow), rule)| QuickMatch { allow, rule })
     }
 
     /// Rules whose expiry has passed at `now`, by ID (for the sweep that deletes them).

@@ -109,7 +109,37 @@ pub struct LogExclusions {
     nets: Vec<([u8; 16], u8)>,
     /// Configured clients (`client_ref`: index + 1) left out by device name.
     refs: HashSet<u32>,
+    /// REQ: OBS-903 (T58.3, ADR-1148 point 4) — names left out by regular expression.
+    matcher: Option<NameMatcher>,
 }
+
+/// REQ: OBS-903 (T58.3) — a test of a wire-format name that the caller compiled (the regular
+/// expressions of the log exclusions); this crate stays free of the regex engine. Equal only to
+/// itself.
+#[derive(Clone)]
+pub struct NameMatcher(std::sync::Arc<MatchFn>);
+
+type MatchFn = dyn Fn(&[u8]) -> bool + Send + Sync;
+
+impl NameMatcher {
+    pub fn new(f: impl Fn(&[u8]) -> bool + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for NameMatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NameMatcher")
+    }
+}
+
+impl PartialEq for NameMatcher {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for NameMatcher {}
 
 impl LogExclusions {
     /// `exact` and `under` in wire format (lowercased here); `nets` as (address, prefix length);
@@ -129,7 +159,15 @@ impl LogExclusions {
             under: under.into_iter().map(lower).collect(),
             nets: Exclusions::new([], nets).nets,
             refs: refs.into_iter().filter(|r| *r != 0).collect(),
+            matcher: None,
         }
+    }
+
+    /// REQ: OBS-903 (T58.3) — also leaves out the names `m` accepts.
+    #[must_use]
+    pub fn with_matcher(mut self, m: NameMatcher) -> Self {
+        self.matcher = Some(m);
+        self
     }
 
     /// Whether there's anything to leave out.
@@ -138,11 +176,12 @@ impl LogExclusions {
             && self.under.is_empty()
             && self.nets.is_empty()
             && self.refs.is_empty()
+            && self.matcher.is_none()
     }
 
     /// Whether `name` (wire format, lowercase as events carry it) is left out.
     pub fn name(&self, name: &[u8]) -> bool {
-        if self.exact.contains(name) {
+        if self.exact.contains(name) || self.matcher.as_ref().is_some_and(|m| (m.0)(name)) {
             return true;
         }
         if self.under.is_empty() {

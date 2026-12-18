@@ -115,6 +115,15 @@ Top level: `mode`, `started`, `git` (rev, dirty), `host` (cpu, cores, arch, kern
 `latency_us` (avg/min/max/stddev/p50/p90/p99/p999, from dnsperf's latency histogram, upper bucket
 edge), server `rss_kib`/`peak_rss_kib`/`cpu_pct`, and `at_load.{25,50,75}`.
 
+## Regex quick rules (T58.3)
+`--regex-rules N` loads N regex quick rules (`match = "regex"`, alternating device, group and everyone scopes) that match no name of the corpora, so every query pays the set scan and none short-circuits on a match; `--quick-rules N` is the same for name rules. The A/B is the same server off and on, alternated for a few rounds:
+```sh
+bench/run.sh smoke --corpus cache-hot --out bench/results/regex-off
+bench/run.sh smoke --corpus cache-hot --regex-rules 200 --out bench/results/regex-on
+python3 bench/bench.py compare bench/results/regex-off/*-smoke.json bench/results/regex-on/*-smoke.json
+```
+`--warmup SECONDS` overrides the mode's warmup (where every cache miss costs a 10 ms bind, fill the cache first, slowly: see below). The per-decision cost is also measured without the network: `cargo test --release -p wrendns-policy regex_cost -- --ignored --nocapture`.
+
 ## Reading the numbers
 Running dnsperf on the same machine as the server shares CPUs and caches. Those numbers are fine
 for comparing commits on one machine. Release gates (`00 §5`) need the load generator on separate

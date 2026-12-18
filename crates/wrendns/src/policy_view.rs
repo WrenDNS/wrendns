@@ -600,7 +600,15 @@ pub(crate) fn build(st: &State<'_>, cfg: &Config, subject: &Subject, now: u64) -
                 RuleScope::Everyone => "everyone".to_owned(),
             };
         rules.push(PolicyItem {
-            label: format!("{} {}", if r.allow { "allow" } else { "block" }, r.domain),
+            label: format!(
+                "{} {}",
+                if r.allow { "allow" } else { "block" },
+                match r.kind {
+                    wrendns_config::MatchKind::Subdomains => r.domain.to_string(),
+                    wrendns_config::MatchKind::Exact => format!("{} (exact)", r.domain),
+                    wrendns_config::MatchKind::Regex => format!("regex {}", r.domain),
+                }
+            ),
             detail: r.note.as_deref().map(str::to_owned),
             state: Some(if expired { "expired" } else { "in_effect" }.into()),
             from: Some(from),

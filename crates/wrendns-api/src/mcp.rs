@@ -1207,8 +1207,40 @@ fn rule_id(action: &str, domain: &str) -> String {
     id
 }
 
+/// REQ: FLT-005 (T58.3) — the ID of an agent's exact or regex rule: the kind, the start of the
+/// text, and a hash of all of it, so two patterns never share a rule.
+fn rule_id_kinded(action: &str, kind: &str, text: &str) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in text.bytes() {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    let head: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(24)
+        .collect();
+    format!("agent-{action}-{kind}-{head}-{h:08x}")
+}
+
 fn rule(action: &'static str, a: &Value) -> Result<Write, String> {
     let domain = need(a, "domain")?;
+    // REQ: FLT-005 (T58.3, ADR-1148 point 4) — `exact`, `subdomains` (the default) or `regex`.
+    let kind = match s(a, "match").as_deref().map(str::trim) {
+        None | Some("" | "subdomains") => "subdomains",
+        Some("exact") => "exact",
+        Some("regex") => "regex",
+        Some(other) => {
+            return Err(format!(
+                "`match` must be `exact`, `subdomains` or `regex`, not `{other}`"
+            ));
+        }
+    };
     let mut body = pick(
         a,
         &[
@@ -1219,6 +1251,9 @@ fn rule(action: &'static str, a: &Value) -> Result<Write, String> {
     );
     body.insert("action".into(), action.into());
     body.insert("domain".into(), domain.clone().into());
+    if kind != "subdomains" {
+        body.insert("match".into(), kind.into());
+    }
     if let Some(r) = s(a, "reason") {
         body.insert("note".into(), r.into());
     }
@@ -1230,12 +1265,26 @@ fn rule(action: &'static str, a: &Value) -> Result<Write, String> {
         .get("forMinutes")
         .and_then(Value::as_u64)
         .map_or_else(String::new, |m| format!(" for {m} minutes"));
+    let (id, what) = match kind {
+        "regex" => (
+            rule_id_kinded(action, kind, &domain),
+            format!("names matching the regular expression `{domain}`"),
+        ),
+        "exact" => (
+            rule_id_kinded(action, kind, &domain),
+            format!("{domain} (that name only)"),
+        ),
+        _ => (
+            rule_id(action, &domain),
+            format!("{domain} (and its subdomains)"),
+        ),
+    };
     Ok(Write {
         method: "PUT",
-        path: format!("/api/v1/rules/{}", enc(&rule_id(action, &domain))),
+        path: format!("/api/v1/rules/{}", enc(&id)),
         body: Some(Value::Object(body)),
         summary: format!(
-            "{} {domain} (and its subdomains) for {who}{until}",
+            "{} {what} for {who}{until}",
             if action == "block" { "Block" } else { "Allow" }
         ),
         merge: None,
@@ -1244,7 +1293,8 @@ fn rule(action: &'static str, a: &Value) -> Result<Write, String> {
 
 fn rule_schema(what: &str) -> Value {
     json!({"type": "object", "properties": {
-        "domain": {"type": "string", "description": format!("The domain to {what}; its subdomains are included.")},
+        "domain": {"type": "string", "description": format!("The domain to {what}; with the default match its subdomains are included. With match `regex`, a regular expression for the whole lower-case name instead (at most 256 characters; no backreferences or look-around).")},
+        "match": {"type": "string", "enum": ["subdomains", "exact", "regex"], "description": "What `domain` matches: `subdomains` (the name and everything under it; the default), `exact` (only that name) or `regex`. An older cluster member refuses exact and regex until it is upgraded."},
         "devices": {"type": "array", "items": {"type": "string"}, "description": "Only for these devices (names, IPs, or CIDRs)."},
         "groups": {"type": "array", "items": {"type": "string"}, "description": "Only for these groups. With neither devices nor groups: everyone."},
         "forMinutes": {"type": "integer", "minimum": 1, "description": "Stop after this many minutes (default: until removed)."},
@@ -1897,11 +1947,11 @@ pub fn write_tools() -> Vec<WriteTool> {
         // REQ: OBS-022, AGT-007 (T12.1) — names and devices kept out of the log, as a plan.
         WriteTool {
             name: "plan_set_exclusions",
-            description: "Plans a change (nothing changes until apply_plan). Changes which names and devices are kept out of the query log, the live view, the dashboard and top lists, anomalies, and exports (noise like connectivity checks or a monitoring probe). Their queries are still answered and still counted in /metrics. `names` covers each name and its subdomains; `clients` takes addresses or networks; both replace the current lists. `enabled` turns the exclusions off without losing the lists. Fields left out keep their current values. `log` keeps queries out of the query log (and the live view and event sinks) only: they are still counted in the dashboard, top lists and anomalies. It has `clients` (addresses, networks or device names), `domains` (`localhost` is exactly that name, `*.lan` is every name under lan), and `own_lookups` (this node's own loopback and addresses); it replaces the current `log` settings as a whole. Applies to every node from the next query. Needs config:write:exclusions (and config:read to read the current ones).",
+            description: "Plans a change (nothing changes until apply_plan). Changes which names and devices are kept out of the query log, the live view, the dashboard and top lists, anomalies, and exports (noise like connectivity checks or a monitoring probe). Their queries are still answered and still counted in /metrics. `names` covers each name and its subdomains; `clients` takes addresses or networks; both replace the current lists. `enabled` turns the exclusions off without losing the lists. Fields left out keep their current values. `log` keeps queries out of the query log (and the live view and event sinks) only: they are still counted in the dashboard, top lists and anomalies. It has `clients` (addresses, networks or device names), `domains` (`localhost` is exactly that name, `*.lan` is every name under lan), `names` (each `{name, match}`: `match` is `subdomains`, the default, for the name and everything under it, `exact`, or `regex` for a regular expression matched against the whole lower-case name, at most 256 characters, no backreferences or look-around; an older cluster member refuses `names` until it is upgraded), and `own_lookups` (this node's own loopback and addresses); it replaces the current `log` settings as a whole. Applies to every node from the next query. Needs config:write:exclusions (and config:read to read the current ones).",
             input_schema: || {
                 json!({"type": "object", "properties": {
                 "enabled": {"type": "boolean", "description": "Turn the exclusions on or off (the lists are kept)."},
-                "log": {"type": "object", "description": "Kept out of the query log only (still counted in the statistics); replaces the current log settings.", "properties": {"clients": {"type": "array", "items": {"type": "string"}}, "domains": {"type": "array", "items": {"type": "string"}}, "own_lookups": {"type": "boolean"}}, "additionalProperties": false},
+                "log": {"type": "object", "description": "Kept out of the query log only (still counted in the statistics); replaces the current log settings.", "properties": {"clients": {"type": "array", "items": {"type": "string"}}, "domains": {"type": "array", "items": {"type": "string"}}, "names": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "match": {"type": "string", "enum": ["subdomains", "exact", "regex"]}}, "required": ["name"], "additionalProperties": false}, "description": "Names kept out of the log with a match kind."}, "own_lookups": {"type": "boolean"}}, "additionalProperties": false},
                 "names": {"type": "array", "items": {"type": "string"}, "description": "Names kept out, each with its subdomains (replaces the current list)."},
                 "clients": {"type": "array", "items": {"type": "string"}, "description": "Addresses or networks kept out (replaces the current list)."},
                 "reason": reason_schema()
@@ -4122,6 +4172,37 @@ mod tests {
                 assert!(path.starts_with("/api/v1/"), "{path}");
             }
         }
+    }
+
+    // REQ: FLT-005 (T58.3) — the block and allow tools take a match kind.
+    #[test]
+    fn flt_005_regex_block_tool_carries_the_match_kind() {
+        let t = write_tools();
+        let block = t.iter().find(|x| x.name == "plan_block_domain").unwrap();
+        let pattern = r"^([a-z0-9-]+\.)*events\.data\.microsoft\.com$";
+        let w =
+            (block.write)(&json!({"domain": pattern, "match": "regex", "reason": "r"})).unwrap();
+        assert_eq!(w.body.as_ref().unwrap()["match"], "regex");
+        assert_eq!(w.body.as_ref().unwrap()["domain"], pattern);
+        assert!(
+            w.path.starts_with("/api/v1/rules/agent-block-regex-"),
+            "{}",
+            w.path
+        );
+        assert!(w.summary.contains("regular expression"), "{}", w.summary);
+        let other = (block.write)(
+            &json!({"domain": format!("{pattern}x"), "match": "regex", "reason": "r"}),
+        )
+        .unwrap();
+        assert_ne!(w.path, other.path, "two patterns never share a rule");
+        let plain = (block.write)(&json!({"domain": "a.example", "reason": "r"})).unwrap();
+        assert!(plain.body.as_ref().unwrap().get("match").is_none());
+        assert!((block.write)(&json!({"domain": "a", "match": "glob", "reason": "r"})).is_err());
+        let schema = (block.input_schema)();
+        assert_eq!(
+            schema["properties"]["match"]["enum"],
+            json!(["subdomains", "exact", "regex"])
+        );
     }
 
     // AGT-007 — write tools become REST writes.

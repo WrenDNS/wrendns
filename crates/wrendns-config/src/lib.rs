@@ -26,6 +26,7 @@ pub mod gate;
 pub mod guarded;
 pub mod location;
 pub mod mute;
+pub mod name_match;
 pub mod safesearch;
 pub mod schedule;
 pub mod schema;
@@ -55,6 +56,10 @@ pub use dns_provider::{DnsProviderConfig, DnsProviderKind, challenge_name, chall
 pub use env::{ENV_PREFIX, NEVER_INHERITED};
 pub use gate::{DefaultGate, HostFacts, default_gate, gate_warnings, is_wildcard};
 pub use location::{LocationConfig, LocationNet, LocationVisibility, device_label};
+pub use name_match::{
+    MAX_PATTERN_CHARS, MAX_REGEX_RULES, MatchKind, NameSet, PATTERN_DFA_LIMIT, check_pattern,
+    dotted, lower_name,
+};
 pub use schema::*;
 pub use types::{ByteSize, Cidr, SafeString, SourceSpec, parse_rfc3339, parse_source};
 pub use validate::{

@@ -482,6 +482,8 @@ export const api = {
   sloAttribution: (q: { objective?: string; from?: string; scope?: string; limit?: number; step?: string }) =>
     get<S['SloAttribution']>('/stats/slo/attribution', q),
   queries: (q: Query) => get<S['QueryPage']>('/queries', q),
+  // REQ: FLT-005, OBS-903 (T58.3) — which of the newest logged names a pattern matches, before saving.
+  matchPreview: (match: string, pattern: string) => get<S['MatchPreview']>('/queries/match-preview', { match, pattern }),
   // REQ: OBS-907 (T58.4) — what two or more devices had blocked, side by side (`client` repeats, once for each device).
   queriesCompare: (clients: string[], q: { from?: string; group?: string; scope?: string } = {}) => {
     const p = new URLSearchParams();
