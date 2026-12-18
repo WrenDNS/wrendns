@@ -9878,6 +9878,89 @@
         }
       }
     },
+    "/api/v1/dns-providers/{name}/records/release": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Release a record set: the node stops changing and deleting it.",
+        "description": "CLD-919 (release, the inverse of adopt). The record set's ledger row is removed, so the node\nrefuses to change or delete it (409) until an admin adopts it again. **Nothing is sent to the\nprovider**: the record stays at the DNS host as it is, so it works in dry run too. The body is the\nrecord set's `name` and `recordType`, as for adopt. A record set the node does not own is 409\n(`conflict`, nothing to release). Audited as `dns_provider.release` with the previous owner.\nAdmin only, never for agents.",
+        "operationId": "release_dns_provider_record",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The provider's name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DnsProviderAdoptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The record set is out of the ledger; the provider is untouched.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DnsProviderReleased"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can release a record set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No DNS provider by that name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the node does not own that record set (nothing to release); or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The name is outside the zone, or the type is not A, AAAA or TXT.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/dns-providers/{name}/test": {
       "post": {
         "tags": [
@@ -32878,6 +32961,39 @@
             "items": {
               "$ref": "#/components/schemas/DnsProviderRecord"
             }
+          }
+        }
+      },
+      "DnsProviderReleased": {
+        "type": "object",
+        "description": "REQ: CLD-919 (T36.10b, release) - the record set a release took out of the ledger.",
+        "required": [
+          "name",
+          "recordType",
+          "previousOwner",
+          "by",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was released, Unix seconds.",
+            "minimum": 0
+          },
+          "by": {
+            "type": "string",
+            "description": "Who released it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "previousOwner": {
+            "type": "string",
+            "description": "Who owned it before the release: `adopted` or `created`."
+          },
+          "recordType": {
+            "type": "string"
           }
         }
       },

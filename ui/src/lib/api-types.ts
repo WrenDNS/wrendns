@@ -3622,6 +3622,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dns-providers/{name}/records/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release a record set: the node stops changing and deleting it.
+         * @description CLD-919 (release, the inverse of adopt). The record set's ledger row is removed, so the node
+         *     refuses to change or delete it (409) until an admin adopts it again. **Nothing is sent to the
+         *     provider**: the record stays at the DNS host as it is, so it works in dry run too. The body is the
+         *     record set's `name` and `recordType`, as for adopt. A record set the node does not own is 409
+         *     (`conflict`, nothing to release). Audited as `dns_provider.release` with the previous owner.
+         *     Admin only, never for agents.
+         */
+        post: operations["release_dns_provider_record"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dns-providers/{name}/test": {
         parameters: {
             query?: never;
@@ -11700,6 +11725,20 @@ export interface components {
             /** @description Whether the entry is in dry run (writes are recorded, not sent). */
             dryRun: boolean;
             items: components["schemas"]["DnsProviderRecord"][];
+        };
+        /** @description REQ: CLD-919 (T36.10b, release) - the record set a release took out of the ledger. */
+        DnsProviderReleased: {
+            /**
+             * Format: int64
+             * @description When it was released, Unix seconds.
+             */
+            at: number;
+            /** @description Who released it. */
+            by: string;
+            name: string;
+            /** @description Who owned it before the release: `adopted` or `created`. */
+            previousOwner: string;
+            recordType: string;
         };
         /**
          * @description REQ: CLD-904 (T36.10b step b3) - what a provider credential may change, as the provider reports
@@ -26596,6 +26635,69 @@ export interface operations {
                 };
             };
             /** @description The name is outside the zone, the type is not A, AAAA or TXT, or the record set is not at the provider. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    release_dns_provider_record: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The provider's name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsProviderAdoptRequest"];
+            };
+        };
+        responses: {
+            /** @description The record set is out of the ledger; the provider is untouched. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsProviderReleased"];
+                };
+            };
+            /** @description Only an admin can release a record set. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No DNS provider by that name. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `conflict`: the node does not own that record set (nothing to release); or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The name is outside the zone, or the type is not A, AAAA or TXT. */
             422: {
                 headers: {
                     [name: string]: unknown;

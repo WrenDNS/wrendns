@@ -112,11 +112,15 @@ pub enum Feature {
     /// section, and would read a regular expression as a plain name were it lenient. The first
     /// entry that uses a kind waits for every member to announce this.
     MatchKinds,
+    /// REQ: CLD-919 (T36.10b, release) - the release action on a DNS-provider ownership ledger row:
+    /// an older primary does not know the `release` action of the forwarded provider op, and would
+    /// refuse it. The first release waits until every member announces this.
+    DnsProviderRelease,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 25] = [
+    pub const ALL: [Feature; 26] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -142,6 +146,7 @@ impl Feature {
         Self::Companions,
         Self::CustomRoles,
         Self::MatchKinds,
+        Self::DnsProviderRelease,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -172,6 +177,7 @@ impl Feature {
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
             Self::MatchKinds => "match_kinds",
+            Self::DnsProviderRelease => "dns_provider_release",
         }
     }
 
@@ -207,6 +213,7 @@ impl Feature {
             Self::MatchKinds => {
                 "exact and regular-expression matches in quick rules and log exclusions"
             }
+            Self::DnsProviderRelease => "releasing DNS-provider records from the ownership ledger",
         }
     }
 }
@@ -221,7 +228,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 25] = [
+const ANNOUNCED: [Feature; 26] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -247,6 +254,7 @@ const ANNOUNCED: [Feature; 25] = [
     Feature::Companions,
     Feature::CustomRoles,
     Feature::MatchKinds,
+    Feature::DnsProviderRelease,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -398,7 +406,8 @@ mod tests {
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),
-                "match_kinds".to_owned()
+                "match_kinds".to_owned(),
+                "dns_provider_release".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

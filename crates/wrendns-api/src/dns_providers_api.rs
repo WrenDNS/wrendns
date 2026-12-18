@@ -22,7 +22,7 @@ use crate::auth::Auth;
 use crate::auth::routes::{principal, reason, remote};
 use crate::model::{
     DnsProviderAdoptRequest, DnsProviderAdopted, DnsProviderEntry, DnsProviderList,
-    DnsProviderRecords, DnsProviderTestResult, DnsProviderVerifyResult,
+    DnsProviderRecords, DnsProviderReleased, DnsProviderTestResult, DnsProviderVerifyResult,
 };
 use crate::problem::{Code, Problem};
 use crate::{DnsProviderAction, DnsProviderOp, Shared};
@@ -50,6 +50,10 @@ pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> axum::Router {
                     "/api/v1/dns-providers/{name}/records/adopt",
                     post(adopt_dns_provider_record),
                 )
+                .route(
+                    "/api/v1/dns-providers/{name}/records/release",
+                    post(release_dns_provider_record),
+                )
                 .with_state((backend, auth)),
         )
 }
@@ -62,7 +66,7 @@ fn admin_only(ext: &axum::http::Extensions) -> Result<crate::auth::Principal, Pr
     if p.role != crate::auth::Role::Admin || p.agent.is_some() {
         return Err(Problem::new(
             Code::Forbidden,
-            "only an admin can test a DNS provider, verify its delegation, read its records or adopt one",
+            "only an admin can test a DNS provider, verify its delegation, read its records, adopt one or release one",
         ));
     }
     Ok(p)
@@ -205,6 +209,47 @@ pub(crate) async fn adopt_dns_provider_record(
         &headers,
         name,
         DnsProviderAction::Adopt {
+            record: req.name,
+            record_type: req.record_type,
+        },
+    );
+    typed(b.dns_provider_op(o).await?)
+}
+
+/// Release a record set: the node stops changing and deleting it.
+///
+/// CLD-919 (release, the inverse of adopt). The record set's ledger row is removed, so the node
+/// refuses to change or delete it (409) until an admin adopts it again. **Nothing is sent to the
+/// provider**: the record stays at the DNS host as it is, so it works in dry run too. The body is the
+/// record set's `name` and `recordType`, as for adopt. A record set the node does not own is 409
+/// (`conflict`, nothing to release). Audited as `dns_provider.release` with the previous owner.
+/// Admin only, never for agents.
+#[utoipa::path(post, path = "/api/v1/dns-providers/{name}/records/release", tag = "config",
+    params(("name" = String, Path, description = "The provider's name.")),
+    request_body = DnsProviderAdoptRequest,
+    responses(
+        (status = 200, body = DnsProviderReleased, description = "The record set is out of the ledger; the provider is untouched."),
+        (status = 403, body = Problem, description = "Only an admin can release a record set."),
+        (status = 404, body = Problem, description = "No DNS provider by that name."),
+        (status = 409, body = Problem, description = "`conflict`: the node does not own that record set (nothing to release); or `upgrade_required`."),
+        (status = 422, body = Problem, description = "The name is outside the zone, or the type is not A, AAAA or TXT."),
+    ))]
+pub(crate) async fn release_dns_provider_record(
+    State((b, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    body: Result<Json<DnsProviderAdoptRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<DnsProviderReleased>, Problem> {
+    let p = admin_only(&ext)?;
+    let Json(req) = body.map_err(|e| Problem::invalid(format!("body: {e}")))?;
+    let o = op(
+        &auth,
+        &p,
+        &ext,
+        &headers,
+        name,
+        DnsProviderAction::Release {
             record: req.name,
             record_type: req.record_type,
         },

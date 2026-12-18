@@ -996,6 +996,17 @@ pub(crate) async fn dns_provider_op(
         Problem::new(Code::UpgradeRequired, why)
             .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
     })?;
+    // REQ: CLD-919 (release) - an older primary refuses the `release` action it does not know.
+    if matches!(op.action, wrendns_api::DnsProviderAction::Release { .. }) {
+        crate::upgrade_gate::enforce(
+            Some(&cluster),
+            wrendns_cluster::gate::Feature::DnsProviderRelease,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then release again. DNS is unaffected.")
+        })?;
+    }
     send(&cluster, primary, Write::DnsProvider(op)).await
 }
 
