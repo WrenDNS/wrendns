@@ -3481,6 +3481,7 @@ dependencies = [
 name = "wrendns-cmdb"
 version = "1.1.0"
 dependencies = [
+ "argon2",
  "axum",
  "base64",
  "bytes",
@@ -3489,6 +3490,8 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rand",
+ "rcgen",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
@@ -3503,6 +3506,8 @@ dependencies = [
  "wrendns-cmdb",
  "wrendns-observation",
  "wrendns-sqlite",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]

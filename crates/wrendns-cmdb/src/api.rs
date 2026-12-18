@@ -3,9 +3,12 @@
 //! companion's own API: `POST /api/v1/observations` (external systems and imports),
 //! `POST /api/v1/import` (a JSON lines or CSV file), `GET /api/v1/status`, and `GET /healthz`.
 //!
-//! Every route but `/healthz` needs a sign-in. Until the sign-in through the node (T31.11b,
-//! ADR-1121) there is one: the development-only bearer token of a debug build
-//! ([`crate::config::dev_signin_allowed`]); with none configured every call is 401.
+//! Every route but `/healthz` needs a sign-in (T31.11b, ADR-1121; [`crate::signin`]): a session
+//! made by the handoff from the node (the `__Host-wrendns_cmdb_session` cookie), or a node token
+//! limited to this companion, checked with the node's introspection. Reads need Viewer, writes
+//! Operator. A cookie-authenticated write needs the companion's own `Origin` (or
+//! `Sec-Fetch-Site: same-origin`). The development-only bearer token of a debug build
+//! ([`crate::config::dev_signin_allowed`]) stays for tests; release builds refuse it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +24,7 @@ use serde_json::{Value, json};
 use crate::http::{Code, Problem, bearer, ct_eq};
 use crate::import::{ColumnMap, Options};
 use crate::ingest::{self, Batch, Channel};
+use crate::signin::{Principal, Role, SESSION_COOKIE, Signin};
 use crate::store::Db;
 
 /// The most a request body carries.
@@ -35,6 +39,8 @@ pub struct App {
     /// The development token (debug builds only), as an admin's sign-in.
     pub dev_token: Option<Arc<str>>,
     pub max_disk_mib: u64,
+    /// The sign-in through the node, when the companion is paired.
+    pub signin: Option<Arc<Signin>>,
 }
 
 impl std::fmt::Debug for App {
@@ -50,15 +56,97 @@ pub fn router(app: App) -> Router {
         .route("/api/v1/status", get(status))
         .route("/api/v1/observations", post(post_observations))
         .route("/api/v1/import", post(post_import))
+        .merge(crate::signin::routes::router())
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
 }
 
-fn signed_in(app: &App, h: &HeaderMap) -> Result<(), Problem> {
-    match (&app.dev_token, bearer(h)) {
-        (Some(want), Some(got)) if ct_eq(want.as_bytes(), got.as_bytes()) => Ok(()),
-        _ => Err(Problem::unauthorized()),
+/// Who the request comes from, with at least `need`.
+///
+/// `write`: the request changes something, so a cookie session needs the companion's own origin.
+pub async fn signed_in(
+    app: &App,
+    h: &HeaderMap,
+    need: Role,
+    write: bool,
+) -> Result<Principal, Problem> {
+    let p = principal(app, h, write).await?;
+    if p.role < need {
+        return Err(Problem::new(
+            403,
+            Code::Forbidden,
+            format!("this needs the {} role", need.as_str()),
+        ));
     }
+    Ok(p)
+}
+
+async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, Problem> {
+    let now = crate::signin::now_secs();
+    if let Some(got) = bearer(h) {
+        if let Some(want) = &app.dev_token
+            && ct_eq(want.as_bytes(), got.as_bytes())
+        {
+            return Ok(Principal {
+                role: Role::Admin,
+                name: "development".into(),
+                source: "dev",
+                iss: None,
+                sub: None,
+                node: None,
+                sid: None,
+            });
+        }
+        let Some(si) = &app.signin else {
+            return Err(Problem::unauthorized());
+        };
+        return match si.introspect(got, now).await {
+            Ok(Some(p)) => Ok(p),
+            Ok(None) => Err(Problem::unauthorized()),
+            Err(crate::signin::Unchecked::NodeUnreachable) => Err(Problem::new(
+                503,
+                Code::Unavailable,
+                "the token cannot be checked: no WrenDNS node answers",
+            )),
+            Err(crate::signin::Unchecked::Busy) => Err(Problem::new(
+                503,
+                Code::Unavailable,
+                "too many tokens are being checked at once: try again in a moment",
+            )),
+        };
+    }
+    if let (Some(si), Some(c)) = (
+        &app.signin,
+        crate::signin::routes::cookie(h, SESSION_COOKIE),
+    ) && let Some(s) = si.session(c, now)
+    {
+        if write && !crate::signin::routes::same_origin(h, si.origin(), true) {
+            return Err(Problem::new(
+                403,
+                Code::Forbidden,
+                "a change from a session must come from the companion's own pages",
+            ));
+        }
+        // REQ: DSC-918 (section 7.14.6, rule 6) - an embedded page names the session it was
+        // handed; a different one under it is a 409, so the page learns at once.
+        if let Some(sid) = h.get("wrendns-sid").and_then(|v| v.to_str().ok())
+            && !ct_eq(sid.as_bytes(), s.sid.as_bytes())
+        {
+            return Err(Problem::new(409, Code::Conflict, "session_changed").hint(
+                "The CMDB is now signed in as someone else in another tab. Reload to sign in again here.",
+            ));
+        }
+        return Ok(Principal {
+            role: s.role,
+            name: s.name,
+            source: "wrendns",
+            iss: Some(s.iss),
+            sub: Some(s.sub),
+            node: Some(s.node),
+            sid: Some(s.sid),
+        });
+    }
+    Err(Problem::unauthorized())
 }
 
 async fn blocking<T: Send + 'static>(
@@ -76,9 +164,14 @@ async fn blocking<T: Send + 'static>(
 
 /// `GET /api/v1/status`: what the companion holds and how the pull stands.
 async fn status(State(app): State<App>, h: HeaderMap) -> Response {
-    if let Err(p) = signed_in(&app, &h) {
-        return p.into_response();
-    }
+    let who = match signed_in(&app, &h, Role::Viewer, false).await {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let signin = app.signin.as_ref().map_or_else(
+        || json!({ "paired": false }),
+        |s| s.status(crate::signin::now_secs()),
+    );
     let db = app.db.clone();
     let r = blocking(move || {
         db.read(|tx| {
@@ -105,6 +198,8 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                     "snapshots": tx.meta("pull.snapshots")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
                 },
                 "dev_signin": app.dev_token.is_some(),
+                "signin": signin,
+                "you": who,
             }))
         })
     })
@@ -174,7 +269,7 @@ async fn post_observations(State(app): State<App>, req: Request) -> Response {
 /// [`MAX_BODY`]): an unauthenticated caller never makes the companion buffer 8 MiB.
 async fn signed_in_body(app: &App, req: Request) -> Result<(axum::http::Uri, Bytes), Problem> {
     let (parts, body) = req.into_parts();
-    signed_in(app, &parts.headers)?;
+    signed_in(app, &parts.headers, Role::Operator, true).await?;
     let bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| {
         Problem::new(
             413,
