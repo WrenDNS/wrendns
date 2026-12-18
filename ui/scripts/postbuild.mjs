@@ -1,4 +1,4 @@
-// Precompresses dist/ for the embedded server and enforces the bundle budget: ≤ 520 KiB gzipped
+// Precompresses dist/ for the embedded server and enforces the bundle budget: ≤ 536 KiB gzipped
 // in total (`spec/07` §3, API-005; ADR-1020 raised it from 400 KiB, ADR-1137 from 512 KiB). A text file is replaced by
 // its `x.gz` (when that is smaller): the binary embeds what dist/ holds, so a raw copy beside its
 // `.gz` cost about the file's gzip size again in the image (NFR-001, ADR-168). The server sends
@@ -9,7 +9,7 @@ import { gzipSync, constants } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const DIST = fileURLToPath(new URL('../dist/', import.meta.url));
-const BUDGET = 520 * 1024;
+const BUDGET = 536 * 1024; // ADR-1147
 const TEXT = /\.(html|js|css|svg|json|txt|map)$/;
 
 function* walk(dir) {
