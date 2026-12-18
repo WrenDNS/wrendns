@@ -4021,27 +4021,12 @@ fn cmdb_settings_owned(
     backend: &Arc<dyn Backend>,
     ext: &axum::http::Extensions,
 ) -> Option<Response> {
-    let p = match principal(ext) {
-        Ok(p) => p,
-        Err(e) => return Some(e.into_response()),
-    };
-    if p.agent.is_some() {
-        return Some(
-            Problem::new(
-                Code::AgentNotAllowed,
-                "agent tokens can't change the CMDB's settings",
-            )
-            .into_response(),
-        );
-    }
-    if p.is_custom_role || p.role != crate::auth::Role::Admin {
-        return Some(
-            Problem::new(
-                Code::Forbidden,
-                "only an admin can change the CMDB's settings",
-            )
-            .into_response(),
-        );
+    // Only an admin may change these settings at all: anyone else (an agent, an operator, a custom
+    // role, a request with no principal) gets the handler's own refusal, which names the fields, so
+    // the companion's 409 never answers a caller who could not have changed them anyway.
+    match principal(ext) {
+        Ok(p) if p.agent.is_none() && !p.is_custom_role && p.role == crate::auth::Role::Admin => {}
+        _ => return None,
     }
     crate::cmdb_api::companion_owns_cmdb(backend).then(|| {
         Problem::new(
