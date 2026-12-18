@@ -1597,3 +1597,62 @@ fn dsc_918_feed_data_needs_a_cmdb_observe_token() {
         drop((h, data));
     });
 }
+
+/// A primary that answers the rules read with one rule of its own.
+fn rules_handler() -> wrendns_cluster::net::RpcHandler {
+    Arc::new(move |_peer, _kind, body| {
+        let asked = String::from_utf8_lossy(&body).contains("\"rules\"");
+        Box::pin(async move {
+            if !asked {
+                return Err("unknown read".to_owned());
+            }
+            let rule = serde_json::json!([{
+                "id": "r_primary", "action": "block", "domain": "primary-only.example",
+                "match": "exact", "devices": [], "groups": [], "expires": null,
+                "expiresInSeconds": null, "note": null, "createdBy": null, "created": null,
+                "source": "api"
+            }]);
+            serde_json::to_vec(&rule).map_err(|e| e.to_string())
+        })
+    })
+}
+
+/// What `GET /api/v1/rules` answers on a replica joined to a primary with `handler`, as the
+/// domains it lists.
+fn replica_rule_domains(connect: bool) -> Vec<String> {
+    finish_within(move || {
+        let rt = multi_thread_runtime(2);
+        let (replica, primary, stop, dirs) = rt.block_on(async {
+            if connect {
+                replica_of(rules_handler()).await
+            } else {
+                replica_never_connected(rules_handler()).await
+            }
+        });
+        let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+        let (status, _, text) = rt.block_on(h.send(h.request("GET", "/api/v1/rules", None)));
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let out = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["domain"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        let _ = stop.send(true);
+        rt.shutdown_background();
+        drop((h, replica, primary, dirs));
+        out
+    })
+}
+
+/// REQ: CLU-002, API-002 (#349) - a replica's `GET /rules` answers the primary's rules, the
+/// configuration its `ETag` comes from; with no primary reachable it answers its own (none here).
+#[test]
+fn clu_002_replica_rules_are_the_primarys() {
+    assert_eq!(replica_rule_domains(true), ["primary-only.example"]);
+    assert!(
+        replica_rule_domains(false).is_empty(),
+        "a replica without its primary answers its own rules"
+    );
+}

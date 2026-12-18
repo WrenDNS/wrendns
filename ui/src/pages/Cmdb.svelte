@@ -46,12 +46,20 @@
   let busy = $state(false);
   let filledWith = $state<string | null>(null);
 
-  const writable = $derived(can('admin'));
+  // REQ: DSC-918 (#361) - with the companion registered, the CMDB's settings are read-only here too.
+  const writable = $derived(can('admin') && !cmdbCompanionOwns());
   const operator = $derived(can('operator'));
   // REQ: DSC-918 (T31.24, owner decision 2026-12-18) — with the CMDB companion registered, this page is the
   // read-only fallback its down notice opens: no link, unlink, move, merge, split or proposal merge is offered.
   const companionOwns = $derived(cmdbCompanionOwns());
   const writes = $derived(operator && !companionOwns);
+  // REQ: DSC-918 (#361) - a form open when the companion becomes registered is closed: the node refuses its submit.
+  $effect(() => {
+    if (companionOwns) {
+      change = null;
+      picking = null;
+    }
+  });
   // The address keeps the read-only mark while the companion owns the CMDB, so a link here does not forward.
   const ro = $derived(companionOwns ? '1' : undefined);
   const fileSet = $derived(entry?.setByFile ?? []);
@@ -559,6 +567,9 @@
       It runs on the node the network inventory is designated to (the primary, or the node `[discovery] node` names), even when the
       inventory itself is off. It cannot be on while the privacy level is 2 or 3.
     </p>
+    {#if companionOwns}
+      <p class="muted small" data-testid="cmdb-settings-companion">The CMDB companion owns the settings: it reads them from here, and changes are made in the companion.</p>
+    {/if}
     <p class="muted small" data-testid="cmdb-settings-inert">
       The settings below are saved and checked now. Nothing reads them yet: they take effect when change detection and the
       value history arrive in a later part of the CMDB.

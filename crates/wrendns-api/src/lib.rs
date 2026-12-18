@@ -4024,11 +4024,18 @@ async fn rules(State(b): State<Shared>) -> axum::response::Response {
         Ok(etag) => etag,
         Err(e) => return e.into_response(),
     };
+    // REQ: CLU-002 (#349) - the items are read the same way as the ETag (the primary's on a
+    // replica), and off the runtime, as a replica may ask the primary for them.
+    let bk = Arc::clone(&b);
+    let items = match blocking(move || Ok(bk.rules())).await {
+        Ok(items) => items,
+        Err(e) => return e.into_response(),
+    };
     (
         [(axum::http::header::ETAG, etag)],
         Json(Items {
             missing_nodes: Vec::new(),
-            items: b.rules(),
+            items,
         }),
     )
         .into_response()

@@ -9,7 +9,7 @@
   import { api, type S } from '../../api';
   import { can } from '../../session.svelte';
   import { poll } from '../../poll';
-  import { bakeLeft, clock, refreshUpdates, rolloutReason, say, stepTone, stepWord, updates } from '../../updates.svelte';
+  import { bakeLeft, clock, refreshUpdates, rolloutReason, say, shownRollout, stepTone, stepWord, updates } from '../../updates.svelte';
   import HelpButton from '../HelpButton.svelte';
   import ProofBlock from './ProofBlock.svelte';
   import { codeText, problemText } from './text';
@@ -35,7 +35,8 @@
   });
 
   const o = $derived(updates.overview);
-  const r = $derived(o?.rollout ?? null);
+  // REQ: API-910 (#339) - until the status carries a rollout just started, the start answer's.
+  const r = $derived(shownRollout(o));
   const nodeOf = (id: string) => o?.nodes.find((n) => n.node === id);
   const name = (id: string) => nodeOf(id)?.site || id;
   const guardOf = (id: string) => cluster?.nodes.find((n) => n.nodeId === id || (id === 'local' && n.thisNode));

@@ -954,6 +954,12 @@ pub fn wait_state(tx: &Tx<'_>) -> StoreResult<Option<(String, Option<String>)>> 
     Ok(Some((state, tx.meta(WAIT_ERROR_KEY)?)))
 }
 
+/// REQ: DSC-920 (#361) - drops a stored wait state from an earlier process when no first import
+/// will run in this one (the node was imported, skipped, or has no pull to wait for).
+pub fn clear_wait(db: &Db) {
+    set_wait(db, None);
+}
+
 fn set_wait(db: &Db, state: Option<(&str, &str)>) {
     let r = db.write(|tx| {
         match state {
@@ -1019,7 +1025,10 @@ pub(crate) async fn first_import_polling<P: Pages>(
             return FirstImport::Skipped;
         }
         if tries > 0 && !import_pending(db).unwrap_or(true) {
-            // `wrendns-cmdb import-node` imported it while this start waited.
+            // `wrendns-cmdb import-node` imported it while this start waited. The wait state is
+            // cleared here, not left to the import (REQ: DSC-920, #361): a state written after that
+            // import must not outlive this start.
+            set_wait(db, None);
             tracing::info!(
                 "the node's CMDB was imported by `import-node`; the pull of the node's records starts now"
             );

@@ -1098,6 +1098,7 @@ mod portal_exchange_tests {
             } else {
                 vec![]
             },
+            live_primary_urls: vec![],
             epoch: 2,
             role: Some(role),
             config_authority: "api".into(),

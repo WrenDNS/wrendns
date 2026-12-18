@@ -34,6 +34,18 @@ export function cmdbHref(ci?: string | null): string {
   return cmdbCompanionOwns() ? `#${cmdbCompanionPath(ci)}` : cmdbBuiltinHref(ci);
 }
 
+/**
+ * REQ: DSC-918 (#361) - a health notice's link to the CMDB goes where the CMDB's links go: the companion while it is
+ * registered, else the built-in page as it stands. The read-only address and every other link stay as given.
+ */
+export function cmdbNoticeHref(link: string | undefined): string | undefined {
+  const m = link ? /^#\/cmdb(?:\?(.*))?$/.exec(link) : null;
+  if (!m) return link;
+  const params = new URLSearchParams(m[1] ?? '');
+  if (params.has('readonly') || !cmdbCompanionOwns()) return link;
+  return `#${cmdbCompanionPath(params.get('ci'))}`;
+}
+
 /** The companion path an old built-in address (`#/cmdb`, `#/cmdb?ci=<id>`) forwards to, or null when it stays. */
 export function cmdbForward(path: string, params: URLSearchParams): string | null {
   if (path !== '/cmdb' || params.has('readonly') || !cmdbCompanionOwns()) return null;
