@@ -14,6 +14,7 @@ pub enum Code {
     InvalidParameter,
     Unauthorized,
     Forbidden,
+    Conflict,
     PayloadTooLarge,
     Unavailable,
     Internal,
@@ -51,7 +52,7 @@ impl Problem {
 
     pub fn unauthorized() -> Self {
         Self::new(401, Code::Unauthorized, "sign in first").hint(
-            "Send `Authorization: Bearer <token>`. Until the sign-in through the node is built (ADR-1121), only a development build with a development token signs in.",
+            "Sign in through WrenDNS (the CMDB's pages do it for you), or send `Authorization: Bearer <token>` with a WrenDNS token limited to this companion (scope `companion:cmdb:<role>`).",
         )
     }
 

@@ -46,6 +46,13 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 webpki-roots = "1.0.9"
 base64 = "0.23.1"
+# REQ: DSC-918, DSC-920 (T31.11b) - the encrypted backup (the node's own construction: Argon2id
+# and ChaCha20-Poly1305) and the ticket's Ed25519 check; all three are already in the tree
+# through the node (`wrendns`, `wrendns-api`) and rustls, so the lockfile gains no package.
+argon2 = "0.6.0"
+ring = "0.17.14"
+zeroize = "1.9.0"
+zstd = { version = "0.14.0", default-features = false }
 rand = "0.10.3"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -60,3 +67,5 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 wrendns-cmdb = { path = ".", features = ["dev-signin"] }
 tempfile = "3.27.0"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time", "net"] }
+# The member TLS pin test makes a certificate (already in the tree through the node's tests).
+rcgen = "0.14.10"

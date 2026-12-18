@@ -30,7 +30,7 @@ pub fn rebuild(db: &Db, now_ms: i64) -> Result<Report> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
+pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
     let mut rep = Report::default();
     // What the sweep decided is kept through the rebuild: a record the snapshots marked gone, and
     // how many snapshots a record has missed, are not in any observation.
@@ -49,6 +49,8 @@ fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
          UPDATE source_record SET last_obs = 0;",
     )?;
     seed_from_decisions(tx)?;
+    // REQ: DSC-920 (T31.11b) - what the import of a node's CMDB wrote stays through a rebuild.
+    crate::node_import::seed(tx)?;
     let windows: Vec<i64> = {
         let mut st = tx.c.prepare(
             "SELECT window FROM obs_window WHERE outbound = 0
@@ -180,6 +182,8 @@ fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
     for (into, from) in merges {
         crate::identity::move_rows(tx, &into, &from)?;
     }
+    // The aliases the import of a node's CMDB made, for a CI still held under the old uid.
+    crate::node_import::replay_aliases(tx)?;
     rep.cis =
         tx.c.query_row("SELECT COUNT(*) FROM ci", [], |r| r.get::<_, i64>(0))?
             .try_into()
