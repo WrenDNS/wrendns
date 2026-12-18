@@ -91,7 +91,7 @@ struct Server {
 /// its handshake goes on.
 fn doq_server(c: &Cert, behave: Behave, hold: Option<Arc<Notify>>) -> Server {
     let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_protocol_versions(&[&rustls::version::TLS13])
     .unwrap()

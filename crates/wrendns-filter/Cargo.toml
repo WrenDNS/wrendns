@@ -28,7 +28,7 @@ idna = "1.1.0"
 rand = "0.10.3"
 regex-automata = "0.4.18"
 regex-syntax = "0.8.11"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 wrendns-config.workspace = true
@@ -36,7 +36,7 @@ wrendns-net = { version = "1.1.0", path = "../wrendns-net" }
 wrendns-proto = { version = "1.1.0", path = "../wrendns-proto" }
 thiserror = "2.0.21"
 tokio = { version = "1.53.1", features = ["net", "time", "rt", "macros", "io-util", "sync", "fs"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 tracing = "0.1.44"
 webpki-roots = "1.0.9"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }

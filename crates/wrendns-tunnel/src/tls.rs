@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use prost::Message;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{ClientConfig, Resumption, WebPkiServerVerifier};
-use rustls::crypto::{CryptoProvider, ring as ring_provider};
+use rustls::crypto::{CryptoProvider, aws_lc_rs as tls_provider};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme, SupportedCipherSuite};
 use serde::{Deserialize, Serialize};
@@ -592,10 +592,10 @@ pub fn cpu_has_aes() -> bool {
 /// the CPU has no AES instructions, otherwise the provider's default order.
 #[must_use]
 pub fn provider(has_aes: bool) -> Arc<CryptoProvider> {
-    use ring_provider::cipher_suite::{
+    use tls_provider::cipher_suite::{
         TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,
     };
-    let mut p = ring_provider::default_provider();
+    let mut p = tls_provider::default_provider();
     p.cipher_suites = if has_aes {
         vec![
             TLS13_AES_256_GCM_SHA384,

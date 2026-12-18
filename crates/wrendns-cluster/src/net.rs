@@ -124,7 +124,7 @@ const LINK_DROPS_MAX_AGE: Duration = Duration::from_hours(1);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// REQ: CLU-005 (ADR-154) — the decision behind [`Cluster::defers_to_git_node`], on plain

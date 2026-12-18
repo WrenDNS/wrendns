@@ -582,7 +582,7 @@ mod imp {
 
         // Portal HTTPS listener on 0.0.0.0:8444
         let (portal_leaf, portal_key) = portal_ca.server_leaf(PORTAL_HOST);
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let tls_cfg = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .expect("tls versions")

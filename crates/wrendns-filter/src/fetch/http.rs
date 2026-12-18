@@ -229,7 +229,7 @@ impl Client {
         resolver: Arc<dyn Resolve>,
         extra_roots: &[CertificateDer<'static>],
     ) -> Result<Self, String> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         for der in extra_roots {
@@ -312,7 +312,7 @@ impl Client {
         if roots.is_empty() {
             return Err("the certificate PEM holds no certificate".to_owned());
         }
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut store = RootCertStore::empty();
         for der in roots {
             store
@@ -332,7 +332,7 @@ impl Client {
     /// handshake is sound, but not the server's identity): only for the explicit
     /// `tls_insecure_skip_verify` of router integrations with self-signed consoles.
     pub fn insecure(resolver: Arc<dyn Resolve>) -> Result<Self, String> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?

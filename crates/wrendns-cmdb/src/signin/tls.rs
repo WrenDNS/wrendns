@@ -155,7 +155,7 @@ pub fn client_config(
     pins: &[String],
     extra_ca: &[CertificateDer<'static>],
 ) -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let webpki = if pins.iter().any(|p| p == "webpki") {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());

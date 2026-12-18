@@ -164,7 +164,7 @@ fn fingerprint_of(der: &[u8]) -> String {
 /// set as `tls_server_name` when it names something other than the address (ADR-120).
 pub(crate) async fn fetch(url: &str) -> Result<RouterCertificate, Problem> {
     let (host, port) = target(url)?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let cell = Arc::new(Mutex::new(None));
     let mut cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
