@@ -120,6 +120,17 @@ Framing same-site companions requires strict cookie and request isolation on the
 
 ---
 
+## 7A. The CMDB companion owns the CMDB
+
+The CMDB companion is the registry entry `cmdb` (section `Devices`, icon `cmdb`; the CMDB preset on the Companions card fills it in). While it is registered and enabled, it owns the CMDB, whatever its health:
+
+- **The menu.** Devices, CMDB opens the companion at `#/c/cmdb`, and a device's CI opens at `#/c/cmdb/ci/<uid>`. The built-in CMDB entry leaves the menu and the companion's entry takes its place.
+- **Old addresses.** `#/cmdb` and `#/cmdb?ci=<id>` forward to the companion's root and to `#/c/cmdb/ci/<id>`. The node keeps each CI's uid, so an old link names the same CI.
+- **The node refuses changes.** Linking, unlinking, merging and splitting a record, dry runs included, answer 409 `companion_owns_cmdb` on the node while the companion is registered and enabled. Its settings and the observation feed are unchanged.
+- **A companion that is down.** It keeps the CMDB, so the node does not take it back. Its notice opens the built-in CMDB read-only (`#/cmdb?readonly=1`): the records can be read, and no link, unlink, move, merge, split or proposal merge is offered.
+
+With no CMDB companion registered, the built-in CMDB works as before. Its address and its changes are the node's own.
+
 ## 8. Disabling, removing, and troubleshooting
 
 - **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately while keeping its configuration and managed DNS record.
