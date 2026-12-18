@@ -2949,7 +2949,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 279 with FLT-005/OBS-903's /queries/match-preview (T58.3).
     // 280 with OBS-907's /queries/compare (T58.4).
     // 281 with DSC-918's /cmdb/export (T31.9c).
-    assert_eq!(paths.len(), 281);
+    // 282 with CLD-919's /dns-providers/{name}/records/release (release, the inverse of adopt).
+    assert_eq!(paths.len(), 282);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
