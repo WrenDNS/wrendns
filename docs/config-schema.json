@@ -57,6 +57,19 @@
         "trusted_proxies": []
       }
     },
+    "assistant": {
+      "description": "REQ: AGT-904 (T59.2, ADR-1149) - the troubleshooting assistant: off by default, on only\nwith a monthly cap; shared across a cluster. The key is the secret\n`assistant.anthropic_key`, never a field here.",
+      "$ref": "#/$defs/AssistantConfig",
+      "default": {
+        "conversation_budget_usd": 0.5,
+        "effort": "medium",
+        "enabled": false,
+        "model": "claude-sonnet-5-5",
+        "pseudonymize": true,
+        "retention_days": 30,
+        "viewers": false
+      }
+    },
     "auth": {
       "description": "Sign-in: sessions, HTTP Basic, two-factor policy (API-003).",
       "$ref": "#/$defs/AuthConfig",
@@ -1274,6 +1287,99 @@
         }
       },
       "additionalProperties": false
+    },
+    "AssistantConfig": {
+      "description": "`[assistant]` (REQ: AGT-904; ADR-1149). Shared across a cluster; written only by the\nconfiguration file and `PUT /api/v1/assistant/settings` (design section 11.1).",
+      "type": "object",
+      "properties": {
+        "conversation_budget_usd": {
+          "description": "One conversation's budget in US dollars (0.05 to 10, default 0.50).",
+          "type": "number",
+          "format": "double",
+          "default": 0.5
+        },
+        "daily_budget_usd": {
+          "description": "One person's spending per day in US dollars. Unset: 20 % of the monthly cap (Q7).",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "effort": {
+          "description": "The default effort of a new conversation.",
+          "$ref": "#/$defs/AssistantEffort",
+          "default": "medium"
+        },
+        "enabled": {
+          "description": "On or off. It can be on only with `monthly_cap_usd` set; without the key it stays idle.",
+          "type": "boolean",
+          "default": false
+        },
+        "model": {
+          "description": "The default model of a new conversation.",
+          "$ref": "#/$defs/AssistantModel",
+          "default": "claude-sonnet-5-5"
+        },
+        "monthly_cap_usd": {
+          "description": "The cluster's monthly spending cap in US dollars (no default: an admin sets one to switch\nthe assistant on, Q10). Warning at 80 %, new calls refused at 100 %.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "pseudonymize": {
+          "description": "Placeholders for device names and addresses by default (design section 7.3).",
+          "type": "boolean",
+          "default": true
+        },
+        "retention_days": {
+          "description": "Days a conversation is kept (0 to 90, default 30; never longer than the query log, Q4).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
+        },
+        "viewers": {
+          "description": "Viewers may ask questions (never approve). Off by default (Q7).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "AssistantEffort": {
+      "description": "`output_config.effort`, always sent explicitly (design section 4, Q9).",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "low",
+            "high"
+          ]
+        },
+        {
+          "description": "The default (Q9).",
+          "type": "string",
+          "const": "medium"
+        }
+      ]
+    },
+    "AssistantModel": {
+      "description": "The models the node can ask for (design section 4; prices in the node's price table).",
+      "oneOf": [
+        {
+          "description": "Claude Sonnet 5.5, the default.",
+          "type": "string",
+          "const": "claude-sonnet-5-5"
+        },
+        {
+          "description": "Claude Opus 5.5, for hard cases.",
+          "type": "string",
+          "const": "claude-opus-5-5"
+        }
+      ]
     },
     "AuthConfig": {
       "description": "Sign-in settings (API-003, `spec/08` §6). Users, sessions, and tokens live in\n`<data_dir>/state.db`. The first admin comes from the one-time setup token (in\n`<data_dir>/setup-token`; the log names the file) or from `WRENDNS_BOOTSTRAP_ADMIN_USER` with\n`WRENDNS_BOOTSTRAP_ADMIN_PASSWORD` or `WRENDNS_BOOTSTRAP_ADMIN_PASSWORD_HASH`.",

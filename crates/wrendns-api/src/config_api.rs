@@ -3977,7 +3977,7 @@ pub(crate) fn node_settings_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -
 
 /// The shared body of the three `PUT`s above.
 #[allow(clippy::too_many_arguments)] // the extractors, plus the kind and the request line
-async fn put_settings(
+pub(crate) async fn put_settings(
     backend: Arc<dyn Backend>,
     auth: Arc<Auth>,
     q: DryRun,
@@ -4140,6 +4140,7 @@ impl Op {
             Self::Managed(ManagedKind::Slo, _) => "slo",
             Self::Managed(ManagedKind::Probe, _) => "probe",
             Self::Managed(ManagedKind::UpstreamCheck, _) => "upstream_check",
+            Self::Managed(ManagedKind::Assistant, _) => "assistant_settings",
             Self::Managed(ManagedKind::TelemetryAnomaly, _) => "anomaly_settings",
             Self::Managed(ManagedKind::TelemetryQlog, _) => "qlog_settings",
             Self::Managed(ManagedKind::TelemetryMetrics, _) => "metrics_settings",
@@ -4840,6 +4841,18 @@ async fn write_inner(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: AGT-904 (T59.2, design section 11.1) — `[assistant]` is written only by
+    // `PUT /api/v1/assistant/settings` (which marks its request) and the configuration file: no
+    // other route, import, sync or replayed plan reaches it.
+    if matches!(op, Op::Managed(ManagedKind::Assistant, _))
+        && ext.get::<crate::assistant_api::SettingsWrite>().is_none()
+    {
+        return Problem::new(
+            Code::Forbidden,
+            "the assistant's settings are written only through PUT /api/v1/assistant/settings",
+        )
+        .into_response();
+    }
     // REQ: API-004, CLD-902 (T36.6 AC 10; ADR-1049, ADR-1063) — over a hosted name, direct writes
     // from a relayed interactive session to synced configuration kinds are refused with a clear
     // pointer to the signing page; the same request over a verified custom domain succeeds.

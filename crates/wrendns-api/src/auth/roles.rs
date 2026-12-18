@@ -771,6 +771,8 @@ pub const fn object_kind_of(kind: ManagedKind) -> ObjectKind {
         ManagedKind::Support | ManagedKind::Updates => ObjectKind::Updates,
         ManagedKind::Drill => ObjectKind::Drills,
         ManagedKind::Access => ObjectKind::Access,
+        // REQ: AGT-904 — admin-only (below), so no custom role writes it whatever this says.
+        ManagedKind::Assistant => ObjectKind::Tuning,
     }
 }
 
@@ -799,6 +801,7 @@ pub const fn is_admin_only_managed_kind(kind: ManagedKind) -> bool {
             | ManagedKind::Updates
             | ManagedKind::Drill
             | ManagedKind::Access
+            | ManagedKind::Assistant
     )
 }
 
@@ -811,6 +814,7 @@ pub const fn is_singleton_managed_kind(kind: ManagedKind) -> bool {
         ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
             | ManagedKind::TelemetryMetrics

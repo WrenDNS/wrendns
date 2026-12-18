@@ -4996,6 +4996,8 @@ impl Backend for ApiBackend {
                 "upstream_check",
                 e.upstream_check.is_some(),
             ),
+            // REQ: AGT-904 (T59.2) - `[assistant]` (the key is a secret, never here).
+            (ManagedKind::Assistant, "assistant", e.assistant.is_some()),
             (
                 ManagedKind::TelemetryAnomaly,
                 "anomaly_settings",
@@ -5231,6 +5233,10 @@ impl Backend for ApiBackend {
     }
 
     // REQ: API-015 (ADR-903 §4) — stored secrets: metadata only.
+    /// REQ: AGT-904 (T59.2) — the price table and this node's books.
+    fn assistant_status(&self) -> wrendns_api::assistant_api::AssistantStatus {
+        crate::assistant::status(i64::try_from(self.now_unix_seconds()).unwrap_or(i64::MAX))
+    }
     fn secrets_status(&self) -> Result<wrendns_api::secrets_api::SecretsStatus, Problem> {
         Ok(crate::secrets_api::status(&self.src))
     }
@@ -6877,6 +6883,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Slo => crate::managed::SLO,
         ManagedKind::Probe => crate::managed::PROBE,
         ManagedKind::UpstreamCheck => crate::managed::UPSTREAM_CHECK,
+        ManagedKind::Assistant => crate::managed::ASSISTANT,
         ManagedKind::TelemetryAnomaly => crate::managed::ANOMALY_SETTINGS,
         ManagedKind::TelemetryQlog => crate::managed::QLOG_SETTINGS,
         ManagedKind::TelemetryMetrics => crate::managed::METRICS_SETTINGS,
@@ -7681,6 +7688,7 @@ pub(crate) fn managed_impact(
             | ManagedKind::Probe
             | ManagedKind::Access
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
             | ManagedKind::TelemetryMetrics
@@ -10283,6 +10291,7 @@ fn keep_in_git(
         ManagedKind::Slo => "slo",
         ManagedKind::Probe => "probe",
         ManagedKind::UpstreamCheck => "upstream_check",
+        ManagedKind::Assistant => "assistant",
         ManagedKind::TelemetryAnomaly => "telemetry.anomaly",
         ManagedKind::TelemetryQlog => "telemetry.qlog",
         ManagedKind::TelemetryMetrics => "telemetry.metrics",
@@ -10328,6 +10337,7 @@ fn keep_in_git(
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
             | ManagedKind::TelemetryMetrics

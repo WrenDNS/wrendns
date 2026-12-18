@@ -33,3 +33,66 @@ use wrendns_config::AssistantConfig;
 pub(crate) fn runtime_needed(cfg: &AssistantConfig, key_stored: bool) -> bool {
     cfg.enabled && cfg.monthly_cap_usd.is_some_and(|c| c > 0.0) && key_stored
 }
+
+/// REQ: AGT-904 (T59.2, design section 6.6) - this node's books: the primary's ledgers when it is
+/// the primary, and its own local allowance. Held in memory from the first use; nothing is
+/// allocated while the assistant is never used. Storing them in `state.db` and replicating them
+/// with the primary's state is part of the cluster work still open (see the task note).
+pub(crate) fn books() -> &'static std::sync::Mutex<call::Books> {
+    static BOOKS: std::sync::OnceLock<std::sync::Mutex<call::Books>> = std::sync::OnceLock::new();
+    BOOKS.get_or_init(Default::default)
+}
+
+/// Nano-dollars to US dollars, for the API's views.
+fn dollars(n: u64) -> f64 {
+    // REQ: AGT-904 - a display value; the ledgers count in exact nano-dollars.
+    #[allow(clippy::cast_precision_loss)]
+    let d = n as f64 / price::NANO as f64;
+    d
+}
+
+/// REQ: AGT-904 (T59.2, design section 9) - the price table and the ledgers as the settings card
+/// and the usage view show them.
+pub(crate) fn status(now: i64) -> wrendns_api::assistant_api::AssistantStatus {
+    use wrendns_api::assistant_api::{
+        AssistantPersonDay, AssistantPrice, AssistantStatus, AssistantUsage,
+    };
+    // REQ: AGT-904 - per-token nano-dollars times a million over a billion: dollars per million.
+    #[allow(clippy::cast_precision_loss)]
+    let per_mtok = |n: u64| n as f64 / 1_000.0;
+    let prices = price::TABLE
+        .iter()
+        .map(|p| AssistantPrice {
+            model: p.model.to_owned(),
+            input: per_mtok(p.input),
+            cache_write: per_mtok(p.cache_write),
+            cache_read: per_mtok(p.cache_read),
+            output: per_mtok(p.output),
+        })
+        .collect();
+    let b = books()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let s = b.ledger.snapshot(now);
+    let a = b.allowance.snapshot(now);
+    AssistantStatus {
+        prices,
+        prices_checked: price::CHECKED.to_owned(),
+        prices_stale: price::table_stale(now.div_euclid(86_400)),
+        usage: AssistantUsage {
+            month: s.month,
+            month_spent_usd: dollars(s.month_spent),
+            month_reserved_usd: dollars(s.month_reserved),
+            today: s
+                .today
+                .into_iter()
+                .map(|(person, n)| AssistantPersonDay {
+                    person,
+                    spent_usd: dollars(n),
+                })
+                .collect(),
+            allowance_in_use: b.primary_unreachable,
+            allowance_spent_usd: dollars(a.month_spent),
+        },
+    }
+}

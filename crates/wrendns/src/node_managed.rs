@@ -95,6 +95,8 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::SLO,
     crate::managed::PROBE,
     crate::managed::UPSTREAM_CHECK,
+    // REQ: AGT-904 (T59.2) - `[assistant]` is shared configuration (the key is a secret, not here).
+    crate::managed::ASSISTANT,
 ];
 /// The fields that hold or point at a secret outside the store: a provider's `client_secret` and
 /// its file, a sink's `token_file` (and `tls_ca`, a path), OTLP's inline `headers`. A blob never

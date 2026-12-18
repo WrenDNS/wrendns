@@ -1677,6 +1677,159 @@
         }
       }
     },
+    "/api/v1/assistant/settings": {
+      "get": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "The assistant's settings, the key's state (never its value), the price table and the usage.",
+        "description": "REQ: AGT-904, API-913 (T59.2). Signed-in sessions only (403 `session_required` otherwise);\noperators and admins. Operators see the card read-only (`canEdit` false).",
+        "operationId": "get_settings",
+        "responses": {
+          "200": {
+            "description": "The settings in effect.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantSettingsView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session (`session_required`), or a viewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Change the assistant's settings (`[assistant]`): on or off, the default model and effort, the\nmonthly cap, the per-person daily budget, the conversation budget, retention, placeholders by\ndefault, and whether viewers may ask.",
+        "description": "REQ: AGT-904, API-913 (T59.2; design sections 9 and 11.1). Admins only, from a signed-in\nsession (403 `session_required` for tokens, companions and Basic), never through the cloud\nrelay (403 `remote_not_allowed`). Raising the monthly cap (or setting the first one) needs a\nsign-in within the last 10 minutes (403 `reauth_required`). The assistant can be on only with a\nmonthly cap. Fields left out take their defaults; the configuration files win field by field\n(409 `set_by_file`). The only route that writes `[assistant]`.",
+        "operationId": "put_settings",
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied (or, with dryRun, what would change).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin's signed-in session, relayed, or a raised cap without a recent sign-in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`: a field the configuration files set.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A field is unknown or out of range (`api_base` is never accepted here).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/usage": {
+      "get": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "What the assistant has spent: this month, today by person, the reservations of running calls\nand the local allowance.",
+        "description": "REQ: AGT-904 (T59.2; design section 9). Signed-in sessions only; operators and admins.",
+        "operationId": "get_usage",
+        "responses": {
+          "200": {
+            "description": "The price table and the ledgers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session (`session_required`), or a viewer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/audit": {
       "get": {
         "tags": [
@@ -22825,6 +22978,186 @@
         },
         "additionalProperties": false
       },
+      "AssistantPersonDay": {
+        "type": "object",
+        "description": "One person's spending today.",
+        "required": [
+          "person",
+          "spentUsd"
+        ],
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "The person's user ID."
+          },
+          "spentUsd": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "AssistantPrice": {
+        "type": "object",
+        "description": "One model's rates in US dollars per million tokens (the node's price table).",
+        "required": [
+          "model",
+          "input",
+          "cacheWrite",
+          "cacheRead",
+          "output"
+        ],
+        "properties": {
+          "cacheRead": {
+            "type": "number",
+            "format": "double"
+          },
+          "cacheWrite": {
+            "type": "number",
+            "format": "double"
+          },
+          "input": {
+            "type": "number",
+            "format": "double"
+          },
+          "model": {
+            "type": "string"
+          },
+          "output": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "AssistantSettingsView": {
+        "type": "object",
+        "description": "`GET /api/v1/assistant/settings`.",
+        "required": [
+          "settings",
+          "source",
+          "setByFile",
+          "keyStored",
+          "canEdit",
+          "status",
+          "termsUrl"
+        ],
+        "properties": {
+          "canEdit": {
+            "type": "boolean",
+            "description": "The caller may change the settings (an admin, not through the relay)."
+          },
+          "dailyBudgetEffectiveUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "The per-person daily budget in effect (the setting, or 20 % of the monthly cap)."
+          },
+          "keyOrigin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the stored key came from (`file` when a configuration file sets it), when known."
+          },
+          "keyStored": {
+            "type": "boolean",
+            "description": "A key is stored as the secret `assistant.anthropic_key` (its value is never returned)."
+          },
+          "setByFile": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields the configuration files set: read-only here."
+          },
+          "settings": {
+            "description": "The `[assistant]` fields in effect (`enabled`, `model`, `effort`, `monthly_cap_usd`,\n`daily_budget_usd`, `conversation_budget_usd`, `retention_days`, `pseudonymize`,\n`viewers`)."
+          },
+          "source": {
+            "type": "string",
+            "description": "`file` or `override` (the API set the section)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/AssistantStatus"
+          },
+          "termsUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "AssistantStatus": {
+        "type": "object",
+        "description": "What the node reports besides the settings: its price table and the ledgers.",
+        "required": [
+          "prices",
+          "pricesChecked",
+          "pricesStale",
+          "usage"
+        ],
+        "properties": {
+          "prices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantPrice"
+            }
+          },
+          "pricesChecked": {
+            "type": "string",
+            "description": "The day the price table was checked (`YYYY-MM-DD`)."
+          },
+          "pricesStale": {
+            "type": "boolean",
+            "description": "The table is older than 180 days: the Anthropic Console's spend limit is the backstop."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AssistantUsage"
+          }
+        }
+      },
+      "AssistantUsage": {
+        "type": "object",
+        "description": "What has been spent (design section 9, the usage view).",
+        "required": [
+          "month",
+          "monthSpentUsd",
+          "monthReservedUsd",
+          "today",
+          "allowanceInUse",
+          "allowanceSpentUsd"
+        ],
+        "properties": {
+          "allowanceInUse": {
+            "type": "boolean",
+            "description": "This node cannot reach the primary and is spending its local allowance."
+          },
+          "allowanceSpentUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "What this node has spent of its local allowance this month."
+          },
+          "month": {
+            "type": "string",
+            "description": "The UTC month counted (`YYYY-MM`)."
+          },
+          "monthReservedUsd": {
+            "type": "number",
+            "format": "double",
+            "description": "Reserved by calls still running."
+          },
+          "monthSpentUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "today": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantPersonDay"
+            },
+            "description": "Each person's spending today (UTC)."
+          }
+        }
+      },
       "AttributionBudget": {
         "type": "object",
         "description": "REQ: OBS-027 — the budget over the window.",
@@ -27780,6 +28113,7 @@
           "ct_alert_active",
           "signing_required",
           "lan_session_required",
+          "session_required",
           "duplicate_session_cookie",
           "cross_site_refused",
           "origin_refused",
@@ -49587,6 +49921,10 @@
     {
       "name": "agents",
       "description": "Changes AI agents planned through MCP, and their approval."
+    },
+    {
+      "name": "assistant",
+      "description": "REQ: AGT-904, API-913 (ADR-1149) - the troubleshooting assistant: its settings and usage. Signed-in sessions only (`403 session_required` for tokens, companions and Basic); no MCP tool."
     },
     {
       "name": "pihole-compat",
