@@ -7853,7 +7853,7 @@ REQ: CLU-001, CLU-005, CLU-006, CLU-009.
 
 **Consequences.** M58 (T58.1 to T58.4). The UI budget rises to 536 KiB (ADR-1147). A regex rule costs more per query than a name; T58.3 proves the DNS p99 does not regress with 200 of them. The vendor/type write to the gateway asked for in the same session is a separate step of ADR-1126 (its note of 2026-12-17, T44.10).
 
-## ADR-1149 — How the match kinds of T58.3 behave: ranking, the log exclusions' `names`, the gate, the preview route (Proposed 2026-12-17; FLT-005, OBS-903, CLU-010; M58, T58.3; fills gaps in ADR-1148 point 4)
+## ADR-1150 — How the match kinds of T58.3 behave: ranking, the log exclusions' `names`, the gate, the preview route (Proposed 2026-12-17; FLT-005, OBS-903, CLU-010; M58, T58.3; fills gaps in ADR-1148 point 4)
 
 **Context.** ADR-1148 point 4 says what a match kind is, not how the rest of the system treats it. T58.3 had to choose.
 
