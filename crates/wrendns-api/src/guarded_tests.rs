@@ -43,6 +43,7 @@ const GUARDED_IDS: &[&str] = &[
     "cloud-move-slug",
     "cloud-settings",
     "companions",
+    "assistant-remote",
 ];
 
 fn sample_args() -> Value {

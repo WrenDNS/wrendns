@@ -7,6 +7,7 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod agt_904_assistant;
 mod api_004_custom_roles;
 mod api_906_companions;
 mod api_910_updates;
@@ -289,6 +290,21 @@ impl Backend for Fake {
         }
         if kind == Some("group") {
             return self.cat_entries.lock().unwrap().clone();
+        }
+        // REQ: AGT-904 - the assistant's settings, off with a cap, as a file sets them.
+        if kind == Some("assistant") {
+            return vec![crate::model::ConfigEntry {
+                kind: "assistant".into(),
+                name: "default".into(),
+                source: "file".into(),
+                definition: Some(serde_json::json!({
+                    "enabled": false, "monthly_cap_usd": 5.0, "conversation_budget_usd": 0.5
+                })),
+                redacted: Vec::new(),
+                credential_issues: Vec::new(),
+                set_by_file: Vec::new(),
+                answering: None,
+            }];
         }
         if kind != Some("map") {
             return Vec::new();
@@ -2949,7 +2965,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 279 with FLT-005/OBS-903's /queries/match-preview (T58.3).
     // 280 with OBS-907's /queries/compare (T58.4).
     // 281 with DSC-918's /cmdb/export (T31.9c).
-    assert_eq!(paths.len(), 281);
+    // 283 with AGT-904's /assistant/settings and /assistant/usage (T59.2).
+    assert_eq!(paths.len(), 283);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

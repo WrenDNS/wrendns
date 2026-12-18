@@ -4217,6 +4217,11 @@ impl Backend for Federated {
     fn secrets_over_http_allowed(&self) -> bool {
         self.local.secrets_over_http_allowed()
     }
+    // REQ: AGT-904 (T59.2) — the price table and this node's books (its view of the primary's
+    // ledgers and its own local allowance).
+    fn assistant_status(&self) -> wrendns_api::assistant_api::AssistantStatus {
+        self.local.assistant_status()
+    }
     // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded actions run on this
     // node's local cloud runtime (which enforces primary/member authority itself).
     fn cloud_backend(&self) -> Option<&dyn wrendns_api::cloud_api::CloudBackend> {

@@ -365,6 +365,19 @@ static REAL: &[Row] = &[
         weakens: cloud_settings_weakened,
         test_only: false,
     },
+    // REQ: AGT-904, API-913 (T59.2; ADR-1149 amendment, design section 6.7) - this node's two
+    // assistant opt-ins for the cloud relay (`[api] assistant_remote_chat` and
+    // `assistant_remote_approve`). Turning either on weakens safety (a recent sign-in). The guarded
+    // routes are refused through the relay whatever `allow_remote_guarded` says.
+    Row {
+        id: ASSISTANT_REMOTE,
+        label: "Assistant through the remote connection",
+        paths: &["api.assistant_remote_chat", "api.assistant_remote_approve"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: assistant_remote_widened,
+        test_only: false,
+    },
     // REQ: API-906, API-902 (T31.20; ADR-1121 point 3, amends ADR-956 point 5) — cluster-wide
     // companion registry: adding an entry or widening upstream/pin/scopes/claims/role/relay.
     Row {
@@ -427,6 +440,18 @@ pub const DHCP_RECORD_NEW: &str = "dhcp-record-new";
 
 /// The ID of the public web UI address row (T27.14g, ADR-1116).
 pub const API_PUBLIC_URL: &str = "api-public-url";
+
+/// The ID of the assistant's remote opt-ins row (T59.2, AGT-904).
+pub const ASSISTANT_REMOTE: &str = "assistant-remote";
+
+/// REQ: AGT-904 (T59.2) - `assistant-remote` (`{"remote_chat", "remote_approve"}`): either opt-in
+/// turned on.
+pub fn assistant_remote_widened(old: &Value, new: &Value) -> bool {
+    ["remote_chat", "remote_approve"].iter().any(|k| {
+        old.get(*k).and_then(Value::as_bool) != Some(true)
+            && new.get(*k).and_then(Value::as_bool) == Some(true)
+    })
+}
 
 /// The ID of the companion API origins row (issue 310, API-906).
 pub const API_COMPANION_ORIGINS: &str = "api-companion-origins";
@@ -969,6 +994,35 @@ mod tests {
             ),
             "the same origins in another spelling"
         );
+    }
+
+    // REQ: AGT-904 (T59.2) - the assistant's remote opt-ins are one real `immediate` row over both
+    // `[api]` fields, weakening when either is turned on, not when turned off or written again.
+    #[test]
+    fn agt_904_assistant_remote_row_is_immediate_and_weakening_when_on() {
+        let r = row(ASSISTANT_REMOTE).expect("the row is real");
+        assert_eq!(
+            r.paths,
+            ["api.assistant_remote_chat", "api.assistant_remote_approve"]
+        );
+        assert_eq!(r.mode, Mode::Immediate);
+        assert_eq!(
+            covering("api.assistant_remote_chat"),
+            Some(ASSISTANT_REMOTE)
+        );
+        assert_eq!(
+            covering("api.assistant_remote_approve"),
+            Some(ASSISTANT_REMOTE)
+        );
+        let w = r.weakens;
+        let off = json!({"remote_chat": false, "remote_approve": false});
+        let chat = json!({"remote_chat": true, "remote_approve": false});
+        let both = json!({"remote_chat": true, "remote_approve": true});
+        assert!(w(&off, &chat));
+        assert!(w(&chat, &both));
+        assert!(!w(&both, &chat));
+        assert!(!w(&both, &off));
+        assert!(!w(&chat, &chat));
     }
 
     // REQ: API-902 (T27.14g, ADR-1116) - the public address row is real, `immediate`, and weakening
