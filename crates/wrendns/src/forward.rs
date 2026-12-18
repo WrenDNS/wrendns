@@ -934,7 +934,7 @@ fn match_kinds_understood(
         (ManagedKind::Rule, Some(b)) => b
             .get("match")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|m| !matches!(m.trim(), "" | "subdomains")),
+            .is_some_and(|m| !m.trim().is_empty()),
         (ManagedKind::Exclusions, Some(b)) => b
             .pointer("/log/names")
             .and_then(serde_json::Value::as_array)

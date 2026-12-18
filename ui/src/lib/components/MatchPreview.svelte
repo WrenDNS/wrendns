@@ -14,24 +14,36 @@
   type Row = { kind: string; pattern: string; res?: S['MatchPreview']; error?: string };
   let rows = $state<Row[]>([]);
 
+  // What the server said about each line, kept so a pause in typing asks only about the lines that
+  // changed. A "too many previews" answer is not kept: the line is asked again at the next pause.
+  const known = new Map<string, Row>();
+  const keyOf = (e: { kind: string; pattern: string }) => `${e.kind}\0${e.pattern.trim()}`;
+
   $effect(() => {
     const list = entries.filter((e) => e.pattern.trim()).slice(0, max);
-    if (!list.length) {
-      rows = [];
-      return;
-    }
-    // Wait for a pause in typing, and drop an answer that a newer pattern has overtaken.
+    const show = () => (rows = list.flatMap((e) => known.get(keyOf(e)) ?? []));
+    show();
+    const fresh = list.filter((e) => !known.has(keyOf(e)));
+    if (!fresh.length) return;
+    // Wait for a pause in typing, and drop work that a newer pattern has overtaken.
     let live = true;
     const t = setTimeout(async () => {
-      const out: Row[] = [];
-      for (const e of list) {
+      if (known.size > 50) known.clear();
+      for (const e of fresh) {
+        if (!live) return;
+        const k = keyOf(e);
+        if (known.has(k)) continue;
         try {
-          out.push({ ...e, res: await api.matchPreview(e.kind, e.pattern.trim()) });
+          known.set(k, { ...e, res: await api.matchPreview(e.kind, e.pattern.trim()) });
         } catch (err) {
-          out.push({ ...e, error: err instanceof ApiError ? err.detail : String(err) });
+          if (err instanceof ApiError && err.status === 429) {
+            if (live) rows = [...rows.filter((r) => keyOf(r) !== k), { ...e, error: 'too many previews: wait a moment, then edit the line again' }];
+            return;
+          }
+          known.set(k, { ...e, error: err instanceof ApiError ? err.detail : String(err) });
         }
+        if (live) show();
       }
-      if (live) rows = out;
     }, 350);
     return () => {
       live = false;

@@ -132,7 +132,7 @@ pub struct QuickRules {
 /// The regex rules of one scope kind as one automaton, and who they can apply to.
 #[derive(Debug, Clone)]
 struct RegexSet {
-    set: NameSet,
+    set: Arc<NameSet>,
     /// The position in the set → the rule's index in `rules`.
     rules: Vec<u32>,
     /// The groups, devices and networks of all its rules together; a client outside it never

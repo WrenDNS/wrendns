@@ -562,12 +562,16 @@ fn exclusions(cfg: &Config, r: &mut Report<'_>) {
     // REQ: OBS-903 (T58.3, ADR-1148 point 4) — names with a match kind: a domain name, or a
     // regular expression that compiles under the limits.
     let mut log_regex: Vec<&str> = Vec::new();
+    let mut log_regex_refused = false;
     for (i, n) in x.log.names.iter().enumerate() {
         let p = format!("exclusions.log.names[{i}].name");
         if n.match_kind == crate::MatchKind::Regex {
             match crate::check_pattern(&n.name) {
                 Ok(()) => log_regex.push(n.name.as_str()),
-                Err(why) => r.err(p, why),
+                Err(why) => {
+                    log_regex_refused = true;
+                    r.err(p, why);
+                }
             }
         } else if n.name.contains('*') || !suffix_name_ok(&n.name) {
             r.err(
@@ -586,7 +590,11 @@ fn exclusions(cfg: &Config, r: &mut Report<'_>) {
             ),
         );
     }
-    if let Err(why) = crate::NameSet::build(log_regex.iter().copied()) {
+    // The set is built once, and only when every pattern is fine alone and there are not too many.
+    if !log_regex_refused
+        && log_regex.len() <= crate::MAX_REGEX_RULES
+        && let Err(why) = crate::NameSet::build(log_regex.iter().copied())
+    {
         r.err("exclusions.log.names", why);
     }
     for (what, n) in [
@@ -1588,6 +1596,7 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
         .collect();
     let mut ids = HashSet::new();
     let mut regex_domains: [Vec<&str>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut regex_refused = false;
     for (i, rule) in cfg.rule.iter().enumerate() {
         let p = format!("rule[{i}]");
         if rule.id.is_empty() || !ids.insert(rule.id.as_str()) {
@@ -1601,7 +1610,10 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
             // REQ: FLT-005 (T58.3, ADR-1148 point 4) — a regular expression, refused with the reason.
             match crate::check_pattern(&rule.domain) {
                 Ok(()) => regex_domains[rule.scope_class()].push(rule.domain.as_str()),
-                Err(why) => r.err(format!("{p}.domain"), why),
+                Err(why) => {
+                    regex_refused = true;
+                    r.err(format!("{p}.domain"), why);
+                }
             }
         } else if d.is_empty()
             || d.len() > 253
@@ -1654,9 +1666,13 @@ fn rules(cfg: &Config, r: &mut Report<'_>) {
             ),
         );
     }
-    for set in &regex_domains {
-        if let Err(why) = crate::NameSet::build(set.iter().copied()) {
-            r.err("rule", why);
+    // The sets are built only when every pattern is fine alone and there are not too many; the
+    // engine that follows takes them from the cache the build keeps.
+    if !regex_refused && total <= crate::MAX_REGEX_RULES {
+        for set in &regex_domains {
+            if let Err(why) = crate::NameSet::build(set.iter().copied()) {
+                r.err("rule", why);
+            }
         }
     }
 }

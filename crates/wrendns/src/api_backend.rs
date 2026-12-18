@@ -7004,8 +7004,10 @@ fn rule_of(
     };
     // REQ: FLT-005 (T58.3, ADR-1148 point 4) - what the domain matches. A regular expression is
     // kept as written (lower-casing would change `\S`) and refused here with the reason.
+    // A rule that is changed and names no kind keeps the kind it has (as every optional field does);
+    // a new one is `subdomains`. To turn a regex rule into a name rule, say `"match": "subdomains"`.
     let match_kind = match input.match_kind.as_deref().map(str::trim) {
-        None | Some("") => wrendns_config::MatchKind::Subdomains,
+        None | Some("") => before.map_or(wrendns_config::MatchKind::Subdomains, |b| b.match_kind),
         Some(k) => wrendns_config::MatchKind::parse(k).ok_or_else(|| {
             Problem::invalid(format!(
                 "`match`: `{k}` (use `exact`, `subdomains` or `regex`)"

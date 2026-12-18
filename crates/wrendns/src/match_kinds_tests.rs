@@ -67,7 +67,7 @@ async fn flt_005_regex_rule_is_stored_listed_and_refused_with_reasons() {
     for (pattern, reason) in [
         (long.as_str(), "257 characters; the limit is 256"),
         ("a(b", "unclosed group"),
-        (big, "too complex"),
+        (big, "too large"),
         (r"(a)\1", "backreferences"),
         (r"(?=a)b", "look-around"),
     ] {
@@ -286,13 +286,42 @@ async fn flt_005_a_replica_refuses_match_kinds_an_older_primary_would_not_read()
         .call("PUT", "/api/v1/exclusions/default", Some(&names))
         .await;
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
-    // A plain rule is forwarded, with and without the default kind spelled out.
-    for body in [
-        json!({ "action": "block", "domain": "example.org" }),
-        json!({ "action": "block", "domain": "example.net", "match": "subdomains" }),
-    ] {
-        let (s, _, v) = rh.call("PUT", "/api/v1/rules/plain", Some(&body)).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-    }
+    // A plain rule (no `match` key) is forwarded; naming any kind is a key the older primary refuses.
+    let plain = json!({ "action": "block", "domain": "example.org" });
+    let (s, _, v) = rh.call("PUT", "/api/v1/rules/plain", Some(&plain)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let spelled = json!({ "action": "block", "domain": "example.net", "match": "subdomains" });
+    let (s, _, v) = rh
+        .call("PUT", "/api/v1/rules/spelled", Some(&spelled))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
     let _ = old.stop.send(true);
+}
+
+/// A change to a rule that names no kind keeps the rule's kind; naming `subdomains` makes it a name
+/// rule (and its domain is then read as a domain).
+#[tokio::test]
+async fn flt_005_a_change_without_a_kind_keeps_the_rules_kind() {
+    let h = crate::credential_tests::harness(DOMAIN);
+    let put = |body: serde_json::Value| {
+        let h = &h;
+        async move { h.call("PUT", "/api/v1/rules/ms", Some(&body)).await }
+    };
+    let (s, _, v) = put(json!({ "action": "block", "domain": MS, "match": "regex" })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Only the note changes: it is still a regular expression.
+    let (s, _, v) = put(json!({ "action": "block", "domain": MS, "note": "telemetry" })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let kind = |h: &crate::credential_tests::Harness| h.src.config.load().rule[0].match_kind;
+    assert_eq!(kind(&h), wrendns_config::MatchKind::Regex);
+    // A pattern that is no longer a good regex is refused, as for a new rule.
+    let (s, _, v) = put(json!({ "action": "block", "domain": "a(b" })).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // Naming `subdomains` turns it into a name rule; a pattern is then not a domain.
+    let (s, _, v) = put(json!({ "action": "block", "domain": MS, "match": "subdomains" })).await;
+    assert!(!s.is_success(), "a pattern is not a domain: {v}");
+    let (s, _, v) =
+        put(json!({ "action": "block", "domain": "example.org", "match": "subdomains" })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(kind(&h), wrendns_config::MatchKind::Subdomains);
 }

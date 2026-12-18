@@ -2915,13 +2915,12 @@ pub struct CacheFlushResult {
     pub nodes: Vec<CacheFlushNode>,
 }
 
-/// REQ: FLT-005 (T58.3) — a rule's `match` is sent on (to a primary, stored) only when it names a
-/// kind other than the default: an older primary refuses the key, and a plain rule must still reach it.
+/// REQ: FLT-005 (T58.3) — a rule's `match` is sent on (to a primary, stored) only when the caller
+/// named one: an older primary refuses the key, and a plain rule must still reach it. A change that
+/// names no kind keeps the rule's kind; naming `subdomains` is how a regex rule becomes a name rule.
 #[allow(clippy::ref_option)] // serde's `skip_serializing_if` passes `&Option<_>`
 fn match_is_default(m: &Option<String>) -> bool {
-    m.as_deref()
-        .map(str::trim)
-        .is_none_or(|k| k.is_empty() || k == "subdomains")
+    m.as_deref().map(str::trim).is_none_or(str::is_empty)
 }
 
 /// REQ: FLT-005 (T6.12, ADR-067) — a quick rule to create or replace

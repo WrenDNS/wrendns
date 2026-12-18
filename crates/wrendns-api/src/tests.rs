@@ -7586,11 +7586,10 @@ fn flt_005_a_plain_rule_body_has_no_match_key() {
         serde_json::json!({"action": "block", "domain": "a.example", "match": "subdomains"}),
     )
     .unwrap();
-    assert!(
-        serde_json::to_value(&spelled)
-            .unwrap()
-            .get("match")
-            .is_none()
+    // Naming the kind is how a change turns a regex rule into a name rule: it is sent on.
+    assert_eq!(
+        serde_json::to_value(&spelled).unwrap()["match"],
+        "subdomains"
     );
     let regex: RuleInput = serde_json::from_value(
         serde_json::json!({"action": "block", "domain": "a", "match": "regex"}),

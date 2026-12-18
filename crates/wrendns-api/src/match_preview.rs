@@ -38,6 +38,9 @@ fn admit(user: i64) -> Result<(), Problem> {
 /// How many of the newest logged queries one preview reads.
 pub const PREVIEW_ROWS: usize = 1000;
 
+/// The longest one preview searches the names for.
+const PREVIEW_BUDGET: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Most distinct names one preview lists.
 pub const PREVIEW_NAMES: usize = 100;
 
@@ -105,47 +108,56 @@ pub(crate) async fn match_preview(
     admit(principal(&ext)?.user_id)?;
     let b = pick(&request_backend(&shared), p.scope.as_deref())?;
     let now_us = b.now_unix_seconds().saturating_mul(1_000_000) + 1_000_000;
-    // The pattern is built and the rows are read and searched off the async runtime.
+    // The pattern is built, the rows are read and the names are searched in one blocking task,
+    // never on the async runtime; the search stops at a time budget (a name takes at most 253 table
+    // steps, so it is never reached in practice) and says so with `more`.
     let (kind, pattern) = (p.kind, p.pattern);
-    let (matcher, page) = blocking(move || {
+    let out = blocking(move || {
+        let started = std::time::Instant::now();
         let matcher = Matcher::new(kind.as_deref(), &pattern)?;
         let page = b.queries(&QueryParams::default(), 0, now_us, PREVIEW_ROWS)?;
-        Ok((matcher, page))
+        let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+        let mut scanned = 0u64;
+        for row in page.items.iter().take(PREVIEW_ROWS) {
+            scanned += 1;
+            *counts
+                .entry(wrendns_config::lower_name(&row.name))
+                .or_default() += 1;
+        }
+        let distinct_names = counts.len() as u64;
+        let mut out_of_time = false;
+        let mut names: Vec<MatchedName> = Vec::new();
+        for (name, queries) in counts {
+            if started.elapsed() > PREVIEW_BUDGET {
+                out_of_time = true;
+                break;
+            }
+            if matcher.matches(&name) {
+                names.push(MatchedName { name, queries });
+            }
+        }
+        let matched_queries = names.iter().map(|n| n.queries).sum();
+        names.sort_by(|a, b| b.queries.cmp(&a.queries).then_with(|| a.name.cmp(&b.name)));
+        let more = out_of_time || names.len() > PREVIEW_NAMES;
+        names.truncate(PREVIEW_NAMES);
+        Ok(MatchPreview {
+            scanned,
+            distinct_names,
+            matched_queries,
+            names,
+            more,
+            missing_nodes: page.missing_nodes,
+        })
     })
     .await?;
-    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
-    let mut scanned = 0u64;
-    for row in page.items.iter().take(PREVIEW_ROWS) {
-        scanned += 1;
-        *counts
-            .entry(wrendns_config::lower_name(&row.name))
-            .or_default() += 1;
-    }
-    let distinct_names = counts.len() as u64;
-    let mut names: Vec<MatchedName> = counts
-        .into_iter()
-        .filter(|(n, _)| matcher.matches(n))
-        .map(|(name, queries)| MatchedName { name, queries })
-        .collect();
-    let matched_queries = names.iter().map(|n| n.queries).sum();
-    names.sort_by(|a, b| b.queries.cmp(&a.queries).then_with(|| a.name.cmp(&b.name)));
-    let more = names.len() > PREVIEW_NAMES;
-    names.truncate(PREVIEW_NAMES);
-    Ok(Json(MatchPreview {
-        scanned,
-        distinct_names,
-        matched_queries,
-        names,
-        more,
-        missing_nodes: page.missing_nodes,
-    }))
+    Ok(Json(out))
 }
 
 /// A pattern ready to test names with.
 enum Matcher {
     Exact(String),
     Under(String),
-    Regex(Box<wrendns_config::NameSet>),
+    Regex(std::sync::Arc<wrendns_config::NameSet>),
 }
 
 impl Matcher {
@@ -160,10 +172,12 @@ impl Matcher {
             })?,
         };
         if kind == wrendns_config::MatchKind::Regex {
+            wrendns_config::check_pattern(pattern)
+                .map_err(|why| Problem::invalid(format!("`pattern`: {why}")))?;
             let set = wrendns_config::NameSet::build([pattern])
                 .map_err(|why| Problem::invalid(format!("`pattern`: {why}")))?
                 .ok_or_else(|| Problem::invalid("`pattern`: empty"))?;
-            return Ok(Self::Regex(Box::new(set)));
+            return Ok(Self::Regex(set));
         }
         let name = wrendns_config::lower_name(pattern.trim_start_matches("*."));
         if name.is_empty() || name.len() > 253 || name.contains([' ', '/', '*']) {
