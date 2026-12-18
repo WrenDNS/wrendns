@@ -201,6 +201,11 @@ async fn import_node(db: &Db, cfg: &Config, args: &[String]) {
 
 /// REQ: DSC-920 (T31.11b review, item 1) - `wrendns-cmdb skip-node-import [--undo]`.
 fn skip_node_import(db: &Db, args: &[String]) {
+    if let Some(a) = args.iter().find(|a| a.as_str() != "--undo") {
+        fail(&format!(
+            "skip-node-import: unknown argument {a:?} (only --undo)"
+        ));
+    }
     let undo = args.iter().any(|a| a == "--undo");
     node_import::skip(db, undo, now_ms()).unwrap_or_else(|e| fail(&e.to_string()));
     if undo {
