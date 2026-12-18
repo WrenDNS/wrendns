@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // REQ: DSC-918, DSC-920 (T31.11c) - the status page: `GET /api/v1/status` as a person reads it.
   // The action comes first; the store's longer counts fold away.

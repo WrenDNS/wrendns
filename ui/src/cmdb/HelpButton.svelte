@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // REQ: DSC-918, API-011 (T31.11c) - the "?" beside a part of the companion's pages: opens a
   // panel with the topic from docs/help/topics.json (bundled at build time, `cmdb-companion-*`

@@ -311,6 +311,8 @@ jobs:
       # job-level permissions, no untrusted expression in a script body.
       - run: python3 scripts/test_check_workflows.py
       - run: python3 scripts/check-workflows.py
+      # REQ: OPS-001, DSC-918 (T31.11c) — each image has its own size gate (size.py --image).
+      - run: python3 deploy/image/test_size.py
       # REQ: NFR-005 (ADR-1080) — zizmor audits the workflows. Pinned by version and by hash; offline,
       # so the result does not depend on a token or on the network after the install. The findings
       # accepted on purpose, each with its reason, are in .github/zizmor.yml.
@@ -382,6 +384,10 @@ jobs:
       - run: npm run check:help
       - name: Build (fails over the size budget)
         run: npm run build
+      # REQ: DSC-918 (T31.11c) — the CMDB companion's pages, the UI's second entry, under their own
+      # 256 KiB budget.
+      - name: Build the companion's pages (fails over their 256 KiB budget)
+        run: npm run build:cmdb
       - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment == 'github-hosted'
@@ -391,6 +397,11 @@ jobs:
         working-directory: .
       - run: npx playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} --only-shell chromium
       - run: npm run test:e2e
+      # REQ: DSC-918 (T31.11c) — the companion's pages against the real companion (a debug build
+      # with the development-only sign-in, which release builds refuse).
+      - run: cargo build -p wrendns-cmdb --features dev-signin
+        working-directory: .
+      - run: npm run test:e2e:cmdb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -515,6 +526,9 @@ jobs:
       # resolver pods, with persistence on and off.
       - name: Secrets key only on the controller
         run: bash deploy/helm/secrets-key-test.sh
+      # REQ: DSC-918 (T31.11c) — the optional CMDB companion: rendered, linted, off by default.
+      - name: The optional CMDB companion (template and lint)
+        run: bash deploy/helm/cmdb-test.sh
       # REQ: OBS-016 — the standalone SLO rules file is rendered from the chart.
       - name: Standalone SLO rules are current
         # Its own virtualenv: chart-testing-action 2.9 leaves one active that has no pip.
@@ -619,7 +633,9 @@ jobs:
         if: runner.environment == 'github-hosted'
       # `wedge-test` is the watchdog e2e's hook (OPS-012): inert without WRENDNS_WEDGE_AFTER_SECS.
       - run: cargo build --profile bench-fast -p wrendns --features wedge-test
-      - name: Compose bundle
+      # REQ: DSC-918 (T31.11c) — the CMDB companion for the compose profile and install.sh --with-cmdb.
+      - run: cargo build --profile bench-fast -p wrendns-cmdb
+      - name: Compose bundle (with the cmdb profile)
         run: |
           sh .github/scripts/apt-install.sh dnsutils minisign
           mkdir ctx && cp target/bench-fast/wrendns ctx/
@@ -628,13 +644,24 @@ jobs:
             'RUN mkdir -p /var/lib/wrendns /etc/wrendns && chown 65532:65532 /var/lib/wrendns' \
             'ENTRYPOINT ["/usr/local/bin/wrendns"]' 'CMD ["run"]' > ctx/Dockerfile
           docker build -q -t wrendns:ci ctx
-          bash deploy/compose/e2e.sh wrendns:ci
+          # The companion as its image runs it: user 65532, the listener and the health check.
+          mkdir cctx && cp target/bench-fast/wrendns-cmdb cctx/
+          printf '%s\n' 'FROM ubuntu:24.04' \
+            'COPY wrendns-cmdb /usr/local/bin/wrendns-cmdb' \
+            'RUN mkdir -p /var/lib/wrendns-cmdb && chown 65532:65532 /var/lib/wrendns-cmdb' \
+            'ENV WRENDNS_CMDB_LISTEN=0.0.0.0:8090' 'USER 65532:65532' \
+            'ENTRYPOINT ["/usr/local/bin/wrendns-cmdb"]' 'CMD ["serve"]' > cctx/Dockerfile
+          docker build -q -t wrendns-cmdb:ci cctx
+          bash deploy/compose/e2e.sh wrendns:ci wrendns-cmdb:ci
       # REQ: OPS-001 (T7.6 AC) — the guided installer's answers produce configs that pass
       # `config check`; Enter gives the starter config; no questions without a terminal.
       - name: install.sh guided setup (answers on stdin)
         run: bash deploy/systemd/guided-e2e.sh target/bench-fast/wrendns
       - name: install.sh + systemd unit
         run: sudo bash deploy/systemd/e2e.sh target/bench-fast/wrendns
+      # REQ: DSC-918 (T31.11c) — install.sh --with-cmdb: the companion and its unit, opt-in.
+      - name: install.sh --with-cmdb
+        run: sudo bash deploy/systemd/cmdb-e2e.sh target/bench-fast/wrendns target/bench-fast/wrendns-cmdb
       # REQ: OPS-004 (ADR-1028, T33.2) — the migration of a pre-rename native install (a fake root;
       # no root or systemd needed).
       - name: pre-rename install migration

@@ -11,6 +11,7 @@
 // WRENDNS_CMDB_BIN. A debug build reads ui/dist-cmdb from disk, so build the pages first. The real
 // handoff from a node needs a paired companion and a node's keys: it is covered by the companion's
 // Rust tests (tests_11b_signin.rs) and the browser gate (tools/companion-gate), not here.
+// Run: `npm run test:e2e:cmdb` (playwright.cmdb.config.ts; no node is started).
 import { expect, test } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';

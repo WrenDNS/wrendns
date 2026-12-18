@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // REQ: DSC-918 (T31.11c; ADR-1121) - the sign-in landing. The CMDB has no accounts of its own:
   // every sign-in comes from WrenDNS. Inside the node's pane the page starts the handoff at once

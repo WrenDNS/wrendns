@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
   // REQ: DSC-918 (T31.11c; ADR-1118 note (e)) - the CMDB companion's shell: a sign-in landing
   // while there is no session, then two pages, Status and Settings, picked by the hash. The pages

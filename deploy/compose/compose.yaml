@@ -46,14 +46,26 @@ services:
       options: { max-size: "10m", max-file: "3" }
 
   # REQ: DSC-918, DSC-920 (T31.11c, ADR-1118 point 9) - the optional CMDB companion. Off unless the
-  # profile is named: `docker compose --profile cmdb up -d`. Its own image (the companion's gate is
-  # 12 MiB compressed per architecture), its own data directory, no DNS and no privileges. It sits
-  # on the host network like the node, so its default listener is the loopback address
-  # (127.0.0.1:8090); a reverse proxy or the node's UI reaches it from there. The node's token for
-  # the pull goes in a file, never in this file (WRENDNS_CMDB_NODE_TOKEN_FILE).
+  # profile is named. Its own image (12 MiB compressed per architecture), its own data directory, no
+  # DNS and no privileges. On the host network like the node, so it listens on the loopback address
+  # (WRENDNS_CMDB_LISTEN; a reverse proxy with TLS in front of it is its https:// address) and
+  # pulls from the node's API on this host (WRENDNS_CMDB_NODE_URL).
+  #
+  # First run (it starts unpaired and without its node token, and says so; nothing crash-loops):
+  #   mkdir -p cmdb cmdb-secrets && sudo chown 65532:65532 cmdb   # Docker would create ./cmdb as root
+  #   docker compose --profile cmdb up -d
+  # Then pair it and give it its token (docs/running.md, "The CMDB companion"):
+  #   1. WrenDNS: Settings, Companions: register the CMDB; save the pairing bundle as cmdb/bundle.json
+  #      (sudo chown 65532:65532 cmdb/bundle.json), then
+  #      docker compose exec wrendns-cmdb wrendns-cmdb pair --bundle /var/lib/wrendns-cmdb/bundle.json
+  #   2. WrenDNS: an agent token with the scope cmdb:observe, written read-only for the companion only,
+  #      outside its data directory:
+  #      sudo sh -c 'umask 077; cat > cmdb-secrets/node-token'    # paste the token, then Ctrl-D
+  #      sudo chown 65532:65532 cmdb-secrets/node-token && sudo chmod 0400 cmdb-secrets/node-token
+  #   3. docker compose --profile cmdb restart wrendns-cmdb
   wrendns-cmdb:
     profiles: ["cmdb"]
-    image: ghcr.io/nbacheller/wrendns-cmdb:${WRENDNS_CMDB_TAG:-latest}
+    image: ghcr.io/nbacheller/wrendns-cmdb:${WRENDNS_CMDB_TAG:-${WRENDNS_TAG:-latest}}
     command: ["serve"]
     network_mode: host
     restart: unless-stopped
@@ -62,10 +74,21 @@ services:
     security_opt: ["no-new-privileges:true"]
     read_only: true
     volumes:
+      # The store and its backups. Docker creates ./cmdb owned by root: chown it to 65532 first.
       - ./cmdb:/var/lib/wrendns-cmdb
+      # The node token, read-only and outside the data directory (a file of mode 0400 owned by
+      # 65532; until it exists the companion runs with the pull off).
+      - ./cmdb-secrets:/run/secrets/wrendns-cmdb:ro
     environment:
       WRENDNS_LOG: info
-      WRENDNS_CMDB_NODE_TOKEN_FILE: /var/lib/wrendns-cmdb/node-token
+      WRENDNS_CMDB_LISTEN: ${WRENDNS_CMDB_LISTEN:-127.0.0.1:8090}
+      WRENDNS_CMDB_NODE_URL: ${WRENDNS_CMDB_NODE_URL:-http://127.0.0.1:8053}
+      WRENDNS_CMDB_NODE_TOKEN_FILE: /run/secrets/wrendns-cmdb/node-token
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/wrendns-cmdb", "health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
