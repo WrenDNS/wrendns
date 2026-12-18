@@ -19,6 +19,7 @@
   import LocationFilter from '../lib/components/LocationFilter.svelte';
   import { loadLocations, locationOfName, locs } from '../lib/locations.svelte';
   import { navigate, route } from '../lib/router.svelte';
+  import { cmdbCompanionOwns, cmdbCompanionPath } from '../lib/cmdb-target';
 
   type Entry = S['ConfigEntry'];
   type Ci = S['CmdbCi'];
@@ -47,6 +48,12 @@
 
   const writable = $derived(can('admin'));
   const operator = $derived(can('operator'));
+  // REQ: DSC-918 (T31.24, owner decision 2026-12-18) — with the CMDB companion registered, this page is the
+  // read-only fallback its down notice opens: no link, unlink, move, merge, split or proposal merge is offered.
+  const companionOwns = $derived(cmdbCompanionOwns());
+  const writes = $derived(operator && !companionOwns);
+  // The address keeps the read-only mark while the companion owns the CMDB, so a link here does not forward.
+  const ro = $derived(companionOwns ? '1' : undefined);
   const fileSet = $derived(entry?.setByFile ?? []);
   const setByFile = (k: string) => fileSet.includes(k);
   const snapshot = () => JSON.stringify([enabled, disappear, settle, alertHours, planDays, historyDays, macdDays, secondApprover]);
@@ -291,11 +298,11 @@
   // A CI opens through the address (`#/cmdb?ci=<id>`): a link to it works and Back closes it.
   function go(id: string) {
     if (route.params.get('ci') === id) void open(id);
-    else navigate('/cmdb', { ci: id });
+    else navigate('/cmdb', { ci: id, readonly: ro });
   }
   function close() {
     const was = selected;
-    navigate('/cmdb');
+    navigate('/cmdb', { readonly: ro });
     void tick().then(() => document.querySelector<HTMLElement>(`[data-testid="cmdb-row"][data-ci="${was}"] button`)?.focus());
   }
   async function open(id: string) {
@@ -306,7 +313,7 @@
       detail = d;
       // A merged-away id leads to the CI it became.
       selected = d.ci.id;
-      if (d.ci.id !== id && route.params.get('ci') === id) navigate('/cmdb', { ci: d.ci.id }, true);
+      if (d.ci.id !== id && route.params.get('ci') === id) navigate('/cmdb', { ci: d.ci.id, readonly: ro }, true);
       ticked = {};
       detailError = null;
       // It opens below the list: bring it into view and put focus on its heading.
@@ -490,6 +497,17 @@
   </div>
   <ErrorNote {error} />
 
+  {#if companionOwns}
+    <!-- REQ: DSC-918 (T31.24) — the companion owns the CMDB: this page reads, and says where the CMDB is kept. -->
+    <div class="card notice warn" role="status" data-testid="cmdb-readonly-notice">
+      <p>
+        The CMDB companion owns this CMDB, so this page is read-only. Its own pages change the records:
+        <a href={`#${cmdbCompanionPath()}`} data-testid="cmdb-open-companion">Open the CMDB companion</a>.
+      </p>
+      <HelpButton id="cmdb-companion" />
+    </div>
+  {/if}
+
   <section class="card" data-testid="cmdb-status">
     <h2>Status</h2>
     <p>
@@ -619,7 +637,7 @@
               <div class="row actions">
                 <button class="link" onclick={() => go(p.a)}>Open <code>{short(p.a)}</code></button>
                 <button class="link" onclick={() => go(p.b)}>Open <code>{short(p.b)}</code></button>
-                {#if operator && p.kind !== 'ambiguous_record'}
+                {#if writes && p.kind !== 'ambiguous_record'}
                   <button onclick={() => proposeMerge(p)} data-testid="cmdb-propose-merge">Merge them…</button>
                 {/if}
               </div>
@@ -742,13 +760,13 @@
                 <th></th>
                 {#each detail.records as r (recKey(r))}
                   <th data-testid="cmdb-record" data-source={r.source} data-key={r.key}>
-                    {#if operator && detail.ci.ty === 'device'}
+                    {#if writes && detail.ci.ty === 'device'}
                       <input type="checkbox" aria-label={`Select ${r.source} ${r.key}`} bind:checked={ticked[recKey(r)]} data-testid="cmdb-tick" />
                     {/if}
                     {r.source}<br /><code class="small">{r.key}</code><br />
                     <span class="muted small">{r.state}, first seen {when(r.firstSeen)}</span><br />
                     <span class="muted small" data-testid="cmdb-link" title={r.link}>{linkWords(r.link)}</span>
-                    {#if operator && detail.ci.ty === 'device'}
+                    {#if writes && detail.ci.ty === 'device'}
                       <br />
                       <button class="link" onclick={() => startMove(r)} data-testid="cmdb-move">Move to…</button>
                       <button class="link" onclick={() => startUnlink(r)} data-testid="cmdb-unlink">Unlink</button>
@@ -768,7 +786,7 @@
           </table>
         </div>
 
-        {#if operator && detail.ci.ty === 'device'}
+        {#if writes && detail.ci.ty === 'device'}
           <div class="row actions">
             <button onclick={startMerge} data-testid="cmdb-merge">Merge into another device…</button>
             <button onclick={startSplit} disabled={tickedRecords.length === 0} data-testid="cmdb-split">Split the selected records out…</button>

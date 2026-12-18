@@ -642,6 +642,16 @@ fn check_ref(r: &CmdbRecordRef) -> Result<(), Problem> {
     Ok(())
 }
 
+/// REQ: DSC-918 (T31.24, owner decision 2026-12-18) — whether a CMDB companion (registry entry `cmdb`) is
+/// registered and enabled: then the companion owns the CMDB and this node refuses manual changes.
+pub(crate) fn companion_owns_cmdb(backend: &Shared) -> bool {
+    backend
+        .companions(true)
+        .companions
+        .iter()
+        .any(|c| c.id == "cmdb" && c.enabled.unwrap_or(true))
+}
+
 /// Runs one manual change: the body is parsed, the idempotent replay is checked, the node that
 /// runs the CMDB does it, and the audit entry is written.
 #[allow(clippy::too_many_arguments)] // one request: its parts
@@ -661,6 +671,17 @@ async fn run(
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
+    // REQ: DSC-918 (T31.24, owner decision 2026-12-18) — with the CMDB companion registered and enabled,
+    // the companion owns the CMDB's manual changes: the node refuses them, a dry run included.
+    if companion_owns_cmdb(&backend) {
+        return Problem::new(
+            Code::Conflict,
+            "the CMDB companion is registered: it owns the CMDB, so this node makes no manual change to it",
+        )
+        .reason("companion_owns_cmdb")
+        .hint("Make the change in the CMDB companion, or disable the companion to use this page.")
+        .into_response();
+    }
     // REQ: AGT-003 - a retried request gets the first answer; another request with the same key is
     // refused.
     let key = headers
@@ -752,7 +773,7 @@ fn body<T: serde::de::DeserializeOwned>(b: &Bytes, hint: &str) -> Result<T, Prob
         (status = 200, body = CmdbChange, description = "What moved, or with dryRun what would."),
         (status = 400, body = Problem, description = "A malformed body or id."),
         (status = 404, body = Problem, description = "No such device or record."),
-        (status = 409, body = Problem, description = "The record is on that device already, or an Idempotency-Key reused for another request."),
+        (status = 409, body = Problem, description = "`companion_owns_cmdb` while a CMDB companion is registered; the record is on that device already, or an Idempotency-Key reused for another request."),
         (status = 503, body = Problem, description = "The CMDB doesn't run on this node."),
     ))]
 pub(crate) async fn cmdb_link(
@@ -813,7 +834,7 @@ pub(crate) async fn cmdb_link(
         (status = 200, body = CmdbChange, description = "What moved, or with dryRun what would."),
         (status = 400, body = Problem, description = "A malformed body or id."),
         (status = 404, body = Problem, description = "No such record."),
-        (status = 409, body = Problem, description = "The record is not linked, or is the only interface of its device."),
+        (status = 409, body = Problem, description = "`companion_owns_cmdb` while a CMDB companion is registered; the record is not linked, or is the only interface of its device."),
         (status = 503, body = Problem, description = "The CMDB doesn't run on this node."),
     ))]
 pub(crate) async fn cmdb_unlink(
@@ -873,7 +894,7 @@ pub(crate) async fn cmdb_unlink(
         (status = 200, body = CmdbChange, description = "What moved, or with dryRun what would."),
         (status = 400, body = Problem, description = "A malformed body or id."),
         (status = 404, body = Problem, description = "No such device."),
-        (status = 409, body = Problem, description = "A device cannot be merged into itself."),
+        (status = 409, body = Problem, description = "`companion_owns_cmdb` while a CMDB companion is registered; a device cannot be merged into itself."),
         (status = 503, body = Problem, description = "The CMDB doesn't run on this node."),
     ))]
 pub(crate) async fn cmdb_merge(
@@ -929,7 +950,7 @@ pub(crate) async fn cmdb_merge(
         (status = 200, body = CmdbChange, description = "What moved, or with dryRun what would."),
         (status = 400, body = Problem, description = "A malformed body or id, or no record chosen."),
         (status = 404, body = Problem, description = "No such device or record."),
-        (status = 409, body = Problem, description = "A record is not on this device, or every interface would move."),
+        (status = 409, body = Problem, description = "`companion_owns_cmdb` while a CMDB companion is registered; a record is not on this device, or every interface would move."),
         (status = 503, body = Problem, description = "The CMDB doesn't run on this node."),
     ))]
 pub(crate) async fn cmdb_split(

@@ -2620,7 +2620,7 @@
       "summary": "The CMDB keeps one record for each real thing on your network (a laptop, a switch, a camera, a VLAN) and remembers what every source said about it: your router, a managed switch, Home Assistant, the neighbour table, the clients that asked DNS, and your own configuration.",
       "when": "Turn it on to see everything about a device in one place, and to correct a device the sources get wrong. Leave it off if you don't want WrenDNS to keep a record of your devices.",
       "example": "Your laptop has a Wi-Fi and an Ethernet address. The router sees two clients and Home Assistant knows one device with two MAC addresses. The CMDB shows one device with two interfaces, and the record each source made.",
-      "caution": "It only reads: it never writes to a router or a device, and it never changes a DNS answer, a filtering decision or a device's name in DNS. Only one node runs it, the node the network inventory is designated to, even when the inventory itself is off. It can't be on at privacy level 2 or 3; at level 1 names are hashed, and so are this node's name (its [node] name, else its host name; a cluster member's ID stays) and the names you gave your routers, SNMP agents and imports (whole, whatever characters they hold, in the items, their sources, the status and the metrics) and a pin's user and reason; at level 1 a link, unlink or split names a record as the page shows it, and when the labels changed since the page was loaded (a new hash key or privacy level) the page reloads the inventory and you choose the record again. Only an administrator changes its settings.",
+      "caution": "It only reads: it never writes to a router or a device, and it never changes a DNS answer, a filtering decision or a device's name in DNS. Only one node runs it, the node the network inventory is designated to, even when the inventory itself is off. It can't be on at privacy level 2 or 3; at level 1 names are hashed, and so are this node's name (its [node] name, else its host name; a cluster member's ID stays) and the names you gave your routers, SNMP agents and imports (whole, whatever characters they hold, in the items, their sources, the status and the metrics) and a pin's user and reason; at level 1 a link, unlink or split names a record as the page shows it, and when the labels changed since the page was loaded (a new hash key or privacy level) the page reloads the inventory and you choose the record again. Only an administrator changes its settings. While a CMDB companion (registry entry cmdb) is registered and enabled, the companion owns the CMDB: Devices, CMDB opens it, the old CMDB addresses forward to it, and this page is read-only (no link, unlink, move, merge or split), also while the companion is down. The down notice opens this page read-only.",
       "docs": "cmdb-one-record-for-each-thing-on-the-network"
     },
     {
@@ -2940,8 +2940,18 @@
       "summary": "Registers companion tools (such as CMDB or WrenHub) in cluster-wide shared configuration so they appear in the WrenDNS shell under their own trusted HTTPS hostname, with optional WrenDNS-managed local A/AAAA DNS records and background health checks.",
       "when": "You want another home-network service to open inside WrenDNS's navigation with managed local DNS and shared sign-in, without ever touching the DNS query path.",
       "example": "Register https://xdr.home.example.net at 192.0.2.20: WrenDNS creates the managed A record, probes health off the DNS path, and refuses edits to that name on the Names page.",
-      "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling.",
+      "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling. The CMDB companion (registry entry cmdb, the CMDB preset) owns the CMDB while it is registered and enabled: its entry takes the built-in CMDB place in the menu, old CMDB links forward to it, and the node refuses manual CMDB changes with 409 companion_owns_cmdb.",
       "docs": "running"
+    },
+    {
+      "id": "companion-licences",
+      "title": "Licences for licensed companion pages",
+      "term": "Companion licence",
+      "summary": "A companion that names a WrenDNS Cloud product is licensed: its entry stays on only while the linked cluster holds a current entitlement for that product, and the Companions card shows the state beside it.",
+      "when": "A companion's card line says the cluster is not linked, holds no entitlement for the product, is in a grace period, or has ended, and you want to know what that means for the companion.",
+      "example": "A licence line reading 'licensed (12 d left)' means the entitlement is current for 12 more days; 'no entitlement for xdr on this cluster' means the cluster has none, so the companion cannot be enabled.",
+      "caution": "A licence that has ended, or was revoked past its billing grace, stops the companion's entry (state licence_ended) and refuses its tickets and API access. An unlinked cluster cannot enable a licensed companion. Companions without a product ID, such as the CMDB, need no licence and work on an unlinked cluster.",
+      "docs": "companions"
     },
     {
       "id": "unifi-config-backups",

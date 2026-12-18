@@ -5,8 +5,9 @@ NFR-005; ADR-1073).
 
 Reads the changed paths from stdin, separated by NUL (the workflow pipes
 `git -c core.quotePath=false diff -z --name-only --no-renames "$BASE_SHA" HEAD`), and prints three
-lines for $GITHUB_OUTPUT: `code=true|false`, `ui=true|false`, `native=true|false`, `cmdb=true|false`. `--all` prints all
-three as true without reading anything (workflow_dispatch).
+lines for $GITHUB_OUTPUT: `code=true|false`, `ui=true|false`, `native=true|false`, `cmdb=true|false`,
+`companion=true|false`. `--all` prints all
+five as true without reading anything (workflow_dispatch).
 
 Every path is exactly one of:
 
@@ -14,12 +15,17 @@ Every path is exactly one of:
   UI      read by the ui job only
   NATIVE  read by the native-lite job only
   CMDB    the CMDB companion's own sources (T31.11a): read by the cmdb job only
+  COMPANION  the companion contract's conformance stub and gate (T31.23, T31.24): read by the
+          companion job only
   CODE    everything else
 
 UNKNOWN PATHS RUN EVERYTHING. CODE is the default for any path no explicit rule matches, so a new
 directory or file the lists do not know runs every job. `code` is true when any path is CODE; `ui` is
 true when `code` is true or any path is UI; `native` is true when `code` is true or any path is NATIVE;
-`cmdb` is true when `code` is true or any path is CMDB. The cmdb job formats, lints and tests the
+`cmdb` is true when `code` is true or any path is CMDB; `companion` is true when any path is COMPANION
+or under docs/companions/ (the contract, schemas, vectors and helper that tools/companion-conformance
+reads; those paths are also CODE). The tools are not in the node's tiers, so a code change does not run
+them and a tools change does not run the node's tiers. The cmdb job formats, lints and tests the
 companion's crate alone, so a change inside it does not run the node's whole tier; the shared crates it
 links (`wrendns-observation`, `wrendns-sqlite`), the crate's manifest and the lockfile are CODE.
 
@@ -50,10 +56,20 @@ CODE_RULES = (
     "scripts/pr_ok.py",  # the pr-ok verdict, likewise
     "crates/wrendns-cmdb/Cargo.toml",  # a new dependency runs cargo-deny and the whole tier
     "crates/wrendns-cmdb/tests/deps.rs",  # reads Cargo.lock, which only CODE paths change
+    "docs/companions/",  # the contract, schemas, vectors and helper: UI and Rust interop tests read them
 )
+
+# Also read by the companion job (tools/companion-conformance/test.mjs reads these). They stay CODE;
+# decide() additionally turns the companion output on for them.
+COMPANION_CONTRACT_RULES = ("docs/companions/",)
 
 # Read only by the cmdb job: the companion's own sources and tests (T31.11a; its Cargo.toml is CODE).
 CMDB_RULES = ("crates/wrendns-cmdb/",)
+
+# Read only by the companion job (T31.23, T31.24; ADR-1121): the Node.js conformance stub and suite and
+# the browser gate. docs/companions/ (the contract, schemas and vectors) is read by the UI tests and the
+# Rust interop test, so it stays CODE.
+COMPANION_RULES = ("tools/companion-conformance/", "tools/companion-gate/")
 
 # Read only by the ui job: ui/ (its build and tests), the OpenAPI lint ruleset, and the help
 # glossary that the UI imports (ui/src/lib/help.ts, ui/scripts/check-help.mjs; no crate reads it).
@@ -93,7 +109,7 @@ def _under(path: str, rules: tuple[str, ...]) -> bool:
 
 
 def classify(path: str) -> str:
-    """Return "DOCS", "UI", "NATIVE", "CMDB" or "CODE" for one repository path. The default is CODE."""
+    """Return "DOCS", "UI", "NATIVE", "CMDB", "COMPANION" or "CODE" for one repository path. The default is CODE."""
     if _under(path, CODE_RULES):
         return "CODE"
     if _under(path, UI_RULES):
@@ -102,6 +118,8 @@ def classify(path: str) -> str:
         return "NATIVE"
     if _under(path, CMDB_RULES):
         return "CMDB"
+    if _under(path, COMPANION_RULES):
+        return "COMPANION"
     if not _under(path, NOT_DOCS) and (
         _under(path, DOCS_RULES) or any(p.fullmatch(path) for p in DOCS_PATTERNS)
     ):
@@ -110,7 +128,7 @@ def classify(path: str) -> str:
 
 
 def decide(paths: list[str]) -> dict[str, bool]:
-    """The four outputs for a non-empty list of paths. Raises ValueError on an empty list."""
+    """The five outputs for a non-empty list of paths. Raises ValueError on an empty list."""
     paths = [p for p in paths if p]
     if not paths:
         raise ValueError("no changed paths: an empty diff is an error, not 'nothing changed'")
@@ -121,11 +139,12 @@ def decide(paths: list[str]) -> dict[str, bool]:
         "ui": code or "UI" in classes,
         "native": code or "NATIVE" in classes,
         "cmdb": code or "CMDB" in classes,
+        "companion": "COMPANION" in classes or any(_under(p, COMPANION_CONTRACT_RULES) for p in paths),
     }
 
 
 def render(outputs: dict[str, bool]) -> str:
-    return "".join(f"{k}={'true' if outputs[k] else 'false'}\n" for k in ("code", "ui", "native", "cmdb"))
+    return "".join(f"{k}={'true' if outputs[k] else 'false'}\n" for k in ("code", "ui", "native", "cmdb", "companion"))
 
 
 def emit(outputs: dict[str, bool]) -> None:
@@ -136,7 +155,7 @@ def emit(outputs: dict[str, bool]) -> None:
 
 def main(argv: list[str], stdin) -> int:
     if argv == ["--all"]:
-        emit({"code": True, "ui": True, "native": True, "cmdb": True})
+        emit({"code": True, "ui": True, "native": True, "cmdb": True, "companion": True})
         return 0
     if argv:
         print("usage: pr_changes.py [--all]  (NUL-separated paths on stdin)", file=sys.stderr)

@@ -4,7 +4,7 @@
   // settings (`[cmdb_feed] enabled` and `ring_mib`, an admin's) and what the feed is doing now
   // (`GET /api/v1/observations/status`: the producer, the ring's fill, the last pull and the privacy
   // level), and the CMDB export the companion imports (`GET /api/v1/cmdb/export`, T31.9c). Pairing a
-  // companion and its signing key come with ADR-1121.
+  // companion moved to the Companions card (T31.24, the registry entry `cmdb`).
   import { api, type S } from '../api';
   import { can } from '../session.svelte';
   import { ago, bytes } from '../format';
