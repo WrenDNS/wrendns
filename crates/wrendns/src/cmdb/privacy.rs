@@ -455,6 +455,25 @@ impl Sources {
         Self::new(list)
     }
 
+    /// REQ: DSC-906, DSC-918 (T31.9c, ADR-1118 point 10) - a value that names a configured source
+    /// before `|` (a device key the store holds, `<source>|<id>`) at level 1: the source's label and
+    /// the rest; a value naming no configured source is hashed whole. Matched whole against the
+    /// sources, longest first, never split at a separator. At level 0 nothing changes.
+    pub(crate) fn scoped_by_any(&self, value: &str, level: u8) -> String {
+        if level == 0 {
+            return value.to_owned();
+        }
+        for (k, s) in &self.known {
+            if let Some(t) = value
+                .strip_prefix(k.as_str())
+                .and_then(|t| t.strip_prefix('|'))
+            {
+                return format!("{}|{t}", source_label(s, level));
+            }
+        }
+        super::view::shown(value, level)
+    }
+
     /// The parts of a source the store holds as its composed key: a configured source whose key is
     /// exactly this one; else a source that is not one of several (no `:`); else the kind (the text
     /// before the first `:`, a fixed word) and everything after it as one instance, hashed whole.

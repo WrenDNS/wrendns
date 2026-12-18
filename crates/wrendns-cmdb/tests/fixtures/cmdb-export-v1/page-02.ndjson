@@ -1,0 +1,8 @@
+{"cmdb_schema":1,"node":"cluster-a1","schema":"wrendns.cmdb-export/1","type":"header"}
+{"first_seen":1700000007000,"id":"ci_00000000000000000000000000000007","kind":null,"name":"keyless-box","parent":null,"ty":"device","type":"ci"}
+{"first_seen":1700000008000,"id":"ci_00000000000000000000000000000008","kind":null,"name":"é中😀","parent":null,"ty":"device","type":"ci"}
+{"ci":"ci_00000000000000000000000000000001","kind":"devkey","type":"key","value":"unifi:router|abc123"}
+{"ci":"ci_00000000000000000000000000000001","kind":"mac","type":"key","value":"aa:bb:cc:dd:ee:01"}
+{"ci":"ci_00000000000000000000000000000003","kind":"mac","type":"key","value":"aa:bb:cc:dd:ee:03"}
+{"ci":"ci_00000000000000000000000000000007","kind":"recdev","type":"key","value":"unifi␟cluster-a1/router#devices␟client:keyless"}
+{"lines":6,"next":"1.726563646576.756e6966693a726f7574657223646576696365731f636c69656e743a6b65796c657373.63695f3030303030303030303030303030303030303030303030303030303030303037","type":"end"}

@@ -102,8 +102,8 @@ fn export_pages(schema: &str) -> Vec<String> {
         page(
             &[
                 record(CI_A, "client:cc", 1500, 2500),
-                json!({"type": "pin", "kind": "rec_device", "a": "unifi\u{1f}client:cc", "b": CI_B, "at": 1700, "by": "alice", "reason": "same box", "record": rec_ref("client:cc")}),
-                json!({"type": "pin", "kind": "rec_never", "a": "unifi\u{1f}client:aa", "b": CI_B, "at": 1800, "by": "alice", "reason": "", "record": rec_ref("client:aa")}),
+                json!({"type": "pin", "kind": "rec_device", "a": "unifi\u{241f}c1/gw#devices\u{241f}client:cc", "b": CI_B, "at": 1700, "by": "alice", "reason": "same box", "record": rec_ref("client:cc")}),
+                json!({"type": "pin", "kind": "rec_never", "a": "unifi\u{241f}c1/gw#devices\u{241f}client:aa", "b": CI_B, "at": 1800, "by": "alice", "reason": "", "record": rec_ref("client:aa")}),
                 json!({"type": "pin", "kind": "nic_device", "a": "020000000001", "b": CI_A, "at": 1900, "by": "bob", "reason": ""}),
                 json!({"type": "alias", "old": CI_OLD, "new": CI_A, "until": 99_999}),
                 json!({"type": "port_alias", "device": CI_B, "source": "snmp", "raw": "Gi0/1", "port": "if1", "learned": true}),

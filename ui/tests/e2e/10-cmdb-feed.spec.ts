@@ -6,6 +6,7 @@
 // operator reads the card and the API refuses the operator's change; a ring size
 // out of range names the field. The file runs after the admin exists (`1-ui.spec.ts`) and turns the
 // feed off again at the end.
+import { readFileSync } from 'node:fs';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 
 test.describe.configure({ mode: 'serial' });
@@ -40,6 +41,7 @@ test.afterEach(() => {
 
 test.afterAll(async () => {
   await page.request.delete('/api/v1/cmdb-feed-settings/default', { headers: h() }).catch(() => {});
+  await page.request.delete('/api/v1/cmdb-settings/default', { headers: h() }).catch(() => {});
   await page.request.delete(`/api/v1/users/${OPERATOR.user}`, { headers: h() }).catch(() => {});
   await ctx.close();
 });
@@ -175,5 +177,52 @@ test('dsc_918 a ring size out of range names the field; an operator reads and is
     expect(refused.status()).toBe(403);
   } finally {
     await c.close();
+  }
+});
+
+// REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the CMDB export: the card's button saves every page
+// of it as one file (the header first, the end line last), its help topic opens, the route answers
+// an admin and a token holding `ops:cmdb_export`, and refuses a token that holds only `cmdb:observe`.
+test('dsc_918 the companion card exports the CMDB; the route serves an admin and the export scope only', async () => {
+  // The CMDB runs on this node for the export (the route answers 503 while it is off).
+  const on = await page.request.put('/api/v1/cmdb-settings/default', { headers: h(), data: { enabled: true } });
+  expect(on.status(), await on.text()).toBeLessThan(300);
+  await expect
+    .poll(async () => ((await (await page.request.get('/api/v1/cmdb/status')).json()) as { running: boolean }).running, { timeout: 30_000 })
+    .toBe(true);
+  await page.goto('/#/settings?tab=cmdb-companion');
+  await expect(card()).toBeVisible();
+  await card().getByRole('button', { name: 'Help: Export the CMDB for the companion' }).click();
+  await expect(page.getByTestId('help-panel')).toContainText('ops:cmdb_export');
+  await page.keyboard.press('Escape');
+  const [download] = await Promise.all([page.waitForEvent('download'), card().getByTestId('cmdb-export').click()]);
+  expect(download.suggestedFilename()).toBe('wrendns-cmdb-export.ndjson');
+  const lines = readFileSync((await download.path())!, 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l) as { type: string; schema?: string; next?: string | null });
+  expect(lines[0]).toMatchObject({ type: 'header', schema: 'wrendns.cmdb-export/1' });
+  expect(lines[lines.length - 1]).toMatchObject({ type: 'end', next: null });
+
+  const admin = await page.request.get('/api/v1/cmdb/export');
+  expect(admin.status()).toBe(200);
+  expect(admin.headers()['content-type']).toContain('application/x-ndjson');
+  expect((await page.request.get('/api/v1/cmdb/export?after=nope')).status()).toBe(400);
+
+  const mint = async (name: string, scope: string) => {
+    const t = await page.request.post('/api/v1/tokens', { headers: h(), data: { name, kind: 'agent', scopes: [scope] } });
+    expect(t.status(), await t.text()).toBe(201);
+    return { authorization: `Bearer ${(await t.json()).token as string}` };
+  };
+  const asCompanion = await page.context().browser()!.newContext({ baseURL: page.url().split('/#')[0] });
+  try {
+    const observe = await mint('cmdb-export-observe-e2e', 'cmdb:observe');
+    expect((await asCompanion.request.get('/api/v1/cmdb/export', { headers: observe })).status()).toBe(403);
+    const exporter = await mint('cmdb-export-e2e', 'ops:cmdb_export');
+    expect((await asCompanion.request.get('/api/v1/cmdb/export', { headers: exporter })).status()).toBe(200);
+  } finally {
+    await asCompanion.close();
+    const tokens = (await (await page.request.get('/api/v1/tokens')).json()).items as { id: string; name: string }[];
+    for (const t of tokens.filter((x) => x.name.startsWith('cmdb-export'))) await page.request.delete(`/api/v1/tokens/${t.id}`, { headers: h() });
   }
 });

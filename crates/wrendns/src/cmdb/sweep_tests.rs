@@ -73,6 +73,8 @@ const SWEPT: &[&str] = &[
     "GET /api/v1/observations",
     "GET /api/v1/observations/snapshot",
     "GET /api/v1/observations/status",
+    // REQ: DSC-918 (T31.9c) - the CMDB export: every page of it, read with the export's scope.
+    "GET /api/v1/cmdb/export",
     // REQ: DSC-919 (T31.10a) - the CMDB companion's display hint: its path names the CMDB, so the
     // sweep writes one whose name holds the marker, on a device whose owner holds it too.
     "PUT /api/v1/clients/{id}/cmdb-hint",
@@ -776,6 +778,27 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     let (s, t) = call(&h, &companion, "GET", "/api/v1/observations/status", None).await;
     assert_eq!(s, StatusCode::OK, "{t}");
     keep("feed status", t);
+    // REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the CMDB export, every page of it, with the scope
+    // `ops:cmdb_export`: at level 1 no name the store holds reaches a page.
+    let exporter = bearer_for(&h, h.admin_id, "admin", Some("ops:cmdb_export"));
+    let mut after = String::new();
+    for _ in 0..200 {
+        let (s, t) = call(
+            &h,
+            &exporter,
+            "GET",
+            &format!("/api/v1/cmdb/export?limit=500{after}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{t}");
+        let end: Value = serde_json::from_str(t.trim_end().lines().last().unwrap()).unwrap();
+        keep("export page", t);
+        match end["next"].as_str() {
+            Some(n) => after = format!("&after={n}"),
+            None => break,
+        }
+    }
     let backend = crate::api_backend::ApiBackend {
         src: Arc::clone(&h.src),
     };
@@ -1181,5 +1204,56 @@ async fn dsc_918_a_standalone_node_is_one_label() {
             // Level 0 is unchanged: the keys, the prefix and the collector above hold the name.
             assert!(all.contains(&format!("\"collector\":\"{NAME}\"")), "{all}");
         }
+    }
+}
+
+/// REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the export's refusals through the route: with the
+/// CMDB off on the node it is 503, at privacy level 2 and above 422 (`privacy_level`), and at
+/// level 1 and 0 the same node answers 200 with the format's header line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dsc_918_the_export_is_503_without_the_cmdb_and_422_at_privacy_level_2() {
+    let _key = crate::privacy::test_key_lock();
+    // The CMDB is off (the default): 503 with the hint, for an administrator.
+    let off = harness_with(
+        "",
+        None,
+        vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+        wrendns_api::auth::Settings::default(),
+    );
+    let (s, _, v) = off.call("GET", "/api/v1/cmdb/export", None).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    for level in [3u8, 2, 1, 0] {
+        let h = harness_with(
+            // The configuration refuses the CMDB at level 2 and 3: those nodes have it off.
+            &format!(
+                "[node]\nname = \"export-node\"\n{}[telemetry.qlog]\nprivacy_level = {level}\n",
+                if level < 2 {
+                    "[cmdb]\nenabled = true\n"
+                } else {
+                    ""
+                }
+            ),
+            None,
+            vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+            wrendns_api::auth::Settings::default(),
+        );
+        let cfg = h.src.config.load_full();
+        let own = crate::discovery::runtime::own_of(None, &cfg);
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Arc::clone(&h.src.cmdb);
+        let g = rt.next_generation();
+        rt.reconcile(g, &cfg, dir.path(), &own, Feeds::default());
+        if level < 2 {
+            wait("the CMDB", || rt.status().running).await;
+        }
+        let (s, _, v) = h.call("GET", "/api/v1/cmdb/export", None).await;
+        if level >= 2 {
+            assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "level {level}: {v}");
+            assert_eq!(v["code"], "privacy_level", "level {level}: {v}");
+        } else {
+            assert_eq!(s, StatusCode::OK, "level {level}: {v}");
+            assert!(v.to_string().contains("wrendns.cmdb-export/1"), "{v}");
+        }
+        rt.stop();
     }
 }

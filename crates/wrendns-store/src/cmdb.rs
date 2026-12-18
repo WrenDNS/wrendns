@@ -198,6 +198,208 @@ pub const REPLICATED: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
+/// REQ: DSC-918 (T31.9c, ADR-1118 point 10; design section 2.4) - how many migrations `cmdb.db`
+/// has: the `cmdb_schema` the export names, so a companion knows which schema it reads.
+#[must_use]
+pub fn schema_count() -> usize {
+    MIGRATIONS.len()
+}
+
+/// The export's sections, in the order its pages run through them (`wrendns.cmdb-export/1`,
+/// design section 2.4): `ci`, `key`, `record`, `pin`, `alias` and `port_alias`.
+pub const EXPORT_SECTIONS: usize = 6;
+
+/// The tables the export's sections read, in the same order.
+pub const EXPORT_SECTION_TABLES: &[&str] =
+    &["ci", "ci_key", "record", "pin", "alias", "port_alias"];
+
+/// The tables of `cmdb.db` the export does not carry, each with why. A table added to the schema
+/// must be listed here or in [`EXPORT_SECTION_TABLES`]; the schema-version test fails otherwise.
+pub const NOT_EXPORTED_TABLES: &[(&str, &str)] = &[
+    (
+        "ci_seen",
+        "authored, but `wrendns.cmdb-export/1` has no field for a CI's last and days seen; the companion's import does not need it (open: see the export's note)",
+    ),
+    (
+        "seen",
+        "derived: a record's last-seen time, carried by the record line as `last_seen`",
+    ),
+    (
+        "addr",
+        "derived: a record's addresses, rebuilt from its attributes",
+    ),
+    (
+        "proposal",
+        "review items, not records: the format carries none",
+    ),
+    ("tomb", "replication tombstones, not data"),
+    (
+        "meta",
+        "the schema's own bookkeeping (`schema`, the version)",
+    ),
+];
+
+/// The number of key parts of each section's cursor: the section's primary key, in the order the
+/// section is read (`ci.id`; `ci_key` `kind, value, ci`; `record.rid`; `pin` `kind, a, b`;
+/// `alias.old`; `port_alias` `device, source, raw`).
+pub const EXPORT_KEY_PARTS: [usize; EXPORT_SECTIONS] = [1, 3, 1, 3, 1, 3];
+
+/// The longest key text (bytes) a row may have to be exported (a pin's `a`: 511), and the longest
+/// kind: bounded so a page token stays short, and the same limits the companion's reader holds.
+pub const EXPORT_KEY_MAX: usize = 255;
+/// A pin's `a` holds a record's `source`, a separator and its key.
+pub const EXPORT_PIN_A_MAX: usize = 511;
+/// The longest key or pin kind.
+pub const EXPORT_KIND_MAX: usize = 64;
+/// The longest text a field of a line may hold (the reader's limit).
+pub const EXPORT_TEXT_MAX: usize = 512;
+
+/// A cursor into the export (keyset paging): the section and the primary key of the last row read
+/// in it, `key` empty at the start of the section. The next row is the first one after that key,
+/// so a row written or removed between two pages never makes another skip or repeat.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExportCursor {
+    pub section: usize,
+    pub key: Vec<String>,
+}
+
+fn blob_len(col: &str) -> String {
+    format!("length(CAST({col} AS BLOB))")
+}
+
+/// A section: what it selects, what a row needs to be exported (`usable`), the columns of its
+/// primary key and the order, which is the key's.
+struct Section {
+    table: &'static str,
+    select: &'static str,
+    from: &'static str,
+    /// Rows that can be a line at all (the record section's own conditions).
+    base: &'static str,
+    usable: String,
+    key: &'static [&'static str],
+}
+
+fn sections() -> Vec<Section> {
+    let bl = |c: &str, hi: usize| format!("{} BETWEEN 1 AND {hi}", blob_len(c));
+    vec![
+        Section {
+            table: "ci",
+            select: "id, ty, kind, name, parent, first_seen",
+            from: "ci",
+            base: "1=1",
+            usable: "1=1".into(),
+            key: &["id"],
+        },
+        Section {
+            table: "ci_key",
+            select: "ci, kind, value",
+            from: "ci_key",
+            base: "1=1",
+            usable: format!(
+                "{} AND {} AND {}",
+                bl("kind", EXPORT_KIND_MAX),
+                bl("value", EXPORT_KEY_MAX),
+                bl("ci", 64)
+            ),
+            key: &["kind", "value", "ci"],
+        },
+        Section {
+            table: "record",
+            select: "COALESCE(r.dci, r.ici), r.source, r.skey, r.first_seen, COALESCE(s.last_seen, r.last_changed)",
+            from: "record r LEFT JOIN seen s ON s.rid = r.rid",
+            base: "r.state = 'present' AND COALESCE(r.dci, r.ici) IS NOT NULL",
+            usable: format!(
+                "{} AND {}",
+                bl("r.source", EXPORT_KEY_MAX),
+                bl("r.skey", EXPORT_KEY_MAX)
+            ),
+            key: &["r.rid"],
+        },
+        Section {
+            table: "pin",
+            select: "kind, a, b, at, by, reason",
+            from: "pin",
+            base: "1=1",
+            usable: format!(
+                "{} AND {} AND {}",
+                bl("kind", EXPORT_KIND_MAX),
+                bl("a", EXPORT_PIN_A_MAX),
+                bl("b", EXPORT_KEY_MAX)
+            ),
+            key: &["kind", "a", "b"],
+        },
+        Section {
+            table: "alias",
+            select: "old, new, until",
+            from: "alias",
+            base: "1=1",
+            usable: "1=1".into(),
+            key: &["old"],
+        },
+        Section {
+            table: "port_alias",
+            select: "device, source, raw, port, learned",
+            from: "port_alias",
+            base: "1=1",
+            usable: format!(
+                "{} AND {} AND {} AND {}",
+                bl("device", EXPORT_KEY_MAX),
+                bl("source", EXPORT_KEY_MAX),
+                bl("raw", EXPORT_KEY_MAX),
+                bl("port", EXPORT_TEXT_MAX)
+            ),
+            key: &["device", "source", "raw"],
+        },
+    ]
+}
+
+/// One row of the export, as stored. A record's `ci` is its device CI, else its interface CI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportRow {
+    Ci {
+        id: String,
+        ty: String,
+        kind: Option<String>,
+        name: Option<String>,
+        parent: Option<String>,
+        /// Unix seconds, as stored.
+        first_seen: i64,
+    },
+    Key {
+        ci: String,
+        kind: String,
+        value: String,
+    },
+    Record {
+        ci: String,
+        /// The record's composed source key (`<kind>[:<instance>][#<feed>]`) and its key.
+        source: String,
+        skey: String,
+        first_seen: i64,
+        last_seen: i64,
+    },
+    Pin {
+        kind: String,
+        a: String,
+        b: String,
+        at: i64,
+        by: String,
+        reason: String,
+    },
+    Alias {
+        old: String,
+        new: String,
+        until: i64,
+    },
+    PortAlias {
+        device: String,
+        source: String,
+        raw: String,
+        port: String,
+        learned: bool,
+    },
+}
+
 /// One CI registry row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CiRow {
@@ -1796,6 +1998,191 @@ impl Ops<'_> {
         Ok(out)
     }
 
+    /// REQ: DSC-918 (T31.9c, ADR-1118 point 10; design section 2.4) - one page of the export's
+    /// rows, after `from`, at most `limit`: the authored tables and the present derived records
+    /// (see [`EXPORT_SECTIONS`]), by keyset paging. Returns the rows and the cursor of the next page,
+    /// `None` at the end.
+    pub fn export_page(
+        &self,
+        from: &ExportCursor,
+        limit: usize,
+    ) -> Result<(Vec<ExportRow>, Option<ExportCursor>)> {
+        let secs = sections();
+        let mut out: Vec<ExportRow> = Vec::new();
+        let mut cur = from.clone();
+        if cur.section < EXPORT_SECTIONS
+            && !cur.key.is_empty()
+            && cur.key.len() != EXPORT_KEY_PARTS[cur.section]
+        {
+            return Ok((out, None));
+        }
+        loop {
+            // Skip to the first section with a row left, so a page never ends on an empty one.
+            while cur.section < EXPORT_SECTIONS && self.export_rows(&secs, &cur, 1)?.is_empty() {
+                cur = ExportCursor {
+                    section: cur.section + 1,
+                    key: Vec::new(),
+                };
+            }
+            if cur.section >= EXPORT_SECTIONS {
+                return Ok((out, None));
+            }
+            if out.len() >= limit {
+                return Ok((out, Some(cur)));
+            }
+            let want = limit - out.len();
+            let rows = self.export_rows(&secs, &cur, want)?;
+            let n = rows.len();
+            if let Some((_, k)) = rows.last() {
+                cur.key.clone_from(k);
+            }
+            out.extend(rows.into_iter().map(|(r, _)| r));
+            if n < want {
+                cur = ExportCursor {
+                    section: cur.section + 1,
+                    key: Vec::new(),
+                };
+            }
+        }
+    }
+
+    /// The rows of one section after a cursor's key, each with its key (ordered by the table's
+    /// primary key).
+    fn export_rows(
+        &self,
+        secs: &[Section],
+        cur: &ExportCursor,
+        limit: usize,
+    ) -> Result<Vec<(ExportRow, Vec<String>)>> {
+        let Some(sec) = secs.get(cur.section) else {
+            return Ok(Vec::new());
+        };
+        let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+        let after = !cur.key.is_empty();
+        let keys = sec.key.join(", ");
+        let key_text: Vec<String> = sec
+            .key
+            .iter()
+            .map(|c| format!("CAST({c} AS TEXT)"))
+            .collect();
+        let width = sec.key.len();
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
+        let mut cond = String::new();
+        if after {
+            let casts: Vec<&str> = sec
+                .key
+                .iter()
+                .map(|c| {
+                    if *c == "r.rid" {
+                        "CAST(? AS INTEGER)"
+                    } else {
+                        "?"
+                    }
+                })
+                .collect();
+            cond = format!(" AND ({keys}) > ({})", casts.join(", "));
+            args.extend(cur.key.iter().cloned().map(rusqlite::types::Value::Text));
+        }
+        args.push(rusqlite::types::Value::Integer(lim));
+        let sql = format!(
+            "SELECT {}, {} FROM {} WHERE {} AND ({}){cond} ORDER BY {keys} LIMIT ?",
+            sec.select,
+            key_text.join(", "),
+            sec.from,
+            sec.base,
+            sec.usable
+        );
+        let mut st = self.c.prepare_cached(&sql)?;
+        let section = cur.section;
+        let cols = st.column_count() - width;
+        let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
+            let key = (0..width)
+                .map(|i| r.get::<_, String>(cols + i))
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            let row = match section {
+                0 => ExportRow::Ci {
+                    id: r.get(0)?,
+                    ty: r.get(1)?,
+                    kind: r.get(2)?,
+                    name: r.get(3)?,
+                    parent: r.get(4)?,
+                    first_seen: r.get(5)?,
+                },
+                1 => ExportRow::Key {
+                    ci: r.get(0)?,
+                    kind: r.get(1)?,
+                    value: r.get(2)?,
+                },
+                2 => ExportRow::Record {
+                    ci: r.get(0)?,
+                    source: r.get(1)?,
+                    skey: r.get(2)?,
+                    first_seen: r.get(3)?,
+                    last_seen: r.get(4)?,
+                },
+                3 => ExportRow::Pin {
+                    kind: r.get(0)?,
+                    a: r.get(1)?,
+                    b: r.get(2)?,
+                    at: r.get(3)?,
+                    by: r.get(4)?,
+                    reason: r.get(5)?,
+                },
+                4 => ExportRow::Alias {
+                    old: r.get(0)?,
+                    new: r.get(1)?,
+                    until: r.get(2)?,
+                },
+                _ => ExportRow::PortAlias {
+                    device: r.get(0)?,
+                    source: r.get(1)?,
+                    raw: r.get(2)?,
+                    port: r.get(3)?,
+                    learned: r.get::<_, i64>(4)? != 0,
+                },
+            };
+            Ok((row, key))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// REQ: DSC-918 (T31.9c) - the rows the export leaves out because a key text is empty or
+    /// longer than the reader's limits (see [`EXPORT_KEY_MAX`]), as `(table, count)`; the last
+    /// page's end line names the total.
+    pub fn export_omitted(&self) -> Result<Vec<(&'static str, i64)>> {
+        let mut out = Vec::new();
+        for sec in sections() {
+            let n: i64 = self.c.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM {} WHERE {} AND NOT ({})",
+                    sec.from, sec.base, sec.usable
+                ),
+                [],
+                |r| r.get(0),
+            )?;
+            if n > 0 {
+                out.push((sec.table, n));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The tables of this database that are not in `covered` (the export's tables and the ones it
+    /// leaves out, see [`EXPORT_SECTION_TABLES`] and [`NOT_EXPORTED_TABLES`]). Empty on a database
+    /// whose tables are all covered.
+    pub fn tables_outside(&self, covered: &[&str]) -> Result<Vec<String>> {
+        let mut st = self.c.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )?;
+        let names: Vec<String> = st
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(names
+            .into_iter()
+            .filter(|n| !covered.contains(&n.as_str()))
+            .collect())
+    }
+
     /// Distinct tables named by tombstones (tests).
     pub fn tomb_tables(&self) -> Result<BTreeSet<String>> {
         let mut st = self.c.prepare("SELECT DISTINCT tbl FROM tomb")?;
@@ -2115,5 +2502,182 @@ impl Ops<'_> {
             self.seen_put(to, merged)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    fn open() -> (tempfile::TempDir, CmdbDb) {
+        let d = tempfile::tempdir().expect("a temp dir");
+        let db = CmdbDb::open(&d.path().join(FILE_NAME)).expect("cmdb.db opens");
+        (d, db)
+    }
+
+    fn uid(n: u8) -> String {
+        format!("ci_{n:032x}")
+    }
+
+    fn covered_tables() -> Vec<&'static str> {
+        EXPORT_SECTION_TABLES
+            .iter()
+            .copied()
+            .chain(NOT_EXPORTED_TABLES.iter().map(|(t, _)| *t))
+            .collect()
+    }
+
+    /// REQ: DSC-918 (T31.9c AC 2) - a `cmdb.db` with a table the export does not name fails the
+    /// schema test: the schema this build writes is covered, and an unknown table is reported.
+    #[test]
+    fn dsc_918_export_names_every_table_or_the_schema_test_fails() {
+        let (d, db) = open();
+        let covered = covered_tables();
+        assert_eq!(
+            db.read(|o| o.tables_outside(&covered)).unwrap(),
+            Vec::<String>::new()
+        );
+        let c = rusqlite::Connection::open(d.path().join(FILE_NAME)).unwrap();
+        c.execute_batch("CREATE TABLE gained_later (id INTEGER PRIMARY KEY)")
+            .unwrap();
+        drop(c);
+        assert_eq!(
+            db.read(|o| o.tables_outside(&covered)).unwrap(),
+            vec!["gained_later".to_owned()]
+        );
+    }
+
+    /// REQ: DSC-918 (T31.9c AC 1) - the paging reads every row of every section once, in order,
+    /// with the cursor of the next page and none at the end.
+    #[test]
+    fn dsc_918_export_pages_every_row_once() {
+        let (_d, db) = open();
+        db.write(|o| {
+            for n in 1..=3u8 {
+                o.ci_put(&CiRow {
+                    id: uid(n),
+                    ty: "device".into(),
+                    kind: None,
+                    name: Some(format!("dev{n}")),
+                    parent: None,
+                    flags: 0,
+                    first_seen: 100,
+                })?;
+            }
+            o.key_add("mac", "aa:bb:cc:dd:ee:01", &uid(1))?;
+            o.key_add("serial", "SN1", &uid(2))?;
+            o.pin_set(&Pin {
+                kind: "nic_device".into(),
+                a: "aa:bb:cc:dd:ee:01".into(),
+                b: uid(1),
+                at: 5,
+                by: "admin".into(),
+                reason: "test".into(),
+            })?;
+            o.alias_set(&uid(9), &uid(1), 10)?;
+            o.port_alias_set(&uid(1), "unifi:r", "Port 3", "3", true)?;
+            Ok(())
+        })
+        .unwrap();
+        let mut cur = ExportCursor::default();
+        let mut got = Vec::new();
+        let mut pages = 0;
+        loop {
+            let (rows, next) = db.read(|o| o.export_page(&cur, 2)).unwrap();
+            assert!(rows.len() <= 2, "a page holds at most its limit");
+            got.extend(rows);
+            pages += 1;
+            match next {
+                Some(n) => cur = n,
+                None => break,
+            }
+        }
+        assert_eq!(got.len(), 8, "3 CIs, 2 keys, 1 pin, 1 alias, 1 port alias");
+        assert!(pages >= 4);
+        assert!(matches!(got[0], ExportRow::Ci { .. }));
+        assert!(matches!(got[3], ExportRow::Key { .. }));
+        assert!(matches!(got[7], ExportRow::PortAlias { learned: true, .. }));
+    }
+
+    fn put_ci(o: &Ops<'_>, n: u8) -> Result<()> {
+        o.ci_put(&CiRow {
+            id: uid(n),
+            ty: "device".into(),
+            kind: None,
+            name: Some(format!("dev{n}")),
+            parent: None,
+            flags: 0,
+            first_seen: 100,
+        })
+    }
+
+    /// REQ: DSC-918 (T31.9c) - keyset paging: a row inserted before the cursor between two pages
+    /// makes no row skip or repeat, a row inserted after it shows on a later page, and a row
+    /// deleted behind the cursor changes nothing.
+    #[test]
+    fn dsc_918_export_paging_survives_changes_between_pages() {
+        let (_d, db) = open();
+        db.write(|o| {
+            for n in [2u8, 4, 6, 8] {
+                put_ci(o, n)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (first, next) = db
+            .read(|o| o.export_page(&ExportCursor::default(), 2))
+            .unwrap();
+        assert_eq!(first.len(), 2);
+        let cur = next.expect("more rows");
+        // One row before the cursor, one after it, and one behind it removed.
+        db.write(|o| {
+            put_ci(o, 1)?;
+            put_ci(o, 5)?;
+            o.ci_delete(&uid(2))?;
+            Ok(())
+        })
+        .unwrap();
+        let mut ids: Vec<String> = Vec::new();
+        let mut cur = cur;
+        loop {
+            let (rows, next) = db.read(|o| o.export_page(&cur, 2)).unwrap();
+            for r in rows {
+                if let ExportRow::Ci { id, .. } = r {
+                    ids.push(id);
+                }
+            }
+            match next {
+                Some(n) => cur = n,
+                None => break,
+            }
+        }
+        assert_eq!(
+            ids,
+            vec![uid(5), uid(6), uid(8)],
+            "after the cursor, once each"
+        );
+    }
+
+    /// REQ: DSC-918 (T31.9c) - a key longer than the reader's limit is left out of the pages and
+    /// counted, so a page token stays short.
+    #[test]
+    fn dsc_918_export_leaves_out_an_overlong_key_and_counts_it() {
+        let (_d, db) = open();
+        db.write(|o| {
+            put_ci(o, 1)?;
+            o.key_add("serial", "SN1", &uid(1))?;
+            o.key_add("serial", &"x".repeat(EXPORT_KEY_MAX + 1), &uid(1))?;
+            Ok(())
+        })
+        .unwrap();
+        let (rows, next) = db
+            .read(|o| o.export_page(&ExportCursor::default(), 100))
+            .unwrap();
+        assert!(next.is_none());
+        assert_eq!(rows.len(), 2, "the CI and the short key");
+        #[allow(clippy::redundant_closure_for_method_calls)]
+        // a method path is not general enough here
+        let omitted = db.read(|o| o.export_omitted()).unwrap();
+        assert_eq!(omitted, vec![("ci_key", 1)]);
     }
 }
