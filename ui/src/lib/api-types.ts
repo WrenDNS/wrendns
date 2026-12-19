@@ -5145,7 +5145,8 @@ export interface paths {
          * @description REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),
          *     oldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one
          *     below the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.
-         *     Only an API token with the scope `cmdb:observe` (its owner an operator); a session or a user
+         *     Only an API token with the scope `cmdb:observe` (an agent token whose owner is an operator, or a
+         *     paired companion's own token); a session or a user
          *     token is 403. Any node answers by asking the producer.
          */
         get: operations["observations"];
@@ -5168,7 +5169,8 @@ export interface paths {
          * A snapshot of every present record.
          * @description REQ: DSC-918. The latest full observation of every source record the producer holds now, in
          *     pages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first
-         *     page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.
+         *     page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe` (an
+         *     agent's or a paired companion's).
          */
         get: operations["observations_snapshot"];
         put?: never;
