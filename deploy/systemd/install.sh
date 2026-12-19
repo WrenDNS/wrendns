@@ -736,8 +736,10 @@ if [ "$WITH_CMDB" = yes ]; then
       '# Or plain HTTP behind a TLS proxy: X-Forwarded-Proto: https is believed only from these addresses.' \
       '#WRENDNS_CMDB_BEHIND_TLS_PROXY=1' \
       '#WRENDNS_CMDB_TRUSTED_PROXIES=127.0.0.1' \
-      '# The node it pulls from (this machine'"'"'s WrenDNS API).' \
-      'WRENDNS_CMDB_NODE_URL=http://127.0.0.1:8053' \
+      '# The node it pulls from. Leave it unset: a paired companion pulls from the paired node'"'"'s' \
+      '# addresses. Set it only for an unpaired companion (with the token file below); an address the' \
+      '# pairing does not list never gets the paired token.' \
+      '#WRENDNS_CMDB_NODE_URL=https://node-a.example.test:8443' \
       '# Only for an unpaired companion (a paired one uses its own token from the pairing): a WrenDNS agent token with cmdb:observe and ops:cmdb_export, in a file of mode 0400 owned by wrendns-cmdb.' \
       'WRENDNS_CMDB_NODE_TOKEN_FILE=/etc/wrendns-cmdb/node-token' > "$TMP/wrendns-cmdb.env"
     install -m 0640 -o root -g wrendns-cmdb "$TMP/wrendns-cmdb.env" "$CMDB_ENV"

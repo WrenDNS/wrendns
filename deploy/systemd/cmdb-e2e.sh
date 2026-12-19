@@ -9,7 +9,8 @@
 #   - a tampered companion is refused, nothing installed;
 #   - `install.sh --with-cmdb` installs the binary, the wrendns-cmdb user, the settings file
 #     (0640 root:wrendns-cmdb), the unit (no capabilities, the sandbox), starts it after the node,
-#     and the companion answers on 127.0.0.1:8090: unpaired, its pull off with no token file yet;
+#     and the companion answers on 127.0.0.1:8090: unpaired, no node URL set by default; with an
+#     unpaired node URL added, its pull off with no token file yet;
 #   - with a token file (0400, owned by wrendns-cmdb, outside the data directory) and a restart it
 #     reads the token and asks the node, which refuses the made-up token (the health reason says so);
 #   - a re-run without the flag upgrades the installed companion and keeps the settings file;
@@ -112,8 +113,21 @@ systemctl is-active --quiet wrendns-cmdb || fail "the companion is not running"
 /usr/local/bin/wrendns-cmdb health >/dev/null || fail "wrendns-cmdb health"
 probe() { curl -fsS http://127.0.0.1:8090/.well-known/wrendns-companion/v1/health || true; }
 h="$(probe)"
-grep -q node_token_missing_pull_off <<<"$h" || fail "health before the token: $h"
+# No node URL by default: a paired companion pulls from the pairing's addresses.
+grep -q '^#WRENDNS_CMDB_NODE_URL=' /etc/wrendns-cmdb/wrendns-cmdb.env || fail "the settings file sets a node URL by default"
+grep -q '^WRENDNS_CMDB_NODE_URL=' /etc/wrendns-cmdb/wrendns-cmdb.env && fail "the settings file sets a node URL by default"
+grep -q node_token_missing <<<"$h" && fail "health with no node URL: $h"
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/v1/status)" = 401 ] || fail "the API answers without a sign-in"
+
+echo "== unpaired use: a node URL without a token file (the pull off, said so)"
+echo "WRENDNS_CMDB_NODE_URL=http://127.0.0.1:8053" >> /etc/wrendns-cmdb/wrendns-cmdb.env
+systemctl restart wrendns-cmdb
+for _ in $(seq 1 30); do
+  h="$(probe)"
+  grep -q node_token_missing_pull_off <<<"$h" && break
+  sleep 1
+done
+grep -q node_token_missing_pull_off <<<"$h" || fail "health before the token: $h"
 
 echo "== the node token: 0400, owned by wrendns-cmdb, outside the data directory"
 ( umask 077; echo cmdb-e2e-not-a-real-token > /etc/wrendns-cmdb/node-token )

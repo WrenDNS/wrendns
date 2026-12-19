@@ -46,7 +46,8 @@ check "on: no privilege escalation" yes "allowPrivilegeEscalation: false" "${on[
 check "on: readiness probe on /healthz" yes "readinessProbe:" "${on[@]}"
 check "on: liveness probe on /healthz" yes "path: /healthz" "${on[@]}"
 check "on: listens on every address in the pod" yes '"0.0.0.0:8090"' "${on[@]}"
-check "on: pulls from this release's API Service" yes '"http://cmdbtest-wrendns-api:8053"' "${on[@]}"
+check "on, paired use: no node URL set" no "WRENDNS_CMDB_NODE_URL" "${on[@]}"
+check "on, unpaired (a Secret): pulls from this release's API Service" yes '"http://cmdbtest-wrendns-api:8053"' "${on[@]}" --set cmdb.nodeToken.existingSecret=cmdb-token
 check "on: a node address set by value" yes '"https://node-a.example.test:8443"' "${on[@]}" --set cmdb.nodeUrl=https://node-a.example.test:8443
 check "on: the token file named" yes "/etc/wrendns-cmdb-token/token" "${on[@]}"
 check "on, no Secret: an empty token directory (the pull off)" yes "sizeLimit: 1Mi" "${on[@]}"
