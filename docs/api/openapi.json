@@ -14854,7 +14854,7 @@
           "stats"
         ],
         "summary": "Observations after a cursor.",
-        "description": "REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),\noldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one\nbelow the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.\nOnly an API token with the scope `cmdb:observe` (its owner an operator); a session or a user\ntoken is 403. Any node answers by asking the producer.",
+        "description": "REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),\noldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one\nbelow the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.\nOnly an API token with the scope `cmdb:observe` (an agent token whose owner is an operator, or a\npaired companion's own token); a session or a user\ntoken is 403. Any node answers by asking the producer.",
         "operationId": "observations",
         "parameters": [
           {
@@ -14947,7 +14947,7 @@
           "stats"
         ],
         "summary": "A snapshot of every present record.",
-        "description": "REQ: DSC-918. The latest full observation of every source record the producer holds now, in\npages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first\npage's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.",
+        "description": "REQ: DSC-918. The latest full observation of every source record the producer holds now, in\npages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first\npage's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe` (an\nagent's or a paired companion's).",
         "operationId": "observations_snapshot",
         "parameters": [
           {
