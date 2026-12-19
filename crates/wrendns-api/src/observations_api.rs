@@ -287,11 +287,11 @@ fn feed_reader(ext: &axum::http::Extensions) -> Result<String, Problem> {
             Code::Forbidden,
             "the observation feed is read with an API token that holds the scope `cmdb:observe`",
         )
-        .hint("Create an agent token with the scope `cmdb:observe` for the CMDB companion (POST /api/v1/tokens); a session or a user token can't read the feed. The status (GET /api/v1/observations/status) needs no scope.")),
+        .hint("A paired CMDB companion reads it with its own token (the `cmdb` preset grants `cmdb:observe`); otherwise create an agent token with the scope `cmdb:observe` (POST /api/v1/tokens). A session or a user token can't read the feed. The status (GET /api/v1/observations/status) needs no scope.")),
     }
 }
 
-/// The read routes (operators for the status; the data only with a `cmdb:observe` token).
+/// The read routes (operators for the status; the data only with a `cmdb:observe` token, an agent's or a paired companion's).
 pub(crate) fn routes(backend: Shared) -> Router {
     Router::new()
         .route("/api/v1/observations", get(observations))
@@ -308,7 +308,8 @@ pub(crate) fn routes(backend: Shared) -> Router {
 /// REQ: DSC-918. A page of `wrendns.observation/1` records after `after` (at most 500 and 1 MiB),
 /// oldest first, from the producer's memory ring. A missing cursor, one of another epoch, or one
 /// below the floor is 410 `snapshot_required`: page the snapshot, then resume from its cursor.
-/// Only an API token with the scope `cmdb:observe` (its owner an operator); a session or a user
+/// Only an API token with the scope `cmdb:observe` (an agent token whose owner is an operator, or a
+/// paired companion's own token); a session or a user
 /// token is 403. Any node answers by asking the producer.
 #[utoipa::path(get, path = "/api/v1/observations", tag = "stats",
     params(FeedQuery),
@@ -350,7 +351,8 @@ pub(crate) async fn observations(
 ///
 /// REQ: DSC-918. The latest full observation of every source record the producer holds now, in
 /// pages (`next` is the next page's token). Resume `GET /api/v1/observations` from the first
-/// page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe`.
+/// page's `cursor` once the last page is read. Only an API token with the scope `cmdb:observe` (an
+/// agent's or a paired companion's).
 #[utoipa::path(get, path = "/api/v1/observations/snapshot", tag = "stats",
     params(FeedQuery),
     responses(
