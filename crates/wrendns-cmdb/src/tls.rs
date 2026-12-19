@@ -39,7 +39,7 @@ pub const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
 /// The crypto provider of every TLS configuration in the companion (server, node client, member
 /// client, health probe). The one place to change it.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// What a reload check compares: the SHA-256 of each file's bytes (`None`: unreadable).

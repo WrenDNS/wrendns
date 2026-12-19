@@ -74,7 +74,7 @@ impl CertStore {
     /// Loads `cert` (a PEM chain, leaf first) and `key` (PEM PKCS#8, PKCS#1, or SEC1).
     pub fn load(cert: impl Into<PathBuf>, key: impl Into<PathBuf>) -> io::Result<Arc<Self>> {
         let (cert, key) = (cert.into(), key.into());
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let loaded = read(&cert, &key, &provider)?;
         Ok(Arc::new(Self {
             cert,

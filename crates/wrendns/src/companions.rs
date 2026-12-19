@@ -646,7 +646,7 @@ pub(crate) struct PinnedVerifier {
 
 impl PinnedVerifier {
     pub(crate) fn new(pins: &[SafeString]) -> Result<Self, String> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut use_webpki = false;
         let mut ca_spkis = Vec::new();
         let mut leaf_spkis = Vec::new();
@@ -1124,7 +1124,7 @@ async fn perform_discovery(
     let path = "/.well-known/wrendns-companion/v1/manifest";
 
     let (answer, tls) = if parsed.https {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let cell = Arc::new(Mutex::new(None));
         let mut cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()

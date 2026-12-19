@@ -65,7 +65,7 @@ async fn connect(addr: std::net::SocketAddr, sni: &str) -> Sender {
         .add(CertificateDer::from_pem_file(fixture("ca.crt")).unwrap())
         .unwrap();
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_protocol_versions(&[&rustls::version::TLS13])
     .unwrap()
@@ -281,7 +281,7 @@ fn endpoint_with(tweak: impl FnOnce(&mut quinn::TransportConfig)) -> quinn::Endp
         .add(CertificateDer::from_pem_file(fixture("ca.crt")).unwrap())
         .unwrap();
     let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_protocol_versions(&[&rustls::version::TLS13])
     .unwrap()

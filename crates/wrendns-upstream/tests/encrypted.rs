@@ -46,7 +46,7 @@ fn answer(req: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn acceptor(c: &Cert, alpn: &[&[u8]]) -> tokio_rustls::TlsAcceptor {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -543,7 +543,7 @@ async fn ups_011_client_certificates() {
     let client_der = client.cert.der().clone();
     let client_key =
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(client.signing_key.serialize_der()));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut roots = rustls::RootCertStore::empty();
     roots.add(client_der.clone()).unwrap();
     let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(

@@ -70,8 +70,8 @@ argon2 = "0.6.0"
 serde = { version = "1.0.229", features = ["derive"] }
 # REQ: OBS-010 (T9.4) — alert email over STARTTLS/TLS: the same rustls stack the fetcher and
 # DoT use (already in the tree), with the built-in Mozilla roots.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 webpki-roots = "1.0.9"
 # REQ: API-016 (T23.8, ADR-120) — the console certificate's names on the Routers page; already in
 # the tree (rcgen's X.509 reader), so the image doesn't grow.

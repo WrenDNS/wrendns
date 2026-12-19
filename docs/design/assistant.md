@@ -29,7 +29,7 @@ A companion (`docs/design/companion-plugins.md`) would keep the node lean, but t
 
 What keeps the node's cost small:
 
-- **No new runtime dependency.** The model client uses the HTTP/TLS stack the node already ships (hyper 1 and rustls with ring, as in the cloud link's `FetchClient`), `serde_json`, and a small hand-written server-sent-events reader (Q11).
+- **No new runtime dependency.** The model client uses the HTTP/TLS stack the node already ships (hyper 1 and rustls with aws-lc-rs, ring until 2026-12-18 (ADR-1079), as in the cloud link's `FetchClient`), `serde_json`, and a small hand-written server-sent-events reader (Q11).
 - **Off costs nothing.** With `[assistant] enabled = false` (the default) or no key, no task is spawned, no memory is held, no route but the settings card answers, and no outbound connection is made.
 - **DNS never depends on it** (AGENTS rule 5, CLU-004). It runs on the API runtime, never on the query path; its failures show on its own card and never in `/readyz` or the health level. T59.3 measures the DNS p99 under two busy conversations.
 - **Expected deltas** (each task measures and reports the real ones):

@@ -1,4 +1,5 @@
-//! TLS client configuration for DoT and DoH upstreams (rustls, ring backend).
+//! TLS client configuration for DoT and DoH upstreams (rustls, aws-lc-rs backend; ADR-1079 amendment
+//! 2026-12-18: the hybrid post-quantum group X25519MLKEM768 is offered first, classical groups after).
 //!
 //! Trust roots: the Mozilla set compiled in via `webpki-roots`, so the binary verifies
 //! certificates in a `FROM scratch` image with no CA files (OPS-001). Extra roots can be added
@@ -50,7 +51,7 @@ pub(crate) fn client_config(
     alpn: &[&[u8]],
     insecure: bool,
 ) -> Result<Arc<ClientConfig>, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()?;
     let verifier: Arc<dyn ServerCertVerifier> = if insecure {
@@ -285,6 +286,119 @@ mod tests {
         assert!(
             spki(&der.as_ref()[..20]).is_none(),
             "truncated: no panic, no key"
+        );
+    }
+
+    /// One in-memory TLS handshake; returns the key-exchange group both sides agreed on.
+    fn handshake(
+        client: Arc<ClientConfig>,
+        server: Arc<rustls::ServerConfig>,
+    ) -> rustls::NamedGroup {
+        let mut c =
+            rustls::ClientConnection::new(client, server_name("dns.test").unwrap()).unwrap();
+        let mut s = rustls::ServerConnection::new(server).unwrap();
+        let mut buf = Vec::new();
+        for _ in 0..16 {
+            if !c.is_handshaking() && !s.is_handshaking() {
+                break;
+            }
+            buf.clear();
+            c.write_tls(&mut buf).unwrap();
+            let mut rd = buf.as_slice();
+            while !rd.is_empty() {
+                s.read_tls(&mut rd).unwrap();
+                s.process_new_packets().unwrap();
+            }
+            buf.clear();
+            s.write_tls(&mut buf).unwrap();
+            let mut rd = buf.as_slice();
+            while !rd.is_empty() {
+                c.read_tls(&mut rd).unwrap();
+                c.process_new_packets().unwrap();
+            }
+        }
+        assert!(!c.is_handshaking() && !s.is_handshaking(), "handshake done");
+        let group = c.negotiated_key_exchange_group().unwrap().name();
+        assert_eq!(s.negotiated_key_exchange_group().unwrap().name(), group);
+        group
+    }
+
+    /// Owner decision 2026-12-18 (rustls on aws-lc-rs): the node's TLS server (`wrendns-net`
+    /// `CertStore`, used by DoT, DoH and DoQ) and its upstream TLS client offer the hybrid
+    /// post-quantum group X25519MLKEM768 first and agree on it with each other; each still
+    /// agrees on a classical group with a peer that lacks it.
+    #[test]
+    fn ups_001_tls_offers_x25519mlkem768_with_classical_fallback() {
+        use rustls::NamedGroup;
+        use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+
+        let g = rcgen::generate_simple_self_signed(vec!["dns.test".into()]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (cert, key) = (dir.path().join("tls.crt"), dir.path().join("tls.key"));
+        std::fs::write(&cert, g.cert.pem()).unwrap();
+        std::fs::write(&key, g.signing_key.serialize_pem()).unwrap();
+        let store = wrendns_net::tls::CertStore::load(&cert, &key).unwrap();
+        let server = store.server_config(&[]).unwrap();
+        assert_eq!(
+            server.crypto_provider().kx_groups.first().map(|k| k.name()),
+            Some(NamedGroup::X25519MLKEM768),
+            "server prefers the hybrid group"
+        );
+
+        let opts = TlsOptions {
+            extra_roots: vec![g.cert.der().clone()],
+        };
+        let client = client_config(&opts, &UpstreamTls::default(), &[], false).unwrap();
+        assert_eq!(
+            client.crypto_provider().kx_groups.first().map(|k| k.name()),
+            Some(NamedGroup::X25519MLKEM768),
+            "client offers the hybrid group first"
+        );
+        let classical = |k: &&dyn rustls::crypto::SupportedKxGroup| {
+            matches!(
+                k.name(),
+                NamedGroup::X25519 | NamedGroup::secp256r1 | NamedGroup::secp384r1
+            )
+        };
+        assert!(
+            client.crypto_provider().kx_groups.iter().any(classical),
+            "classical groups stay as fallback"
+        );
+        assert_eq!(
+            handshake(Arc::clone(&client), Arc::clone(&server)),
+            NamedGroup::X25519MLKEM768
+        );
+
+        // A client without post-quantum support still connects to the node's server.
+        let mut p = default_provider();
+        p.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1];
+        let mut roots = RootCertStore::empty();
+        roots.add(g.cert.der().clone()).unwrap();
+        let old_client = ClientConfig::builder_with_provider(Arc::new(p))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        assert_eq!(
+            handshake(Arc::new(old_client), Arc::clone(&server)),
+            NamedGroup::X25519
+        );
+
+        // And the node's client still connects to a server without it.
+        let mut p = default_provider();
+        p.kx_groups = vec![kx_group::SECP256R1];
+        let key_der = PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
+            g.signing_key.serialize_der(),
+        ));
+        let old_server = rustls::ServerConfig::builder_with_provider(Arc::new(p))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![g.cert.der().clone()], key_der)
+            .unwrap();
+        assert_eq!(
+            handshake(client, Arc::new(old_server)),
+            NamedGroup::secp256r1
         );
     }
 }
