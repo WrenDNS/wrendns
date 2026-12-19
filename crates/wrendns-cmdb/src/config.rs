@@ -51,6 +51,14 @@ pub struct Settings {
     pub node_token_file_open: bool,
     /// The pull runs: a node address and a token.
     pub pull: bool,
+    /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - which credential the pull uses:
+    /// `paired` (the companion's own paired token), `token_file` (the file or
+    /// `WRENDNS_CMDB_NODE_TOKEN`, for an unpaired companion) or `none`. Never the value.
+    pub pull_credential: crate::client::PullCredential,
+    /// Why a paired companion does not pull, in words (no secret in it).
+    pub pull_problem: Option<String>,
+    /// The companion is paired with a node.
+    pub paired: bool,
     pub max_disk_mib: u64,
     pub skip_node_import: bool,
     /// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the served certificate's files (paths
@@ -216,6 +224,29 @@ impl Config {
     }
 }
 
+impl Settings {
+    /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the pull as it was set up at the start:
+    /// whether the companion is paired, the credential the feed uses (`None`: no feed) and why a
+    /// paired companion has none. The token file's reasons apply only to an unpaired companion.
+    pub fn set_pull(
+        &mut self,
+        paired: bool,
+        credential: Option<crate::client::PullCredential>,
+        problem: Option<String>,
+    ) {
+        self.paired = paired;
+        self.pull = credential.is_some();
+        self.pull_credential = credential.unwrap_or(crate::client::PullCredential::None);
+        self.pull_problem = problem;
+        // A paired companion that pulls needs no token file, so the file's reasons go. One whose
+        // pull is off (a node URL the pairing does not list) can only pull with the file, so its
+        // reasons stay (review item 2).
+        if paired && self.pull {
+            self.node_token_problem = None;
+        }
+    }
+}
+
 impl Config {
     /// REQ: DSC-918 (T31.11c) - the settings as the status shows them.
     pub fn settings(&self) -> Settings {
@@ -230,6 +261,13 @@ impl Config {
             node_token_problem: self.node_token_problem.clone(),
             node_token_file_open: self.node_token_file_open,
             pull: self.node_url.is_some() && self.node_token.is_some(),
+            pull_credential: if self.node_url.is_some() && self.node_token.is_some() {
+                crate::client::PullCredential::TokenFile
+            } else {
+                crate::client::PullCredential::None
+            },
+            pull_problem: None,
+            paired: false,
             max_disk_mib: self.max_disk_mib,
             skip_node_import: self.skip_node_import,
             tls_cert: self.tls_cert.as_ref().map(|p| p.display().to_string()),

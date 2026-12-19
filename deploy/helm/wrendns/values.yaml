@@ -312,9 +312,10 @@ networkPolicy:
   metricsFrom: []
 
 # REQ: DSC-918, DSC-920 (T31.11c; ADR-1118 point 9) - the optional CMDB companion (wrendns-cmdb): its
-# own Deployment, Service and volume beside the node. Off by default. It pulls the node's
-# observations from this release's API Service (or nodeUrl) with a node token from a Secret; until
-# that Secret is named it starts with the pull off and says so (its status page and health probe).
+# own Deployment, Service and volume beside the node. Off by default. Once paired it pulls the node's
+# observations from the paired node's addresses with its own token: no nodeUrl and no Secret needed.
+# Unpaired (a test setup), it pulls from nodeUrl (or this release's API Service) with a node token
+# from a Secret; without either it starts with the pull off and says so.
 # Pair it with WrenDNS after the install (docs/running.md, "The CMDB companion"):
 #   kubectl exec deploy/<release>-wrendns-cmdb -- wrendns-cmdb pair --bundle /var/lib/wrendns-cmdb/bundle.json
 cmdb:
@@ -324,10 +325,13 @@ cmdb:
     # Default: the chart's appVersion (the companion is published with the node, same tags).
     tag: ""
     pullPolicy: IfNotPresent
-  # The node to pull from. Empty: this release's API Service (http://<release>-wrendns-api:8053).
+  # The node to pull from, for an unpaired companion only (a paired one needs none). Empty: not set,
+  # unless nodeToken.existingSecret is named, then this release's API Service
+  # (http://<release>-wrendns-api:8053).
   nodeUrl: ""
-  # A Secret holding a WrenDNS agent token with the scope cmdb:observe, mounted read-only (mode
-  # 0400) at /etc/wrendns-cmdb-token, outside the data directory. Empty: no token, the pull is off.
+  # For an unpaired companion only: a Secret holding a WrenDNS agent token with the scope
+  # cmdb:observe (and ops:cmdb_export), mounted read-only (mode 0400) at /etc/wrendns-cmdb-token,
+  # outside the data directory. A paired companion uses its own token from the pairing.
   nodeToken:
     existingSecret: ""
     key: token

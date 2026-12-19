@@ -182,6 +182,24 @@ fn feed_of(cfg: &Config) -> Option<HttpFeed> {
     Some(HttpFeed::new(url, token, ca.as_deref()).unwrap_or_else(|e| fail(&e.to_string())))
 }
 
+/// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the pull's feed ([`HttpFeed::choose`]) and
+/// what to say when a paired companion has none.
+fn pull_feed(
+    cfg: &Config,
+    signin: Option<&Arc<signin::Signin>>,
+) -> (Option<HttpFeed>, Option<String>) {
+    let ca = cfg.node_ca.as_ref().map(|p| {
+        std::fs::read_to_string(p).unwrap_or_else(|e| fail(&format!("{}: {e}", p.display())))
+    });
+    HttpFeed::choose(
+        signin,
+        cfg.node_url.as_deref(),
+        cfg.node_token.as_deref(),
+        ca.as_deref(),
+    )
+    .unwrap_or_else(|e| fail(&e.to_string()))
+}
+
 fn print_import(r: &node_import::Imported) {
     out(&format!(
         "imported {} pages, {} lines: {} CIs, {} identity values, {} crosswalk rows, {} decisions, {} aliases; {} already present, {} conflicts, {} skipped",
@@ -211,7 +229,7 @@ async fn import_node(db: &Db, cfg: &Config, args: &[String]) {
     } else {
         let Some(feed) = feed_of(cfg) else {
             fail(&format!(
-                "import-node needs --node-url and a node token (or --file with a saved export){}",
+                "import-node needs --node-url and a node token (or --file with a saved export; a paired companion imports by itself when it starts){}",
                 cfg.node_token_problem
                     .as_deref()
                     .map(|p| format!(": {p}"))
@@ -394,6 +412,18 @@ async fn upkeep(db: Arc<Db>, cap: u64) {
     }
 }
 
+/// REQ: DSC-920 - the origin the pull stores the node's records under. A paired companion with no
+/// node URL has no peer from its settings; an empty one would equal the origin of records posted
+/// through the companion's own API or imported from a file, and the node's snapshots would then
+/// sweep those away. So a paired companion pulls under a fixed name of its own.
+fn pull_peer(configured: &str, paired: bool) -> String {
+    if configured.is_empty() && paired {
+        "paired-node".to_owned()
+    } else {
+        configured.to_owned()
+    }
+}
+
 async fn serve(db: Db, cfg: Config) {
     let db = Arc::new(db);
     let extra_ca = cfg
@@ -408,8 +438,14 @@ async fn serve(db: Db, cfg: Config) {
     let signin =
         signin::Signin::load(&cfg.data_dir, db.clone(), extra_ca).unwrap_or_else(|e| fail(&e));
     let tls = tls_store(&cfg);
+    let (feed, pull_problem) = pull_feed(&cfg, signin.as_ref());
     let mut settings = cfg.settings();
     settings.tls.clone_from(&tls);
+    settings.set_pull(
+        signin.is_some(),
+        feed.as_ref().map(HttpFeed::credential),
+        pull_problem.clone(),
+    );
     let app = App {
         db: db.clone(),
         dev_token: cfg.dev_token.as_deref().map(Arc::from),
@@ -418,8 +454,11 @@ async fn serve(db: Db, cfg: Config) {
         settings: Arc::new(settings),
     };
     // REQ: DSC-918 (T31.11c) - a missing or unreadable token file is said once, here and in the
-    // status; the companion still starts (a first start comes before the token exists).
-    if let Some(p) = &cfg.node_token_problem {
+    // status; the companion still starts (a first start comes before the token exists). A paired
+    // companion does not need the file (fix/cmdb-pull-with-paired-token).
+    if signin.is_none()
+        && let Some(p) = &cfg.node_token_problem
+    {
         tracing::warn!("{p}");
     }
     if cfg.node_token_file_open {
@@ -437,7 +476,8 @@ async fn serve(db: Db, cfg: Config) {
         ),
         None => {}
     }
-    if let Some(feed) = feed_of(&cfg) {
+    if let Some(feed) = feed {
+        tracing::info!(credential = ?feed.credential(), "the pull from the node is on");
         // REQ: DSC-920 (T31.11b; design section 2.4) - the first start against a node imports its
         // CMDB before the pull loop mints anything. A failed import is tried again (30 s, then
         // twice as long each time, at most an hour apart) and the pull waits for it; it starts
@@ -457,7 +497,7 @@ async fn serve(db: Db, cfg: Config) {
         if !needs_import {
             node_import::clear_wait(&db);
         }
-        let (db2, peer) = (db.clone(), cfg.peer.clone());
+        let (db2, peer) = (db.clone(), pull_peer(&cfg.peer, signin.is_some()));
         tokio::spawn(async move {
             if needs_import {
                 node_import::first_import(
@@ -470,6 +510,8 @@ async fn serve(db: Db, cfg: Config) {
             }
             pull::run(db2, feed, peer).await;
         });
+    } else if let Some(p) = &pull_problem {
+        tracing::warn!("the pull is off: {p}");
     } else if cfg.node_url.is_some() {
         tracing::warn!(
             "a node is configured but there is no node token: the pull is off until the token file exists and the companion restarts"
@@ -555,5 +597,15 @@ async fn stop() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod pull_peer_tests {
+    #[test]
+    fn dsc_920_a_paired_pull_never_uses_the_empty_origin() {
+        assert_eq!(super::pull_peer("", true), "paired-node");
+        assert_eq!(super::pull_peer("10.0.0.5", true), "10.0.0.5");
+        assert_eq!(super::pull_peer("", false), "");
     }
 }

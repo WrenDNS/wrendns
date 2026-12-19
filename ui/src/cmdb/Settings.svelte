@@ -48,6 +48,12 @@
     missing: 'file not there yet',
     unreadable: 'file cannot be read',
   };
+  // REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the kind of credential, never the token.
+  const credentialText: Record<string, string> = {
+    paired: 'the companion’s own paired token',
+    token_file: 'the token file (unpaired)',
+    none: 'none: the pull is off',
+  };
 </script>
 
 <section class="page" data-testid="cmdb-settings">
@@ -79,11 +85,13 @@
 
   <div class="card">
     <div class="title-row">
-      <h2>The node token</h2>
+      <h2>The credential for the pull</h2>
       <HelpButton id="cmdb-companion-node-token" />
     </div>
+    {#if s.paired}<p class="muted" data-testid="cmdb-paired-credential">Paired: the pull and the import use the companion’s own token from the pairing. The token file is not needed.</p>{/if}
     <dl class="kv">
-      <dt>Token</dt><dd data-testid="cmdb-token-state">{tokenText[s.node_token] ?? s.node_token}</dd>
+      <dt>The pull uses</dt><dd data-testid="cmdb-pull-credential">{credentialText[s.pull_credential] ?? s.pull_credential}</dd>
+      <dt>Token file (unpaired only)</dt><dd data-testid="cmdb-token-state">{tokenText[s.node_token] ?? s.node_token}</dd>
       <dt>File <code>WRENDNS_CMDB_NODE_TOKEN_FILE</code></dt><dd><code>{s.node_token_file ?? '-'}</code></dd>
     </dl>
     {#if s.node_token_problem}<p class="notice warn" role="status" data-testid="cmdb-token-problem">{s.node_token_problem}</p>{/if}

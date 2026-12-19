@@ -46,4 +46,6 @@ mod tests_11c;
 #[cfg(test)]
 mod tests_9c;
 #[cfg(test)]
+mod tests_paired_pull;
+#[cfg(test)]
 mod tests_tls;

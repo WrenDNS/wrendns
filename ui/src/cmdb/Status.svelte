@@ -31,15 +31,21 @@
 
   <div class="card" data-testid="cmdb-pull">
     <h2>The pull from WrenDNS</h2>
-    {#if !s.node_url}
+    {#if !s.node_url && !s.pull && !s.pull_problem}
       <p class="muted">No WrenDNS node is set (<code>WRENDNS_CMDB_NODE_URL</code>): the CMDB takes records through its own API only.</p>
     {:else if !s.pull}
       <p class="notice warn" role="status" data-testid="cmdb-pull-off">
-        The pull is off: {s.node_token_problem ?? 'there is no node token.'}
+        The pull is off: {s.pull_problem ?? s.node_token_problem ?? (s.paired ? 'the paired node could not be used.' : 'the companion is not paired and has no node token.')}
       </p>
+      {#if s.paired && s.pull_problem && s.node_token_problem}
+        <p class="notice warn" role="status" data-testid="cmdb-pull-off-token">
+          That node address can only be used with the token file: {s.node_token_problem} Or unset <code>WRENDNS_CMDB_NODE_URL</code> to pull from the paired node.
+        </p>
+      {/if}
     {:else}
       <dl class="kv">
-        <dt>Node</dt><dd><code>{s.node_url}</code></dd>
+        <dt>Node</dt><dd><code>{s.node_url ?? 'the paired node'}</code></dd>
+        <dt>Credential</dt><dd data-testid="cmdb-pull-credential-status">{s.pull_credential === 'paired' ? 'the paired token' : s.pull_credential === 'token_file' ? 'the token file' : 'none'}</dd>
         <dt>Last pull</dt><dd>{when(status.pull.last_ms)}</dd>
         <dt>Last good pull</dt><dd>{when(status.pull.last_ok_ms)}</dd>
         <dt>Snapshots taken</dt><dd>{status.pull.snapshots}</dd>

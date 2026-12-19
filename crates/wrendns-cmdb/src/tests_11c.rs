@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::config::{Config, DEFAULT_LISTEN, TokenState};
 use crate::tests_11b::db;
 
-fn app_with(settings: crate::config::Settings, dev: Option<&str>) -> crate::api::App {
+pub(crate) fn app_with(settings: crate::config::Settings, dev: Option<&str>) -> crate::api::App {
     let (dir, db) = db();
     // The directory outlives the test (the store's file stays open).
     std::mem::forget(dir);
@@ -25,7 +25,7 @@ fn app_with(settings: crate::config::Settings, dev: Option<&str>) -> crate::api:
     }
 }
 
-async fn serve(app: crate::api::App) -> std::net::SocketAddr {
+pub(crate) async fn serve(app: crate::api::App) -> std::net::SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
@@ -40,7 +40,7 @@ async fn serve(app: crate::api::App) -> std::net::SocketAddr {
 }
 
 /// A raw request: the status, the header block (lower-cased) and the body.
-async fn raw(
+pub(crate) async fn raw(
     addr: std::net::SocketAddr,
     method: &str,
     path: &str,
@@ -62,7 +62,7 @@ async fn raw(
     (status, head.to_ascii_lowercase(), body.to_owned())
 }
 
-fn json(body: &str) -> Value {
+pub(crate) fn json(body: &str) -> Value {
     serde_json::from_str(body).unwrap_or(Value::Null)
 }
 

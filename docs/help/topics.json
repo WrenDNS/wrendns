@@ -2671,11 +2671,11 @@
     },
     {
       "id": "cmdb-companion-node-token",
-      "title": "Give the CMDB its token for WrenDNS",
+      "title": "How the CMDB signs in to WrenDNS for the pull",
       "term": "Node token",
-      "summary": "The pull reads WrenDNS's observation feed with an API token that has the cmdb:observe scope. The companion reads it from a file at start; until the file exists it runs without the pull and says so.",
-      "when": "After pairing: make an agent token in WrenDNS, write it to the file named by WRENDNS_CMDB_NODE_TOKEN_FILE, and restart the companion.",
-      "example": "With Docker Compose: write the token to cmdb-secrets/node-token, run sudo chown 65532:65532 cmdb-secrets/node-token and sudo chmod 0400 cmdb-secrets/node-token, then docker compose restart wrendns-cmdb.",
+      "summary": "A paired companion reads WrenDNS's observation feed and imports its CMDB with its own token from the pairing bundle, and keeps it current when WrenDNS rotates it. The token file is only for a companion that is not paired.",
+      "when": "After pairing, restart the companion: nothing else is needed. Do not make an API token for it (a token made for a companion under Settings, API tokens is refused). Without pairing, write an agent token with cmdb:observe and ops:cmdb_export to the file named by WRENDNS_CMDB_NODE_TOKEN_FILE.",
+      "example": "With Docker Compose: pair with docker compose exec wrendns-cmdb wrendns-cmdb pair --bundle /var/lib/wrendns-cmdb/bundle.json, then docker compose restart wrendns-cmdb. The Status page then shows the credential paired.",
       "caution": "Keep the file mode 0400, owned by the companion's user, outside its data directory: the token reads every device name and address the feed carries."
     },
     {

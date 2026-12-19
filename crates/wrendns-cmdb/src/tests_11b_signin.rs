@@ -189,7 +189,7 @@ const SID: &str = "FgPKnu6FD7d0q9OO8jwtsA";
 const ORIGIN: &str = "https://cmdb.example.test";
 
 /// The companion's credential at the fake node, and an agent's limited one (made at run time).
-fn companion_cred() -> String {
+pub(crate) fn companion_cred() -> String {
     "c".repeat(28)
 }
 fn agent_cred() -> String {
@@ -200,7 +200,7 @@ fn tt(c: char) -> String {
     format!("tt_{}_{}", "B".repeat(16), c.to_string().repeat(43))
 }
 /// The token the fake node rotates the companion's to.
-fn rotated_cred() -> String {
+pub(crate) fn rotated_cred() -> String {
     "n".repeat(28)
 }
 fn auth(cred: &str) -> String {
@@ -1271,14 +1271,18 @@ async fn dsc_918_failing_counts_from_the_new_run_of_sessions() {
 }
 
 /// A sign-in whose members are `members` (each with its own addresses), on the rig's fake node.
-fn signin_with(dir: &std::path::Path, members: Vec<Member>, keys: Vec<Jwk>) -> Arc<Signin> {
+pub(crate) fn signin_with(
+    dir: &std::path::Path,
+    members: Vec<Member>,
+    keys: Vec<Jwk>,
+) -> Arc<Signin> {
     let b = bundle(members, keys);
     signin::pair(dir, &serde_json::to_string(&b).unwrap()).unwrap();
     let db = Arc::new(Db::open(&dir.join("cmdb.db")).unwrap());
     Signin::load(dir, db, Vec::new()).unwrap().unwrap()
 }
 
-fn member_at(n: &str, addrs: &[std::net::SocketAddr]) -> Member {
+pub(crate) fn member_at(n: &str, addrs: &[std::net::SocketAddr]) -> Member {
     Member {
         node: n.into(),
         api: addrs.iter().map(|a| format!("http://{a}")).collect(),

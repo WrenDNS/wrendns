@@ -64,6 +64,11 @@ export interface Settings {
   node_token_problem: string | null;
   node_token_file_open: boolean;
   pull: boolean;
+  /** Which credential the pull uses (never the token). */
+  pull_credential: 'paired' | 'token_file' | 'none';
+  /** Why a paired companion does not pull. */
+  pull_problem: string | null;
+  paired: boolean;
   max_disk_mib: number;
   skip_node_import: boolean;
   tls_cert: string | null;
