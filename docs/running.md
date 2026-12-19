@@ -4484,6 +4484,8 @@ The troubleshooting assistant (M59, ADR-1149, `docs/design/assistant.md`) runs o
 - **Model API:** `POST /v1/messages`, streamed, `anthropic-version: 2026-10-21`, the refusal fallback beta `server-side-fallback-2026-07-01`. One stream event is at most 1 MiB; 60 seconds without data ends a call.
 
 ## Users and sign-in
+In a cluster, users, passwords, two-factor settings, API tokens, wall displays and custom roles live on the primary and reach every node within seconds. You can make these changes on any node: a replica sends them to the primary, which checks your role and sign-in again and answers; a new token or recovery codes are shown once, as on the primary. When the primary can't be reached the change is refused with 503 and nothing changes; retry when it is back (DNS keeps working). Agent tokens can't make these changes on any node, and remote (WrenDNS Cloud) sign-ins and HTTP Basic credentials make them on the primary. Until every member runs a version with this, a replica answers 409 and names the primary.
+
 There is no default password. On first start the server creates a one-time **setup token** and saves it in `<data_dir>/setup-token` (readable by its owner only). The log says where it is, never the token itself, because logs often end up in shared collectors. Cluster members other than the primary have no setup token: their users come from the primary.
 ```sh
 wrendns auth setup-token          # prints it

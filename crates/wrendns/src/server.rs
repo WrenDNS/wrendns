@@ -1308,6 +1308,14 @@ async fn start_http(
             .set(cfg.agents.enabled, cfg.agents.rate_per_minute);
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
+        // REQ: CLU-003 (ADR-045 amended 2026-12-19) — a replica sends identity changes to the primary.
+        if let Some(c) = &sources.cluster {
+            auth.set_identity_forwarder(Some(Arc::new(
+                crate::identity_forward::ClusterForwarder {
+                    cluster: Arc::clone(c),
+                },
+            )));
+        }
         let _ = sources.auth.set(Arc::clone(&auth));
         // REQ: DSC-919 (second review of T42.1) - the devices' registry IDs were given before this
         // (`with_ids_at_start`, once the server held the data directory, a first start's

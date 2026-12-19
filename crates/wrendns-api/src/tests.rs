@@ -13,6 +13,7 @@ mod api_906_companions;
 mod api_910_updates;
 mod cld_901_relay;
 mod cld_902_cloud_api;
+mod clu_003_identity_forward;
 mod dsc_001_device_backups;
 mod flt_901_content;
 mod obs_901_map;

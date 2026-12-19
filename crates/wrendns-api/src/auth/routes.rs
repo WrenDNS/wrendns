@@ -61,7 +61,7 @@ fn now() -> u64 {
         .map_or(u64::MAX, |d| d.as_secs())
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, Problem> + Send + 'static,
 ) -> Result<T, Problem> {
     tokio::task::spawn_blocking(f)
@@ -863,6 +863,13 @@ pub async fn authenticate(
     let relay_ctx = req.extensions().get::<super::RelayContext>().copied();
     let https = is_https(&auth, req.extensions(), &headers);
     let ip = remote(&auth, req.extensions(), &headers);
+    let client_ip = ip;
+    // REQ: CLU-003 — a replayed identity request from another node (set only in-process).
+    let forwarded = req
+        .extensions()
+        .get::<super::identity_forward::Forwarded>()
+        .cloned();
+    let fwd_session = forwarded.as_ref().and_then(|f| f.session.clone());
     // A proxied request that isn't trusted can't be break-glass: no address to check (ADR-944).
     let ip = (!break_glass_proxied(&auth, req.extensions(), &headers)).then_some(ip);
     let (session, bearer, basic) = presented(&headers, https);
@@ -882,6 +889,9 @@ pub async fn authenticate(
     let presented_token = bearer.is_some();
     let auth2 = Arc::clone(&auth);
     let result = blocking(move || {
+        if let Some(s) = fwd_session {
+            return auth2.forwarded_principal(&s).map(Some);
+        }
         if let Some(verified) = oauth {
             let (o, claims) = verified?;
             return auth2.oauth_principal(&o, &claims).map(Some);
@@ -994,6 +1004,28 @@ pub async fn authenticate(
             && let Some(uri) = with_group(req.uri(), g)
         {
             *req.uri_mut() = uri;
+        }
+    }
+    // REQ: CLU-003 (ADR-045 amended 2026-12-19) — agents, companions and wall displays never
+    // change identities through another node; on a replica, a person's identity change goes to
+    // the primary.
+    if forwarded.is_some() {
+        if principal.agent.is_some() || principal.companion.is_some() || principal.display.is_some()
+        {
+            return Problem::new(
+                Code::Forbidden,
+                "agents can't change users, passwords, two-factor settings, or tokens",
+            )
+            .into_response();
+        }
+    } else {
+        match super::identity_forward::maybe_forward(
+            &auth, &principal, req, client_ip, https, relayed,
+        )
+        .await
+        {
+            Ok(answer) => return answer,
+            Err(r) => req = *r,
         }
     }
     req.extensions_mut().insert(principal);

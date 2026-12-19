@@ -85,6 +85,7 @@ mod host;
 mod http;
 mod http_redirect;
 mod identify;
+mod identity_forward;
 mod import;
 mod key_gate;
 mod kubernetes;

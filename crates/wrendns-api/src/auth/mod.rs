@@ -10,6 +10,7 @@ pub mod agent;
 pub mod companion;
 pub mod crypto;
 pub mod hosted;
+pub mod identity_forward;
 pub mod oidc;
 pub mod roles;
 pub mod roles_api;
@@ -593,6 +594,11 @@ pub struct Auth {
     plans: crate::plans::Plans,
     /// REQ: CLU-003 (T9.1, ADR-045) — set on a replica: users and tokens come from this
     /// primary (its UI address), so changing them here is refused.
+    /// REQ: CLU-003 (ADR-045 amended 2026-12-19) — sends a replica's identity changes to the primary.
+    identity_forwarder: Mutex<Option<Arc<dyn identity_forward::IdentityForwarder>>>,
+    /// REQ: CLU-003 — forwarded session stand-ins on the primary while their request runs: the
+    /// original sign-in time, for the recent sign-in check.
+    forwarded_sessions: Mutex<HashMap<Vec<u8>, u64>>,
     identity_primary: Mutex<Option<String>>,
     /// REQ: API-006 (review 06 q2) — audit writes that failed since the last good one: how
     /// many, and the latest error ([`Auth::audit_ready`]).
@@ -704,6 +710,8 @@ impl Auth {
             agents: agent::Policy::default(),
             plans: crate::plans::Plans::default(),
             identity_primary: Mutex::new(None),
+            identity_forwarder: Mutex::new(None),
+            forwarded_sessions: Mutex::new(HashMap::new()),
             password_checks: std::sync::atomic::AtomicU32::new(0),
             audit_gap: Mutex::new(None),
             update_plans: crate::updates_api::PlanCallers::default(),
@@ -745,7 +753,8 @@ impl Auth {
             .clone()
     }
 
-    /// REQ: CLU-003 (T9.1, ADR-045) — refuses identity changes on a replica: they'd be undone
+    /// REQ: CLU-003 (T9.1, ADR-045) — refuses identity changes on a replica that were not forwarded
+    /// to the primary (`identity_forward`: an older member, HTTP Basic, a remote session): they would be undone
     /// by the next sync from the primary.
     pub fn identity_writable(&self) -> Result<(), Problem> {
         match self.identity_primary() {
@@ -1632,13 +1641,17 @@ impl Auth {
             )
             .hint("Run `wrendns backup create --secrets-passphrase-file FILE` on the node, or sign in to the web UI and make the backup from Settings."));
         };
-        match self.state.session(id_hash) {
-            Ok(Some(s))
-                if s.display_token.is_none()
-                    && now.saturating_sub(s.created) <= RECENT_SIGN_IN_SECS =>
-            {
-                Ok(())
-            }
+        // REQ: CLU-003 — a forwarded session is judged by its original sign-in time.
+        let forwarded = self.forwarded_auth_time(id_hash);
+        let row = match forwarded {
+            Some(t) => Ok(Some(t)),
+            None => self
+                .state
+                .session(id_hash)
+                .map(|s| s.filter(|s| s.display_token.is_none()).map(|s| s.created)),
+        };
+        match row {
+            Ok(Some(created)) if now.saturating_sub(created) <= RECENT_SIGN_IN_SECS => Ok(()),
             Ok(_) => Err(Problem::new(
                 Code::ReauthRequired,
                 format!(
@@ -1659,6 +1672,9 @@ impl Auth {
         let Via::Session { id_hash, .. } = &p.via else {
             return None;
         };
+        if let Some(t) = self.forwarded_auth_time(id_hash) {
+            return Some(t);
+        }
         match self.state.session(id_hash) {
             Ok(Some(s)) if s.display_token.is_none() => Some(s.created),
             _ => None,

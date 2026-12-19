@@ -116,11 +116,16 @@ pub enum Feature {
     /// an older primary does not know the `release` action of the forwarded provider op, and would
     /// refuse it. The first release waits until every member announces this.
     DnsProviderRelease,
+    /// Identity changes made on a replica (users, passwords, two-factor settings, tokens) that the
+    /// replica forwards to the primary (CLU-003, ADR-045 amended 2026-12-19). An older primary does
+    /// not know the call, and an older replica would still refuse: while any member lacks it the
+    /// replica keeps the 409 that says to make the change on the primary.
+    IdentityForward,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 26] = [
+    pub const ALL: [Feature; 27] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -147,6 +152,7 @@ impl Feature {
         Self::CustomRoles,
         Self::MatchKinds,
         Self::DnsProviderRelease,
+        Self::IdentityForward,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -178,6 +184,7 @@ impl Feature {
             Self::CustomRoles => "custom_roles",
             Self::MatchKinds => "match_kinds",
             Self::DnsProviderRelease => "dns_provider_release",
+            Self::IdentityForward => "identity_forward",
         }
     }
 
@@ -214,6 +221,7 @@ impl Feature {
                 "exact and regular-expression matches in quick rules and log exclusions"
             }
             Self::DnsProviderRelease => "releasing DNS-provider records from the ownership ledger",
+            Self::IdentityForward => "identity changes made on any node",
         }
     }
 }
@@ -228,7 +236,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 26] = [
+const ANNOUNCED: [Feature; 27] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -255,6 +263,7 @@ const ANNOUNCED: [Feature; 26] = [
     Feature::CustomRoles,
     Feature::MatchKinds,
     Feature::DnsProviderRelease,
+    Feature::IdentityForward,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -407,7 +416,8 @@ mod tests {
                 "companions".to_owned(),
                 "custom_roles".to_owned(),
                 "match_kinds".to_owned(),
-                "dns_provider_release".to_owned()
+                "dns_provider_release".to_owned(),
+                "identity_forward".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

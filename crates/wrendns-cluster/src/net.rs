@@ -952,6 +952,7 @@ fn handler_limit(kind: &str) -> Duration {
 /// this list.
 pub const ORDER_KINDS: &[&str] = &[
     "api.write",
+    "api.identity",
     "guarded.forward",
     "guarded.entry",
     "companions.write",
