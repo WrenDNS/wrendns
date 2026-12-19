@@ -15,6 +15,7 @@ pub mod client;
 pub mod config;
 pub mod health;
 pub mod http;
+pub mod https;
 pub mod identity;
 pub mod import;
 pub mod ingest;
@@ -23,6 +24,8 @@ pub mod pull;
 pub mod rebuild;
 pub mod signin;
 pub mod store;
+pub mod tls;
+pub mod transport;
 pub mod ui;
 
 /// Unix milliseconds now.
@@ -42,3 +45,5 @@ mod tests_11b_signin;
 mod tests_11c;
 #[cfg(test)]
 mod tests_9c;
+#[cfg(test)]
+mod tests_tls;

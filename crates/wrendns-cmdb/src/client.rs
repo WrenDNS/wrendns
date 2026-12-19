@@ -84,7 +84,7 @@ impl HttpFeed {
                     .map_err(|e| ConfigError(format!("the CA certificate: {e}")))?;
             }
         }
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = crate::tls::provider();
         let mut cfg = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|e| ConfigError(e.to_string()))?

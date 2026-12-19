@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::store::DEFAULT_MAX_DISK_MIB;
+use crate::transport::{Net, Transport};
 
 /// The listener when neither `--listen` nor `WRENDNS_CMDB_LISTEN` names one: the loopback
 /// address. The image sets `WRENDNS_CMDB_LISTEN=0.0.0.0:8090` (T31.11c), so a container is
@@ -52,6 +53,18 @@ pub struct Settings {
     pub pull: bool,
     pub max_disk_mib: u64,
     pub skip_node_import: bool,
+    /// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the served certificate's files (paths
+    /// only; no secret), how requests arrive (`tls`, `behind_tls_proxy` or `none`) and the proxy
+    /// addresses trusted for `X-Forwarded-Proto`.
+    pub tls_cert: Option<String>,
+    pub tls_key: Option<String>,
+    /// Shown as `https`: `tls`, `behind_tls_proxy` or `none`.
+    #[serde(rename = "https", serialize_with = "crate::transport::serialize_mode")]
+    pub transport: Transport,
+    pub trusted_proxies: Vec<String>,
+    /// The served certificate, for its end date in the status and the health.
+    #[serde(skip)]
+    pub tls: Option<std::sync::Arc<crate::tls::CertStore>>,
 }
 
 /// Whether this build may run with the development-only sign-in: a build made with the cargo
@@ -88,6 +101,12 @@ pub struct Config {
     /// the node's CMDB (`--skip-node-import`, `WRENDNS_CMDB_SKIP_NODE_IMPORT=1`); the choice is
     /// recorded, as `wrendns-cmdb skip-node-import` records it.
     pub skip_node_import: bool,
+    /// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the served certificate (a PEM chain,
+    /// leaf first) and its key: with both, the listener serves HTTPS only.
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    /// How requests arrive: TLS, plain HTTP, or plain HTTP behind a declared TLS proxy.
+    pub transport: Transport,
 }
 
 impl std::fmt::Debug for Config {
@@ -101,6 +120,8 @@ impl std::fmt::Debug for Config {
             .field("node_token_state", &self.node_token_state)
             .field("dev_token", &self.dev_token.as_ref().map(|_| "set"))
             .field("skip_node_import", &self.skip_node_import)
+            .field("tls_cert", &self.tls_cert)
+            .field("transport", &self.transport)
             .finish_non_exhaustive()
     }
 }
@@ -165,22 +186,13 @@ impl Config {
         {
             return Err("the development token is at least 16 characters".into());
         }
-        let skip_node_import = if args.iter().any(|a| a == "--skip-node-import") {
-            true
-        } else {
-            match env("WRENDNS_CMDB_SKIP_NODE_IMPORT")
-                .as_deref()
-                .map(str::trim)
-            {
-                None | Some("" | "0" | "false" | "no") => false,
-                Some("1" | "true" | "yes") => true,
-                Some(v) => {
-                    return Err(format!(
-                        "WRENDNS_CMDB_SKIP_NODE_IMPORT `{v}`: 1, true or yes (or 0, false, no)"
-                    ));
-                }
-            }
-        };
+        let skip_node_import = switch(
+            args,
+            "--skip-node-import",
+            "WRENDNS_CMDB_SKIP_NODE_IMPORT",
+            &env,
+        )?;
+        let https = Https::read(args, &flag, &env)?;
         Ok(Self {
             data_dir: PathBuf::from(data_dir),
             listen,
@@ -197,6 +209,9 @@ impl Config {
             max_disk_mib,
             dev_token,
             skip_node_import,
+            tls_cert: https.cert,
+            tls_key: https.key,
+            transport: https.transport,
         })
     }
 }
@@ -217,7 +232,104 @@ impl Config {
             pull: self.node_url.is_some() && self.node_token.is_some(),
             max_disk_mib: self.max_disk_mib,
             skip_node_import: self.skip_node_import,
+            tls_cert: self.tls_cert.as_ref().map(|p| p.display().to_string()),
+            tls_key: self.tls_key.as_ref().map(|p| p.display().to_string()),
+            trusted_proxies: match &self.transport {
+                Transport::Proxy(nets) => nets.iter().map(ToString::to_string).collect(),
+                _ => Vec::new(),
+            },
+            transport: self.transport.clone(),
+            tls: None,
         }
+    }
+}
+
+/// A yes-or-no setting: the flag `name` (no value), else `var` in the environment (`1`, `true`,
+/// `yes`; `0`, `false`, `no` or empty is no).
+fn switch(
+    args: &[String],
+    name: &str,
+    var: &str,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<bool, String> {
+    if args.iter().any(|a| a == name) {
+        return Ok(true);
+    }
+    match env(var).as_deref().map(str::trim) {
+        None | Some("" | "0" | "false" | "no") => Ok(false),
+        Some("1" | "true" | "yes") => Ok(true),
+        Some(v) => Err(format!("{var} `{v}`: 1, true or yes (or 0, false, no)")),
+    }
+}
+
+/// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the HTTPS settings: `--tls-cert` and
+/// `--tls-key` together or neither; `--behind-tls-proxy` only with `--trusted-proxies` and
+/// without the companion's own TLS.
+struct Https {
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
+    transport: Transport,
+}
+
+impl Https {
+    fn read(
+        args: &[String],
+        flag: &impl Fn(&str, &str) -> Option<String>,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let path = |name: &str, var: &str| {
+            flag(name, var)
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        };
+        let cert = path("--tls-cert", "WRENDNS_CMDB_TLS_CERT");
+        let key = path("--tls-key", "WRENDNS_CMDB_TLS_KEY");
+        if cert.is_some() != key.is_some() {
+            return Err(
+                "--tls-cert and --tls-key (WRENDNS_CMDB_TLS_CERT, WRENDNS_CMDB_TLS_KEY) go together: name both PEM files for HTTPS, or neither for plain HTTP"
+                    .into(),
+            );
+        }
+        let behind = switch(
+            args,
+            "--behind-tls-proxy",
+            "WRENDNS_CMDB_BEHIND_TLS_PROXY",
+            env,
+        )?;
+        let proxies: Vec<Net> = flag("--trusted-proxies", "WRENDNS_CMDB_TRUSTED_PROXIES")
+            .map(|v| crate::transport::parse_list(&v))
+            .transpose()
+            .map_err(|e| format!("--trusted-proxies: {e}"))?
+            .unwrap_or_default();
+        let transport = match (cert.is_some(), behind, proxies.is_empty()) {
+            (true, true, _) => {
+                return Err(
+                    "--behind-tls-proxy is for plain HTTP behind a TLS proxy: drop it, or drop --tls-cert and --tls-key"
+                        .into(),
+                );
+            }
+            (true, false, true) => Transport::Tls,
+            (false, true, false) => Transport::Proxy(proxies),
+            (false, true, true) => {
+                return Err(
+                    "--behind-tls-proxy needs --trusted-proxies (WRENDNS_CMDB_TRUSTED_PROXIES): the proxy addresses whose X-Forwarded-Proto: https is believed"
+                        .into(),
+                );
+            }
+            (_, false, false) => {
+                return Err(
+                    "--trusted-proxies is read only with --behind-tls-proxy (WRENDNS_CMDB_BEHIND_TLS_PROXY=1)"
+                        .into(),
+                );
+            }
+            (false, false, true) => Transport::Plain,
+        };
+        Ok(Self {
+            cert,
+            key,
+            transport,
+        })
     }
 }
 

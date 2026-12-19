@@ -35,6 +35,13 @@
     }
   }
 
+  const httpsText: Record<string, string> = {
+    tls: 'its own certificate (HTTPS only)',
+    behind_tls_proxy: 'plain HTTP behind a TLS proxy',
+    none: 'plain HTTP: the sign-in is off',
+  };
+  const h = $derived(status.https);
+
   const tokenText: Record<string, string> = {
     set: 'set',
     none: 'not set',
@@ -81,6 +88,32 @@
     </dl>
     {#if s.node_token_problem}<p class="notice warn" role="status" data-testid="cmdb-token-problem">{s.node_token_problem}</p>{/if}
     {#if s.node_token_file_open}<p class="notice warn" role="status">Other users can read the token file: make it mode 0400, owned by the companion’s user.</p>{/if}
+  </div>
+
+  <div class="card" data-testid="cmdb-https">
+    <div class="title-row">
+      <h2>HTTPS</h2>
+      <HelpButton id="cmdb-companion-https" />
+    </div>
+    <dl class="kv">
+      <dt>Served as</dt><dd data-testid="cmdb-https-mode">{httpsText[h.mode] ?? h.mode}</dd>
+      <dt>Certificate <code>WRENDNS_CMDB_TLS_CERT</code></dt><dd><code>{s.tls_cert ?? '-'}</code></dd>
+      <dt>Key <code>WRENDNS_CMDB_TLS_KEY</code></dt><dd><code>{s.tls_key ?? '-'}</code></dd>
+      {#if h.certificate}
+        <dt>Valid until</dt><dd data-testid="cmdb-https-not-after">{new Date(h.certificate.not_after).toLocaleString()} ({h.certificate.days_left} days)</dd>
+      {/if}
+      <dt>Trusted proxies <code>WRENDNS_CMDB_TRUSTED_PROXIES</code></dt><dd><code>{s.trusted_proxies.length ? s.trusted_proxies.join(', ') : '-'}</code></dd>
+    </dl>
+    {#if !h.signin}
+      <p class="notice warn" role="status" data-testid="cmdb-https-off">
+        The sign-in through WrenDNS is off: it works only over HTTPS. Set <code>WRENDNS_CMDB_TLS_CERT</code> and <code>WRENDNS_CMDB_TLS_KEY</code>, or <code>WRENDNS_CMDB_BEHIND_TLS_PROXY=1</code> with the proxy's address, and restart the companion.
+      </p>
+    {/if}
+    {#if h.certificate?.expired}
+      <p class="notice bad" role="alert">The certificate has ended: renew it. The companion re-reads the files within 30 seconds.</p>
+    {:else if h.certificate?.expiring_soon}
+      <p class="notice warn" role="status" data-testid="cmdb-https-expiring">The certificate ends in {h.certificate.days_left} days: renew it. The companion re-reads the files within 30 seconds.</p>
+    {/if}
   </div>
 
   <div class="card">

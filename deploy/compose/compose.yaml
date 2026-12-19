@@ -48,8 +48,16 @@ services:
   # REQ: DSC-918, DSC-920 (T31.11c, ADR-1118 point 9) - the optional CMDB companion. Off unless the
   # profile is named. Its own image (12 MiB compressed per architecture), its own data directory, no
   # DNS and no privileges. On the host network like the node, so it listens on the loopback address
-  # (WRENDNS_CMDB_LISTEN; a reverse proxy with TLS in front of it is its https:// address) and
-  # pulls from the node's API on this host (WRENDNS_CMDB_NODE_URL).
+  # (WRENDNS_CMDB_LISTEN) and pulls from the node's API on this host (WRENDNS_CMDB_NODE_URL).
+  #
+  # HTTPS (contract v1: the sign-in answers only over HTTPS; docs/running.md, "The CMDB companion's
+  # own HTTPS"): put the certificate and key in ./cmdb-tls (fullchain.pem, privkey.pem; owned by
+  # 65532, the key mode 0400), mounted read-only like the node token, and set in .env:
+  #   WRENDNS_CMDB_LISTEN=0.0.0.0:8490
+  #   WRENDNS_CMDB_TLS_CERT=/run/secrets/wrendns-cmdb-tls/fullchain.pem
+  #   WRENDNS_CMDB_TLS_KEY=/run/secrets/wrendns-cmdb-tls/privkey.pem
+  # A renewal is picked up within 30 s, without a restart. Or keep plain HTTP behind your own TLS
+  # proxy: WRENDNS_CMDB_BEHIND_TLS_PROXY=1 and WRENDNS_CMDB_TRUSTED_PROXIES=127.0.0.1.
   #
   # First run (it starts unpaired and without its node token, and says so; nothing crash-loops):
   #   mkdir -p cmdb cmdb-secrets && sudo chown 65532:65532 cmdb   # Docker would create ./cmdb as root
@@ -79,11 +87,18 @@ services:
       # The node token, read-only and outside the data directory (a file of mode 0400 owned by
       # 65532; until it exists the companion runs with the pull off).
       - ./cmdb-secrets:/run/secrets/wrendns-cmdb:ro
+      # The served certificate and key (unused while WRENDNS_CMDB_TLS_CERT is empty), read-only.
+      - ./cmdb-tls:/run/secrets/wrendns-cmdb-tls:ro
     environment:
       WRENDNS_LOG: info
       WRENDNS_CMDB_LISTEN: ${WRENDNS_CMDB_LISTEN:-127.0.0.1:8090}
       WRENDNS_CMDB_NODE_URL: ${WRENDNS_CMDB_NODE_URL:-http://127.0.0.1:8053}
       WRENDNS_CMDB_NODE_TOKEN_FILE: /run/secrets/wrendns-cmdb/node-token
+      # Empty: plain HTTP. Both set: HTTPS only (the healthcheck then probes https:// pinned to it).
+      WRENDNS_CMDB_TLS_CERT: ${WRENDNS_CMDB_TLS_CERT:-}
+      WRENDNS_CMDB_TLS_KEY: ${WRENDNS_CMDB_TLS_KEY:-}
+      WRENDNS_CMDB_BEHIND_TLS_PROXY: ${WRENDNS_CMDB_BEHIND_TLS_PROXY:-}
+      WRENDNS_CMDB_TRUSTED_PROXIES: ${WRENDNS_CMDB_TRUSTED_PROXIES:-}
     healthcheck:
       test: ["CMD", "/usr/local/bin/wrendns-cmdb", "health"]
       interval: 30s

@@ -35,14 +35,22 @@ pub const PREFIX: &str = "/.well-known/wrendns-companion/v1";
 /// The most bytes of a sign-in request body.
 const MAX_BODY: usize = 8 * 1024;
 
-/// The routes.
+/// The sign-in routes. REQ: DSC-918 (T31.24, owner decision 2026-12-18) - they answer only over
+/// HTTPS: [`crate::api::router`] puts [`crate::transport::contract_gate`] in front of every
+/// contract path, so on plain HTTP they answer 404 (contract v1 section 7.14). `callback` and
+/// `launch` belong here when they are built.
 pub fn router() -> Router<App> {
     Router::new()
         .route(&format!("{PREFIX}/pre-session"), post(pre_session))
         .route(&format!("{PREFIX}/handoff"), post(handoff))
         .route(&format!("{PREFIX}/session"), get(session))
         .route(&format!("{PREFIX}/end"), post(end))
-        .route(&format!("{PREFIX}/frame-origins"), get(frame_origins))
+}
+
+/// `frame-origins`. REQ: DSC-918, API-906 (T31.24 review, item 5) - like every contract endpoint
+/// but `manifest`, `health` and `revoke`, it answers only over HTTPS (the same gate).
+pub fn open_router() -> Router<App> {
+    Router::new().route(&format!("{PREFIX}/frame-origins"), get(frame_origins))
 }
 
 /// REQ: DSC-918 (T31.11c; contract section 7.14.7, table row `GET frame-origins`) - the node
@@ -203,7 +211,9 @@ async fn pre_session(State(app): State<App>, req: Request) -> Response {
     };
     let now = now_secs();
     let sess = cookie(&h, SESSION_COOKIE).and_then(|c| si.session(c, now));
-    let client = super::client_key(peer.map(|p| p.ip()));
+    // REQ: DSC-918 (T31.24 review, item 1) - behind a declared proxy, the address the proxy
+    // reports (never the proxy itself, never an unlisted peer's `X-Forwarded-For`).
+    let client = super::client_key(app.settings.transport.client_ip(&h, peer.map(|p| p.ip())));
     match si.pre_session(&pr, cookie(&h, BINDING_COOKIE), sess.as_ref(), &client, now) {
         Ok((nonce, binding, life)) => {
             let cookies: Vec<HeaderValue> = set_cookie(BINDING_COOKIE, &binding, BINDING_SECS)

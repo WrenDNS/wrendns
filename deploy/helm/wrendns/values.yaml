@@ -333,8 +333,19 @@ cmdb:
     key: token
   # More WRENDNS_CMDB_* settings (e.g. WRENDNS_CMDB_MAX_DISK_MIB, WRENDNS_CMDB_SKIP_NODE_IMPORT).
   extraEnv: []
+  # REQ: DSC-918 (T31.24) - the companion's own HTTPS (contract v1: the sign-in answers only over
+  # HTTPS). A Secret of type kubernetes.io/tls (tls.crt, tls.key; cert-manager writes one), mounted
+  # read-only at /etc/wrendns-cmdb-tls: the listener then serves HTTPS only and re-reads a renewed
+  # pair within 30 s. Empty: plain HTTP.
+  tls:
+    existingSecret: ""
+  # Or plain HTTP behind a TLS-terminating Ingress or proxy: X-Forwarded-Proto: https is believed
+  # only from these addresses or networks (the Ingress controller's pods). Not with tls above.
+  behindTlsProxy:
+    enabled: false
+    trustedProxies: []
   service:
-    # The companion's pages and API. Put an Ingress with TLS in front of it for its https:// address.
+    # The companion's pages and API (https with cmdb.tls, http otherwise).
     type: ClusterIP
     port: 8090
   persistence:

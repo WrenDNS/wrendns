@@ -134,7 +134,7 @@
               "type": "integer"
             },
             "clusterIP": {
-              "description": "REQ: FLT-017 \u2014 a fixed cluster address for the DNS Service (the kubelet's cluster DNS).",
+              "description": "REQ: FLT-017 — a fixed cluster address for the DNS Service (the kubelet's cluster DNS).",
               "type": "string"
             }
           }
@@ -308,7 +308,7 @@
       }
     },
     "kubernetes": {
-      "description": "REQ: FLT-017 \u2014 Kubernetes workloads as devices (the controller watches pods and namespaces, read-only).",
+      "description": "REQ: FLT-017 — Kubernetes workloads as devices (the controller watches pods and namespaces, read-only).",
       "type": "object",
       "properties": {
         "enabled": {
@@ -460,6 +460,29 @@
             "key": {
               "type": "string",
               "minLength": 1
+            }
+          }
+        },
+        "tls": {
+          "type": "object",
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            }
+          }
+        },
+        "behindTlsProxy": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "trustedProxies": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           }
         },
