@@ -972,7 +972,9 @@ impl Signin {
     /// listed addresses and TLS pins; `only`: just the one of them the operator named). A
     /// `token_rotated` answer pulls the new token (single flight, [`Self::fresh_token`]) and
     /// retries once; `token_invalid` and `companion_removed` stop all calls until a new bundle.
-    /// The answer comes back raw (status and body), so the pull reads its own codes.
+    /// The answer comes back raw (status and body), so the pull reads its own codes. A member
+    /// that answers 503 (it doesn't run the CMDB, #384) is passed over for the next one; the
+    /// 503 comes back only when no member answers otherwise.
     pub async fn node_get(
         &self,
         only: Option<&str>,
@@ -984,6 +986,10 @@ impl Signin {
             ));
         }
         let mut last = CallError::Transport("the pairing lists no node address".into());
+        // #384: in a cluster only the designated node serves the CMDB; another member answers
+        // 503 (`not_here`). Ask the next member, and give back a 503 only if none answers
+        // otherwise.
+        let mut unavailable: Option<(http::StatusCode, bytes::Bytes)> = None;
         for mut m in self.members() {
             if let Some(o) = only {
                 m.api.retain(|a| node::same_origin(a, url_origin(o)));
@@ -1016,9 +1022,13 @@ impl Signin {
             {
                 self.stop_calls("the node refused the companion token");
             }
+            if s == http::StatusCode::SERVICE_UNAVAILABLE {
+                unavailable = Some((s, b));
+                continue;
+            }
             return Ok((s, b));
         }
-        Err(last)
+        unavailable.ok_or(last)
     }
 
     /// `POST handoff {ticket}` (section 7.14.4): the checks, then a new session or an update of

@@ -340,3 +340,56 @@ fn dsc_920_an_empty_node_url_is_unset() {
         None
     );
 }
+
+/// A cluster member that doesn't run the CMDB: every call draws the node's 503 (`not_here`).
+async fn not_designated() -> (std::net::SocketAddr, Arc<Mutex<usize>>) {
+    async fn all(State(s): State<Arc<Mutex<usize>>>) -> axum::response::Response {
+        *s.lock().unwrap() += 1;
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({"code": "unavailable", "detail": "this node doesn't run the CMDB"})),
+        )
+            .into_response()
+    }
+    let s = Arc::new(Mutex::new(0));
+    let app = Router::new().route("/{*p}", any(all)).with_state(s.clone());
+    (serve(app).await, s)
+}
+
+/// REQ: DSC-920 (#384) - in a cluster only the designated node serves the CMDB: a member that
+/// answers 503 is passed over and the next one asked, so the import reaches the designated node.
+/// When every member answers 503, the 503 comes back.
+#[tokio::test]
+async fn dsc_920_a_member_that_answers_503_is_passed_over() {
+    let (busy, hits) = not_designated().await;
+    let (addr, n) = node(&companion_cred()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let si = signin_with(
+        dir.path(),
+        // Members are asked in node order: the one that answers 503 comes first.
+        vec![member_at("node-a", &[busy]), member_at("node-b", &[addr])],
+        Vec::new(),
+    );
+    let (feed, _) = HttpFeed::choose(Some(&si), None, None, None).unwrap();
+    let feed = feed.unwrap();
+    let (_d, store) = db();
+    let r = node_import::import(&store, &feed, 1).await.unwrap();
+    assert_eq!(r.pages, 1);
+    assert!(*hits.lock().unwrap() >= 1, "the first member was asked");
+    assert_eq!(n.lock().unwrap().seen, vec![companion_cred()]);
+
+    // Every member answers 503: the 503 is the answer.
+    let (busy2, _) = not_designated().await;
+    let dir2 = tempfile::tempdir().unwrap();
+    let si2 = signin_with(
+        dir2.path(),
+        vec![member_at("node-b", &[busy]), member_at("node-c", &[busy2])],
+        Vec::new(),
+    );
+    let (s, _) = si2
+        .node_get(None, node_import::ROUTE)
+        .await
+        .expect("a 503 is an answer, not a transport error");
+    assert_eq!(s, axum::http::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!si2.pairing_needed(), "a 503 stops nothing");
+}
