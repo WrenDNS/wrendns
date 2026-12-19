@@ -4,7 +4,7 @@ description: >-
   WrenDNS: a filtering, encrypted, observable DNS resolver with a built-in web UI and API.
 type: application
 # REQ: OPS-002 — chart version; appVersion is the image tag used when image.tag is empty.
-version: 1.0.0
+version: 1.0.1
 appVersion: "edge"
 kubeVersion: ">=1.26.0-0"
 home: https://wrendns.com/
