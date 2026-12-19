@@ -37,6 +37,11 @@
       <p class="notice warn" role="status" data-testid="cmdb-pull-off">
         The pull is off: {s.pull_problem ?? s.node_token_problem ?? (s.paired ? 'the paired node could not be used.' : 'the companion is not paired and has no node token.')}
       </p>
+      {#if s.paired && s.pull_problem && s.node_token_problem}
+        <p class="notice warn" role="status" data-testid="cmdb-pull-off-token">
+          That node address can only be used with the token file: {s.node_token_problem} Or unset <code>WRENDNS_CMDB_NODE_URL</code> to pull from the paired node.
+        </p>
+      {/if}
     {:else}
       <dl class="kv">
         <dt>Node</dt><dd><code>{s.node_url ?? 'the paired node'}</code></dd>

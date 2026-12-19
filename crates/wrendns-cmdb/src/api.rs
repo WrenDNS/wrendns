@@ -92,6 +92,11 @@ pub const REASON_IMPORT_WAITING: &str = "node_import_failing_pull_waits";
 /// REQ: DSC-918 (T31.11c) - the health reason while a node is configured but its token file is
 /// missing or unreadable: the companion runs, the pull is off.
 pub const REASON_NODE_TOKEN: &str = "node_token_missing_pull_off";
+/// REQ: DSC-920 (fix/cmdb-pull-with-paired-token, review item 2) - the health reason while a
+/// paired companion's pull is off: `WRENDNS_CMDB_NODE_URL` is not one of the pairing's addresses
+/// (the paired token goes nowhere else) and there is no usable token file. Unset the node URL, or
+/// set it to one of the paired node's addresses.
+pub const REASON_PULL_NOT_PAIRED: &str = "pull_off_node_url_not_paired";
 /// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the health reasons of the HTTPS listener:
 /// the served certificate has ended, or ends within 14 days.
 pub const REASON_TLS_EXPIRED: &str = "tls_certificate_expired";
@@ -135,10 +140,11 @@ fn https_reasons(app: &App, now: i64) -> Vec<&'static str> {
 /// people now (an ended certificate, then no sign-in), then what stops the pull (the node refuses
 /// the import, then no node token), then what waits (a failing import), then what warns (a
 /// certificate that ends soon).
-const SEVERITY: [&str; 6] = [
+const SEVERITY: [&str; 7] = [
     REASON_TLS_EXPIRED,
     REASON_SIGNIN_NO_HTTPS,
     REASON_IMPORT_REFUSED,
+    REASON_PULL_NOT_PAIRED,
     REASON_NODE_TOKEN,
     REASON_IMPORT_WAITING,
     REASON_TLS_EXPIRING,
@@ -183,6 +189,11 @@ async fn health(State(app): State<App>) -> Response {
         && app.settings.node_token != crate::config::TokenState::Set
     {
         reasons.push(REASON_NODE_TOKEN);
+    }
+    // REQ: DSC-920 (review item 2) - paired, a node URL that is not a pairing address and no
+    // usable token file: the pull is off, and the node's Companions card says so.
+    if app.settings.paired && !app.settings.pull && app.settings.node_url.is_some() {
+        reasons.push(REASON_PULL_NOT_PAIRED);
     }
     reasons.sort_by_key(|r| SEVERITY.iter().position(|s| s == r));
     if let Some(first) = reasons.first() {

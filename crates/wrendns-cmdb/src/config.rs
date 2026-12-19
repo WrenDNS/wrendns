@@ -238,7 +238,10 @@ impl Settings {
         self.pull = credential.is_some();
         self.pull_credential = credential.unwrap_or(crate::client::PullCredential::None);
         self.pull_problem = problem;
-        if paired {
+        // A paired companion that pulls needs no token file, so the file's reasons go. One whose
+        // pull is off (a node URL the pairing does not list) can only pull with the file, so its
+        // reasons stay (review item 2).
+        if paired && self.pull {
             self.node_token_problem = None;
         }
     }

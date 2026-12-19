@@ -264,3 +264,79 @@ fn dsc_920_the_status_says_which_credential_the_pull_uses() {
     assert_eq!(v["pull_problem"], "why");
     assert!(!v.to_string().contains(&companion_cred()));
 }
+
+/// REQ: DSC-920 (review item 2) - a paired companion whose node URL is not one of the pairing's
+/// addresses and that has no usable token file does not pull: the health answer says so (the
+/// node's Companions card shows the code) and the settings keep the token file's reason.
+#[tokio::test]
+async fn dsc_920_a_paired_companion_whose_pull_is_off_says_why() {
+    use crate::tests_11c::{app_with, json, raw, serve as serve_app};
+    let tok = "dev-token-0123456789";
+    let mut s = crate::config::Settings {
+        node_url: Some("http://127.0.0.1:8053".into()),
+        node_token: crate::config::TokenState::Missing,
+        node_token_file: Some("/run/secrets/wrendns-cmdb/node-token".into()),
+        node_token_problem: Some("the node token file does not exist yet".into()),
+        ..crate::config::Settings::default()
+    };
+    s.set_pull(
+        true,
+        None,
+        Some("not one of the paired node's addresses".into()),
+    );
+    assert_eq!(
+        s.node_token_problem.as_deref(),
+        Some("the node token file does not exist yet"),
+        "the file is the only way left to pull, so its reason stays"
+    );
+    let addr = serve_app(app_with(s.clone(), Some(tok))).await;
+    let (st, _, body) = raw(addr, "GET", crate::api::HEALTH_PATH, "", "").await;
+    assert_eq!(st, 200);
+    let h = json(&body);
+    assert_eq!(h["status"], "degraded");
+    assert_eq!(h["reason"], crate::api::REASON_PULL_NOT_PAIRED);
+    assert_eq!(h["reason"], "pull_off_node_url_not_paired");
+    let auth = format!("Authorization: Bearer {tok}\r\n");
+    let (_, _, body) = raw(addr, "GET", "/api/v1/status", &auth, "").await;
+    let v = json(&body);
+    assert_eq!(v["settings"]["pull"], false);
+    assert_eq!(v["settings"]["paired"], true);
+    assert_eq!(
+        v["settings"]["node_token_problem"],
+        "the node token file does not exist yet"
+    );
+    assert_eq!(
+        v["settings"]["pull_problem"],
+        "not one of the paired node's addresses"
+    );
+    // Paired and pulling (no node URL, or a pairing address): no reason.
+    s.set_pull(true, Some(PullCredential::Paired), None);
+    s.node_url = None;
+    let addr = serve_app(app_with(s, Some(tok))).await;
+    let (_, _, body) = raw(addr, "GET", crate::api::HEALTH_PATH, "", "").await;
+    assert_eq!(json(&body)["status"], "ok", "{body}");
+}
+
+/// REQ: DSC-920 (review item 1) - the shipped compose file passes `WRENDNS_CMDB_NODE_URL` with
+/// no default, so it arrives empty: an empty (or blank) value is exactly unset, and a paired
+/// companion then pulls from the pairing's addresses.
+#[test]
+fn dsc_920_an_empty_node_url_is_unset() {
+    let unset = crate::config::Config::from_args(&[], |_: &str| None, true).unwrap();
+    for v in ["", "   "] {
+        let env = |k: &str| (k == "WRENDNS_CMDB_NODE_URL").then(|| v.to_owned());
+        let c = crate::config::Config::from_args(&[], env, true).unwrap();
+        assert_eq!(c.node_url, None, "`{v}`");
+        assert_eq!(c.node_url, unset.node_url);
+        assert_eq!(c.peer, unset.peer);
+        assert_eq!(c.settings().node_url, None);
+        assert!(!c.settings().pull);
+    }
+    let flag = ["--node-url=".to_owned()];
+    assert_eq!(
+        crate::config::Config::from_args(&flag, |_: &str| None, true)
+            .unwrap()
+            .node_url,
+        None
+    );
+}
