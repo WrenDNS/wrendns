@@ -21,7 +21,9 @@ use tokio_rustls::TlsConnector;
 use super::keys::Member;
 
 /// The most bytes of an answer.
-const MAX_ANSWER: usize = 1 << 20;
+// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the pull's pages come this way when paired,
+// so the bound is the pull client's own (4 MiB).
+const MAX_ANSWER: usize = 4 << 20;
 
 /// Why a call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,17 @@ struct Target {
     tls: bool,
     host: String,
     port: u16,
+}
+
+/// Whether two addresses name the same scheme, host and port (a default port written or not,
+/// the host's case ignored).
+pub(crate) fn same_origin(a: &str, b: &str) -> bool {
+    match (target(a), target(b)) {
+        (Some(x), Some(y)) => {
+            x.tls == y.tls && x.port == y.port && x.host.eq_ignore_ascii_case(&y.host)
+        }
+        _ => false,
+    }
 }
 
 fn target(origin: &str) -> Option<Target> {

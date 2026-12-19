@@ -93,6 +93,8 @@ pub const INTROSPECT_CONCURRENCY: usize = 8;
 pub const INTROSPECT_WAIT: Duration = Duration::from_secs(1);
 /// One call to a member: at most this long for each address.
 const CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// A pull or import page from the paired node (the pull client's own bound).
+const PULL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The key refresh: at most this long for one member in all, whatever its addresses
 /// (section 7.14.5).
 pub const REFRESH_MEMBER_TIMEOUT: Duration = Duration::from_secs(2);
@@ -223,6 +225,14 @@ impl std::fmt::Debug for Signin {
             .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
+}
+
+/// `scheme://authority` of a URL (a path, query or fragment dropped).
+fn url_origin(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    url[start..]
+        .find(['/', '?', '#'])
+        .map_or(url, |i| &url[..start + i])
 }
 
 /// Unix seconds now.
@@ -946,6 +956,69 @@ impl Signin {
             tracing::warn!("{why}: the companion needs a new pairing bundle (wrendns-cmdb pair)");
         }
         g.pairing_needed = true;
+    }
+
+    /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - whether `url` is one of the paired node's
+    /// addresses (scheme, host and port). The paired token is only ever sent to those.
+    pub fn is_node_address(&self, url: &str) -> bool {
+        let origin = url_origin(url);
+        self.members()
+            .iter()
+            .any(|m| m.api.iter().any(|a| node::same_origin(a, origin)))
+    }
+
+    /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - a GET for the pull and the first import,
+    /// with the companion's own paired token as it is at this call, to the paired node only (its
+    /// listed addresses and TLS pins; `only`: just the one of them the operator named). A
+    /// `token_rotated` answer pulls the new token (single flight, [`Self::fresh_token`]) and
+    /// retries once; `token_invalid` and `companion_removed` stop all calls until a new bundle.
+    /// The answer comes back raw (status and body), so the pull reads its own codes.
+    pub async fn node_get(
+        &self,
+        only: Option<&str>,
+        path: &str,
+    ) -> Result<(http::StatusCode, bytes::Bytes), CallError> {
+        if self.pairing_needed() {
+            return Err(CallError::Transport(
+                "the companion needs a new pairing bundle (wrendns-cmdb pair)".into(),
+            ));
+        }
+        let mut last = CallError::Transport("the pairing lists no node address".into());
+        for mut m in self.members() {
+            if let Some(o) = only {
+                m.api.retain(|a| node::same_origin(a, url_origin(o)));
+                if m.api.is_empty() {
+                    continue;
+                }
+            }
+            let used = self.token();
+            let (s, b) = match self
+                .client
+                .call(&m, &used, "GET", path, None, PULL_TIMEOUT)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let (s, b) = if s.as_u16() == 401 && code_of(&b) == "token_rotated" {
+                let fresh = self.fresh_token(&m, &used).await?;
+                self.client
+                    .call(&m, &fresh, "GET", path, None, PULL_TIMEOUT)
+                    .await?
+            } else {
+                (s, b)
+            };
+            if s.as_u16() == 401
+                && matches!(code_of(&b).as_str(), "token_invalid" | "companion_removed")
+            {
+                self.stop_calls("the node refused the companion token");
+            }
+            return Ok((s, b));
+        }
+        Err(last)
     }
 
     /// `POST handoff {ticket}` (section 7.14.4): the checks, then a new session or an update of

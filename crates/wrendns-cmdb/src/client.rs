@@ -2,6 +2,11 @@
 //! REQ: DSC-918 (T31.11a) - the pull loop's HTTP client: HTTP/1.1, one connection per request,
 //! `http://` or `https://` (rustls, the Mozilla roots and an optional CA file for a node with its
 //! own certificate), a bearer token, bounded bodies and timeouts. It only issues GETs.
+//!
+//! REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the credential: a paired companion uses its
+//! own paired token (read at each call, rotation pulled once in all) and talks only to the paired
+//! node's addresses ([`crate::signin::Signin::node_get`]); the token file or
+//! `WRENDNS_CMDB_NODE_TOKEN` is for an unpaired companion.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -29,8 +34,34 @@ pub struct HttpFeed {
     host: String,
     port: u16,
     base_path: String,
-    token: String,
+    auth: Auth,
     tls: Arc<ClientConfig>,
+}
+
+/// How the pull authenticates (never printed).
+#[derive(Clone)]
+enum Auth {
+    /// A token from the file or the environment (an unpaired companion).
+    Token(Arc<zeroize::Zeroizing<String>>),
+    /// The companion's own paired token, through the sign-in; `only`: the node address the
+    /// operator named (one of the pairing's), else any of the pairing's addresses.
+    Paired {
+        signin: Arc<crate::signin::Signin>,
+        only: Option<String>,
+    },
+}
+
+/// Which credential the pull uses, as the status shows it (never the value).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullCredential {
+    /// The companion's own paired token.
+    Paired,
+    /// The token file or `WRENDNS_CMDB_NODE_TOKEN` (an unpaired companion).
+    TokenFile,
+    /// No credential: the pull is off.
+    #[default]
+    None,
 }
 
 impl std::fmt::Debug for HttpFeed {
@@ -40,6 +71,7 @@ impl std::fmt::Debug for HttpFeed {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("tls", &self.scheme_tls)
+            .field("credential", &self.credential())
             .finish_non_exhaustive()
     }
 }
@@ -98,9 +130,67 @@ impl HttpFeed {
             base_path: format!("/{}", path.trim_matches('/'))
                 .trim_end_matches('/')
                 .to_owned(),
-            token: token.to_owned(),
+            auth: Auth::Token(Arc::new(zeroize::Zeroizing::new(token.to_owned()))),
             tls: Arc::new(cfg),
         })
+    }
+
+    /// A feed for a paired companion: its own paired token, to the paired node only. `url` (the
+    /// operator's node address) must be one of the pairing's addresses; `None` uses them all.
+    pub fn paired(
+        signin: Arc<crate::signin::Signin>,
+        url: Option<&str>,
+    ) -> Result<Self, ConfigError> {
+        let mut feed = match url {
+            Some(u) => {
+                if !signin.is_node_address(u) {
+                    return Err(ConfigError(
+                        "the node address is not one of the paired node's addresses: the companion's paired token is only sent to the paired node".into(),
+                    ));
+                }
+                Self::new(u, "", None)?
+            }
+            None => Self::new("https://paired.invalid", "", None)?,
+        };
+        feed.auth = Auth::Paired {
+            signin,
+            only: url.map(str::to_owned),
+        };
+        Ok(feed)
+    }
+
+    /// REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the pull's feed, by precedence: a paired
+    /// companion's own paired token (to `url` when it is one of the pairing's addresses, else to
+    /// the pairing's addresses when `url` is unset); else the token from the file or
+    /// `WRENDNS_CMDB_NODE_TOKEN` with `url`. `Ok((None, why))`: no pull, and why when paired.
+    pub fn choose(
+        signin: Option<&Arc<crate::signin::Signin>>,
+        url: Option<&str>,
+        token: Option<&str>,
+        ca_pem: Option<&str>,
+    ) -> Result<(Option<Self>, Option<String>), ConfigError> {
+        let by_token = || match (url, token) {
+            (Some(u), Some(t)) => Self::new(u, t, ca_pem).map(Some),
+            _ => Ok(None),
+        };
+        let Some(s) = signin else {
+            return Ok((by_token()?, None));
+        };
+        match Self::paired(s.clone(), url) {
+            Ok(f) => Ok((Some(f), None)),
+            Err(e) => Ok(match by_token()? {
+                Some(f) => (Some(f), None),
+                None => (None, Some(e.0)),
+            }),
+        }
+    }
+
+    /// Which credential this feed presents.
+    pub const fn credential(&self) -> PullCredential {
+        match self.auth {
+            Auth::Token(_) => PullCredential::TokenFile,
+            Auth::Paired { .. } => PullCredential::Paired,
+        }
     }
 
     /// A GET of `path_and_query` under the node's address: the status and the body (at most
@@ -113,6 +203,18 @@ impl HttpFeed {
     }
 
     async fn get(&self, path_and_query: &str) -> Result<(StatusCode, bytes::Bytes), FeedError> {
+        let token = match &self.auth {
+            Auth::Token(t) => t.clone(),
+            Auth::Paired { signin, only } => {
+                return signin
+                    .node_get(
+                        only.as_deref(),
+                        &format!("{}{}", self.base_path, path_and_query),
+                    )
+                    .await
+                    .map_err(|e| FeedError::Transport(e.to_string()));
+            }
+        };
         let t = |e: &dyn std::fmt::Display| FeedError::Transport(e.to_string());
         let work = async {
             let tcp = TcpStream::connect((self.host.as_str(), self.port))
@@ -124,7 +226,7 @@ impl HttpFeed {
                 .header(http::header::HOST, &self.host)
                 .header(
                     http::header::AUTHORIZATION,
-                    format!("Bearer {}", self.token),
+                    format!("Bearer {}", token.as_str()),
                 )
                 .header(http::header::ACCEPT, "application/json")
                 .header(

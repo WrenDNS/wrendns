@@ -59,18 +59,17 @@ services:
   # A renewal is picked up within 30 s, without a restart. Or keep plain HTTP behind your own TLS
   # proxy: WRENDNS_CMDB_BEHIND_TLS_PROXY=1 and WRENDNS_CMDB_TRUSTED_PROXIES=127.0.0.1.
   #
-  # First run (it starts unpaired and without its node token, and says so; nothing crash-loops):
+  # First run (it starts unpaired, and says so; nothing crash-loops):
   #   mkdir -p cmdb cmdb-secrets && sudo chown 65532:65532 cmdb   # Docker would create ./cmdb as root
   #   docker compose --profile cmdb up -d
-  # Then pair it and give it its token (docs/running.md, "The CMDB companion"):
+  # Then pair it (docs/running.md, "The CMDB companion"):
   #   1. WrenDNS: Settings, Companions: register the CMDB; save the pairing bundle as cmdb/bundle.json
   #      (sudo chown 65532:65532 cmdb/bundle.json), then
   #      docker compose exec wrendns-cmdb wrendns-cmdb pair --bundle /var/lib/wrendns-cmdb/bundle.json
-  #   2. WrenDNS: an agent token with the scope cmdb:observe, written read-only for the companion only,
-  #      outside its data directory:
-  #      sudo sh -c 'umask 077; cat > cmdb-secrets/node-token'    # paste the token, then Ctrl-D
-  #      sudo chown 65532:65532 cmdb-secrets/node-token && sudo chmod 0400 cmdb-secrets/node-token
-  #   3. docker compose --profile cmdb restart wrendns-cmdb
+  #   2. docker compose --profile cmdb restart wrendns-cmdb
+  # Nothing else: the pull and the first import use the companion's own token from the pairing.
+  # Only an unpaired companion (a test setup) reads a token from cmdb-secrets/node-token (an agent
+  # token with cmdb:observe and ops:cmdb_export, mode 0400, owned by 65532).
   wrendns-cmdb:
     profiles: ["cmdb"]
     image: ghcr.io/nbacheller/wrendns-cmdb:${WRENDNS_CMDB_TAG:-${WRENDNS_TAG:-latest}}
@@ -84,8 +83,8 @@ services:
     volumes:
       # The store and its backups. Docker creates ./cmdb owned by root: chown it to 65532 first.
       - ./cmdb:/var/lib/wrendns-cmdb
-      # The node token, read-only and outside the data directory (a file of mode 0400 owned by
-      # 65532; until it exists the companion runs with the pull off).
+      # The node token for an unpaired companion only, read-only and outside the data directory
+      # (a file of mode 0400 owned by 65532). A paired companion does not need it.
       - ./cmdb-secrets:/run/secrets/wrendns-cmdb:ro
       # The served certificate and key (unused while WRENDNS_CMDB_TLS_CERT is empty), read-only.
       - ./cmdb-tls:/run/secrets/wrendns-cmdb-tls:ro

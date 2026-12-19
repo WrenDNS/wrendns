@@ -176,7 +176,11 @@ async fn health(State(app): State<App>) -> Response {
             REASON_IMPORT_WAITING
         });
     }
-    if app.settings.node_url.is_some() && app.settings.node_token != crate::config::TokenState::Set
+    // REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - only an unpaired companion needs the
+    // token file; a paired one pulls with its own paired token.
+    if !app.settings.paired
+        && app.settings.node_url.is_some()
+        && app.settings.node_token != crate::config::TokenState::Set
     {
         reasons.push(REASON_NODE_TOKEN);
     }
@@ -325,6 +329,8 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                     "last_ok_ms": tx.meta("pull.last_ok_ms")?.and_then(|v| v.parse::<i64>().ok()),
                     "error": tx.meta("pull.error")?.filter(|e| !e.is_empty()),
                     "snapshots": tx.meta("pull.snapshots")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                    // REQ: DSC-920 (fix/cmdb-pull-with-paired-token) - the kind, never the value.
+                    "credential": app.settings.pull_credential,
                 },
                 // REQ: DSC-920 (T31.11b review, item 1) - why the pull has not started.
                 "node_import": {
