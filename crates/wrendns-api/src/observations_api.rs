@@ -268,8 +268,19 @@ pub fn snapshot_required(floor: &str) -> Problem {
 /// user token (whatever its scope, `write` and `admin` included) are refused with 403, so a token
 /// made before the feed existed never reads it. The status stays readable by operators (the
 /// Settings card shows it). Gives the token's name, which the pulls are counted by.
+///
+/// REQ: DSC-920 (#387) - a paired companion's own token whose grant holds `cmdb:observe` (the
+/// `cmdb` preset's) reads the feed too, counted as `companion:<id>`; the companion route gate
+/// already lets it through, and the export accepts it the same way.
 fn feed_reader(ext: &axum::http::Extensions) -> Result<String, Problem> {
     let p = principal(ext)?;
+    if let Some(c) = p
+        .companion
+        .as_ref()
+        .filter(|c| c.scopes.contains("cmdb:observe"))
+    {
+        return Ok(format!("companion:{}", c.companion_id));
+    }
     match p.agent {
         Some(a) if a.scopes.contains("cmdb:observe") => Ok(a.token_name),
         _ => Err(Problem::new(
@@ -514,6 +525,39 @@ mod tests {
             self.read();
             Ok(ObservationSnapshot::default())
         }
+    }
+
+    fn companion_principal(scopes: &[&str]) -> crate::auth::Principal {
+        crate::auth::Principal {
+            user_id: 1,
+            username: "companion".into(),
+            role: crate::auth::Role::Operator,
+            role_name: crate::auth::Role::Operator.as_str().into(),
+            permissions: crate::auth::PermissionSet::preset(crate::auth::Role::Operator),
+            is_custom_role: false,
+            via: crate::auth::Via::Token { id: "t".into() },
+            agent: None,
+            display: None,
+            relay: None,
+            session: None,
+            companion: Some(crate::auth::CompanionGrant {
+                companion_id: "cmdb".into(),
+                scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
+                rotated_pull_only: false,
+            }),
+        }
+    }
+
+    /// REQ: DSC-920 (#387) - a paired companion's token with `cmdb:observe` reads the feed,
+    /// counted as `companion:<id>`; one without the scope is refused like any other.
+    #[test]
+    fn dsc_920_a_paired_companion_with_cmdb_observe_reads_the_feed() {
+        let mut ext = axum::http::Extensions::new();
+        ext.insert(companion_principal(&["cmdb:observe", "ops:cmdb_export"]));
+        assert_eq!(feed_reader(&ext).unwrap(), "companion:cmdb");
+        let mut ext = axum::http::Extensions::new();
+        ext.insert(companion_principal(&["ops:cmdb_export"]));
+        assert!(feed_reader(&ext).is_err());
     }
 
     /// REQ: DSC-918 (T31.9b third review; ADR-1118 note (m)) - the routes serve two data reads at
