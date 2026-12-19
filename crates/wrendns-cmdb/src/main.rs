@@ -412,6 +412,18 @@ async fn upkeep(db: Arc<Db>, cap: u64) {
     }
 }
 
+/// REQ: DSC-920 - the origin the pull stores the node's records under. A paired companion with no
+/// node URL has no peer from its settings; an empty one would equal the origin of records posted
+/// through the companion's own API or imported from a file, and the node's snapshots would then
+/// sweep those away. So a paired companion pulls under a fixed name of its own.
+fn pull_peer(configured: &str, paired: bool) -> String {
+    if configured.is_empty() && paired {
+        "paired-node".to_owned()
+    } else {
+        configured.to_owned()
+    }
+}
+
 async fn serve(db: Db, cfg: Config) {
     let db = Arc::new(db);
     let extra_ca = cfg
@@ -485,7 +497,7 @@ async fn serve(db: Db, cfg: Config) {
         if !needs_import {
             node_import::clear_wait(&db);
         }
-        let (db2, peer) = (db.clone(), cfg.peer.clone());
+        let (db2, peer) = (db.clone(), pull_peer(&cfg.peer, signin.is_some()));
         tokio::spawn(async move {
             if needs_import {
                 node_import::first_import(
@@ -585,5 +597,15 @@ async fn stop() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod pull_peer_tests {
+    #[test]
+    fn dsc_920_a_paired_pull_never_uses_the_empty_origin() {
+        assert_eq!(super::pull_peer("", true), "paired-node");
+        assert_eq!(super::pull_peer("10.0.0.5", true), "10.0.0.5");
+        assert_eq!(super::pull_peer("", false), "");
     }
 }
