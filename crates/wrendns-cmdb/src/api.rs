@@ -69,7 +69,14 @@ pub fn router(app: App) -> Router {
             get(crate::ui::embed),
         )
         .merge(crate::signin::routes::router())
+        .merge(crate::signin::routes::open_router())
         .fallback(crate::ui::fallback)
+        // REQ: DSC-918, API-906 (T31.24 review, item 5) - every contract path but `manifest`,
+        // `health` and `revoke` answers 404 on plain HTTP, the fallback's included.
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            crate::transport::contract_gate,
+        ))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(app)
 }
@@ -85,11 +92,65 @@ pub const REASON_IMPORT_WAITING: &str = "node_import_failing_pull_waits";
 /// REQ: DSC-918 (T31.11c) - the health reason while a node is configured but its token file is
 /// missing or unreadable: the companion runs, the pull is off.
 pub const REASON_NODE_TOKEN: &str = "node_token_missing_pull_off";
+/// REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the health reasons of the HTTPS listener:
+/// the served certificate has ended, or ends within 14 days.
+pub const REASON_TLS_EXPIRED: &str = "tls_certificate_expired";
+pub const REASON_TLS_EXPIRING: &str = "tls_certificate_expires_soon";
+/// A paired companion on plain HTTP (no TLS of its own and no declared TLS proxy): its sign-in
+/// endpoints answer 404, so nobody can sign in.
+pub const REASON_SIGNIN_NO_HTTPS: &str = "signin_off_no_https";
+
+/// REQ: DSC-918 (T31.24) - how HTTPS stands, for the status (`https`) and the settings page.
+pub fn https_view(app: &App, now: i64) -> Value {
+    let s = &app.settings;
+    let cert = s.tls.as_ref().and_then(|t| t.view(now));
+    let mut v = json!({
+        "mode": s.transport.mode(),
+        "signin": s.transport.signin_possible(),
+        "hsts": matches!(s.transport, crate::transport::Transport::Tls),
+        "certificate": cert,
+    });
+    if !s.transport.signin_possible() {
+        v["signin_off_reason"] = json!("no_https");
+    }
+    v
+}
+
+/// The health reasons of the HTTPS listener: the certificate's, then the sign-in's.
+fn https_reasons(app: &App, now: i64) -> Vec<&'static str> {
+    let s = &app.settings;
+    let mut out = Vec::new();
+    match s.tls.as_ref().and_then(|t| t.view(now)) {
+        Some(c) if c.expired => out.push(REASON_TLS_EXPIRED),
+        Some(c) if c.expiring_soon => out.push(REASON_TLS_EXPIRING),
+        _ => {}
+    }
+    if app.signin.is_some() && !s.transport.signin_possible() {
+        out.push(REASON_SIGNIN_NO_HTTPS);
+    }
+    out
+}
+
+/// REQ: DSC-918 (T31.24 review, item 4) - the health reasons, most severe first: what stops
+/// people now (an ended certificate, then no sign-in), then what stops the pull (the node refuses
+/// the import, then no node token), then what waits (a failing import), then what warns (a
+/// certificate that ends soon).
+const SEVERITY: [&str; 6] = [
+    REASON_TLS_EXPIRED,
+    REASON_SIGNIN_NO_HTTPS,
+    REASON_IMPORT_REFUSED,
+    REASON_NODE_TOKEN,
+    REASON_IMPORT_WAITING,
+    REASON_TLS_EXPIRING,
+];
 
 /// REQ: DSC-920 (T31.11b review, item 1; contract v1 section 8.8) - `GET
-/// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "version", "time"}`, always
-/// `200`, no sign-in and nothing sensitive (a reason code only). `degraded` while the first
-/// start's import of the node's CMDB holds the pull back.
+/// /.well-known/wrendns-companion/v1/health`: `{"status", "reason"?, "reasons"?, "version",
+/// "time"}`, always `200`, no sign-in and nothing sensitive (reason codes only). `degraded` while
+/// the first start's import of the node's CMDB holds the pull back, the node token is missing, or
+/// the HTTPS listener has a problem. REQ: DSC-918 (T31.24 review, item 4) - `reasons` lists every
+/// reason, most severe first, so a certificate's end is never hidden behind another; `reason` is
+/// the first of them, as before.
 async fn health(State(app): State<App>) -> Response {
     let db = app.db.clone();
     let wait = tokio::task::spawn_blocking(move || db.read(crate::node_import::wait_state))
@@ -97,23 +158,33 @@ async fn health(State(app): State<App>) -> Response {
         .ok()
         .and_then(Result::ok)
         .flatten();
+    let now = crate::signin::now_secs();
     let mut v = json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-        "time": crate::signin::routes::rfc3339(crate::signin::now_secs()),
+        "time": crate::signin::routes::rfc3339(now),
+        "https": app.settings.transport.mode(),
     });
+    if let Some(na) = app.settings.tls.as_ref().and_then(|t| t.not_after()) {
+        v["tls_not_after"] = json!(crate::signin::routes::rfc3339(na));
+    }
+    let mut reasons = https_reasons(&app, now);
     if let Some((state, _)) = wait {
-        v["status"] = json!("degraded");
-        v["reason"] = json!(if state == "refused" {
+        reasons.push(if state == "refused" {
             REASON_IMPORT_REFUSED
         } else {
             REASON_IMPORT_WAITING
         });
-    } else if app.settings.node_url.is_some()
-        && app.settings.node_token != crate::config::TokenState::Set
+    }
+    if app.settings.node_url.is_some() && app.settings.node_token != crate::config::TokenState::Set
     {
+        reasons.push(REASON_NODE_TOKEN);
+    }
+    reasons.sort_by_key(|r| SEVERITY.iter().position(|s| s == r));
+    if let Some(first) = reasons.first() {
         v["status"] = json!("degraded");
-        v["reason"] = json!(REASON_NODE_TOKEN);
+        v["reason"] = json!(first);
+        v["reasons"] = json!(reasons);
     }
     Json(v).into_response()
 }
@@ -229,6 +300,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
         || json!({ "paired": false }),
         |s| s.status(crate::signin::now_secs()),
     );
+    let https = https_view(&app, crate::signin::now_secs());
     let db = app.db.clone();
     let r = blocking(move || {
         db.read(|tx| {
@@ -269,6 +341,7 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                 "settings": &*app.settings,
                 "ui": crate::ui::built(),
                 "signin": signin,
+                "https": https,
                 "you": who,
             }))
         })

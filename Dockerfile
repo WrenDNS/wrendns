@@ -302,7 +302,9 @@ USER 65532:65532
 # The only writable path (the store and its backups); a read-only root filesystem works as for the node.
 VOLUME ["/var/lib/wrendns-cmdb"]
 EXPOSE 8090/tcp
-# `wrendns-cmdb health` GETs /healthz on the listener above (no curl in a scratch image).
+# `wrendns-cmdb health` GETs /healthz on the listener above (no curl in a scratch image). With the
+# companion's own TLS (WRENDNS_CMDB_TLS_CERT and WRENDNS_CMDB_TLS_KEY, PEM files mounted read-only;
+# T31.24) the listener is HTTPS only and the probe asks https://, accepting only that certificate.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD ["/usr/local/bin/wrendns-cmdb", "health"]
 ENTRYPOINT ["/usr/local/bin/wrendns-cmdb"]

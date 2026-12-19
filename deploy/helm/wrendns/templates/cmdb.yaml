@@ -4,6 +4,7 @@ Deployment (one replica: the store is one SQLite file), Service, PersistentVolum
 node token from a Secret. Off unless cmdb.enabled. It pulls from this release's API Service unless
 cmdb.nodeUrl names another node. Non-root (65532), read-only root, no capabilities; the probes ask
 /healthz on its port. Without cmdb.nodeToken.existingSecret it starts with the pull off and says so.
+With cmdb.tls.existingSecret it serves HTTPS only (T31.24) and the probes ask https://.
 */ -}}
 {{- if .Values.cmdb.enabled }}
 {{- $name := printf "%s-cmdb" (include "wrendns.fullname" .) | trunc 63 | trimSuffix "-" }}
@@ -37,7 +38,7 @@ spec:
   selector:
     {{- include "wrendns.cmdbSelectorLabels" . | nindent 4 }}
   ports:
-    - name: http
+    - name: {{ if .Values.cmdb.tls.existingSecret }}https{{ else }}http{{ end }}
       port: {{ .Values.cmdb.service.port }}
       targetPort: http
       protocol: TCP
@@ -90,6 +91,23 @@ spec:
               value: {{ .Values.cmdb.nodeUrl | default (printf "http://%s-api:%v" (include "wrendns.fullname" .) .Values.service.api.port) | quote }}
             - name: WRENDNS_CMDB_NODE_TOKEN_FILE
               value: /etc/wrendns-cmdb-token/{{ .Values.cmdb.nodeToken.key }}
+            {{- if .Values.cmdb.tls.existingSecret }}
+            {{- if .Values.cmdb.behindTlsProxy.enabled }}
+            {{- fail "cmdb.tls.existingSecret and cmdb.behindTlsProxy.enabled do not go together" }}
+            {{- end }}
+            - name: WRENDNS_CMDB_TLS_CERT
+              value: /etc/wrendns-cmdb-tls/tls.crt
+            - name: WRENDNS_CMDB_TLS_KEY
+              value: /etc/wrendns-cmdb-tls/tls.key
+            {{- else if .Values.cmdb.behindTlsProxy.enabled }}
+            {{- if not .Values.cmdb.behindTlsProxy.trustedProxies }}
+            {{- fail "cmdb.behindTlsProxy.enabled needs cmdb.behindTlsProxy.trustedProxies" }}
+            {{- end }}
+            - name: WRENDNS_CMDB_BEHIND_TLS_PROXY
+              value: "1"
+            - name: WRENDNS_CMDB_TRUSTED_PROXIES
+              value: {{ join "," .Values.cmdb.behindTlsProxy.trustedProxies | quote }}
+            {{- end }}
             {{- with .Values.cmdb.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -98,11 +116,11 @@ spec:
               containerPort: 8090
               protocol: TCP
           readinessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /healthz, port: http{{ if .Values.cmdb.tls.existingSecret }}, scheme: HTTPS{{ end }} }
             periodSeconds: 5
             failureThreshold: 3
           livenessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /healthz, port: http{{ if .Values.cmdb.tls.existingSecret }}, scheme: HTTPS{{ end }} }
             initialDelaySeconds: 10
             periodSeconds: 15
             failureThreshold: 4
@@ -115,6 +133,12 @@ spec:
             - name: node-token
               mountPath: /etc/wrendns-cmdb-token
               readOnly: true
+            {{- if .Values.cmdb.tls.existingSecret }}
+            # The served certificate and key: read-only; a renewed Secret is re-read within 30 s.
+            - name: tls
+              mountPath: /etc/wrendns-cmdb-tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           {{- if $p.enabled }}
@@ -137,6 +161,17 @@ spec:
           emptyDir:
             sizeLimit: 1Mi
           {{- end }}
+        {{- if .Values.cmdb.tls.existingSecret }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.cmdb.tls.existingSecret }}
+            defaultMode: 0400
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
       {{- with .Values.cmdb.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

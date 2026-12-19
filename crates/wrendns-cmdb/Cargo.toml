@@ -40,8 +40,11 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 bytes = "1.12.1"
 http = "1.5.0"
 http-body-util = "0.1.5"
-hyper = { version = "1.11.1", default-features = false, features = ["client", "http1"] }
-hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+# REQ: DSC-918 (T31.24, owner decision 2026-12-18) - the companion's own HTTPS listener serves
+# HTTP/2 and HTTP/1.1 by ALPN (hyper's server and the auto builder, already in the tree through the
+# node's API listener and DoH; the lockfile gains no package).
+hyper = { version = "1.11.1", default-features = false, features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service", "server-auto"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 webpki-roots = "1.0.9"

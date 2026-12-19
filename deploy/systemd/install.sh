@@ -725,8 +725,17 @@ if [ "$WITH_CMDB" = yes ]; then
     say "Writing the CMDB companion's settings to $CMDB_ENV"
     printf '%s\n' \
       '# The CMDB companion'"'"'s settings (install.sh --with-cmdb). After a change: sudo systemctl restart wrendns-cmdb' \
-      '# Its listener: put a reverse proxy with TLS in front of it for its https:// address.' \
+      '# Its listener. For its own https:// address (contract v1: the sign-in answers only over HTTPS),' \
+      '# listen on the network (e.g. 0.0.0.0:8490) and name the certificate and key below; or keep' \
+      '# loopback behind a TLS proxy and set WRENDNS_CMDB_BEHIND_TLS_PROXY=1 with the proxy address.' \
       'WRENDNS_CMDB_LISTEN=127.0.0.1:8090' \
+      '# The served certificate (PEM chain, leaf first) and its key, both or neither; readable by' \
+      '# wrendns-cmdb (key mode 0440, group wrendns-cmdb). Re-read within 30 s of a change (renewals).' \
+      '#WRENDNS_CMDB_TLS_CERT=/etc/wrendns-cmdb/tls/fullchain.pem' \
+      '#WRENDNS_CMDB_TLS_KEY=/etc/wrendns-cmdb/tls/privkey.pem' \
+      '# Or plain HTTP behind a TLS proxy: X-Forwarded-Proto: https is believed only from these addresses.' \
+      '#WRENDNS_CMDB_BEHIND_TLS_PROXY=1' \
+      '#WRENDNS_CMDB_TRUSTED_PROXIES=127.0.0.1' \
       '# The node it pulls from (this machine'"'"'s WrenDNS API).' \
       'WRENDNS_CMDB_NODE_URL=http://127.0.0.1:8053' \
       '# A WrenDNS agent token with the scope cmdb:observe, in a file of mode 0400 owned by wrendns-cmdb.' \
@@ -834,11 +843,15 @@ if [ "$WITH_CMDB" = yes ] && [ "$START" = yes ]; then
   systemctl enable --now wrendns-cmdb >/dev/null 2>&1 || true
   systemctl restart wrendns-cmdb
   cmdb_listen="$(sed -n 's/^WRENDNS_CMDB_LISTEN=//p' "$CMDB_ENV" | tail -n 1)"
+  # With its own TLS the probe asks https:// and accepts only the configured certificate.
+  cmdb_cert="$(sed -n 's/^WRENDNS_CMDB_TLS_CERT=//p' "$CMDB_ENV" | tail -n 1)"
+  set -- --listen "${cmdb_listen:-127.0.0.1:8090}"
+  if [ -n "$cmdb_cert" ]; then set -- "$@" --tls-cert "$cmdb_cert"; fi
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    "$PREFIX/bin/wrendns-cmdb" health --listen "$cmdb_listen" >/dev/null 2>&1 && break
+    "$PREFIX/bin/wrendns-cmdb" health "$@" >/dev/null 2>&1 && break
     sleep 1
   done
-  if "$PREFIX/bin/wrendns-cmdb" health --listen "$cmdb_listen" >/dev/null 2>&1; then
+  if "$PREFIX/bin/wrendns-cmdb" health "$@" >/dev/null 2>&1; then
     say "The CMDB companion is running on ${cmdb_listen:-127.0.0.1:8090}"
   else
     systemctl --no-pager status wrendns-cmdb | tail -n 15 || true
