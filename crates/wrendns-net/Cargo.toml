@@ -43,7 +43,7 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pki-types = "1.15"
 socket2 = { version = "0.6.5", features = ["all"] }
-wrendns-proto = { version = "1.0.0", path = "../wrendns-proto" }
+wrendns-proto = { version = "1.0.1", path = "../wrendns-proto" }
 tokio = { version = "1.53.1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
 tracing = "0.1"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
