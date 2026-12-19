@@ -2240,9 +2240,17 @@ negative_trust_anchors = ["corp.example"]   # internal zones that aren't signed
   answer is fetched again without validation and served without AD, in both modes.
 - **Unsigned zones:** before refusing an answer, WrenDNS proves whether its zone is
   simply unsigned (the parent's signed denial of the zone's DS, which must also show that
-  the name is a delegation: NS present, SOA and DS absent), and if so serves it as
-  insecure. This corrects the validation library's verdict on CNAME chains in unsigned zones
-  (`www.netflix.com`, `www.amazon.com`); proven zones are remembered for 15 minutes (ADR-098).
+  the name is a delegation: NS present, SOA and DS absent; or, from a parent signed with
+  NSEC3 opt-out such as `com`, `net` and `org`, a signed closest encloser proof whose next
+  closer span is marked opt-out, RFC 5155 section 8.9), and if so serves it as
+  insecure. A denial whose NSEC3 records hash with more iterations than the validation
+  library accepts (100) proves no unsigned zone, and in 1.0.x such an answer is refused as
+  bogus (SERVFAIL, EDE 6), as in 1.0.0. This
+  corrects the validation library's verdict on CNAME chains in unsigned zones
+  (`www.netflix.com`, `www.amazon.com`) and on unsigned zones whose servers fail some
+  questions (`score.senderscore.com`); proven zones are remembered for 15 minutes (ADR-098).
+  Zones are compared label by label, so a label that holds a dot (`x\.example.com`) is never
+  taken for a name inside `example.com`; negative trust anchors match the same way.
   The whole validation, proof included, ends within twice the query budget (4 s by default),
   at most 8 proofs run at once, and a name that couldn't be proven isn't tried again for a
   minute: when it can't be proven, the answer stays bogus (or, with no answer at all, stale
