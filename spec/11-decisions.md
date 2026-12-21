@@ -7913,3 +7913,12 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 **Alternatives rejected.** Trimming existing UI to make room first (the savings measured in the bundle audit are a few KiB each and not certain); keeping 536 KiB and building the assistant without a page of its own (the owner asked for a chat).
 
 **Consequences.** T59.1 changes `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note. Every M59 task reports its UI delta against 560 KiB. The image gate (25 MiB per architecture, ADR-916) is unaffected: 24 KiB is under 0.1 % of it.
+
+## ADR-1153 — Retire discontinued Mullvad public DNS presets (Proposed 2026-12-21; UPS-004; GitHub issue #82)
+
+**Context.** Mullvad discontinued its public encrypted DNS service on 2026-11-02 (directing users to alternatives such as Quad9). The `mullvad` and `mullvad-adblock` entries in `presets/upstreams.toml` cause the nightly `presets-online` smoke check to fail permanently (#82) and offer dead endpoints in the Upstreams picker.
+
+**Decision (Proposed).** Remove `mullvad` and `mullvad-adblock` from `presets/upstreams.toml` and remove the Mullvad guided-setup choice from `deploy/systemd/install.sh` (renumbering subsequent choices in `install.sh` and `deploy/systemd/guided-e2e.sh`). Update the preset unit tests, MCP tool description, docs, site guide, and specification references (`spec/01-requirements.md`, `spec/04-upstreams.md`). Keep the Upstreams picker's encrypted-only fallback test coverage using a synthetic encrypted-only preset in `ui/tests/e2e/1-ui.spec.ts`.
+
+**Consequences.** New users no longer see dead Mullvad preset choices, and nightly `presets-online` checks only live public resolvers. Existing user-configured upstreams pointing at custom URLs are unaffected.
+

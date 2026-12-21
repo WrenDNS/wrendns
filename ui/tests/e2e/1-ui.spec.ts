@@ -1502,7 +1502,7 @@ test('ups_004 picker plans entries from ticks and reads them back', async () => 
   expect(cf.simple).toBe(true);
   expect(nd.simple, 'a preset that needs a parameter is for the Advanced view').toBe(false);
   const providers = items.filter((p: { simple: boolean }) => p.simple).map((p: { provider: string }) => p.provider);
-  for (const want of ['Cloudflare', 'Google', 'Quad9', 'OpenDNS', 'AdGuard', 'Mullvad', 'CleanBrowsing']) expect(providers).toContain(want);
+  for (const want of ['Cloudflare', 'Google', 'Quad9', 'OpenDNS', 'AdGuard', 'CleanBrowsing']) expect(providers).toContain(want);
   const urls = (t: Transport, v4: boolean, v6: boolean) =>
     planFor(items, new Set(['cloudflare']), t, v4, v6).entries.map((e) => e.url);
   expect(urls('encrypted', true, false)).toEqual(['tls://1.1.1.1', 'tls://1.0.0.1']);
@@ -1511,9 +1511,21 @@ test('ups_004 picker plans entries from ticks and reads them back', async () => 
   expect(urls('plain', true, true)).toHaveLength(4);
   const first = planFor(items, new Set(['cloudflare']), 'encrypted', true, false).entries[0];
   expect(first).toEqual({ name: 'pub-cloudflare-tls-1', url: 'tls://1.1.1.1', tls_server_name: 'cloudflare-dns.com' });
-  // Mullvad has no plain address: the encrypted one is used, and the plan says so.
-  const mv = planFor(items, new Set(['mullvad']), 'plain', true, false);
-  expect(mv.fellBack).toEqual(['mullvad']);
+  // An encrypted-only preset has no plain address: the encrypted one is used, and the plan says so.
+  const encOnly = {
+    id: 'enc-only-test',
+    name: 'Encrypted Only (test)',
+    provider: 'EncOnly',
+    variant: 'No filtering',
+    note: 'Synthetic encrypted-only preset for fallback testing.',
+    simple: true,
+    filtering: 'none',
+    dnssec: true,
+    ecs: false,
+    endpoints: [{ url: 'tls://192.0.2.53', tls_server_name: 'dns.example.test' }],
+  };
+  const mv = planFor([...items, encOnly], new Set(['enc-only-test']), 'plain', true, false);
+  expect(mv.fellBack).toEqual(['enc-only-test']);
   expect(mv.entries.every((e) => e.url.startsWith('tls://'))).toBe(true);
   // Entries come back as the same ticks, transport and families.
   const saved = (name: string, url: string) => ({ kind: 'upstream', name, source: 'added', definition: { url } }) as never;
@@ -1606,7 +1618,20 @@ test('ups_004 the simple view writes upstreams and the default group', async () 
 test('ups_004 IPv6 is disabled without a route and plain DNS is warned about', async () => {
   const stub = async (route: Route) => {
     const res = await route.fetch();
-    await route.fulfill({ response: res, json: { ...(await res.json()), ipv6Route: false } });
+    const body = await res.json();
+    const encOnly = {
+      id: 'enc-only-test',
+      name: 'Encrypted Only (test)',
+      provider: 'EncOnly',
+      variant: 'No filtering',
+      note: 'Synthetic encrypted-only preset for fallback testing.',
+      simple: true,
+      filtering: 'none',
+      dnssec: true,
+      ecs: false,
+      endpoints: [{ url: 'tls://192.0.2.53', tls_server_name: 'dns.example.test' }],
+    };
+    await route.fulfill({ response: res, json: { ...body, ipv6Route: false, items: [...body.items, encOnly] } });
   };
   await page.route('**/api/v1/upstream-presets', stub);
   try {
@@ -1619,9 +1644,9 @@ test('ups_004 IPv6 is disabled without a route and plain DNS is warned about', a
     await expect(page.getByTestId('picker-save')).toBeDisabled();
     await page.getByTestId('transport-plain').check();
     await expect(page.getByTestId('plain-warning')).toContainText('isn’t private');
-    await page.getByTestId('pick-mullvad').check();
+    await page.getByTestId('pick-enc-only-test').check();
     await expect(page.getByTestId('plain-warning')).toContainText('no plain address');
-    await page.getByTestId('pick-mullvad').uncheck();
+    await page.getByTestId('pick-enc-only-test').uncheck();
     // Nothing ticked and nothing else in the group to keep is refused; the file's upstream is kept
     // here, so this saves nothing new but is allowed.
     await expect(page.getByTestId('picker-save')).toBeEnabled();

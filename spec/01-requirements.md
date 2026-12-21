@@ -44,7 +44,7 @@ Detailed behavior lives in the referenced spec section. If this table and a sect
 | UPS-001 | P0 | Upstream protocols: UDP, TCP, DoT, DoH (HTTP/2, or HTTP/1.1 where the server does not offer HTTP/2). |
 | UPS-002 | P1 | Upstream protocols: DoH over HTTP/3 and DoQ. |
 | UPS-003 | P1 | Upstream DNSCrypt v2 (to cover what Pi-hole users run via dnscrypt-proxy). |
-| UPS-004 | P0 | A built-in preset catalog covering every Pi-hole preset (Google, OpenDNS, Level3, Comodo, Quad9 filtered/unfiltered/ECS, Cloudflare) and the common Technitium forwarder presets (Cloudflare, Google, Quad9, AdGuard, NextDNS, Mullvad, ControlD), each in all protocols it offers. |
+| UPS-004 | P0 | A built-in preset catalog covering every Pi-hole preset (Google, OpenDNS, Level3, Comodo, Quad9 filtered/unfiltered/ECS, Cloudflare) and the common Technitium forwarder presets (Cloudflare, Google, Quad9, AdGuard, NextDNS, ControlD), each in all protocols it offers. |
 | UPS-005 | P0 | Selection strategies: `failover`, `round_robin`, `weighted`, `fastest` (EWMA latency), `parallel` (race N, first valid answer wins). |
 | UPS-006 | P0 | Active and passive health checks; a circuit breaker per upstream; failover within one query (retry next upstream before the client timeout). |
 | UPS-007 | P0 | Upstream groups referenced by name; routing by domain suffix, client group, and qtype. |
