@@ -119,7 +119,17 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }
+    if shared_uses_companions(&v) {
+        out.push(Feature::Companions);
+    }
     out
+}
+
+/// Whether a shared configuration (as JSON) has a non-empty `[[companion]]` list.
+fn shared_uses_companions(v: &serde_json::Value) -> bool {
+    v.get("companion")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
 }
 
 /// Whether a shared configuration (as JSON) has a non-empty `[cloud] lan_networks` list.
@@ -405,7 +415,26 @@ fn adopt_shared(file: &Config, m: &ClusterManifest, cfg: &mut Config) -> bool {
                     .ok()
                     .and_then(|store| store.read(b).ok())
             }) {
-                Outcome::Entries(e) => Some(e),
+                Outcome::Entries(mut e) => {
+                    // REQ: API-906, CLU-015 (#399) — an already-promoted primary (or one promoted
+                    // from an older primary whose `node-managed.json` set `managed: true` before
+                    // `COMPANION` was in `SHARED_KINDS`) still has its pre-promotion companions in
+                    // the inherited manifest and none in `e`; adopt and strip them once without
+                    // overwriting edits already saved in `state.db`.
+                    let has_companion_rows = e.iter().any(|r| r.kind == crate::managed::COMPANION);
+                    if !has_companion_rows
+                        && let Some(extra) = crate::managed_adopt::adopt_missing_companions(
+                            &crate::managed::state_path(file),
+                            &b.hash,
+                            m.seq,
+                            cfg,
+                            file,
+                        )
+                    {
+                        e.extend(extra);
+                    }
+                    Some(e)
+                }
                 Outcome::NoRows => adopt_served(file, &b.hash, m, cfg),
                 Outcome::Failed => None,
             }
