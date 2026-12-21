@@ -1530,7 +1530,7 @@ pub(crate) async fn step_up_companion_pass(
 #[utoipa::path(get, path = "/api/v1/companions/self", tag = "config",
     responses(
         (status = 200, body = CompanionSelf, description = "Companion self view and shell origins."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required.")
     ))]
 pub(crate) async fn companion_self(
@@ -1550,7 +1550,7 @@ pub(crate) async fn companion_self(
 #[utoipa::path(get, path = "/api/v1/companions/self/keys", tag = "config",
     responses(
         (status = 200, body = CompanionKeys, description = "Cluster Ed25519 JWKS and member list."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required."),
         (status = 503, body = Problem, description = "Node secrets store is locked.")
     ))]
@@ -1572,7 +1572,7 @@ pub(crate) async fn companion_self_keys(
     params(CompanionEndedQuery),
     responses(
         (status = 200, body = CompanionEndedSessions, description = "Ended session entries and next cursor."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required."),
         (status = 410, body = Problem, description = "Cursor expired (older than 24 hours).")
     ))]
@@ -1617,7 +1617,7 @@ pub(crate) async fn companion_self_ended_sessions(
     request_body = CompanionIntrospectRequest,
     responses(
         (status = 200, body = CompanionIntrospectAnswer, description = "Introspection verdict."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required.")
     ))]
 pub(crate) async fn companion_self_introspect(
@@ -1708,7 +1708,7 @@ pub(crate) async fn companion_self_rotated_token(
 #[utoipa::path(get, path = "/api/v1/companions/self/entitlement", tag = "config",
     responses(
         (status = 200, body = CompanionEntitlementAnswer, description = "Verified cloud-signed entitlement bundle and key manifest for this licensed companion."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`)."),
         (status = 404, body = Problem, description = "Unlicensed companion (no `product` declared).")
     ))]

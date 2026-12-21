@@ -2442,10 +2442,20 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         for id in &to_delete_companions {
             let _ = auth.tombstone_companion_token(id, now);
         }
-        for (id, comp) in &api_companions {
-            let scopes: Vec<String> = comp.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-            let _ = auth.update_companion_token_scopes(id, &scopes);
-        }
+        let policies = merged
+            .companion
+            .iter()
+            .map(|c| {
+                (
+                    c.id.to_string(),
+                    wrendns_api::auth::CompanionTokenPolicy {
+                        enabled: c.enabled,
+                        scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                    },
+                )
+            })
+            .collect();
+        let _ = auth.sync_companion_tokens(policies);
     }
 
     // Trigger live reload so policy, device_dns, and companion probe thread update immediately.

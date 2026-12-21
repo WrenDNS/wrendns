@@ -75,12 +75,22 @@ struct StoredTokens {
     tombstones: Vec<StoredTombstone>,
 }
 
+/// Live per-companion token policy pushed from the active configuration (including file-defined
+/// companions) so disabling a companion refuses calls immediately on every node (#389).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionTokenPolicy {
+    pub enabled: bool,
+    pub scopes: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredTokenEntry {
     token_id: String,
     secret_hash: Vec<u8>,
     scopes: Vec<String>,
     created_at: u64,
+    #[serde(default)]
+    disabled: bool,
     /// When rotated by a member removal: old token credentials valid only for one pull within 24h.
     #[serde(default)]
     rotated_old_id: Option<String>,
@@ -256,6 +266,7 @@ pub(crate) struct CompanionAuthStore {
     /// [`SESSION_IP_WINDOW_SECS`] (§8.3 pass address binding).
     session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
+    live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
 }
 
 /// REQ: API-906 (T31.27, §8.3) — normalizes a client IP for pass address binding: canonicalizes
@@ -334,11 +345,12 @@ fn prune_ended(stored: &mut StoredEnded, now: u64) {
 impl CompanionAuthStore {
     /// Generates and stores a new companion token (`wdt_<id>_<secret>`), invalidating any prior
     /// token immediately (admin registration or `POST /api/v1/companions/{id}/token`).
-    pub(crate) fn issue_token(
+    pub(crate) fn issue_token_with_enabled(
         &self,
         state: &State,
         companion_id: &str,
         scopes: &[String],
+        enabled: bool,
         now: u64,
     ) -> Result<String, Problem> {
         let _g = self
@@ -355,6 +367,7 @@ impl CompanionAuthStore {
             secret_hash: crypto::secret_hash(&secret),
             scopes: normalize_scopes(scopes),
             created_at: now,
+            disabled: !enabled,
             rotated_old_id: None,
             rotated_old_hash: None,
             rotated_expires: 0,
@@ -364,6 +377,38 @@ impl CompanionAuthStore {
         stored.entries.insert(companion_id.to_owned(), entry);
         save_tokens(state, &stored)?;
         Ok(raw)
+    }
+
+    /// REQ: API-906 (#389) — updates the live in-memory policy map (covering file-defined
+    /// companions and replicas) and persists changed `enabled`/`scopes` fields to `state.db`.
+    pub(crate) fn sync_companions(
+        &self,
+        state: &State,
+        policies: BTreeMap<String, CompanionTokenPolicy>,
+    ) -> Result<(), Problem> {
+        self.live_policies
+            .store(std::sync::Arc::new(policies.clone()));
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        let mut changed = false;
+        for (comp_id, policy) in policies {
+            if let Some(entry) = stored.entries.get_mut(&comp_id) {
+                let norm = normalize_scopes(&policy.scopes);
+                let disabled = !policy.enabled;
+                if entry.scopes != norm || entry.disabled != disabled {
+                    entry.scopes = norm;
+                    entry.disabled = disabled;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            save_tokens(state, &stored)?;
+        }
+        Ok(())
     }
 
     /// Updates a companion's granted scopes without rotating its token (guarded non-rotation edit).
@@ -411,6 +456,7 @@ impl CompanionAuthStore {
             secret_hash: crypto::secret_hash(&secret),
             scopes: normalize_scopes(scopes),
             created_at: now,
+            disabled: prev.disabled,
             rotated_old_id: Some(prev.token_id),
             rotated_old_hash: Some(prev.secret_hash),
             rotated_expires: now.saturating_add(ROTATED_PULL_WINDOW_SECS),
@@ -534,8 +580,22 @@ impl CompanionAuthStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let stored = load_tokens(state)?;
+        let live = self.live_policies.load();
+        let disabled = |comp_id: &str, entry: &StoredTokenEntry| {
+            entry.disabled || live.get(comp_id).is_some_and(|p| !p.enabled)
+        };
+        let refused_disabled = || {
+            Problem::new(
+                Code::CompanionDisabled,
+                "this companion is disabled in WrenDNS",
+            )
+            .hint("Re-enable the companion in Settings -> Companions.")
+        };
         for (comp_id, entry) in &stored.entries {
             if entry.token_id == id && crypto::ct_eq(&hash, &entry.secret_hash) {
+                if disabled(comp_id, entry) {
+                    return Err(refused_disabled());
+                }
                 let scopes: BTreeSet<String> = entry.scopes.iter().cloned().collect();
                 return Ok(Principal {
                     user_id: 0,
@@ -562,6 +622,9 @@ impl CompanionAuthStore {
                     .as_deref()
                     .is_some_and(|h| crypto::ct_eq(&hash, h))
             {
+                if disabled(comp_id, entry) {
+                    return Err(refused_disabled());
+                }
                 if entry.rotated_expires > now {
                     // Within 24h window: allow reaching `POST /self/token/rotated` (which handles
                     // first pull -> 200 or second pull -> 409 token_already_pulled + revoke both).

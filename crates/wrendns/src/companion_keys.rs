@@ -1689,7 +1689,8 @@ pub(crate) async fn issue_pairing_bundle(
     let registry_id = ensure_registry_id(src)?;
     let snapshots = cluster_key_snapshots(src).await?;
     let scopes: Vec<String> = entry.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-    let token = auth.issue_companion_token(companion_id, &scopes, now)?;
+    let token =
+        auth.issue_companion_token_with_enabled(companion_id, &scopes, entry.enabled, now)?;
     let (frame_origins, launch_origins, shells) =
         assemble_origins_for_upstream(&snapshots, entry.upstream.as_str());
     let keys_resp = build_keys_response(node_name_of(src), &snapshots, now);

@@ -620,6 +620,81 @@ async fn api_906_t31_21_companion_token_isolation_rotation_pull_and_tombstone() 
     assert_eq!(v_rem["code"], "companion_removed");
 }
 
+// REQ: API-906 (#389) — disabled companions answer `401 companion_disabled` for both active and
+// rotated-old tokens, preserve the token so re-enabling restores auth without re-pairing, and
+// enforce live policy for file-defined companions too.
+#[tokio::test]
+async fn api_906_disabled_companion_refuses_active_and_rotated_tokens() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![sample_entry("xdr", "viewer", true)];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tok = app
+        .auth
+        .issue_companion_token_with_enabled("xdr", &["companion:self".into()], true, now)
+        .unwrap();
+
+    // Disable xdr -> active token receives 401 companion_disabled.
+    let mut disabled_map = std::collections::BTreeMap::new();
+    disabled_map.insert(
+        "xdr".to_owned(),
+        auth::CompanionTokenPolicy {
+            enabled: false,
+            scopes: vec!["companion:self".into()],
+        },
+    );
+    app.auth.sync_companion_tokens(disabled_map).unwrap();
+    let (s_dis, _, v_dis) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_dis, StatusCode::UNAUTHORIZED);
+    assert_eq!(v_dis["code"], "companion_disabled");
+
+    // Rotate while disabled -> rotated old token also receives 401 companion_disabled (not 200/token_rotated).
+    let rotated = app
+        .auth
+        .rotate_companion_token_on_member_removal("xdr", &["companion:self".into()], now)
+        .unwrap()
+        .expect("rotated token");
+    let (s_rot, _, v_rot) = send(
+        &app,
+        Request::post("/api/v1/companions/self/token/rotated")
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_rot, StatusCode::UNAUTHORIZED);
+    assert_eq!(v_rot["code"], "companion_disabled");
+
+    // Re-enable -> rotated new token works again without re-pairing.
+    let mut enabled_map = std::collections::BTreeMap::new();
+    enabled_map.insert(
+        "xdr".to_owned(),
+        auth::CompanionTokenPolicy {
+            enabled: true,
+            scopes: vec!["companion:self".into()],
+        },
+    );
+    app.auth.sync_companion_tokens(enabled_map).unwrap();
+    let (s_ok, _, _) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {rotated}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_ok, StatusCode::OK);
+}
+
 // REQ: API-906 (T31.21 AC 4a; §7.14.2, §7.14.6) — ended-sessions ring records logout, role change,
 // disable, delete, password change, and expiry; cursor pagination works and stale cursor gets 410.
 #[tokio::test]
