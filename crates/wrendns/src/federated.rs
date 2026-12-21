@@ -4296,6 +4296,11 @@ impl Backend for Federated {
     fn companions(&self, is_admin: bool) -> wrendns_api::companions_api::CompanionsList {
         self.local.companions(is_admin)
     }
+    fn companion_origins_status(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionOriginsStatus, Problem>> {
+        self.local.companion_origins_status()
+    }
     fn companion_discover(
         &self,
         req: wrendns_api::companions_api::CompanionDiscoverRequest,

@@ -739,6 +739,50 @@ async fn api_906_awaiting_pair_lifecycle_and_rotation() {
     );
 }
 
+// REQ: API-906 (#395) — GET /api/v1/companions/origins is admin-only (403 for viewer/operator).
+#[tokio::test]
+async fn api_906_origins_endpoint_is_admin_only() {
+    let (app, _fake) = app();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let op = app
+        .auth
+        .create_user(
+            "op",
+            "correct horse battery",
+            auth::Role::Operator,
+            false,
+            now,
+        )
+        .unwrap();
+    let s_op = app
+        .auth
+        .start_session(&op, "127.0.0.1".parse().unwrap(), now)
+        .unwrap();
+    let mut op_req = Request::get("/api/v1/companions/origins")
+        .header(header::COOKIE, format!("{HOST_COOKIE}={}", s_op.cookie))
+        .body(Body::empty())
+        .unwrap();
+    op_req.extensions_mut().insert(TlsConnection);
+    let (op_status, _, _) = send(&app, op_req).await;
+    assert_eq!(op_status, StatusCode::FORBIDDEN);
+
+    let (st_admin, _, v) = send(
+        &app,
+        Request::get("/api/v1/companions/origins")
+            .header(header::COOKIE, app.cookie.as_str())
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st_admin, StatusCode::OK, "{v}");
+    assert!(v["publicUrlSet"].is_boolean());
+    assert!(v["consoleOrigins"].is_array());
+    assert!(v["frameOrigins"].is_object());
+}
+
 // REQ: API-906 (T31.21 AC 4a; §7.14.2, §7.14.6) — ended-sessions ring records logout, role change,
 // disable, delete, password change, and expiry; cursor pagination works and stale cursor gets 410.
 #[tokio::test]

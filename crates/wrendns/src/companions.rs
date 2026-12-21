@@ -1749,7 +1749,12 @@ const NAME_LOOKUP_BUDGET: Duration = Duration::from_secs(5);
 
 /// Every address this node itself would answer for `host`: configured and zone records, hosts-file
 /// lines, the managed names of the other companions.
-fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex) -> Vec<IpAddr> {
+pub(crate) fn local_addresses(
+    host: &str,
+    cfg: &Config,
+    ignore_id: &str,
+    hosts: &HostsIndex,
+) -> Vec<IpAddr> {
     let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(host);
     let mut out = Vec::new();
     let records = cfg
@@ -1860,7 +1865,7 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     let token_states = src
         .auth
         .get()
-        .map(wrendns_api::auth::Auth::companion_token_states)
+        .map(|a| a.companion_token_states())
         .unwrap_or_default();
     let companions = cfg
         .companion

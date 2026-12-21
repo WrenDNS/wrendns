@@ -2318,3 +2318,45 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
         Code::CompanionNotLicensed
     );
 }
+
+/// REQ: API-906 (#395) — `companion_origins_status` works without `SecretStore`, reports
+/// `publicUrlSet`, excludes wildcard SANs from `consoleOrigins`, and returns `frameOrigins`.
+#[tokio::test]
+async fn api_906_origins_status_checks_public_url_and_frame_origins() {
+    let fx = Fixture::new(|_, cfg| {
+        cfg.api.public_url =
+            Some(wrendns_config::SafeString::new("https://dns.home.example.net").unwrap());
+        let comp: CompanionConfig = serde_json::from_value(sample_companion_json(
+            "hub",
+            "hub.home.example.net",
+            "192.0.2.40",
+        ))
+        .unwrap();
+        cfg.companion.push(comp);
+    });
+    let status = crate::companion_keys::companion_origins_status(&fx.src)
+        .await
+        .expect("origins status");
+    assert!(status.public_url_set);
+    assert!(
+        status
+            .console_origins
+            .iter()
+            .any(|o| o.origin == "https://dns.home.example.net"),
+        "expected public_url origin in {:?}",
+        status.console_origins
+    );
+    assert!(
+        status
+            .console_origins
+            .iter()
+            .all(|o| !o.origin.contains('*')),
+        "wildcard SANs must stay excluded: {:?}",
+        status.console_origins
+    );
+    assert_eq!(
+        status.frame_origins.get("hub").map(Vec::as_slice),
+        Some(&["https://dns.home.example.net".to_owned()][..])
+    );
+    fx.reload.abort();
+}

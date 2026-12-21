@@ -2841,6 +2841,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/companions/origins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * REQ: API-906 (#395) — console/shell origin diagnostics and per-companion `frame_origins`.
+         * @description Returns whether `[api] public_url` is set, each distinct console/shell origin with a bounded
+         *     resolution check, and the computed `frame_origins` per companion. Wildcard SANs remain excluded.
+         */
+        get: operations["companion_origins_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/companions/self": {
         parameters: {
             query?: never;
@@ -9882,7 +9903,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy";
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -10035,6 +10056,7 @@ export interface components {
             open: string;
             origin: string;
             pages: components["schemas"]["CompanionPageInfo"][];
+            paired?: boolean | null;
             product?: string | null;
             reason?: string | null;
             record?: string | null;
@@ -10115,6 +10137,19 @@ export interface components {
             /** Format: int64 */
             skewSeconds?: number | null;
             state: string;
+        };
+        /** @description One candidate console/shell origin and whether its host resolves locally or via DNS (#395). */
+        CompanionOriginCheck: {
+            origin: string;
+            resolves: boolean;
+        };
+        /** @description Answer of `GET /api/v1/companions/origins` (#395). */
+        CompanionOriginsStatus: {
+            consoleOrigins: components["schemas"]["CompanionOriginCheck"][];
+            frameOrigins: {
+                [key: string]: string[];
+            };
+            publicUrlSet: boolean;
         };
         /** @description A companion menu entry as exposed by `GET /api/v1/companions` and discovery manifests. */
         CompanionPageInfo: {
@@ -24752,6 +24787,35 @@ export interface operations {
             };
         };
     };
+    companion_origins_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Console and frame origin diagnostics. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionOriginsStatus"];
+                };
+            };
+            /** @description Admin session required; refused to agents and over the relay. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     companion_self: {
         parameters: {
             query?: never;
@@ -24770,7 +24834,7 @@ export interface operations {
                     "application/json": components["schemas"]["CompanionSelf"];
                 };
             };
-            /** @description Invalid, rotated, or removed companion token. */
+            /** @description Invalid, rotated, disabled, or removed companion token. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -24811,7 +24875,7 @@ export interface operations {
                     "application/json": components["schemas"]["CompanionEndedSessions"];
                 };
             };
-            /** @description Invalid, rotated, or removed companion token. */
+            /** @description Invalid, rotated, disabled, or removed companion token. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -24858,7 +24922,7 @@ export interface operations {
                     "application/json": components["schemas"]["CompanionEntitlementAnswer"];
                 };
             };
-            /** @description Invalid, rotated, or removed companion token. */
+            /** @description Invalid, rotated, disabled, or removed companion token. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -24909,7 +24973,7 @@ export interface operations {
                     "application/json": components["schemas"]["CompanionIntrospectAnswer"];
                 };
             };
-            /** @description Invalid, rotated, or removed companion token. */
+            /** @description Invalid, rotated, disabled, or removed companion token. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -24947,7 +25011,7 @@ export interface operations {
                     "application/json": components["schemas"]["CompanionKeys"];
                 };
             };
-            /** @description Invalid, rotated, or removed companion token. */
+            /** @description Invalid, rotated, disabled, or removed companion token. */
             401: {
                 headers: {
                     [name: string]: unknown;

@@ -593,6 +593,34 @@ impl CompanionAuthStore {
         Ok(())
     }
 
+    fn companion_principal(
+        comp_id: String,
+        token_id: &str,
+        scopes: BTreeSet<String>,
+        rotated_pull_only: bool,
+    ) -> Principal {
+        Principal {
+            user_id: 0,
+            username: format!("companion:{comp_id}"),
+            role: Role::Operator,
+            role_name: Role::Operator.as_str().to_owned(),
+            permissions: super::PermissionSet::preset(Role::Operator),
+            is_custom_role: false,
+            via: Via::Token {
+                id: token_id.to_owned(),
+            },
+            agent: None,
+            display: None,
+            relay: None,
+            session: None,
+            companion: Some(CompanionGrant {
+                companion_id: comp_id,
+                scopes,
+                rotated_pull_only,
+            }),
+        }
+    }
+
     /// Authenticates a `wdt_<id>_<secret>` bearer token (§7.14.5).
     pub(crate) fn authenticate_token(
         &self,
@@ -653,24 +681,12 @@ impl CompanionAuthStore {
                     // Within 24h window: allow reaching `POST /self/token/rotated` (which handles
                     // first pull -> 200 or second pull -> 409 token_already_pulled + revoke both).
                     // Every other route rejects `rotated_pull_only` with `401 token_rotated`.
-                    return Ok(Principal {
-                        user_id: 0,
-                        username: format!("companion:{comp_id}"),
-                        role: Role::Operator,
-                        role_name: Role::Operator.as_str().to_owned(),
-                        permissions: super::PermissionSet::preset(Role::Operator),
-                        is_custom_role: false,
-                        via: Via::Token { id: id.to_owned() },
-                        agent: None,
-                        display: None,
-                        relay: None,
-                        session: None,
-                        companion: Some(CompanionGrant {
-                            companion_id: comp_id.clone(),
-                            scopes: BTreeSet::new(),
-                            rotated_pull_only: true,
-                        }),
-                    });
+                    return Ok(Self::companion_principal(
+                        comp_id.clone(),
+                        id,
+                        BTreeSet::new(),
+                        true,
+                    ));
                 }
                 return Err(Problem::new(
                     Code::TokenRotated,
@@ -684,24 +700,7 @@ impl CompanionAuthStore {
                 entry.awaiting_pair = false;
                 save_tokens(state, &stored)?;
             }
-            return Ok(Principal {
-                user_id: 0,
-                username: format!("companion:{comp_id}"),
-                role: Role::Operator,
-                role_name: Role::Operator.as_str().to_owned(),
-                permissions: super::PermissionSet::preset(Role::Operator),
-                is_custom_role: false,
-                via: Via::Token { id: id.to_owned() },
-                agent: None,
-                display: None,
-                relay: None,
-                session: None,
-                companion: Some(CompanionGrant {
-                    companion_id: comp_id,
-                    scopes,
-                    rotated_pull_only: false,
-                }),
-            });
+            return Ok(Self::companion_principal(comp_id, id, scopes, false));
         }
         for tomb in &stored.tombstones {
             if tomb.expires_at > now

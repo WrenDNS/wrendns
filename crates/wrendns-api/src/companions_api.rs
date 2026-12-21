@@ -135,6 +135,23 @@ pub struct CompanionsList {
     pub home_domain: Option<String>,
 }
 
+/// One candidate console/shell origin and whether its host resolves locally or via DNS (#395).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionOriginCheck {
+    pub origin: String,
+    pub resolves: bool,
+}
+
+/// Answer of `GET /api/v1/companions/origins` (#395).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionOriginsStatus {
+    pub public_url_set: bool,
+    pub console_origins: Vec<CompanionOriginCheck>,
+    pub frame_origins: BTreeMap<String, Vec<String>>,
+}
+
 /// Request body of `POST /api/v1/companions/discover`.
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -807,6 +824,7 @@ pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
 /// Admin write/discovery/token/key-rotation routes.
 pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
+        .route("/api/v1/companions/origins", get(companion_origins_status))
         .route("/api/v1/companions/discover", post(discover_companion))
         .route(
             "/api/v1/companions/keys/rotate",
@@ -1024,6 +1042,24 @@ pub(crate) async fn delete_companion(
     let detail = serde_json::json!({ "id": id, "keepRecord": q.keep_record });
     st.auth.record(&actor, "companion.removed", &id, &detail);
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// REQ: API-906 (#395) — console/shell origin diagnostics and per-companion `frame_origins`.
+///
+/// Returns whether `[api] public_url` is set, each distinct console/shell origin with a bounded
+/// resolution check, and the computed `frame_origins` per companion. Wildcard SANs remain excluded.
+#[utoipa::path(get, path = "/api/v1/companions/origins", tag = "config",
+    responses(
+        (status = 200, body = CompanionOriginsStatus, description = "Console and frame origin diagnostics."),
+        (status = 403, body = Problem, description = "Admin session required; refused to agents and over the relay.")
+    ))]
+pub(crate) async fn companion_origins_status(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionOriginsStatus>, Problem> {
+    let _p = require_admin_session(&ext)?;
+    let status = st.backend.companion_origins_status().await?;
+    Ok(Json(status))
 }
 
 /// REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.

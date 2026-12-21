@@ -2967,7 +2967,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 281 with DSC-918's /cmdb/export (T31.9c).
     // 283 with AGT-904's /assistant/settings and /assistant/usage (T59.2).
     // 284 with CLD-919's /dns-providers/{name}/records/release (release, the inverse of adopt).
-    assert_eq!(paths.len(), 284);
+    // 285 with API-906's /companions/origins (#395).
+    assert_eq!(paths.len(), 285);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
