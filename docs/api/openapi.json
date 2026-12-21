@@ -16311,7 +16311,7 @@
           {
             "name": "client",
             "in": "query",
-            "description": "A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or\nseveral addresses of one device, comma-separated. Repeat it for each device: two to eight. Two\ndevices may not name the same address; only addresses written out are compared (a router name or\nworkload is not resolved for that check).",
+            "description": "A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or\nseveral addresses of one device, comma-separated. Repeat it for each device: two to eight. Two\ndevices may not resolve to the same address (router names and Kubernetes workloads are resolved\nto their addresses in the window for that check).",
             "required": false,
             "schema": {
               "type": "array",

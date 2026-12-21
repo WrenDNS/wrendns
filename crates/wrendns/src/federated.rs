@@ -2385,6 +2385,16 @@ impl Backend for Federated {
         Ok(page)
     }
 
+    // REQ: OBS-907 (#352) — resolves router names and workloads using this node's tables.
+    fn resolve_client_addresses(
+        &self,
+        client: &str,
+        from_us: u64,
+        to_us: u64,
+    ) -> Result<Vec<IpAddr>, Problem> {
+        self.local.resolve_client_addresses(client, from_us, to_us)
+    }
+
     fn explain(&self, p: &ExplainParams) -> Result<Explanation, Problem> {
         self.local.explain(p)
     }

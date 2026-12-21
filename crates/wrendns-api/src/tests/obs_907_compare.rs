@@ -53,6 +53,8 @@ struct Log {
     slow: Option<(String, Duration)>,
     /// A device whose first page is empty but has a cursor (a workload filter can answer so).
     empty_first: Option<String>,
+    /// REQ: OBS-907 (#352) — optional resolved addresses for router names / workloads.
+    resolved: std::collections::BTreeMap<String, Vec<IpAddr>>,
 }
 
 impl Backend for Log {
@@ -135,6 +137,34 @@ impl Backend for Log {
             client_truncated: false,
             location_unavailable: None,
         })
+    }
+    fn resolve_client_addresses(
+        &self,
+        client: &str,
+        _from_us: u64,
+        _to_us: u64,
+    ) -> Result<Vec<IpAddr>, Problem> {
+        let mut out = Vec::new();
+        for t in client.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            let key = t.to_ascii_lowercase();
+            let ips = if let Some(mapped) = self.resolved.get(&key) {
+                mapped.clone()
+            } else if let Ok(ip) = t.parse::<IpAddr>() {
+                vec![ip]
+            } else {
+                Vec::new()
+            };
+            for ip in ips {
+                let ip = match ip {
+                    IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+                    IpAddr::V4(v4) => IpAddr::V4(v4),
+                };
+                if !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
+        }
+        Ok(out)
     }
     fn explain(&self, p: &ExplainParams) -> Result<Explanation, Problem> {
         self.fake.explain(p)
@@ -221,6 +251,7 @@ fn log(rows: Vec<QueryRow>) -> Log {
         missing: Vec::new(),
         slow: None,
         empty_first: None,
+        resolved: std::collections::BTreeMap::new(),
     }
 }
 
@@ -759,4 +790,61 @@ async fn obs_907_compare_refuses_a_bad_token_before_reading_and_a_busy_one_with_
     assert_eq!(busy.code, crate::problem::Code::CompareBusy);
     assert_eq!(busy.retry_after, Some(8));
     drop(held);
+}
+
+#[tokio::test]
+async fn obs_907_compare_rejects_resolved_overlap_and_allows_distinct_devices() {
+    let mut l = log(fixture());
+    l.resolved
+        .insert("hostname:laptop".into(), vec![A.parse().unwrap()]);
+    l.resolved
+        .insert("hostname:phone".into(), vec![B.parse().unwrap()]);
+    l.resolved.insert(
+        "media/deploy/app".into(),
+        vec!["10.42.0.5".parse().unwrap()],
+    );
+    let (app, _) = with_log(l);
+    // Router name + matching literal IPv4.
+    let (st, _, v) = get(
+        &app,
+        &format!("/api/v1/queries/compare?client=hostname:laptop&client={A}"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let d = v["detail"].as_str().unwrap();
+    assert!(
+        d.contains("hostname:laptop") && d.contains(A),
+        "detail should name both tokens and the shared IP: {v}"
+    );
+    // Router name + matching IPv4-mapped IPv6.
+    let (st, _, v) = get(
+        &app,
+        &format!("/api/v1/queries/compare?client=hostname:laptop&client=::ffff:{A}"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let d = v["detail"].as_str().unwrap();
+    assert!(
+        d.contains("hostname:laptop") && d.contains(&format!("::ffff:{A}")) && d.contains(A),
+        "detail should name both tokens and the canonical IP: {v}"
+    );
+    // Workload + one of its pod addresses.
+    let (st, _, v) = get(
+        &app,
+        "/api/v1/queries/compare?client=media/deploy/app&client=10.42.0.5",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    let d = v["detail"].as_str().unwrap();
+    assert!(
+        d.contains("media/deploy/app") && d.contains("10.42.0.5"),
+        "detail should name both tokens: {v}"
+    );
+    // Distinct resolved devices are accepted.
+    let (st, _, v) = get(
+        &app,
+        "/api/v1/queries/compare?client=hostname:laptop&client=hostname:phone",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
 }
