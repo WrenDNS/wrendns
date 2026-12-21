@@ -258,10 +258,18 @@ impl Runtime {
 
         let proposed_name = Some(parsed.host.clone());
         let hosts = HostsIndex::read_blocking(cfg).await;
+        let zones = ZoneIndex::read_blocking(cfg).await;
         // A device name is information only: it loses to the companion and never refuses.
-        let name_holder =
-            check_name_holder(&parsed.host, &typed_addrs, cfg, file_cfg, None, &hosts)
-                .or_else(|| device_holder(&parsed.host, device_names));
+        let name_holder = check_name_holder(
+            &parsed.host,
+            &typed_addrs,
+            cfg,
+            file_cfg,
+            None,
+            &hosts,
+            &zones,
+        )
+        .or_else(|| device_holder(&parsed.host, device_names));
 
         Ok(CompanionDiscovery {
             status: raw.status,
@@ -457,19 +465,55 @@ struct RawDiscovery {
 }
 
 /// Collects every IP address bound or advertised by this node and its cluster peers so companion
-/// upstreams/addresses can never target a WrenDNS node (§7.2, §8.2).
+/// upstreams/addresses can never target a WrenDNS node (§7.2, §8.2). Expands unspecified
+/// listeners (`0.0.0.0` to IPv4 host addresses, `::` to IPv4 and IPv6 host addresses, #341).
 pub(crate) fn member_ips_of(src: &Sources) -> Vec<IpAddr> {
     let cfg = src.config.load();
+    let needs_host = cfg.api.listen.ip().is_unspecified()
+        || cfg.listen.iter().any(|l| l.addr.ip().is_unspecified());
+    let host_addrs: Vec<IpAddr> = if needs_host {
+        wrendns_net::local_addrs()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| a.ip)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    member_ips_with_host(&cfg, src.cluster.as_deref(), &host_addrs)
+}
+
+pub(crate) fn member_ips_with_host(
+    cfg: &Config,
+    cluster: Option<&wrendns_cluster::net::Cluster>,
+    host_addrs: &[IpAddr],
+) -> Vec<IpAddr> {
     let mut ips = BTreeSet::new();
-    if !cfg.api.listen.ip().is_unspecified() {
-        ips.insert(cfg.api.listen.ip());
-    }
+    let mut any_v4 = false;
+    let mut any_v6 = false;
+    let mut add_listener = |ip: IpAddr| {
+        if ip.is_unspecified() {
+            if ip.is_ipv4() {
+                any_v4 = true;
+            } else {
+                any_v6 = true;
+            }
+        } else {
+            ips.insert(ip);
+        }
+    };
+    add_listener(cfg.api.listen.ip());
     for l in &cfg.listen {
-        if !l.addr.ip().is_unspecified() {
-            ips.insert(l.addr.ip());
+        add_listener(l.addr.ip());
+    }
+    if any_v4 || any_v6 {
+        for &ip in host_addrs {
+            if !ip.is_unspecified() && (any_v6 || ip.is_ipv4()) {
+                ips.insert(ip);
+            }
         }
     }
-    if let Some(c) = src.cluster.as_deref() {
+    if let Some(c) = cluster {
         for a in &c.identity.meta.advertise {
             if let Some(ip) = parse_advertise_ip(a) {
                 ips.insert(ip);
@@ -1557,8 +1601,9 @@ fn classify_health(status: u16, body: &[u8], now: i64) -> Option<HealthReading> 
 }
 
 /// REQ: API-906 (T31.20, §7.3, §7.14.12 P3) — checks whether `host` is already held by a
-/// companion, zone, configured record, hosts-file name, or node name, and whether an ordinary API
-/// `RECORD` matches `typed_addrs` and can be adopted atomically.
+/// companion, configured record, hosts-file name, zone (inline or zone file), or node name, and
+/// whether an ordinary API `RECORD` matches `typed_addrs` and can be adopted atomically.
+/// Precedence mirrors DNS resolution (`policy.local` before `policy.zones`).
 pub(crate) fn check_name_holder(
     host: &str,
     typed_addrs: &[IpAddr],
@@ -1566,6 +1611,7 @@ pub(crate) fn check_name_holder(
     file_cfg: &Config,
     ignore_companion_id: Option<&str>,
     hosts: &HostsIndex,
+    zones: &ZoneIndex,
 ) -> Option<CompanionNameHolder> {
     let target = host.trim_end_matches('.').to_ascii_lowercase();
 
@@ -1580,20 +1626,6 @@ pub(crate) fn check_name_holder(
             return Some(CompanionNameHolder {
                 kind: "companion".to_owned(),
                 detail: format!("managed by companion `{}`", c.label),
-                adoptable: false,
-            });
-        }
-    }
-
-    for z in &cfg.zone {
-        if z.name.as_str().eq_ignore_ascii_case(&target)
-            || z.record
-                .iter()
-                .any(|r| r.name.as_str().eq_ignore_ascii_case(&target))
-        {
-            return Some(CompanionNameHolder {
-                kind: "zone".to_owned(),
-                detail: format!("authoritative zone `{}` holds this name", z.name),
                 adoptable: false,
             });
         }
@@ -1628,14 +1660,28 @@ pub(crate) fn check_name_holder(
         })
         .collect();
     if !api_recs.is_empty() {
-        let adoptable = is_adoptable_record_set(&api_recs, typed_addrs);
+        let mut adoptable = is_adoptable_record_set(&api_recs, typed_addrs);
+        let co_holder = if adoptable {
+            hosts
+                .holder(&target)
+                .map(|f| format!("the hosts file `{f}`"))
+                .or_else(|| zones.holder(&target))
+        } else {
+            None
+        };
+        if co_holder.is_some() {
+            adoptable = false;
+        }
+        let detail = if adoptable {
+            "existing local A/AAAA record with matching address (can be adopted)".to_owned()
+        } else if let Some(other) = co_holder {
+            format!("existing local A/AAAA record matches, but {other} also holds this name")
+        } else {
+            "existing local DNS record holds this name".to_owned()
+        };
         return Some(CompanionNameHolder {
             kind: "record".to_owned(),
-            detail: if adoptable {
-                "existing local A/AAAA record with matching address (can be adopted)".to_owned()
-            } else {
-                "existing local DNS record holds this name".to_owned()
-            },
+            detail,
             adoptable,
         });
     }
@@ -1645,6 +1691,14 @@ pub(crate) fn check_name_holder(
         return Some(CompanionNameHolder {
             kind: "hosts".to_owned(),
             detail: format!("the hosts file `{file}` holds this name"),
+            adoptable: false,
+        });
+    }
+
+    if let Some(detail) = zones.holder(&target) {
+        return Some(CompanionNameHolder {
+            kind: "zone".to_owned(),
+            detail,
             adoptable: false,
         });
     }
@@ -1733,6 +1787,119 @@ impl HostsIndex {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ZoneEntry {
+    apex: String,
+    grouped: bool,
+    file: Option<String>,
+    records: Vec<(String, Option<IpAddr>)>,
+}
+
+/// Normalized authoritative `[[zone]]` records (both `z.file` parsed with [`crate::import::parse_zone`]
+/// and inline `z.record`), ordered most-specific apex first and group-scoped before global to match
+/// `policy.zones` resolution (#341).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ZoneIndex(Vec<ZoneEntry>);
+
+fn normalize_zone_owner(name: &str, apex: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed == "@" {
+        return apex.to_owned();
+    }
+    if let Some(abs) = trimmed.strip_suffix('.') {
+        return abs.to_ascii_lowercase();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == apex || lower.ends_with(&format!(".{apex}")) {
+        lower
+    } else {
+        format!("{lower}.{apex}")
+    }
+}
+
+impl ZoneIndex {
+    pub(crate) fn read(cfg: &Config) -> Self {
+        let mut zones: Vec<ZoneEntry> = cfg
+            .zone
+            .iter()
+            .map(|z| {
+                let apex = z.name.as_str().trim_end_matches('.').to_ascii_lowercase();
+                let mut records = Vec::new();
+                if let Some(path) = z.file.as_deref()
+                    && let Ok(text) = std::fs::read_to_string(path)
+                {
+                    let parsed = crate::import::parse_zone(&text, Some(&apex));
+                    for r in parsed.records {
+                        records.push((
+                            r.name.trim_end_matches('.').to_ascii_lowercase(),
+                            r.value.parse::<IpAddr>().ok(),
+                        ));
+                    }
+                }
+                for r in &z.record {
+                    records.push((
+                        normalize_zone_owner(r.name.as_str(), &apex),
+                        r.value.as_str().parse::<IpAddr>().ok(),
+                    ));
+                }
+                ZoneEntry {
+                    apex,
+                    grouped: !z.groups.is_empty(),
+                    file: z.file.as_ref().map(|f| f.as_str().to_owned()),
+                    records,
+                }
+            })
+            .collect();
+        zones.sort_by(|a, b| {
+            let a_labels = a.apex.split('.').count();
+            let b_labels = b.apex.split('.').count();
+            b_labels
+                .cmp(&a_labels)
+                .then_with(|| b.apex.len().cmp(&a.apex.len()))
+                .then_with(|| b.grouped.cmp(&a.grouped))
+        });
+        Self(zones)
+    }
+
+    /// The same read, off the async runtime's threads.
+    pub(crate) async fn read_blocking(cfg: &Arc<Config>) -> Self {
+        let cfg = Arc::clone(cfg);
+        tokio::task::spawn_blocking(move || Self::read(&cfg))
+            .await
+            .unwrap_or_default()
+    }
+
+    fn holder(&self, target: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|z| z.apex == target || z.records.iter().any(|(n, _)| n == target))
+            .map(|z| match &z.file {
+                Some(file) if z.apex != target => {
+                    format!(
+                        "authoritative zone `{}` (including `{file}`) holds this name",
+                        z.apex
+                    )
+                }
+                _ => format!("authoritative zone `{}` holds this name", z.apex),
+            })
+    }
+
+    fn addresses(&self, target: &str) -> Vec<IpAddr> {
+        for z in &self.0 {
+            let ips: Vec<IpAddr> = z
+                .records
+                .iter()
+                .filter(|(n, _)| n == target)
+                .filter_map(|(_, ip)| *ip)
+                .collect();
+            if !ips.is_empty() {
+                return ips;
+            }
+        }
+        Vec::new()
+    }
+}
+
 /// Whether `c` is new or has a different upstream, address or record than the entry of the same
 /// id in `before`. Only such an entry is checked against the clash rule and the member rule, so
 /// one stale line never blocks a write that does not touch the name.
@@ -1747,16 +1914,19 @@ pub(crate) fn is_moved(before: &Config, c: &CompanionConfig) -> bool {
 /// How long the lookups of one registry write may take together.
 const NAME_LOOKUP_BUDGET: Duration = Duration::from_secs(5);
 
-/// Every address this node itself would answer for `host`: configured and zone records, hosts-file
-/// lines, the managed names of the other companions.
-fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex) -> Vec<IpAddr> {
-    let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(host);
+/// Every address this node itself would answer for `host`: `policy.local` (`cfg.record`,
+/// managed names of other companions, hosts-file lines) wins before `policy.zones` (#341).
+pub(crate) fn local_addresses(
+    host: &str,
+    cfg: &Config,
+    ignore_id: &str,
+    hosts: &HostsIndex,
+    zones: &ZoneIndex,
+) -> Vec<IpAddr> {
+    let target = host.trim_end_matches('.').to_ascii_lowercase();
+    let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(&target);
     let mut out = Vec::new();
-    let records = cfg
-        .record
-        .iter()
-        .chain(cfg.zone.iter().flat_map(|z| z.record.iter()));
-    for r in records.filter(|r| same(r.name.as_str())) {
+    for r in cfg.record.iter().filter(|r| same(r.name.as_str())) {
         if let Ok(ip) = r.value.as_str().parse::<IpAddr>() {
             out.push(ip);
         }
@@ -1769,15 +1939,18 @@ fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex
             out.extend(c.address.iter().copied());
         }
     }
-    out.extend(hosts.addresses(&host.to_ascii_lowercase()));
+    out.extend(hosts.addresses(&target));
+    if out.is_empty() {
+        out.extend(zones.addresses(&target));
+    }
     out
 }
 
 /// REQ: API-906 (T31.20 AC 3, section 7.2) — "same host is refused, by address": for every new or
 /// moved entry, whether or not an address is typed, the name is refused when this node's own data
-/// (records, hosts files, managed names) or a lookup through the node's resolver gives a member's
-/// address or an address of a refused class. The resolver keeps an answer that is one of this
-/// node's own listener addresses, which the fetch resolver would strip. The lookups run together
+/// (records, hosts files, zones, managed names) or a lookup through the node's resolver gives a
+/// member's address or an address of a refused class. The resolver keeps an answer that is one of
+/// this node's own listener addresses, which the fetch resolver would strip. The lookups run together
 /// under one time budget before the write lock is taken; a name that does not resolve, or a budget
 /// that runs out, is accepted. The check is point-in-time: the connect checks the address again at
 /// every probe, and a name that moves afterwards is refused there.
@@ -1786,13 +1959,14 @@ async fn check_names_not_members(
     before: &Config,
     member_ips: &[IpAddr],
     hosts: &HostsIndex,
+    zones: &ZoneIndex,
 ) -> Result<(), Problem> {
     let mut lookups = tokio::task::JoinSet::new();
     for c in companions.iter().filter(|c| is_moved(before, c)) {
         let Some(host) = c.upstream_host() else {
             continue;
         };
-        for ip in local_addresses(&host, before, c.id.as_str(), hosts) {
+        for ip in local_addresses(&host, before, c.id.as_str(), hosts, zones) {
             check_target_ip(ip, member_ips).map_err(|p| {
                 Problem::new(
                     p.code,
@@ -2207,15 +2381,11 @@ pub(crate) fn code_from_wire_for_test(code: Option<&str>) -> Code {
 async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Result<(), Problem> {
     // The name checks need the network, so they run before the write lock is taken (a lookup never
     // holds up other writers) and against the configuration read now. An edit never moves a name.
-    let hosts = HostsIndex::read_blocking(&src.config.load_full()).await;
+    let cfg_now = src.config.load_full();
+    let hosts = HostsIndex::read_blocking(&cfg_now).await;
+    let zones = ZoneIndex::read_blocking(&cfg_now).await;
     if let Write::Replace { companions, .. } = &write {
-        check_names_not_members(
-            companions,
-            &src.config.load_full(),
-            &member_ips_of(src),
-            &hosts,
-        )
-        .await?;
+        check_names_not_members(companions, &cfg_now, &member_ips_of(src), &hosts, &zones).await?;
     }
     let _guard = src.config_writes.lock().await;
     if let Some(p) = crate::rollout::surface::pinned_problem(src) {
@@ -2368,6 +2538,7 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
                 &file_cfg,
                 Some(c.id.as_str()),
                 &hosts,
+                &zones,
             )
         {
             return Err(Problem::new(

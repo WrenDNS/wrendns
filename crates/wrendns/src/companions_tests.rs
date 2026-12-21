@@ -2318,3 +2318,120 @@ async fn api_906_cld_912_licensed_companion_entitlement_lifecycle_end_to_end() {
         Code::CompanionNotLicensed
     );
 }
+
+/// REQ: API-906 (#341) — `member_ips_with_host` expands `0.0.0.0` to IPv4 host addresses and `::`
+/// to both IPv4 and IPv6 host addresses while ignoring unspecified addresses.
+#[test]
+fn api_906_member_ips_expand_wildcard_listeners() {
+    let v4_host: IpAddr = "192.0.2.10".parse().unwrap();
+    let v6_host: IpAddr = "2001:db8::10".parse().unwrap();
+    let host_addrs = [v4_host, v6_host, "0.0.0.0".parse().unwrap()];
+
+    let mut cfg = Config::default();
+    cfg.api.listen = "0.0.0.0:8080".parse().unwrap();
+    cfg.listen.clear();
+    let v4_only = crate::companions::member_ips_with_host(&cfg, None, &host_addrs);
+    assert!(v4_only.contains(&v4_host));
+    assert!(!v4_only.contains(&v6_host));
+    assert!(!v4_only.contains(&"0.0.0.0".parse::<IpAddr>().unwrap()));
+
+    cfg.api.listen = "[::]:8080".parse().unwrap();
+    let dual = crate::companions::member_ips_with_host(&cfg, None, &host_addrs);
+    assert!(dual.contains(&v4_host));
+    assert!(dual.contains(&v6_host));
+}
+
+/// REQ: API-906, DNS-010 (#341) — `ZoneIndex` parses `z.file` and normalizes relative/`@` inline
+/// zone records; `policy.local` answers before `policy.zones`; and P3 `adoptable` stays `false`
+/// when a hosts file or zone also holds the name.
+#[test]
+fn api_906_zone_file_holders_precedence_and_adoptable_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let zone_path = dir.path().join("lab.zone");
+    std::fs::write(
+        &zone_path,
+        "$ORIGIN lab.example.\n$TTL 300\nhub IN A 192.0.2.77\n@ IN A 192.0.2.70\n",
+    )
+    .unwrap();
+    let hosts_path = dir.path().join("hosts");
+    std::fs::write(&hosts_path, "192.0.2.88 shared.lab.example\n").unwrap();
+
+    let cfg_toml = format!(
+        r#"
+[[record]]
+name = "hub.lab.example"
+type = "A"
+value = "192.0.2.55"
+
+[[record]]
+name = "shared.lab.example"
+type = "A"
+value = "192.0.2.88"
+
+[[zone]]
+name = "lab.example"
+file = "{}"
+record = [
+  {{ name = "rel", type = "A", value = "192.0.2.91" }},
+  {{ name = "@", type = "A", value = "192.0.2.90" }},
+]
+
+[local]
+hosts_files = ["{}"]
+"#,
+        zone_path.display(),
+        hosts_path.display()
+    );
+    let cfg: Config = toml::from_str(&cfg_toml).unwrap();
+    let file_cfg = Config::default();
+    let hosts = crate::companions::HostsIndex::read(&cfg);
+    let zones = crate::companions::ZoneIndex::read(&cfg);
+    let hub_ip: IpAddr = "192.0.2.55".parse().unwrap();
+
+    // Relative inline zone record is caught as a zone holder.
+    let rel = crate::companions::check_name_holder(
+        "rel.lab.example",
+        &["192.0.2.91".parse().unwrap()],
+        &cfg,
+        &file_cfg,
+        None,
+        &hosts,
+        &zones,
+    )
+    .expect("relative zone record holds name");
+    assert_eq!(rel.kind, "zone");
+    assert!(!rel.adoptable);
+
+    // Zone-file name shadowed by local record: local wins in local_addresses, and P3 adoptable is
+    // guarded to false because the zone file also holds the name.
+    assert_eq!(
+        crate::companions::local_addresses("hub.lab.example", &cfg, "", &hosts, &zones),
+        vec![hub_ip]
+    );
+    let hub = crate::companions::check_name_holder(
+        "hub.lab.example",
+        &[hub_ip],
+        &cfg,
+        &file_cfg,
+        None,
+        &hosts,
+        &zones,
+    )
+    .expect("hub held by record and zone");
+    assert_eq!(hub.kind, "record");
+    assert!(!hub.adoptable, "zone-file co-holder blocks P3 adoption");
+
+    // Local record also held by hosts file -> P3 adoptable guarded to false.
+    let shared = crate::companions::check_name_holder(
+        "shared.lab.example",
+        &["192.0.2.88".parse().unwrap()],
+        &cfg,
+        &file_cfg,
+        None,
+        &hosts,
+        &zones,
+    )
+    .expect("shared held by record and hosts");
+    assert_eq!(shared.kind, "record");
+    assert!(!shared.adoptable, "hosts-file co-holder blocks P3 adoption");
+}
