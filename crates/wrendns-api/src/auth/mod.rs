@@ -16,8 +16,8 @@ pub mod roles_api;
 pub mod routes;
 
 pub use companion::{
-    CompanionEndedEntry, CompanionGrant, CompanionTokenPolicy, companion_allows, companion_sid,
-    normalize_pass_ip, valid_nonce,
+    CompanionEndedEntry, CompanionGrant, CompanionTokenPolicy, CompanionTokenState,
+    companion_allows, companion_sid, normalize_pass_ip, valid_nonce,
 };
 pub use hosted::{
     HOSTED_PROVIDER_ID, HostClass, HostedProviderConfig, ListenerMeta, RelayedSni, SessionAuthKind,
@@ -1874,6 +1874,14 @@ impl Auth {
         policies: std::collections::BTreeMap<String, CompanionTokenPolicy>,
     ) -> Result<(), Problem> {
         self.companions.sync_companions(&self.state, policies)
+    }
+
+    /// REQ: API-906 (#397) — pairing state of every stored companion token.
+    #[must_use]
+    pub fn companion_token_states(
+        &self,
+    ) -> std::collections::BTreeMap<String, CompanionTokenState> {
+        self.companions.token_states(&self.state)
     }
 
     /// REQ: API-906 (T31.21) — updates a companion's granted scopes without rotating its token.

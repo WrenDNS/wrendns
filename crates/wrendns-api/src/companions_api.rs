@@ -113,6 +113,8 @@ pub struct CompanionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert: Option<CompanionCertInfo>,

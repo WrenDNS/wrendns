@@ -42,6 +42,7 @@ fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
         cert_warn_days: None,
         header_timeout_s: Some(30),
         enabled: Some(enabled),
+        paired: None,
         product: None,
         cert: None,
         skew_seconds: None,
@@ -693,6 +694,49 @@ async fn api_906_disabled_companion_refuses_active_and_rotated_tokens() {
     )
     .await;
     assert_eq!(s_ok, StatusCode::OK);
+}
+
+// REQ: API-906 (#397) — a newly issued token stays `AwaitingPair` (preserved across member-removal
+// rotation) until the companion authenticates once with the active token, switching to `Paired`.
+#[tokio::test]
+async fn api_906_awaiting_pair_lifecycle_and_rotation() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![sample_entry("xdr", "viewer", true)];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let _tok = app
+        .auth
+        .issue_companion_token("xdr", &["companion:self".into()], now)
+        .unwrap();
+    assert_eq!(
+        app.auth.companion_token_states().get("xdr"),
+        Some(&auth::CompanionTokenState::AwaitingPair)
+    );
+    let rotated = app
+        .auth
+        .rotate_companion_token_on_member_removal("xdr", &["companion:self".into()], now)
+        .unwrap()
+        .expect("rotated token");
+    assert_eq!(
+        app.auth.companion_token_states().get("xdr"),
+        Some(&auth::CompanionTokenState::AwaitingPair),
+        "rotation preserves awaiting_pair until the companion authenticates with the active token"
+    );
+    let (s_ok, _, _) = send(
+        &app,
+        Request::get("/api/v1/companions/self")
+            .header(header::AUTHORIZATION, format!("Bearer {rotated}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s_ok, StatusCode::OK);
+    assert_eq!(
+        app.auth.companion_token_states().get("xdr"),
+        Some(&auth::CompanionTokenState::Paired)
+    );
 }
 
 // REQ: API-906 (T31.21 AC 4a; §7.14.2, §7.14.6) — ended-sessions ring records logout, role change,

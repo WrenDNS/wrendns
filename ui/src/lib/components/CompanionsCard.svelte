@@ -14,6 +14,7 @@
   let error = $state<unknown>(null);
   let adding = $state(false);
   let removing = $state<S['CompanionEntry'] | null>(null);
+  let reissuing = $state<S['CompanionEntry'] | null>(null);
   let keepRecord = $state(false);
   let busy = $state(false);
   let pairingBundle = $state<S['CompanionPairingBundle'] | null>(null);
@@ -154,15 +155,19 @@
     }
   }
 
+  async function refreshList() {
+    try {
+      const res = await api.companions();
+      list = res;
+      error = null;
+      window.dispatchEvent(new CustomEvent('wrendns:companions-changed'));
+    } catch (e) {
+      error = e;
+    }
+  }
+
   function load() {
-    api
-      .companions()
-      .then((res) => {
-        list = res;
-        error = null;
-        window.dispatchEvent(new CustomEvent('wrendns:companions-changed'));
-      })
-      .catch((e) => (error = e));
+    void refreshList();
     api
       .cloudStatus()
       .then((res) => {
@@ -329,12 +334,22 @@
     pages = [{ id: 'home', label: 'Overview', path: '/' }];
   }
 
+  function requestPairing(c: S['CompanionEntry']) {
+    if (c.paired && (c.state === 'available' || c.state === 'degraded') && c.reason !== 'pairing_needed') {
+      reissuing = c;
+      return;
+    }
+    void issuePairing(c);
+  }
+
   async function issuePairing(c: S['CompanionEntry']) {
     busy = true;
     error = null;
     rotatedNote = '';
+    reissuing = null;
     try {
       pairingBundle = await api.issueCompanionToken(c.id);
+      await refreshList();
     } catch (e) {
       error = e;
     } finally {
@@ -394,6 +409,20 @@
         <button class="link small" onclick={() => (pairingBundle = null)}>Done</button>
       </div>
       <pre class="mono small">{JSON.stringify(pairingBundle, null, 2)}</pre>
+    </div>
+  {/if}
+
+  {#if reissuing}
+    <div class="notice warn" role="region" data-testid="companion-reissue-confirm">
+      <p>
+        Issue a new pairing bundle for <strong>{reissuing.label}</strong>? Its current token will stop working immediately until the new bundle is imported on the companion.
+      </p>
+      <div class="row">
+        <button class="danger small" disabled={busy} onclick={() => reissuing && issuePairing(reissuing)} data-testid="companion-reissue-go">
+          Issue new bundle
+        </button>
+        <button class="small" disabled={busy} onclick={() => (reissuing = null)}>Cancel</button>
+      </div>
     </div>
   {/if}
 
@@ -631,19 +660,19 @@
               </td>
               <td class="small">
                 <span class="badge">{c.enabled === false ? 'disabled' : c.state}</span>
-                {#if c.reason}<div class="muted">{c.reason}</div>{/if}
+                {#if c.reason}<div class="muted">{c.reason === 'pairing_needed' ? 'needs pairing' : c.reason}</div>{/if}
                 {#if c.skewSeconds != null && Math.abs(c.skewSeconds) > 30}
                   <div class="muted">Clock skew: {c.skewSeconds} s</div>
                 {/if}
                 {#each c.nodes ?? [] as n (n.node)}
                   <div class="muted" data-testid={`companion-node-${c.id}-${n.node}`}>
-                    {n.node}: {n.state}{#if n.reason} ({n.reason}){/if}
+                    {n.node}: {n.state}{#if n.reason} ({n.reason === 'pairing_needed' ? 'needs pairing' : n.reason}){/if}
                   </div>
                 {/each}
               </td>
               <td class="small mono">{c.open}</td>
               <td class="num nowrap">
-                <button class="link small" disabled={busy} onclick={() => issuePairing(c)} data-testid={`companion-token-${c.id}`}>
+                <button class="link small" disabled={busy} onclick={() => requestPairing(c)} data-testid={`companion-token-${c.id}`}>
                   Pairing bundle
                 </button>
                 <button class="link small" disabled={busy} onclick={() => startEdit(c.id)} data-testid={`companion-edit-${c.id}`}>
