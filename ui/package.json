@@ -20,18 +20,18 @@
     "test:e2e:oidc": "playwright test --grep @oidc tests/e2e/1-ui.spec.ts tests/e2e/3-oidc.spec.ts"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1",
-    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@playwright/test": "^1.66.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tsconfig/svelte": "^5.0.9",
     "openapi-typescript": "^7.13.0",
-    "svelte": "^5.59.2",
-    "svelte-check": "^4.7.9",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
     "typescript": "^5.9.3",
-    "vite": "^8.4.0"
+    "vite": "^8.4.4"
   },
   "dependencies": {
-    "@fontsource-variable/figtree": "5.3.0",
-    "@fontsource/ibm-plex-mono": "5.3.0",
+    "@fontsource-variable/figtree": "5.3.1",
+    "@fontsource/ibm-plex-mono": "5.3.2",
     "uplot": "^1.6.32"
   }
 }
