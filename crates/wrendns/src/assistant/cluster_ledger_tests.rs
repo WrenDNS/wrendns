@@ -101,7 +101,7 @@ fn agt_904_ledger_persists_across_restart_and_settles_orphans() {
             .reserve_primary(&state, now, "alice", 2 * NANO, caps, "node-a", None)
             .unwrap();
         assert_eq!(
-            books.settle_primary(&state, now, id1, Some(NANO / 2)),
+            books.settle_primary(&state, now, id1, "node-a", Some(NANO / 2)),
             NANO / 2
         );
         let _orphan = books
@@ -185,7 +185,7 @@ fn agt_904_ledger_replicates_in_node_managed_and_survives_promotion() {
     let id1 = books_a
         .reserve_primary(&state_a, now, "alice", 2 * NANO, caps, "node-a", None)
         .unwrap();
-    books_a.settle_primary(&state_a, now, id1, Some(NANO));
+    books_a.settle_primary(&state_a, now, id1, "node-a", Some(NANO));
     let _open = books_a
         .reserve_primary(&state_a, now, "bob", NANO / 2, caps, "node-a", None)
         .unwrap();
@@ -488,4 +488,126 @@ async fn agt_904_cluster_rpc_reserves_settles_refuses_and_falls_back_to_allowanc
         "expected Refusal::Allowance, got {offline_call:?}"
     );
     assert_eq!(fake2.count(), 1, "refused offline call must not hit fake2");
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn agt_904_cluster_rpc_binds_reservations_to_peer_and_clamps_cost() {
+    let p_dir = tempfile::tempdir().unwrap();
+    let pair =
+        crate::secrets_api_tests::pair(crate::build_info::VERSION, crate::build_info::VERSION)
+            .await;
+    let (mut p_src_val, p_state) = {
+        let (s, st) = make_sources(p_dir.path(), assistant_cfg(true, Some(10.0), Some(2.0)));
+        (Arc::try_unwrap(s).ok().unwrap(), st)
+    };
+    p_src_val.cluster = Some(Arc::clone(&pair.primary));
+    let p_src = Arc::new(p_src_val);
+    let now = now_unix();
+    let primary_id = pair.primary.identity.meta.node_id.clone();
+    let replica_id = pair.replica.identity.meta.node_id.clone();
+    let books = super::cluster_ledger::books_of(&p_src);
+    let caps = Caps::from_usd(10.0, 2.0);
+
+    // Primary reserves locally (owned by primary_id).
+    let primary_res = books
+        .reserve_primary(&p_state, now, "alice", NANO, caps, &primary_id, None)
+        .unwrap();
+
+    // Replica attempts to release or zero out the primary's reservation over handle_ledger.
+    let rel_body = serde_json::to_vec(&json!({ "op": "release", "id": primary_res })).unwrap();
+    let _ = handle_ledger(
+        Arc::clone(&p_src),
+        Arc::clone(&pair.primary),
+        replica_id.clone(),
+        rel_body,
+    )
+    .await
+    .unwrap();
+    let zero_body = serde_json::to_vec(&json!({
+        "op": "settle",
+        "id": primary_res,
+        "cost": 0,
+    }))
+    .unwrap();
+    let zero_reply: serde_json::Value = serde_json::from_slice(
+        &handle_ledger(
+            Arc::clone(&p_src),
+            Arc::clone(&pair.primary),
+            replica_id.clone(),
+            zero_body,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(zero_reply["charged"], 0);
+    let after_forged = books.snapshot_primary(&p_state, now);
+    assert_eq!(after_forged.open_reservations, 1);
+    assert_eq!(after_forged.month_reserved, NANO);
+    assert_eq!(after_forged.month_spent, 0);
+
+    // Replica reserves its own entry and tries to settle it with u64::MAX -> clamped to NANO.
+    let reserve_body = serde_json::to_vec(&json!({
+        "op": "reserve",
+        "person": "bob",
+        "amount": NANO,
+        "caps": { "month": 10 * NANO, "day": 2 * NANO },
+    }))
+    .unwrap();
+    let res_reply: serde_json::Value = serde_json::from_slice(
+        &handle_ledger(
+            Arc::clone(&p_src),
+            Arc::clone(&pair.primary),
+            replica_id.clone(),
+            reserve_body,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let replica_res = res_reply["id"].as_u64().unwrap();
+    let big_settle = serde_json::to_vec(&json!({
+        "op": "settle",
+        "id": replica_res,
+        "cost": u64::MAX,
+    }))
+    .unwrap();
+    let settle_reply: serde_json::Value = serde_json::from_slice(
+        &handle_ledger(
+            Arc::clone(&p_src),
+            Arc::clone(&pair.primary),
+            replica_id.clone(),
+            big_settle,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(settle_reply["charged"], NANO);
+
+    // Replica sends an inflated ReportAllowance -> clamped to 10% of $10 ($1.00).
+    let cal = super::ledger::Calendar::at(now);
+    let report_body = serde_json::to_vec(&json!({
+        "op": "reportAllowance",
+        "report": {
+            "month": cal.month,
+            "monthSpent": u64::MAX,
+            "day": cal.day,
+            "daySpent": { "bob": u64::MAX },
+        },
+    }))
+    .unwrap();
+    let _ = handle_ledger(
+        Arc::clone(&p_src),
+        Arc::clone(&pair.primary),
+        replica_id,
+        report_body,
+    )
+    .await
+    .unwrap();
+    let final_snap = books.snapshot_primary(&p_state, now);
+    // $1.00 from clamped replica settle + $1.00 from clamped allowance report (10% of $10).
+    assert_eq!(final_snap.month_spent, 2 * NANO);
+    assert_eq!(final_snap.today.get("bob").copied(), Some(2 * NANO));
 }

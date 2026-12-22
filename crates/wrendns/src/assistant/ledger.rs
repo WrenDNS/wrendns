@@ -149,6 +149,28 @@ pub(crate) struct AllowanceReport {
     pub day_spent: BTreeMap<String, u64>,
 }
 
+impl AllowanceReport {
+    /// Clamps a peer-reported offline allowance snapshot to 10% of the monthly cap and each
+    /// person's daily budget so a forged report cannot exhaust cluster-wide caps.
+    pub(crate) fn clamped(&self, caps: Caps) -> Self {
+        let max_month = caps.month / 100 * ALLOWANCE_PERCENT;
+        let max_day = caps.day.min(max_month);
+        Self {
+            month: self.month.clone(),
+            month_spent: self.month_spent.min(max_month),
+            day: self.day.clone(),
+            day_spent: self
+                .day_spent
+                .iter()
+                .filter_map(|(person, &spent)| {
+                    let clamped = spent.min(max_day);
+                    (clamped > 0).then(|| (person.clone(), clamped))
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct ReportedAllowance {
     month: String,
@@ -397,15 +419,16 @@ impl Ledger {
         self.reserve_for(now, person, amount, caps, "")
     }
 
-    /// Closes a reservation: `Some(cost)` for a complete response (charged its real cost),
-    /// `None` for a cut stream (charged the whole reservation). Returns what was charged; an
-    /// unknown ID charges nothing.
-    pub(crate) fn settle(&mut self, now: i64, id: u64, cost: Option<u64>) -> u64 {
+    fn settle_inner(&mut self, now: i64, id: u64, owner: Option<&str>, cost: Option<u64>) -> u64 {
         self.reap_stale(now);
+        if owner.is_some_and(|node| self.open.get(&id).is_none_or(|o| o.node != node)) {
+            return 0;
+        }
         let Some(o) = self.open.remove(&id) else {
             return 0;
         };
-        let charge = cost.unwrap_or(o.amount);
+        // Clamp settled cost to the reserved amount so a forged or buggy cost cannot exceed caps.
+        let charge = cost.map_or(o.amount, |c| c.min(o.amount));
         self.unreserve(&o);
         let cal = Calendar::at(now);
         self.roll(&cal);
@@ -414,6 +437,32 @@ impl Ledger {
         d.spent = d.spent.saturating_add(charge);
         self.prune(&cal);
         charge
+    }
+
+    /// Closes a reservation owned by `node`: `Some(cost)` is clamped to the reserved amount;
+    /// `None` keeps the whole reservation. Returns 0 without modifying state for an unknown ID or
+    /// mismatched owner.
+    pub(crate) fn settle_for(&mut self, now: i64, id: u64, node: &str, cost: Option<u64>) -> u64 {
+        self.settle_inner(now, id, Some(node), cost)
+    }
+
+    /// Closes a reservation: `Some(cost)` for a complete response (clamped to the reservation),
+    /// `None` for a cut stream (charged the whole reservation). Returns what was charged; an
+    /// unknown ID charges nothing.
+    pub(crate) fn settle(&mut self, now: i64, id: u64, cost: Option<u64>) -> u64 {
+        self.settle_inner(now, id, None, cost)
+    }
+
+    /// Drops a reservation owned by `node` that was never billed. Returns whether it was removed.
+    pub(crate) fn release_for(&mut self, id: u64, node: &str) -> bool {
+        if self.open.get(&id).is_none_or(|o| o.node != node) {
+            return false;
+        }
+        if let Some(o) = self.open.remove(&id) {
+            self.unreserve(&o);
+            return true;
+        }
+        false
     }
 
     /// Drops a reservation that was never billed (the API refused the request before streaming).
@@ -785,5 +834,53 @@ mod tests {
         // Different month report is ignored.
         let next_month = Calendar::at(NOW).month_ends + 10;
         assert!(!primary.record_allowance_report(next_month, "node-b", &r2));
+    }
+
+    #[test]
+    fn agt_904_settle_and_release_require_owning_node_and_clamp_cost() {
+        let mut l = Ledger::default();
+        let id = l.reserve_for(NOW, "ann", DOLLAR, caps(), "node-a").unwrap();
+        // Another node cannot release or settle node-a's reservation.
+        assert!(!l.release_for(id, "node-b"));
+        assert_eq!(l.settle_for(NOW, id, "node-b", Some(0)), 0);
+        let s = l.snapshot(NOW);
+        assert_eq!(s.open_reservations, 1);
+        assert_eq!(s.month_reserved, DOLLAR);
+        assert_eq!(s.month_spent, 0);
+
+        // Owning node settling with an inflated cost is clamped to the reserved amount.
+        assert_eq!(l.settle_for(NOW, id, "node-a", Some(u64::MAX)), DOLLAR);
+        let s2 = l.snapshot(NOW);
+        assert_eq!(s2.open_reservations, 0);
+        assert_eq!(s2.month_reserved, 0);
+        assert_eq!(s2.month_spent, DOLLAR);
+        assert_eq!(s2.today.get("ann").copied(), Some(DOLLAR));
+
+        // Owning node can release its own reservation; double-release returns false.
+        let id2 = l
+            .reserve_for(NOW, "bob", DOLLAR / 2, caps(), "node-b")
+            .unwrap();
+        assert!(l.release_for(id2, "node-b"));
+        assert!(!l.release_for(id2, "node-b"));
+
+        // AllowanceReport::clamped caps month_spent at 10% of monthly cap and day_spent at day cap.
+        let cal = Calendar::at(NOW);
+        let mut day_spent = BTreeMap::new();
+        day_spent.insert("mallory".to_owned(), u64::MAX);
+        day_spent.insert("zero".to_owned(), 0);
+        let forged = AllowanceReport {
+            month: cal.month,
+            month_spent: u64::MAX,
+            day: cal.day,
+            day_spent,
+        };
+        let tight = Caps {
+            month: 20 * DOLLAR,
+            day: DOLLAR / 2,
+        };
+        let clamped = forged.clamped(tight);
+        assert_eq!(clamped.month_spent, 2 * DOLLAR);
+        assert_eq!(clamped.day_spent.get("mallory").copied(), Some(DOLLAR / 2));
+        assert!(!clamped.day_spent.contains_key("zero"));
     }
 }

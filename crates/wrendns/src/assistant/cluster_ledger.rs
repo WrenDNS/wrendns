@@ -144,12 +144,13 @@ impl NodeBooks {
         state: &State,
         now: i64,
         id: u64,
+        node: &str,
         cost: Option<u64>,
     ) -> u64 {
         let mut g = self.lock();
         Self::sync_with_store(&mut g, state, true, now);
         let had = g.ledger.snapshot(now).open_reservations;
-        let charged = g.ledger.settle(now, id, cost);
+        let charged = g.ledger.settle_for(now, id, node, cost);
         let now_open = g.ledger.snapshot(now).open_reservations;
         if had != now_open
             && let Ok(ver) = store::save_ledger(state, &g.ledger)
@@ -159,13 +160,13 @@ impl NodeBooks {
         charged
     }
 
-    pub(crate) fn release_primary(&self, state: &State, now: i64, id: u64) {
+    pub(crate) fn release_primary(&self, state: &State, now: i64, id: u64, node: &str) {
         let mut g = self.lock();
         Self::sync_with_store(&mut g, state, true, now);
         let had = g.ledger.snapshot(now).open_reservations;
-        g.ledger.release(id);
+        let released = g.ledger.release_for(id, node);
         let now_open = g.ledger.snapshot(now).open_reservations;
-        if had != now_open
+        if (released || had != now_open)
             && let Ok(ver) = store::save_ledger(state, &g.ledger)
         {
             g.loaded_version = ver;
@@ -357,6 +358,7 @@ pub(crate) async fn handle_ledger(
                 },
                 Err(message) => return LedgerReply::Error { message },
             };
+            let clamped_report = allowance_report.as_ref().map(|r| r.clamped(auth_caps));
             match books.reserve_primary(
                 &state,
                 now,
@@ -364,21 +366,26 @@ pub(crate) async fn handle_ledger(
                 amount,
                 auth_caps,
                 &peer,
-                allowance_report.as_ref(),
+                clamped_report.as_ref(),
             ) {
                 Ok(id) => LedgerReply::Reserved { id },
                 Err(refusal) => LedgerReply::Refused { refusal },
             }
         }
         LedgerRpc::Settle { id, cost } => LedgerReply::Settled {
-            charged: books.settle_primary(&state, now, id, cost),
+            charged: books.settle_primary(&state, now, id, &peer, cost),
         },
         LedgerRpc::Release { id } => {
-            books.release_primary(&state, now, id);
+            books.release_primary(&state, now, id, &peer);
             LedgerReply::Released
         }
         LedgerRpc::ReportAllowance { report } => {
-            books.report_allowance_primary(&state, now, &peer, &report);
+            let auth_caps = match primary_caps_of(&cfg.assistant) {
+                Ok(c) => c,
+                Err(message) => return LedgerReply::Error { message },
+            };
+            let clamped = report.clamped(auth_caps);
+            books.report_allowance_primary(&state, now, &peer, &clamped);
             LedgerReply::Reported
         }
     })
@@ -492,6 +499,13 @@ impl ClusterBooks {
         res.map(Ticket::LocalAllowance)
             .map_err(ReserveError::Refused)
     }
+
+    fn local_node_id(&self) -> String {
+        self.src
+            .cluster
+            .as_ref()
+            .map_or_else(String::new, |c| c.identity.meta.node_id.clone())
+    }
 }
 
 impl BookKeeper for ClusterBooks {
@@ -522,11 +536,7 @@ impl BookKeeper for ClusterBooks {
                         "this node's state store is not ready yet".to_owned(),
                     ));
                 };
-                let node = self
-                    .src
-                    .cluster
-                    .as_ref()
-                    .map_or_else(String::new, |c| c.identity.meta.node_id.clone());
+                let node = self.local_node_id();
                 let person = person.to_owned();
                 let res = tokio::task::spawn_blocking(move || {
                     books.reserve_primary(&state, now, &person, amount, caps, &node, None)
@@ -601,9 +611,12 @@ impl BookKeeper for ClusterBooks {
                         return 0;
                     };
                     let books = books_of(&self.src);
-                    tokio::task::spawn_blocking(move || books.settle_primary(&state, now, id, cost))
-                        .await
-                        .unwrap_or(0)
+                    let node = self.local_node_id();
+                    tokio::task::spawn_blocking(move || {
+                        books.settle_primary(&state, now, id, &node, cost)
+                    })
+                    .await
+                    .unwrap_or(0)
                 }
                 Ticket::LocalAllowance(id) => {
                     let Some(state) = auth_state(&self.src) else {
@@ -645,8 +658,9 @@ impl BookKeeper for ClusterBooks {
                 Ticket::PrimaryLocal(id) => {
                     if let Some(state) = auth_state(&self.src) {
                         let books = books_of(&self.src);
+                        let node = self.local_node_id();
                         let _ = tokio::task::spawn_blocking(move || {
-                            books.release_primary(&state, now, id);
+                            books.release_primary(&state, now, id, &node);
                         })
                         .await;
                     }
@@ -677,12 +691,28 @@ impl BookKeeper for ClusterBooks {
         match ticket {
             Ticket::PrimaryLocal(id) => {
                 if let Some(state) = auth_state(&self.src) {
-                    books_of(&self.src).settle_primary(&state, now, id, cost);
+                    let books = books_of(&self.src);
+                    let node = self.local_node_id();
+                    // Offload SQLite write and mutex acquisition off the async worker thread.
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn_blocking(move || {
+                            books.settle_primary(&state, now, id, &node, cost);
+                        });
+                    } else {
+                        books.settle_primary(&state, now, id, &node, cost);
+                    }
                 }
             }
             Ticket::LocalAllowance(id) => {
                 if let Some(state) = auth_state(&self.src) {
-                    books_of(&self.src).settle_allowance(&state, now, id, cost);
+                    let books = books_of(&self.src);
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        handle.spawn_blocking(move || {
+                            books.settle_allowance(&state, now, id, cost);
+                        });
+                    } else {
+                        books.settle_allowance(&state, now, id, cost);
+                    }
                 }
             }
             Ticket::Remote { primary, id } => {
