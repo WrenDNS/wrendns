@@ -82,10 +82,20 @@ pub fn csp_for_companions_with_shells(
              form-action 'self' {list}; frame-ancestors 'none'; frame-src 'self' {list}"
         ));
     }
+    // CSP3 host-source grammar rejects bracketed IPv6 literals (e.g. `http://[::1]:18054/assets/`);
+    // omit them and fall back to `'self'` when nothing valid remains.
     let assets: Vec<String> = shell_origins
         .iter()
+        .filter(|o| !o.contains('['))
         .map(|o| format!("{}/assets/", o.trim_end_matches('/')))
         .collect();
+    if assets.is_empty() {
+        return Cow::Owned(format!(
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+             font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; \
+             form-action 'self' {list}; frame-ancestors 'none'; frame-src 'self' {list}"
+        ));
+    }
     let asset_list = assets.join(" ");
     Cow::Owned(format!(
         "default-src 'self'; script-src {asset_list}; style-src {asset_list}; img-src 'self' data:; \
@@ -467,5 +477,34 @@ mod tests {
         let n = wrong_length.len();
         wrong_length[n - 4] ^= 1;
         assert!(gunzip(&wrong_length).is_none());
+    }
+
+    // REQ: API-906 (T55.2 CI) — CSP3 rejects bracketed IPv6 host-sources like `[::1]`; omit them
+    // from `script-src`/`style-src` and fall back to `'self'` when no other shell origin remains.
+    #[test]
+    fn api_906_csp_omits_ipv6_literals_from_asset_sources() {
+        let companions = vec!["https://xdr.home.example.net".to_owned()];
+        let mixed = csp_for_companions_with_shells(
+            &companions,
+            &[
+                "http://127.0.0.1:18054".to_owned(),
+                "http://[::1]:18054".to_owned(),
+            ],
+        );
+        assert!(
+            mixed.contains("script-src http://127.0.0.1:18054/assets/;"),
+            "{mixed}"
+        );
+        assert!(
+            mixed.contains("style-src http://127.0.0.1:18054/assets/;"),
+            "{mixed}"
+        );
+        assert!(!mixed.contains("[::1]"), "{mixed}");
+
+        let only_v6 =
+            csp_for_companions_with_shells(&companions, &["http://[::1]:18054".to_owned()]);
+        assert!(only_v6.contains("script-src 'self';"), "{only_v6}");
+        assert!(only_v6.contains("style-src 'self';"), "{only_v6}");
+        assert!(!only_v6.contains("[::1]"), "{only_v6}");
     }
 }

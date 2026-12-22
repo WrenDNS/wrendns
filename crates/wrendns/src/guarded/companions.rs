@@ -287,6 +287,12 @@ impl Applier for Companions {
                 .map(wrendns_config::SafeString::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
+            if c.scopes.iter().any(|s| s.as_str() == "block:write") {
+                warnings.push(format!(
+                    "{}: granted scope `block:write` — this companion can add and remove DNS block rules taking effect at once (up to 500 entries, expiring in at most 30 days).",
+                    c.label
+                ));
+            }
             let dns_text = if c.record == CompanionRecord::Managed {
                 format!(
                     "managed DNS {} -> {}",

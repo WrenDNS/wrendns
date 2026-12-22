@@ -7558,6 +7558,205 @@
         }
       }
     },
+    "/api/v1/companions/self/blocks": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-912 (T55.2, ADR-1139) — list this companion's active block entries.",
+        "description": "Authenticated by a companion token holding the `block:write` scope. The companion ID comes\nstrictly from the token, so it can only see its own entries.",
+        "operationId": "companion_self_blocks",
+        "responses": {
+          "200": {
+            "description": "Active block entries owned by this companion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlocksList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, disabled, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `block:write` scope or non-companion caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/self/blocks/{entry}": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-912 (T55.2, ADR-1139) — create or replace one block entry owned by this companion.",
+        "description": "Authenticated by a companion token holding `block:write`. Enforces block-only, reason (1–200\nchars), expiry (1 min to 30 days, default 24 h), 500 entries per companion, 60 writes/min per\ntoken, and refuses node/cluster names, the root, and public suffixes.",
+        "operationId": "put_companion_self_block",
+        "parameters": [
+          {
+            "name": "entry",
+            "in": "path",
+            "description": "Caller-chosen entry identifier (`[a-z0-9][a-z0-9._-]{0,63}`, no `..`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompanionBlockInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved block entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlockEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON body or entry identifier.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid, rotated, disabled, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `block:write` scope or entry ID owned by another caller.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Cap exceeded, invalid reason/expiry/target, or refused domain.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Per-token write rate limit exceeded (60/min).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by this companion.",
+        "description": "Authenticated by a companion token holding the `block:write` scope. Enforces exact ownership\n(`created_by = companion:<id>`) and the per-token write rate limit (60/min), forwarding to the\nprimary on a replica.",
+        "operationId": "delete_companion_self_block",
+        "parameters": [
+          {
+            "name": "entry",
+            "in": "path",
+            "description": "Entry identifier to remove.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Block entry removed."
+          },
+          "401": {
+            "description": "Invalid, rotated, disabled, or removed companion token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing `block:write` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No block entry with that identifier owned by this companion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Per-token write rate limit exceeded (60/min).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/companions/self/ended-sessions": {
       "get": {
         "tags": [
@@ -7914,6 +8113,195 @@
           },
           "409": {
             "description": "Weakening change must go through /api/v1/guarded/companions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/blocks": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-912 (T55.2, ADR-1139) — list active block entries owned by companion `{id}` (admin only).",
+        "description": "Requires a full administrator session or token (custom roles, agents, companions, and wall\ndisplays are refused). Returns active non-expired entries matched strictly by `created_by`.",
+        "operationId": "admin_list_companion_blocks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Active block entries owned by the companion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlocksList"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Reserved companion ID `self`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator role required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown companion with no stored entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-912 (T55.2, ADR-1139) — remove all block entries owned by companion `{id}` (admin only).",
+        "description": "Requires a full administrator session or token. Deletes every quick rule owned by `companion:<id>`\non the primary (forwarding from a replica) and audits `companion.block.remove` with the count.",
+        "operationId": "admin_delete_all_companion_blocks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Count of removed block entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionBlocksRemoved"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Reserved companion ID `self`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator role required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown companion with no stored entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/companions/{id}/blocks/{entry}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by companion `{id}` (admin only).",
+        "description": "Requires a full administrator session or token. Deletes the matching quick rule on the primary\n(forwarding from a replica) and records `companion.block.remove` in the audit log.",
+        "operationId": "admin_delete_companion_block",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Companion identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entry",
+            "in": "path",
+            "description": "Entry identifier.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Block entry removed."
+          },
+          "400": {
+            "description": "Reserved companion ID `self`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator role required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No block entry with that identifier owned by this companion.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18048,6 +18436,16 @@
               }
             }
           },
+          "403": {
+            "description": "Companion block rule IDs (`c-…`) require an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "409": {
             "description": "Defined in the config files, or an Idempotency-Key reused.",
             "content": {
@@ -18132,6 +18530,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Companion block rule IDs (`c-…`) require an administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -28483,6 +28891,160 @@
           "compare_busy"
         ]
       },
+      "CompanionBlockEntry": {
+        "type": "object",
+        "description": "One active block entry owned by a companion (REQ: API-912).",
+        "required": [
+          "entry",
+          "id",
+          "companion",
+          "domain",
+          "reason",
+          "expires",
+          "expiresInSeconds"
+        ],
+        "properties": {
+          "companion": {
+            "type": "string"
+          },
+          "created": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "domain": {
+            "type": "string"
+          },
+          "entry": {
+            "type": "string"
+          },
+          "expires": {
+            "type": "string"
+          },
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "CompanionBlockInput": {
+        "type": "object",
+        "description": "Request body of `PUT /api/v1/companions/self/blocks/{entry}` (REQ: API-912).",
+        "required": [
+          "domain",
+          "reason"
+        ],
+        "properties": {
+          "action": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Must be absent or `\"block\"` (companions cannot create allow rules)."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional device names, IPs/CIDRs, or `hostname:<name>` targets (empty = everyone)."
+          },
+          "domain": {
+            "type": "string",
+            "description": "Domain name to block (and its subdomains)."
+          },
+          "expires": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute expiry time in RFC 3339 format (1 minute to 30 days ahead; default 24 hours)."
+          },
+          "forMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Relative expiry in minutes (1 to 43,200; default 1,440). Cannot be combined with `expires`.",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Optional group names (empty = everyone)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Human-readable reason (1 to 200 characters, no control/bidi characters)."
+          }
+        }
+      },
+      "CompanionBlocksList": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/self/blocks` and `GET /api/v1/companions/{id}/blocks`.",
+        "required": [
+          "companion",
+          "blocks",
+          "limit"
+        ],
+        "properties": {
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionBlockEntry"
+            }
+          },
+          "companion": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "CompanionBlocksRemoved": {
+        "type": "object",
+        "description": "Answer of `DELETE /api/v1/companions/{id}/blocks`.",
+        "required": [
+          "companion",
+          "removed"
+        ],
+        "properties": {
+          "companion": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "CompanionCertInfo": {
         "type": "object",
         "description": "Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4).",
@@ -28898,6 +29460,15 @@
           "state"
         ],
         "properties": {
+          "activeBlocks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Admin-only count of active (non-expired) block rules created by this companion (REQ: API-912).",
+            "minimum": 0
+          },
           "address": {
             "type": [
               "array",

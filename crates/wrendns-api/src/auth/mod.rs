@@ -1945,6 +1945,15 @@ impl Auth {
             .check_pass_rate(session_key, companion_id, now)
     }
 
+    /// REQ: API-912 (T55.2) — per-token write rate limit for companion block entries (60/min).
+    pub fn check_companion_block_write_rate(
+        &self,
+        token_id: &str,
+        now: u64,
+    ) -> Result<(), Problem> {
+        self.companions.check_block_write_rate(token_id, now)
+    }
+
     /// REQ: API-906 (T31.27, §8.3) — records `ip` (normalized: IPv6 `/64`) as seen for
     /// `session_hash` within the last hour (at most 4 distinct addresses).
     pub fn record_session_ip(&self, session_hash: &[u8], ip: IpAddr, now: u64) {

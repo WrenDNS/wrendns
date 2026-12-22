@@ -819,6 +819,10 @@ export const api = {
   patchCompanion: (id: string, body: S['CompanionPatch']) => call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body }),
   deleteCompanion: (id: string, keepRecord = false) =>
     call<void>('DELETE', `/companions/${enc(id)}`, { query: keepRecord ? { keepRecord: true } : undefined }),
+  // REQ: API-912 (T55.2, ADR-1139) — admin routes for viewing/removing companion block entries.
+  companionBlocks: (id: string) => get<S['CompanionBlocksList']>(`/companions/${enc(id)}/blocks`),
+  deleteCompanionBlock: (id: string, entry: string) => del<void>(`/companions/${enc(id)}/blocks/${enc(entry)}`),
+  deleteAllCompanionBlocks: (id: string) => del<S['CompanionBlocksRemoved']>(`/companions/${enc(id)}/blocks`),
   issueCompanionToken: (id: string) => post<S['CompanionPairingBundle']>(`/companions/${enc(id)}/token`),
   rotateCompanionKeys: () => post<S['CompanionKeys']>('/companions/keys/rotate'),
   issueCompanionTicket: (id: string, body: S['CompanionTicketRequest']) =>

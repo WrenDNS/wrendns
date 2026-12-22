@@ -35,6 +35,10 @@ pub const ENDED_PAGE_LIMIT: usize = 500;
 const ENDED_MAX_STORED: usize = 20_000;
 /// Maximum ticket requests per minute per `(session, companion)` (§7.14.2).
 pub const TICKET_RATE_PER_MINUTE: usize = 10;
+/// REQ: API-912 (T55.2) — maximum companion block write requests (`PUT`/`DELETE`) per minute per token.
+pub const BLOCK_WRITE_RATE_PER_MINUTE: usize = 60;
+/// Maximum distinct token keys retained in the block write rate limiter.
+const BLOCK_WRITE_RATE_MAX_KEYS: usize = 1024;
 /// Maximum pass requests per minute per `(session, companion)` (§8.3).
 pub const PASS_RATE_PER_MINUTE: usize = 10;
 /// Window over which a session's client addresses remain valid for pass binding (§8.3).
@@ -188,9 +192,9 @@ pub fn valid_nonce(nonce: &str) -> bool {
         .is_ok_and(|bytes| bytes.len() == 16)
 }
 
-/// REQ: API-906 (T31.21, §7.14.2, §8.12) — whether a companion token is permitted to call
-/// `method path`. Everything outside `/api/v1/companions/self*` and the companion's granted scopes
-/// is refused with `403 companion_token_refused`.
+/// REQ: API-906, API-912 (T31.21, T55.2, §7.14.2, §8.12) — whether a companion token is permitted
+/// to call `method path`. Everything outside `/api/v1/companions/self*` and the companion's granted
+/// scopes is refused with `403 companion_token_refused`.
 #[must_use]
 pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> bool {
     let p = path.trim_end_matches('/');
@@ -216,6 +220,18 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
         )
     {
         return true;
+    }
+    // REQ: API-912 (T55.2, ADR-1139 point 5) — companion block entries require `block:write`.
+    if grant.scopes.contains("block:write") {
+        if read && p == "/api/v1/companions/self/blocks" {
+            return true;
+        }
+        if (*method == Method::PUT || *method == Method::DELETE)
+            && p.strip_prefix("/api/v1/companions/self/blocks/")
+                .is_some_and(|e| !e.is_empty() && !e.contains('/'))
+        {
+            return true;
+        }
     }
     if read
         && grant.scopes.contains("dns:queries:read")
@@ -269,6 +285,7 @@ pub(crate) struct CompanionAuthStore {
     ended_lock: Mutex<()>,
     ticket_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
     pass_rates: Mutex<HashMap<(String, String), Vec<u64>>>,
+    block_write_rates: Mutex<HashMap<String, Vec<u64>>>,
     step_up_last: Mutex<HashMap<(String, String), u64>>,
     /// Most recent step-up `(auth_time, amr)` per session hash so B4 assertions carry fresh
     /// step-up proof after the node's dialog succeeds (§7.6, §8.9).
@@ -831,6 +848,45 @@ impl CompanionAuthStore {
                 format!(
                     "at most {TICKET_RATE_PER_MINUTE} tickets a minute per session and companion"
                 ),
+            )
+            .retry_after(wait));
+        }
+        times.push(now);
+        Ok(())
+    }
+
+    /// REQ: API-912 (T55.2) — enforces at most [`BLOCK_WRITE_RATE_PER_MINUTE`] block writes
+    /// (`PUT`/`DELETE`) per minute per token, bounding tracked keys at [`BLOCK_WRITE_RATE_MAX_KEYS`].
+    pub(crate) fn check_block_write_rate(&self, token_id: &str, now: u64) -> Result<(), Problem> {
+        let mut map = self
+            .block_write_rates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let cutoff = now.saturating_sub(60);
+        if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS && !map.contains_key(token_id) {
+            map.retain(|_, v| {
+                v.retain(|t| *t > cutoff);
+                !v.is_empty()
+            });
+            if map.len() >= BLOCK_WRITE_RATE_MAX_KEYS
+                && let Some(oldest_key) = map
+                    .iter()
+                    .min_by_key(|(_, v)| v.last().copied().unwrap_or(0))
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest_key);
+            }
+        }
+        let times = map.entry(token_id.to_owned()).or_default();
+        times.retain(|t| *t > cutoff);
+        if times.len() >= BLOCK_WRITE_RATE_PER_MINUTE {
+            let wait = times
+                .first()
+                .map_or(60, |oldest| oldest.saturating_add(60).saturating_sub(now))
+                .max(1);
+            return Err(Problem::new(
+                Code::RateLimited,
+                format!("at most {BLOCK_WRITE_RATE_PER_MINUTE} block writes a minute per token"),
             )
             .retry_after(wait));
         }

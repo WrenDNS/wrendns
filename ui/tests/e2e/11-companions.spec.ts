@@ -11,7 +11,10 @@ import { E2E_ROOT } from './ports';
 
 test.describe.configure({ mode: 'serial' });
 
-const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+const FIRST_ADMIN = { user: 'admin', pass: 'correct horse battery' };
+// Guarded requests are limited per admin and per minute (30/min); run this file as its own
+// admin so companion registrations never share `admin`'s budget with `7-guarded.spec.ts`.
+const ADMIN = { user: 'companions-ad', pass: 'companions admin long password' };
 
 let ctx: BrowserContext;
 let page: Page;
@@ -20,6 +23,36 @@ const problems: string[] = [];
 const h = () => ({ 'x-csrf-token': csrf });
 
 test.beforeAll(async ({ browser }) => {
+  const bootCtx = await browser.newContext();
+  const bootPage = await bootCtx.newPage();
+  try {
+    await bootPage.goto('/');
+    const welcome = bootPage.getByRole('heading', { name: 'Welcome to WrenDNS' });
+    const signInHeading = bootPage.getByRole('heading', { name: 'Sign in' });
+    await expect(welcome.or(signInHeading)).toBeVisible({ timeout: 30_000 });
+    if (await welcome.isVisible()) {
+      const token = readFileSync(resolve(E2E_ROOT, 'data/setup-token'), 'utf8').trim();
+      await bootPage.getByLabel('Setup token').fill(token);
+      await bootPage.getByLabel('Admin username').fill(FIRST_ADMIN.user);
+      await bootPage.getByLabel('Password (at least 10 characters)').fill(FIRST_ADMIN.pass);
+      await bootPage.getByLabel('Repeat password').fill(FIRST_ADMIN.pass);
+      await bootPage.getByRole('button', { name: 'Create admin and sign in' }).click();
+    } else {
+      await bootPage.getByLabel('Username', { exact: true }).fill(FIRST_ADMIN.user);
+      await bootPage.getByLabel('Password', { exact: true }).fill(FIRST_ADMIN.pass);
+      await bootPage.getByRole('button', { name: 'Sign in' }).click();
+    }
+    await expect(bootPage.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+    const bootCsrf = (await (await bootPage.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+    const made = await bootPage.request.post('/api/v1/users', {
+      headers: { 'x-csrf-token': bootCsrf },
+      data: { username: ADMIN.user, password: ADMIN.pass, role: 'admin' },
+    });
+    expect([200, 201, 409]).toContain(made.status());
+  } finally {
+    await bootCtx.close();
+  }
+
   ctx = await browser.newContext();
   page = await ctx.newPage();
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
@@ -29,21 +62,10 @@ test.beforeAll(async ({ browser }) => {
     }
   });
   await page.goto('/');
-  const welcome = page.getByRole('heading', { name: 'Welcome to WrenDNS' });
-  const signInHeading = page.getByRole('heading', { name: 'Sign in' });
-  await expect(welcome.or(signInHeading)).toBeVisible({ timeout: 30_000 });
-  if (await welcome.isVisible()) {
-    const token = readFileSync(resolve(E2E_ROOT, 'data/setup-token'), 'utf8').trim();
-    await page.getByLabel('Setup token').fill(token);
-    await page.getByLabel('Admin username').fill(ADMIN.user);
-    await page.getByLabel('Password (at least 10 characters)').fill(ADMIN.pass);
-    await page.getByLabel('Repeat password').fill(ADMIN.pass);
-    await page.getByRole('button', { name: 'Create admin and sign in' }).click();
-  } else {
-    await page.getByLabel('Username', { exact: true }).fill(ADMIN.user);
-    await page.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
-    await page.getByRole('button', { name: 'Sign in' }).click();
-  }
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel('Username', { exact: true }).fill(ADMIN.user);
+  await page.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
   csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
 });
@@ -570,7 +592,7 @@ test('api_906 t31_22 frame postMessage state machine, doc_id, route, step_up, an
   await page.getByTestId('step-up-password').fill('wrong');
   await page.getByTestId('step-up-confirm').click();
   await expect(page.getByTestId('companion-step-up-dialog')).toBeVisible();
-  await page.getByTestId('step-up-password').fill('correct horse battery');
+  await page.getByTestId('step-up-password').fill(ADMIN.pass);
   await page.getByTestId('step-up-confirm').click();
   await expect(page.getByTestId('companion-step-up-dialog')).toBeHidden();
   await expect
@@ -1173,5 +1195,87 @@ test('api_906 t31_24 Clients: no CMDB link without the cmdb companion registered
   } finally {
     await page.unroute('**/api/v1/companions');
     await page.unroute('**/api/v1/clients');
+  }
+});
+
+// REQ: API-912, API-901 (T55.2) — opt-in block:write scope warning in guarded registration,
+// pairing bundle scopes summary, active-blocks warning banner, View blocks list, single Remove,
+// and Remove all against a live server.
+test('api_912 companion block:write scope, guarded warning, pairing summary, active blocks banner and remove all', async () => {
+  const id = 'e2e-blk';
+  const host = 'e2e-blk.home.example.net';
+  try {
+    await page.goto('/#/settings?tab=companions');
+    const card = page.getByTestId('companions-card');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+
+    await card.getByTestId('companion-add-btn').click();
+    await card.getByTestId('companion-upstream').fill(`https://${host}`);
+    await card.getByTestId('companion-address').fill('192.0.2.77');
+    await card.getByTestId('companion-id').fill(id);
+    await card.getByTestId('companion-label').fill('E2E Blocker');
+    const bw = card.getByTestId('companion-block-write');
+    await expect(bw).not.toBeChecked();
+    await bw.check();
+
+    await card.getByRole('button', { name: 'Review registration' }).click();
+    await expect(card).toContainText('block:write', { timeout: 15_000 });
+    const phraseEl = card.locator('code').filter({ hasText: /companions/ }).first();
+    await expect(phraseEl).toBeVisible({ timeout: 15_000 });
+    const phrase = (await phraseEl.innerText()).trim();
+    await card.getByLabel('Confirmation phrase').fill(phrase);
+    await card.getByRole('button', { name: /Apply|Confirm/ }).click();
+
+    const row = card.getByTestId(`companion-row-${id}`);
+    await expect(row).toBeVisible({ timeout: 15_000 });
+    await expect(row).toContainText('block:write');
+
+    // Pairing bundle highlights block:write in its scopes summary.
+    await card.getByTestId(`companion-token-${id}`).click();
+    const bundleBox = card.getByTestId('companion-pairing-bundle');
+    await expect(bundleBox).toBeVisible({ timeout: 15_000 });
+    await expect(bundleBox.getByTestId('companion-pairing-scopes')).toContainText('block:write');
+    await expect(bundleBox.getByTestId('companion-pairing-scopes')).toContainText('can add DNS block rules');
+    const bundle = JSON.parse(await bundleBox.locator('pre').innerText()) as { token: string };
+
+    // Companion adds two block entries with its wdt_ token.
+    const apiCtx = await request.newContext({
+      baseURL: page.url().split('#')[0],
+      extraHTTPHeaders: { authorization: `Bearer ${bundle.token}` },
+    });
+    try {
+      for (const [entry, domain, reason] of [
+        ['b1', 'alpha-bad.example.net', 'C2 beacon alpha'],
+        ['b2', 'beta-bad.example.net', 'Phishing beta'],
+      ]) {
+        const res = await apiCtx.put(`/api/v1/companions/self/blocks/${entry}`, {
+          data: { domain, reason, forMinutes: 60 },
+        });
+        expect(res.status(), `${entry}: ${await res.text()}`).toBe(200);
+      }
+    } finally {
+      await apiCtx.dispose();
+    }
+
+    // Reloading shows the active-blocks banner and lets admin view, remove one, and remove all.
+    await page.reload();
+    await expect(card.getByTestId(`companion-active-blocks-banner-${id}`)).toContainText('2 active block entries', {
+      timeout: 15_000,
+    });
+    await card.getByTestId(`companion-view-blocks-${id}`).click();
+    const panel = card.getByTestId('companion-blocks-panel');
+    await expect(panel.getByTestId('companion-block-row-b1')).toContainText('alpha-bad.example.net');
+    await expect(panel.getByTestId('companion-block-row-b2')).toContainText('beta-bad.example.net');
+    await expect(panel.getByTestId('companion-block-row-b1')).toContainText('C2 beacon alpha');
+
+    await panel.getByTestId('companion-block-remove-b1').click();
+    await expect(panel.getByTestId('companion-block-row-b1')).toHaveCount(0, { timeout: 15_000 });
+    await expect(card.getByTestId(`companion-active-blocks-banner-${id}`)).toContainText('1 active block entry');
+
+    await card.getByTestId(`companion-remove-all-blocks-${id}`).click();
+    await expect(card.getByTestId(`companion-active-blocks-banner-${id}`)).toHaveCount(0, { timeout: 15_000 });
+    await expect(panel.getByTestId('companion-blocks-empty')).toBeVisible();
+  } finally {
+    await page.request.delete(`/api/v1/companions/${id}`, { headers: h() }).catch(() => {});
   }
 });

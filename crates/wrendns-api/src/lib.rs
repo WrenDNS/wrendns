@@ -1654,6 +1654,52 @@ pub trait Backend: Send + Sync + 'static {
     fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
         let _ = (id, session_id_hash);
     }
+    /// REQ: API-912 (T55.2, ADR-1139) — lists active block entries owned by companion `id`.
+    fn companion_list_blocks(
+        &self,
+        id: &str,
+        as_companion: bool,
+    ) -> Result<companions_api::CompanionBlocksList, Problem> {
+        let _ = (id, as_companion);
+        Err(Problem::unavailable(
+            "companion blocks aren't available on this node",
+        ))
+    }
+    /// REQ: API-912 (T55.2, ADR-1139) — adds or replaces block entry `entry` for companion `id`.
+    fn companion_put_block(
+        &self,
+        id: String,
+        entry: String,
+        input: companions_api::CompanionBlockInput,
+        as_companion: bool,
+    ) -> BoxFuture<Result<companions_api::CompanionBlockEntry, Problem>> {
+        let _ = (id, entry, input, as_companion);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion blocks aren't available on this node",
+        ))))
+    }
+    /// REQ: API-912 (T55.2, ADR-1139) — removes one block entry `entry` owned by companion `id`.
+    fn companion_delete_block(
+        &self,
+        id: String,
+        entry: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<companions_api::CompanionBlockEntry, Problem>> {
+        let _ = (id, entry, as_companion);
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion blocks aren't available on this node",
+        ))))
+    }
+    /// REQ: API-912 (T55.2, ADR-1139) — removes all block entries owned by companion `id`.
+    fn companion_delete_all_blocks(
+        &self,
+        id: String,
+    ) -> BoxFuture<Result<companions_api::CompanionBlocksRemoved, Problem>> {
+        let _ = id;
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "companion blocks aren't available on this node",
+        ))))
+    }
     /// REQ: API-906 (T31.27, §8.10) — returns this node's shell origins for narrowing the UI's
     /// `script-src` and `style-src` to `<origin>/assets/` when companions are enabled and the
     /// request's `(scheme, Host)` matches a verified shell origin with no untrusted proxy headers.
@@ -2738,6 +2784,12 @@ async fn fallback(
         companions_api::companion_self_keys, companions_api::companion_self_ended_sessions,
         companions_api::companion_self_introspect, companions_api::companion_self_rotated_token,
         companions_api::companion_self_entitlement,
+        companions_api::companion_self_blocks,
+        companions_api::put_companion_self_block,
+        companions_api::delete_companion_self_block,
+        companions_api::admin_list_companion_blocks,
+        companions_api::admin_delete_companion_block,
+        companions_api::admin_delete_all_companion_blocks,
         auth::roles_api::list_roles, auth::roles_api::get_role,
         auth::roles_api::create_role, auth::roles_api::update_role,
         auth::roles_api::delete_role
@@ -2788,7 +2840,9 @@ async fn fallback(
         companions_api::CompanionRotatedToken, companions_api::CompanionEntitlementStatement,
         companions_api::CompanionEntitlementAnswer, companions_api::CompanionPassRequest,
         companions_api::CompanionPassAnswer, companions_api::CompanionPassStepUpRequest,
-        companions_api::CompanionPassStepUpAnswer, auth::CompanionEndedEntry
+        companions_api::CompanionPassStepUpAnswer, companions_api::CompanionBlockInput,
+        companions_api::CompanionBlockEntry, companions_api::CompanionBlocksList,
+        companions_api::CompanionBlocksRemoved, auth::CompanionEndedEntry
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = []), ("basic" = [])),
