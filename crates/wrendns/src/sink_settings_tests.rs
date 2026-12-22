@@ -1859,7 +1859,7 @@ async fn apply_sinks(h: &Harness) {
         Arc::clone(&h.src.secrets),
         tokio::runtime::Handle::current(),
     );
-    tokio::task::spawn_blocking(move || m.apply(&cfg, &rt, Some(&store)))
+    tokio::task::spawn_blocking(move || m.apply(&cfg, None, &rt, Some(&store)))
         .await
         .unwrap();
 }

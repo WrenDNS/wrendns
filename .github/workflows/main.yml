@@ -799,6 +799,10 @@ jobs:
       # running node.
       - name: Event sinks and alerts
         run: bash deploy/sinks-e2e.sh target/bench-fast/wrendns
+      # REQ: OBS-006, OBS-017 (T41.3, issue #155) — OTLP metrics, traces and otlp_logs against
+      # the real OpenTelemetry Collector container (JSON, protobuf+gzip, gRPC+gzip).
+      - name: OpenTelemetry Collector E2E
+        run: bash deploy/otel-e2e.sh target/bench-fast/wrendns
       # REQ: API-008 (T7.25) — `wrendns ctl` against a running node.
       - name: wrendns ctl
         run: bash deploy/ctl-e2e.sh target/bench-fast/wrendns

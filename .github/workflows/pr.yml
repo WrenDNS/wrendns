@@ -372,6 +372,10 @@ jobs:
       # no root or systemd needed).
       - name: pre-rename install migration
         run: sh deploy/systemd/tests/migrate-test.sh
+      # REQ: OBS-006, OBS-017 (T41.3, issue #155) — OTLP metrics, traces and otlp_logs against
+      # the real OpenTelemetry Collector container (JSON, protobuf+gzip, gRPC+gzip).
+      - name: OpenTelemetry Collector E2E
+        run: bash deploy/otel-e2e.sh target/bench-fast/wrendns
 
   # REQ: NFR-005 (ADR-1080) — a pull request that adds or bumps a dependency with a known
   # vulnerability fails here. GitHub's dependency review needs the dependency graph and, on a private

@@ -137,6 +137,9 @@ pub(crate) struct Manager {
     to_aggregator: Sender<Vec<Out>>,
     drops: ArcSwap<Vec<(String, Arc<AtomicU64>)>>,
     states: ArcSwap<Vec<SinkState>>,
+    /// REQ: OBS-006 (T41.3, issue #155) — shared OTLP resource for `otlp_logs` webhook sinks,
+    /// updated atomically so attribute/cluster changes apply without restarting sink threads.
+    otlp_resource: Arc<ArcSwap<serde_json::Value>>,
 }
 
 /// The manager `/metrics` reads (set once at start; tests make their own).
@@ -212,9 +215,20 @@ impl Manager {
                 to_aggregator: tx,
                 drops: ArcSwap::from_pointee(Vec::new()),
                 states: ArcSwap::from_pointee(Vec::new()),
+                otlp_resource: Arc::new(ArcSwap::from_pointee(crate::otlp::resource(""))),
             }),
             rx,
         )
+    }
+
+    /// REQ: OBS-006 (T41.3, issue #155) — updates the OTLP resource attached to `otlp_logs`
+    /// webhook batches (`service.name`, `service.version`, `host.name`, `service.instance.id`,
+    /// `wrendns.cluster.name`, and `[telemetry.otlp] resource_attributes`) without restarting
+    /// running sink threads.
+    pub(crate) fn set_otlp_resource(&self, cfg: &Config, cluster: Option<&str>) {
+        let host = crate::http::node_name(cfg);
+        self.otlp_resource
+            .store(Arc::new(crate::otlp::resource_for(cfg, cluster, &host)));
     }
 
     /// Events each running sink dropped, by name.
@@ -237,11 +251,14 @@ impl Manager {
     pub(crate) fn apply(
         &self,
         cfg: &Config,
+        cluster: Option<&str>,
         rt: &tokio::runtime::Handle,
         store: Option<&Arc<crate::secrets::SecretStore>>,
     ) {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let host = crate::http::node_name(cfg);
+        self.otlp_resource
+            .store(Arc::new(crate::otlp::resource_for(cfg, cluster, &host)));
         let data_dir = cfg.node.data_dir.to_string();
         let context = (host.clone(), data_dir.clone());
         let mut states: Vec<SinkState> = Vec::new();
@@ -282,7 +299,15 @@ impl Manager {
                     .entry(w.name.to_string())
                     .or_insert_with(|| Arc::new(AtomicU64::new(0))),
             );
-            match start_one(w, &host, &data_dir, &dropped, rt, store) {
+            match start_one(
+                w,
+                &host,
+                &data_dir,
+                &dropped,
+                rt,
+                store,
+                &self.otlp_resource,
+            ) {
                 Ok(r) => {
                     states.push(SinkState {
                         name: w.name.to_string(),
@@ -343,13 +368,16 @@ pub(crate) async fn run(
             () = tokio::time::sleep(Duration::from_millis(250)) => {}
         }
         let cfg = sources.config.load_full();
+        let cluster = crate::otlp::cluster_name(&sources);
         let (manager, store, rt) = (
             Arc::clone(&sources.sinks),
             Arc::clone(&sources.secrets),
             tokio::runtime::Handle::current(),
         );
-        if let Err(e) =
-            tokio::task::spawn_blocking(move || manager.apply(&cfg, &rt, Some(&store))).await
+        if let Err(e) = tokio::task::spawn_blocking(move || {
+            manager.apply(&cfg, cluster.as_deref(), &rt, Some(&store));
+        })
+        .await
         {
             warn!("the event sinks could not be updated: {e}");
         }
@@ -410,6 +438,7 @@ fn warn_ephemeral_once(name: &str) {
 }
 
 /// Builds one sink and starts its thread.
+#[allow(clippy::too_many_arguments)]
 fn start_one(
     s: &SinkConfig,
     host: &str,
@@ -417,18 +446,20 @@ fn start_one(
     dropped: &Arc<AtomicU64>,
     rt: &tokio::runtime::Handle,
     store: Option<&Arc<crate::secrets::SecretStore>>,
+    otlp_resource: &Arc<ArcSwap<serde_json::Value>>,
 ) -> Result<Running, String> {
     let ready = prepare(s)?;
     let (tx, rx) = sync_channel::<String>(usize::try_from(s.max_buffer).unwrap_or(10_000));
     let ctl = Arc::new(Control::default());
     let name = s.name.to_string();
     let c = s.clone();
-    let (d, rt, store, host_t, ctl_t) = (
+    let (d, rt, store, host_t, ctl_t, otlp_t) = (
         Arc::clone(dropped),
         rt.clone(),
         store.cloned(),
         host.to_owned(),
         Arc::clone(&ctl),
+        Arc::clone(otlp_resource),
     );
     let spill = Spill::new(s, data_dir);
     let thread = std::thread::Builder::new()
@@ -447,6 +478,7 @@ fn start_one(
                     &host_t,
                     spill.as_ref(),
                     store.as_deref(),
+                    &otlp_t,
                 );
             }
         })
@@ -488,7 +520,7 @@ pub(crate) fn start(
     store: Option<&Arc<crate::secrets::SecretStore>>,
 ) -> (Box<dyn Sink>, Arc<Manager>) {
     let (manager, updates) = Manager::new();
-    manager.apply(cfg, rt, store);
+    manager.apply(cfg, None, rt, store);
     let _ = CURRENT.set(Arc::clone(&manager));
     let mut sinks = EventSinks {
         outs: Vec::new(),
@@ -947,6 +979,7 @@ fn webhook_writer(
     host: &str,
     spill: Option<&Spill>,
     store: Option<&crate::secrets::SecretStore>,
+    otlp_resource: &ArcSwap<serde_json::Value>,
 ) {
     let batch = usize::try_from(c.batch.max(1)).unwrap_or(500);
     let wait = Duration::from_secs(u64::from(c.flush_secs.max(1)));
@@ -996,7 +1029,7 @@ fn webhook_writer(
                 && let Some(s) = spill
             {
                 last_idle = Instant::now();
-                replay(s, c, client, rt, host, batch, store);
+                replay(s, c, client, rt, host, batch, store, otlp_resource);
             }
             continue;
         }
@@ -1005,7 +1038,17 @@ fn webhook_writer(
                 keep_or_drop(c, chunk, ctl, dropped, spill);
             } else {
                 deliver(
-                    c, chunk, ctl, dropped, client, rt, host, spill, store, batch,
+                    c,
+                    chunk,
+                    ctl,
+                    dropped,
+                    client,
+                    rt,
+                    host,
+                    spill,
+                    store,
+                    batch,
+                    otlp_resource,
                 );
             }
         }
@@ -1052,8 +1095,9 @@ fn deliver(
     spill: Option<&Spill>,
     store: Option<&crate::secrets::SecretStore>,
     batch: usize,
+    otlp_resource: &ArcSwap<serde_json::Value>,
 ) {
-    let body = webhook_body(c, events, host);
+    let body = webhook_body_with_resource(c, events, host, &otlp_resource.load());
     let mut delivered = false;
     for attempt in 0..3u32 {
         match rt.block_on(post(client, c, body.clone(), store)) {
@@ -1075,14 +1119,21 @@ fn deliver(
     match (delivered, spill) {
         // REQ: OBS-010 (T9.11) — the collector is back: send what was kept, oldest first (not
         // while stopping: the sink is on its way out).
-        (true, Some(s)) if !ctl.stopping() => replay(s, c, client, rt, host, batch, store),
+        (true, Some(s)) if !ctl.stopping() => {
+            replay(s, c, client, rt, host, batch, store, otlp_resource);
+        }
         (true, _) => {}
         (false, _) => keep_or_drop(c, events, ctl, dropped, spill),
     }
 }
 
-/// A webhook request body for `events`.
-pub(crate) fn webhook_body(c: &SinkConfig, events: &[String], host: &str) -> String {
+/// A webhook request body for `events`, using `resource` for `otlp_logs`.
+pub(crate) fn webhook_body_with_resource(
+    c: &SinkConfig,
+    events: &[String],
+    _host: &str,
+    resource: &serde_json::Value,
+) -> String {
     match c.format {
         SinkFormat::JsonLines => {
             let mut s = events.join("\n");
@@ -1090,13 +1141,20 @@ pub(crate) fn webhook_body(c: &SinkConfig, events: &[String], host: &str) -> Str
             s
         }
         SinkFormat::JsonArray => format!("[{}]", events.join(",")),
-        // REQ: OBS-006 (T7.17)
-        SinkFormat::OtlpLogs => crate::otlp::logs_body(events, &crate::otlp::resource(host)),
+        // REQ: OBS-006 (T7.17, T41.3)
+        SinkFormat::OtlpLogs => crate::otlp::logs_body(events, resource),
     }
+}
+
+/// A webhook request body for `events`.
+#[cfg(test)]
+pub(crate) fn webhook_body(c: &SinkConfig, events: &[String], host: &str) -> String {
+    webhook_body_with_resource(c, events, host, &crate::otlp::resource(host))
 }
 
 /// REQ: OBS-010 (T9.11) — sends up to 20 kept batches, stopping at the first failure (the
 /// rest wait for the next chance).
+#[allow(clippy::too_many_arguments)]
 fn replay(
     s: &Spill,
     c: &SinkConfig,
@@ -1105,16 +1163,15 @@ fn replay(
     host: &str,
     batch: usize,
     store: Option<&crate::secrets::SecretStore>,
+    otlp_resource: &ArcSwap<serde_json::Value>,
 ) {
     for _ in 0..20 {
         let (events, next) = s.take(batch);
         if events.is_empty() {
             return;
         }
-        if rt
-            .block_on(post(client, c, webhook_body(c, &events, host), store))
-            .is_err()
-        {
+        let body = webhook_body_with_resource(c, &events, host, &otlp_resource.load());
+        if rt.block_on(post(client, c, body, store)).is_err() {
             return;
         }
         s.commit(next);
