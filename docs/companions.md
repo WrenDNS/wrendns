@@ -133,7 +133,7 @@ With no CMDB companion registered, the built-in CMDB works as before. Its addres
 
 ## 8. Disabling, removing, and troubleshooting
 
-- **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately while keeping its configuration and managed DNS record.
+- **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately, refuses companion token calls with `401 companion_disabled`, and keeps its configuration, pairing token, and managed DNS record so re-enabling restores access without re-pairing.
 - **Remove:** Permanently removes the companion from the cluster registry, revokes its companion token (`401 companion_removed`), clears any pending sessions, and removes its managed DNS record unless you choose to keep the record.
 - **Companion shows "did not answer":** Confirm the companion's HTTPS certificate is trusted by your browser, that its `Content-Security-Policy: frame-ancestors` includes your node's origin from `/api/v1/companions/self`, and that it loads `wrendns-companion.js` (or posts `hello` within 10 seconds).
 - **Rotate signing keys / re-pair:** Use **Rotate signing key** on Settings → Companions for immediate Ed25519 key rotation, or **Issue pairing bundle** on a companion row to rotate its `wdt_` token and generate a fresh bundle.

@@ -1308,6 +1308,20 @@ async fn start_http(
             .set(cfg.agents.enabled, cfg.agents.rate_per_minute);
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
+        let _ = auth.sync_companion_tokens(
+            cfg.companion
+                .iter()
+                .map(|c| {
+                    (
+                        c.id.to_string(),
+                        wrendns_api::auth::CompanionTokenPolicy {
+                            enabled: c.enabled,
+                            scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                        },
+                    )
+                })
+                .collect(),
+        );
         let _ = sources.auth.set(Arc::clone(&auth));
         // REQ: DSC-919 (second review of T42.1) - the devices' registry IDs were given before this
         // (`with_ids_at_start`, once the server held the data directory, a first start's
@@ -2375,6 +2389,22 @@ async fn reload(
                 .trusted_proxies
                 .iter()
                 .map(|c| (c.addr, c.prefix))
+                .collect(),
+        );
+        // REQ: API-906 (#389) — keep companion enabled/scope state synced across reloads
+        // (including file-defined companions and replicated configs on replicas).
+        let _ = a.sync_companion_tokens(
+            new.companion
+                .iter()
+                .map(|c| {
+                    (
+                        c.id.to_string(),
+                        wrendns_api::auth::CompanionTokenPolicy {
+                            enabled: c.enabled,
+                            scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                        },
+                    )
+                })
                 .collect(),
         );
     }

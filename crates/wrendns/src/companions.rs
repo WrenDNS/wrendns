@@ -1751,7 +1751,12 @@ const NAME_LOOKUP_BUDGET: Duration = Duration::from_secs(5);
 
 /// Every address this node itself would answer for `host`: configured and zone records, hosts-file
 /// lines, the managed names of the other companions.
-fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex) -> Vec<IpAddr> {
+pub(crate) fn local_addresses(
+    host: &str,
+    cfg: &Config,
+    ignore_id: &str,
+    hosts: &HostsIndex,
+) -> Vec<IpAddr> {
     let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(host);
     let mut out = Vec::new();
     let records = cfg
@@ -1859,6 +1864,11 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     let snaps = src.companions.snapshots();
     let node = crate::http::node_name(&cfg);
     let now = crate::companion_keys::now_secs();
+    let token_states = src
+        .auth
+        .get()
+        .map(|a| a.companion_token_states())
+        .unwrap_or_default();
     let companions = cfg
         .companion
         .iter()
@@ -1874,6 +1884,12 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
                     entry.reason = status.error_code().map(str::to_owned);
                 }
             }
+            apply_pairing_state(
+                &mut entry,
+                c.enabled,
+                token_states.get(c.id.as_str()).copied(),
+                is_admin,
+            );
             entry
         })
         .collect();
@@ -1886,6 +1902,36 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     CompanionsList {
         companions,
         home_domain,
+    }
+}
+
+/// REQ: API-906 (#397) — surfaces admin-only `paired` status and marks an enabled companion whose
+/// issued bundle has not yet authenticated once as `degraded` / `pairing_needed`.
+fn apply_pairing_state(
+    entry: &mut CompanionEntry,
+    enabled: bool,
+    tok_state: Option<wrendns_api::auth::CompanionTokenState>,
+    is_admin: bool,
+) {
+    use wrendns_api::auth::CompanionTokenState;
+    if is_admin {
+        entry.paired = Some(matches!(tok_state, Some(CompanionTokenState::Paired)));
+    }
+    if enabled
+        && entry.state != "licence_ended"
+        && matches!(tok_state, Some(CompanionTokenState::AwaitingPair))
+        && (entry.state == "available"
+            || entry.state == "degraded"
+            || entry.reason.as_deref() == Some("pending"))
+    {
+        "degraded".clone_into(&mut entry.state);
+        entry.reason = Some("pairing_needed".to_owned());
+        if let Some(nodes) = entry.nodes.as_mut() {
+            for n in nodes {
+                "degraded".clone_into(&mut n.state);
+                n.reason = Some("pairing_needed".to_owned());
+            }
+        }
     }
 }
 
@@ -1970,6 +2016,7 @@ pub(crate) fn entry_from_config(
         cert_warn_days: is_admin.then(|| c.cert_warn_days.map(u16::from)).flatten(),
         header_timeout_s: is_admin.then(|| u16::try_from(c.header_timeout_s).unwrap_or(30)),
         enabled: is_admin.then_some(c.enabled),
+        paired: None,
         product: is_admin
             .then(|| c.product.as_ref().map(ToString::to_string))
             .flatten(),
@@ -2887,10 +2934,20 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         for id in &to_delete_companions {
             let _ = auth.tombstone_companion_token(id, now);
         }
-        for (id, comp) in &api_companions {
-            let scopes: Vec<String> = comp.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-            let _ = auth.update_companion_token_scopes(id, &scopes);
-        }
+        let policies = merged
+            .companion
+            .iter()
+            .map(|c| {
+                (
+                    c.id.to_string(),
+                    wrendns_api::auth::CompanionTokenPolicy {
+                        enabled: c.enabled,
+                        scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                    },
+                )
+            })
+            .collect();
+        let _ = auth.sync_companion_tokens(policies);
     }
 
     let member_ips = member_ips_of(src);
@@ -2932,12 +2989,13 @@ pub(crate) async fn patch_companion(
     .await?;
     let snaps = src.companions.snapshots();
     let node = crate::http::node_name(&src.config.load());
-    Ok(entry_from_config(
-        &updated,
-        snaps.get(updated.id.as_str()),
-        &node,
-        true,
-    ))
+    let mut entry = entry_from_config(&updated, snaps.get(updated.id.as_str()), &node, true);
+    let tok_state = src
+        .auth
+        .get()
+        .and_then(|a| a.companion_token_states().get(updated.id.as_str()).copied());
+    apply_pairing_state(&mut entry, updated.enabled, tok_state, true);
+    Ok(entry)
 }
 
 /// Applies `DELETE /api/v1/companions/{id}?keepRecord=<bool>` to the cluster configuration (P3).

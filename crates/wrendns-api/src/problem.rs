@@ -298,6 +298,8 @@ pub enum Code {
     /// REQ: API-906 (T31.21, §7.14.5, §7.14.12) — this companion was removed from the cluster
     /// registry (kept as a 30-day tombstone).
     CompanionRemoved,
+    /// REQ: API-906 (#389) — this companion is currently disabled in the cluster registry.
+    CompanionDisabled,
     /// REQ: API-906 (T31.21, §7.14.5, §8.5) — the rotated companion token was already pulled;
     /// both old and new tokens have been revoked.
     TokenAlreadyPulled,
@@ -466,6 +468,7 @@ impl Code {
             Self::TokenInvalid => "https://wrendns.com/problems/token_invalid",
             Self::TokenRotated => "https://wrendns.com/problems/token_rotated",
             Self::CompanionRemoved => "https://wrendns.com/problems/companion_removed",
+            Self::CompanionDisabled => "https://wrendns.com/problems/companion_disabled",
             Self::TokenAlreadyPulled => "https://wrendns.com/problems/token_already_pulled",
             Self::CursorExpired => "https://wrendns.com/problems/cursor_expired",
             Self::NotInVersion1 => "https://wrendns.com/problems/not_in_version_1",
@@ -598,6 +601,7 @@ impl Code {
             Self::TokenInvalid => "Companion token is invalid",
             Self::TokenRotated => "Companion token was rotated",
             Self::CompanionRemoved => "Companion was removed",
+            Self::CompanionDisabled => "Companion is disabled",
             Self::TokenAlreadyPulled => "Rotated token was already pulled",
             Self::CursorExpired => "Ended-sessions cursor expired",
             Self::NotInVersion1 => "Not available in version 1",
@@ -647,6 +651,7 @@ impl Code {
             | Self::TokenInvalid
             | Self::TokenRotated
             | Self::CompanionRemoved
+            | Self::CompanionDisabled
             | Self::PassExpired
             | Self::PassOtherNode => StatusCode::UNAUTHORIZED,
             Self::Forbidden
