@@ -107,8 +107,9 @@ fi
 # REQ: DSC-918 (#367) - with networkPolicy.enabled and apiFrom set, this release's CMDB companion
 # pod is still allowed to pull from the node API.
 np=(--set networkPolicy.enabled=true --set "networkPolicy.apiFrom={10.0.0.0/8}")
-check "networkPolicy: allows CMDB companion pod on apiFrom" yes "app.kubernetes.io/component: cmdb" "${on[@]}" "${np[@]}"
-if out=$(render "${on[@]}" "${np[@]}") && grep -A3 "podSelector:" <<<"$out" | grep -q "app.kubernetes.io/component: cmdb"; then
+check "networkPolicy: allows CMDB companion pod on apiFrom" yes "app.kubernetes.io/component: cmdb" --show-only templates/networkpolicy.yaml "${on[@]}" "${np[@]}"
+check "networkPolicy: no CMDB podSelector when off" no "app.kubernetes.io/component: cmdb" --show-only templates/networkpolicy.yaml "${np[@]}"
+if out=$(render --show-only templates/networkpolicy.yaml "${on[@]}" "${np[@]}") && grep -A4 -- "- podSelector:" <<<"$out" | grep -q "app.kubernetes.io/component: cmdb"; then
   echo "ok:   networkPolicy: podSelector targets CMDB companion"
 else
   echo "FAIL: networkPolicy: no podSelector targeting CMDB companion"
