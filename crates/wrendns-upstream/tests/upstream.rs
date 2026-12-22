@@ -9,10 +9,12 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::Notify;
 use wrendns_proto::{NameBuf, ResponseBuilder, parse_query, rcode, rtype, summarize};
 use wrendns_upstream::health::{Admission, Breaker};
 use wrendns_upstream::{Endpoint, Group, Question, Strategy, Upstream};
@@ -199,16 +201,68 @@ async fn ups_001_udp_exchange_validates_and_tc_falls_back_to_tcp() {
     assert_eq!(answer_tag(&resp), 99, "answer came over TCP");
 }
 
+/// A fake that answers immediately with `tag` while `active` is true, and drops packets otherwise.
+async fn fake_switchable(tag: u8, active: Arc<AtomicBool>) -> SocketAddr {
+    let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
+            if !active.load(Ordering::Acquire) {
+                continue;
+            }
+            if let Some(r) = answer(&buf[..n], rcode::NOERROR, tag, false) {
+                let _ = sock.send_to(&r, peer).await;
+            }
+        }
+    });
+    addr
+}
+
+/// A fake that holds replies until `open` is set true and `wake` is notified.
+async fn fake_gated(tag: u8, open: Arc<AtomicBool>, wake: Arc<Notify>) -> SocketAddr {
+    let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 1500];
+        while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
+            let req = buf[..n].to_vec();
+            let sock = Arc::clone(&sock);
+            let open = Arc::clone(&open);
+            let wake = Arc::clone(&wake);
+            tokio::spawn(async move {
+                loop {
+                    let notified = wake.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if open.load(Ordering::Acquire) {
+                        break;
+                    }
+                    notified.await;
+                }
+                if let Some(r) = answer(&req, rcode::NOERROR, tag, false) {
+                    let _ = sock.send_to(&r, peer).await;
+                }
+            });
+        }
+    });
+    addr
+}
+
 #[tokio::test]
 async fn ups_005_failover_prefers_first_healthy_member() {
-    let a = upstream(1, fake(HEALTHY).await, 1);
+    // REQ: UPS-005 (#209) — ADR-013 intentionally keeps the 20 ms hedge floor on
+    // `Strategy::Failover` so a blackholed primary meets the 1.5x p99 tail-latency budget
+    // (`ups_006_chaos_one_upstream_blackholed`). Under CI load a >20 ms scheduling pause on `a`
+    // would let an ungated `b` win that hedge race; gate `b` until `a` is turned off so healthy
+    // preference and failover are both tested deterministically without retries or sleeps.
+    let a_up = Arc::new(AtomicBool::new(true));
+    let b_open = Arc::new(AtomicBool::new(false));
+    let b_wake = Arc::new(Notify::new());
+    let a = upstream(1, fake_switchable(1, Arc::clone(&a_up)).await, 1);
     let b = upstream(
         2,
-        fake(Fake::Healthy {
-            tag: 2,
-            delay: Duration::ZERO,
-        })
-        .await,
+        fake_gated(2, Arc::clone(&b_open), Arc::clone(&b_wake)).await,
         1,
     );
     let g = Group::new("default", vec![a, b], Strategy::Failover);
@@ -219,6 +273,15 @@ async fn ups_005_failover_prefers_first_healthy_member() {
             .unwrap();
         assert_eq!(ans.upstream_id, 1);
     }
+
+    a_up.store(false, Ordering::Release);
+    b_open.store(true, Ordering::Release);
+    b_wake.notify_waiters();
+    let ans = g
+        .resolve(question("x.example"), Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(ans.upstream_id, 2);
 }
 
 #[tokio::test]
