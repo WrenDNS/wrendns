@@ -75,6 +75,9 @@ pub(crate) struct Policy {
     pub(crate) clients: Arc<ClientTable>,
     /// Quick rules (T6.12, ADR-067), decided before the lists.
     pub(crate) quick: Arc<wrendns_policy::QuickRules>,
+    /// REQ: API-912 (T55.2) — `(rule_id, companion_id)` for companion-owned quick rules, used only
+    /// by Explain (never read on the DNS query hot path).
+    pub(crate) companion_rule_owners: Vec<(Box<str>, Box<str>)>,
     /// REQ: DNS-018 (T7.22) — authoritative zones, most specific first.
     pub(crate) zones: Arc<Vec<Zone>>,
     /// REQ: OBS-018 (T11.5) — lists in `shadow` mode: compiled, never enforced.
@@ -110,6 +113,14 @@ impl Policy {
     pub(crate) fn from_config(cfg: &wrendns_config::Config, local: LocalData) -> Self {
         let clients = ClientTable::from_config(cfg);
         let quick = Arc::new(wrendns_policy::QuickRules::from_config(cfg, &clients));
+        let companion_rule_owners = cfg
+            .rule
+            .iter()
+            .filter_map(|r| {
+                let comp = r.created_by.as_deref()?.strip_prefix("companion:")?;
+                Some((Box::from(r.id.as_str()), Box::from(comp)))
+            })
+            .collect();
         Self {
             allowed: cfg.access.allowed_networks.clone(),
             limiter: RateLimiter::new(&cfg.ratelimit),
@@ -118,6 +129,7 @@ impl Policy {
             ddr: wrendns_policy::ddr_records(cfg),
             local: Arc::new(local),
             quick,
+            companion_rule_owners,
             clients: Arc::new(clients),
             zones: Arc::default(),
             shadow_lists: cfg

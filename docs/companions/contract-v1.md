@@ -93,8 +93,14 @@ These rules apply to every endpoint in Contract v1 unless an endpoint states oth
 | `POST /api/v1/companions/self/introspect` | Companion token | `{"token": string}` | `{"active": false}` or active object | Same as `self` |
 | `POST /api/v1/companions/self/token/rotated` | Old companion token (once, 24 h window) | none | `{"token": string}` | Same as `self`; 409 `token_already_pulled` |
 | `GET /api/v1/companions/self/entitlement` | Companion token | none | 404 `not_in_version_1` until T36.18 / T31.21 entitlement lands | Same as `self` |
+| `GET /api/v1/companions/self/blocks` | Companion token (`block:write`) | none | `CompanionBlocksList` | Same as `self`; 403 `companion_token_refused` without `block:write` |
+| `PUT /api/v1/companions/self/blocks/{entry}` | Companion token (`block:write`) | `CompanionBlockInput` | `CompanionBlockEntry` | Same as `self`; 400 `invalid_parameter`, 403 `companion_token_refused` / `forbidden`, 422 `invalid_config`, 429 `rate_limited` |
+| `DELETE /api/v1/companions/self/blocks/{entry}` | Companion token (`block:write`) | none | `204` | Same as `self`; 400 `invalid_parameter`, 403 `companion_token_refused`, 404 `not_found`, 429 `rate_limited` |
+| `GET /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksList` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
+| `DELETE /api/v1/companions/{id}/blocks/{entry}` | Admin session or admin token | none | `204` | 400 `invalid_parameter`, 403 `forbidden`, 404 `not_found` |
+| `DELETE /api/v1/companions/{id}/blocks` | Admin session or admin token | none | `CompanionBlocksRemoved` | 400 `invalid_parameter`, 403 `forbidden`, 404 `companion_not_found` |
 
-**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`; future: `companion:certificate`).
+**Companion token isolation:** A companion token belongs to built-in principal `companion:<id>` (role Operator) and MUST be refused with `403 companion_token_refused` on every node route other than the `self` routes above and the routes explicitly granted by its closed `scopes` list (`companion:self`; for `cmdb`: `cmdb:observe`, `cmdb:writeback`, `ops:cmdb_export`, `cmdb:alert`; for any entry: `dns:queries:read`, `block:write`; future: `companion:certificate`). `block:write` is never in a default grant.
 
 ### 3.1 Node Wire Shapes
 
@@ -254,6 +260,27 @@ Answers `{"active": false}` unless the submitted bearer token is a live WrenDNS 
 ```json
 {"active": true, "sub": "token:tok_01", "owner": "user:usr_01", "name": "ci-runner", "role": "viewer", "exp": 1798452000}
 ```
+
+#### Companion Block Entries (`block:write`, `API-912`, `ADR-1139`)
+
+Companions granted the opt-in `block:write` scope (never granted by default) can create, list, replace, and delete time-limited DNS block entries:
+
+- **`GET /api/v1/companions/self/blocks`** and **`GET /api/v1/companions/{id}/blocks`** (admin): return `{"companion": string, "blocks": [CompanionBlockEntry], "limit": 500}` (`Cache-Control: no-store` on `/self/blocks`).
+- **`PUT /api/v1/companions/self/blocks/{entry}`**: `{entry}` matches `^[a-z0-9][a-z0-9._-]{0,63}$` without `..`. Body:
+  ```json
+  {
+    "domain": "bad.example.net",
+    "reason": "C2 beacon observed on workstation",
+    "forMinutes": 60,
+    "devices": [],
+    "groups": []
+  }
+  ```
+  `reason` is required (1–200 Unicode characters, no control, bidi, or format characters). Give either `expires` (RFC 3339) or `forMinutes` (1–43,200), not both; when omitted, defaults to 24 hours. `action`, if sent, must be `"block"`. `devices` and `groups` default to `[]` (everyone); `null` is treated as absent.
+- **`CompanionBlockEntry`:** `{"entry", "id": "c-<id>-<entry>", "companion", "domain", "reason", "devices"?, "groups"?, "expires": rfc3339, "expiresInSeconds", "created"?}`.
+- **`DELETE /api/v1/companions/self/blocks/{entry}`** and **`DELETE /api/v1/companions/{id}/blocks/{entry}`** (admin): `204`. **`DELETE /api/v1/companions/{id}/blocks`** (admin): `{"companion": string, "removed": int}`.
+- **Limits & refused names:** 500 active entries per companion (counting toward 1,000 total quick rules); 60 `PUT`/`DELETE` requests per minute per token (per receiving node, `429 rate_limited` with `Retry-After`, counted before JSON body parsing). Refuses the root, single-label TLDs, 2-label ccTLD/shared-hosting public suffixes, `localhost`/`*.localhost`, `wrendns.internal`/`*.wrendns.internal`, `device_domain`, node names, `public_url`, `companion_origins`, cluster member hostnames, and their ancestors.
+- **Isolation & audit:** Entries are stored as quick rules (`created_by = "companion:<id>"`, `match = "subdomains"`). Ownership checks compare `created_by` exactly (preventing hyphenated-ID prefix collisions). Non-admin callers receive `403` on `/api/v1/rules/{id}` for any `c-`-prefixed ID. Adds, removals, and expiries emit `companion.block.add`, `companion.block.remove` (with `"via": "companion.removed"` when deleting a companion removes its entries), and `companion.block.expire`.
 
 ---
 

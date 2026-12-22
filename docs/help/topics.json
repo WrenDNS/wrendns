@@ -3034,7 +3034,7 @@
       "summary": "Registers companion tools (such as CMDB or WrenHub) in cluster-wide shared configuration so they appear in the WrenDNS shell under their own trusted HTTPS hostname, with optional WrenDNS-managed local A/AAAA DNS records and background health checks.",
       "when": "You want another home-network service to open inside WrenDNS's navigation with managed local DNS and shared sign-in, without ever touching the DNS query path.",
       "example": "Register https://xdr.home.example.net at 192.0.2.20: WrenDNS creates the managed A record, probes health off the DNS path, and refuses edits to that name on the Names page.",
-      "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling. The CMDB companion (registry entry cmdb, the CMDB preset) owns the CMDB while it is registered and enabled: its entry takes the built-in CMDB place in the menu, old CMDB links forward to it, and the node refuses manual CMDB changes with 409 companion_owns_cmdb.",
+      "caution": "Adding a companion or widening its upstream, TLS pin, role, claims, or scopes (including block:write) requires the guarded confirmation phrase and a recent admin sign-in; agent tokens and relayed shells are refused. Licensed companions (with a product ID) require a linked WrenDNS Cloud entitlement before enabling. The CMDB companion (registry entry cmdb, the CMDB preset) owns the CMDB while it is registered and enabled: its entry takes the built-in CMDB place in the menu, old CMDB links forward to it, and the node refuses manual CMDB changes with 409 companion_owns_cmdb.",
       "docs": "running"
     },
     {
@@ -3045,6 +3045,16 @@
       "when": "A companion's card line says the cluster is not linked, holds no entitlement for the product, is in a grace period, or has ended, and you want to know what that means for the companion.",
       "example": "A licence line reading 'licensed (12 d left)' means the entitlement is current for 12 more days; 'no entitlement for xdr on this cluster' means the cluster has none, so the companion cannot be enabled.",
       "caution": "A licence that has ended, or was revoked past its billing grace, stops the companion's entry (state licence_ended) and refuses its tickets and API access. An unlinked cluster cannot enable a licensed companion. Companions without a product ID, such as the CMDB, need no licence and work on an unlinked cluster.",
+      "docs": "companions"
+    },
+    {
+      "id": "companion-blocks",
+      "title": "Blocks added by a companion",
+      "term": "Companion blocks",
+      "summary": "A companion granted the block:write scope can add and remove time-limited DNS block rules immediately without waiting for approval. Every entry is an ordinary quick rule carrying the companion ID, a required reason, and an expiry timestamp.",
+      "when": "You want a security companion (such as WrenXDR) to contain suspicious domains immediately, or you need to inspect or clear entries a companion added.",
+      "example": "Grant block:write during guarded registration; while the companion has active entries its row shows a banner with View blocks and Remove all, and Explain names the companion, reason, and expiry.",
+      "caution": "block:write is never granted by default and widening to it requires the guarded confirmation phrase. Entries are block-only (never allow), capped at 500 per companion, expire in 1 minute to 30 days (default 24 hours), refuse the root, public suffixes, localhost, wrendns.internal, and node or cluster names, and are removed automatically if you remove the companion. Every add, removal, and expiry is written to the audit log.",
       "docs": "companions"
     },
     {

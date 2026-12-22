@@ -122,8 +122,9 @@ const RESERVED_PAGE_LABELS: &[&str] = &[
 /// Closed list of optional claims a companion may request (ADR-1121 point 8, §8.2).
 pub const ALLOWED_CLAIMS: &[&str] = &["name", "email", "address"];
 
-/// Scopes any companion entry may hold (ADR-1121 point 2, §8.2).
-const GENERAL_SCOPES: &[&str] = &["companion:self", "dns:queries:read"];
+/// Scopes any companion entry may hold (ADR-1121 point 2, ADR-1139 point 5, §8.2).
+/// `block:write` is never in a default grant.
+const GENERAL_SCOPES: &[&str] = &["companion:self", "dns:queries:read", "block:write"];
 
 /// Additional scopes reserved strictly for `id == "cmdb"` (ADR-1121 point 2 & 2026-11-30 note).
 const CMDB_SCOPES: &[&str] = &[
@@ -132,6 +133,19 @@ const CMDB_SCOPES: &[&str] = &[
     "ops:cmdb_export",
     "cmdb:alert",
 ];
+
+/// REQ: API-912 (T55.2, ADR-1139 point 4) — quick rule ID for a companion block entry.
+#[must_use]
+pub fn companion_rule_id(companion_id: &str, entry: &str) -> String {
+    format!("c-{companion_id}-{entry}")
+}
+
+/// REQ: API-912 (T55.2, ADR-1139 point 4) — whether a quick rule ID uses the companion `c-` prefix.
+#[must_use]
+pub fn is_companion_rule_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    trimmed.len() >= 2 && trimmed.as_bytes()[..2].eq_ignore_ascii_case(b"c-")
+}
 
 /// Request header names always refused in `request_headers` (§8.2).
 const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
@@ -1102,5 +1116,39 @@ mod tests {
         let mut raise_role = base;
         raise_role.min_role = CompanionRole::Admin;
         assert!(!companion_widened(&one, &json!([raise_role])));
+    }
+
+    // REQ: API-912 (T55.2, ADR-1139 points 4-5) — `block:write` validates on any companion,
+    // is never in default scopes, rejects duplicates, and rule ID helpers match `c-`.
+    #[test]
+    fn api_912_block_write_scope_and_rule_id_helpers() {
+        assert_eq!(
+            default_scopes(),
+            vec![SafeString::new("companion:self").unwrap()]
+        );
+        assert_eq!(companion_rule_id("xdr", "mal-1"), "c-xdr-mal-1");
+        assert!(is_companion_rule_id("c-xdr-mal-1"));
+        assert!(is_companion_rule_id("C-xdr-mal-1"));
+        assert!(is_companion_rule_id(" c-foo"));
+        assert!(!is_companion_rule_id("admin-rule"));
+
+        let mut c = sample("xdr", "xdr.home.example.net");
+        c.scopes.push(SafeString::new("block:write").unwrap());
+        let mut cfg = Config::default();
+        cfg.companion.push(c.clone());
+        let errs = problems(&cfg);
+        assert!(errs.is_empty(), "unexpected errors: {errs:?}");
+
+        let one = json!([sample("xdr", "xdr.home.example.net")]);
+        assert!(companion_widened(&one, &json!([c])));
+
+        c.scopes.push(SafeString::new("block:write").unwrap());
+        let mut dup_cfg = Config::default();
+        dup_cfg.companion.push(c);
+        let dup_errs = problems(&dup_cfg);
+        assert!(
+            dup_errs.iter().any(|(_, m)| m.contains("duplicate scope")),
+            "expected duplicate scope error: {dup_errs:?}"
+        );
     }
 }

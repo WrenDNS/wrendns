@@ -122,6 +122,9 @@ pub struct CompanionEntry {
     pub skew_seconds: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<Vec<CompanionNodeHealth>>,
+    /// Admin-only count of active (non-expired) block rules created by this companion (REQ: API-912).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_blocks: Option<u32>,
 }
 
 /// Answer of `GET /api/v1/companions`.
@@ -818,6 +821,11 @@ pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
             "/api/v1/companions/self/entitlement",
             get(companion_self_entitlement),
         )
+        .route("/api/v1/companions/self/blocks", get(companion_self_blocks))
+        .route(
+            "/api/v1/companions/self/blocks/{entry}",
+            axum::routing::put(put_companion_self_block).delete(delete_companion_self_block),
+        )
         .with_state(CompanionsState { backend, auth })
 }
 
@@ -831,6 +839,14 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
             post(rotate_companion_keys),
         )
         .route("/api/v1/companions/{id}/token", post(issue_companion_token))
+        .route(
+            "/api/v1/companions/{id}/blocks",
+            get(admin_list_companion_blocks).delete(admin_delete_all_companion_blocks),
+        )
+        .route(
+            "/api/v1/companions/{id}/blocks/{entry}",
+            axum::routing::delete(admin_delete_companion_block),
+        )
         .route(
             "/api/v1/companions/{id}",
             patch(patch_companion).delete(delete_companion),
@@ -923,6 +939,7 @@ pub(crate) async fn list_companions(
             entry.cert = None;
             entry.skew_seconds = None;
             entry.nodes = None;
+            entry.active_blocks = None;
         }
         out.push(entry);
     }
@@ -1765,6 +1782,378 @@ pub(crate) async fn companion_self_entitlement(
         axum::http::HeaderValue::from_static("no-store"),
     );
     Ok(resp)
+}
+
+// ---- T55.2 companion block hook (REQ: API-912, ADR-1139 points 1-6, 12)
+
+fn deserialize_null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Request body of `PUT /api/v1/companions/self/blocks/{entry}` (REQ: API-912).
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionBlockInput {
+    /// Domain name to block (and its subdomains).
+    pub domain: String,
+    /// Human-readable reason (1 to 200 characters, no control/bidi characters).
+    pub reason: String,
+    /// Absolute expiry time in RFC 3339 format (1 minute to 30 days ahead; default 24 hours).
+    #[serde(default)]
+    pub expires: Option<String>,
+    /// Relative expiry in minutes (1 to 43,200; default 1,440). Cannot be combined with `expires`.
+    #[serde(default)]
+    pub for_minutes: Option<u32>,
+    /// Optional device names, IPs/CIDRs, or `hostname:<name>` targets (empty = everyone).
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub devices: Vec<String>,
+    /// Optional group names (empty = everyone).
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub groups: Vec<String>,
+    /// Must be absent or `"block"` (companions cannot create allow rules).
+    #[serde(default)]
+    pub action: Option<String>,
+}
+
+/// One active block entry owned by a companion (REQ: API-912).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionBlockEntry {
+    pub entry: String,
+    pub id: String,
+    pub companion: String,
+    pub domain: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    pub expires: String,
+    pub expires_in_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+}
+
+/// Answer of `GET /api/v1/companions/self/blocks` and `GET /api/v1/companions/{id}/blocks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionBlocksList {
+    pub companion: String,
+    pub blocks: Vec<CompanionBlockEntry>,
+    pub limit: u32,
+}
+
+/// Answer of `DELETE /api/v1/companions/{id}/blocks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionBlocksRemoved {
+    pub companion: String,
+    pub removed: u32,
+}
+
+fn require_block_write_token(
+    ext: &axum::http::Extensions,
+) -> Result<(crate::auth::Principal, crate::auth::CompanionGrant), Problem> {
+    let p = principal(ext)?;
+    let grant = require_companion_token(ext)?;
+    if !grant.scopes.contains("block:write") {
+        return Err(Problem::new(
+            Code::CompanionTokenRefused,
+            "this companion token does not hold the `block:write` scope",
+        )
+        .hint("Grant `block:write` through Settings → Companions (guarded change)."));
+    }
+    Ok((p, grant))
+}
+
+fn require_full_admin(ext: &axum::http::Extensions) -> Result<crate::auth::Principal, Problem> {
+    let p = principal(ext)?;
+    if p.is_custom_role
+        || p.role != Role::Admin
+        || p.agent.is_some()
+        || p.companion.is_some()
+        || p.display.is_some()
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            "managing a companion's block entries requires an administrator",
+        ));
+    }
+    Ok(p)
+}
+
+fn companion_rate_key<'a>(p: &'a crate::auth::Principal, companion_id: &'a str) -> &'a str {
+    match &p.via {
+        Via::Token { id } => id.as_str(),
+        _ => companion_id,
+    }
+}
+
+fn admin_actor(
+    auth: &Auth,
+    ext: &axum::http::Extensions,
+    headers: &HeaderMap,
+    p: &crate::auth::Principal,
+) -> crate::auth::Actor {
+    let kind = match p.via {
+        Via::Session { .. } => "session",
+        Via::Token { .. } => "token",
+        Via::Basic => "basic",
+    };
+    crate::auth::Actor {
+        name: p.username.clone(),
+        kind,
+        remote: Some(remote(auth, ext, headers).to_string()),
+        reason: reason(headers),
+        relay: p.relay,
+    }
+}
+
+fn no_store_json<T: Serialize>(v: T) -> Response {
+    let mut resp = Json(v).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    resp
+}
+
+/// REQ: API-912 (T55.2, ADR-1139) — list this companion's active block entries.
+///
+/// Authenticated by a companion token holding the `block:write` scope. The companion ID comes
+/// strictly from the token, so it can only see its own entries.
+#[utoipa::path(get, path = "/api/v1/companions/self/blocks", tag = "config",
+    responses(
+        (status = 200, body = CompanionBlocksList, description = "Active block entries owned by this companion."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
+        (status = 403, body = Problem, description = "Missing `block:write` scope or non-companion caller.")
+    ))]
+pub(crate) async fn companion_self_blocks(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let (_p, grant) = require_block_write_token(&ext)?;
+    let list = st
+        .backend
+        .companion_list_blocks(&grant.companion_id, true)?;
+    Ok(no_store_json(list))
+}
+
+/// REQ: API-912 (T55.2, ADR-1139) — create or replace one block entry owned by this companion.
+///
+/// Authenticated by a companion token holding `block:write`. Enforces block-only, reason (1–200
+/// chars), expiry (1 min to 30 days, default 24 h), 500 entries per companion, 60 writes/min per
+/// token, and refuses node/cluster names, the root, and public suffixes.
+#[utoipa::path(put, path = "/api/v1/companions/self/blocks/{entry}", tag = "config",
+    params(("entry" = String, Path, description = "Caller-chosen entry identifier (`[a-z0-9][a-z0-9._-]{0,63}`, no `..`).")),
+    request_body = CompanionBlockInput,
+    responses(
+        (status = 200, body = CompanionBlockEntry, description = "Saved block entry."),
+        (status = 400, body = Problem, description = "Invalid JSON body or entry identifier."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
+        (status = 403, body = Problem, description = "Missing `block:write` scope or entry ID owned by another caller."),
+        (status = 422, body = Problem, description = "Cap exceeded, invalid reason/expiry/target, or refused domain."),
+        (status = 429, body = Problem, description = "Per-token write rate limit exceeded (60/min).")
+    ))]
+pub(crate) async fn put_companion_self_block(
+    State(st): State<CompanionsState>,
+    Path(entry): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    raw: Result<Json<CompanionBlockInput>, axum::extract::rejection::JsonRejection>,
+) -> Result<Response, Problem> {
+    let (p, grant) = require_block_write_token(&ext)?;
+    st.auth.check_companion_block_write_rate(
+        companion_rate_key(&p, &grant.companion_id),
+        now_secs(),
+    )?;
+    let input = body(raw)?;
+    let saved = st
+        .backend
+        .companion_put_block(grant.companion_id.clone(), entry, input, true)
+        .await?;
+    let actor = crate::auth::Actor {
+        name: format!("companion:{}", grant.companion_id),
+        kind: "companion",
+        remote: Some(remote(&st.auth, &ext, &headers).to_string()),
+        reason: Some(saved.reason.clone()),
+        relay: None,
+    };
+    st.auth.record(
+        &actor,
+        "companion.block.add",
+        &saved.id,
+        &serde_json::json!({
+            "companion": grant.companion_id,
+            "entry": saved.entry,
+            "ruleId": saved.id,
+            "domain": saved.domain,
+            "reason": saved.reason,
+            "expires": saved.expires,
+            "devices": saved.devices,
+            "groups": saved.groups,
+        }),
+    );
+    Ok(no_store_json(saved))
+}
+
+/// REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by this companion.
+#[utoipa::path(delete, path = "/api/v1/companions/self/blocks/{entry}", tag = "config",
+    params(("entry" = String, Path, description = "Entry identifier to remove.")),
+    responses(
+        (status = 204, description = "Block entry removed."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
+        (status = 403, body = Problem, description = "Missing `block:write` scope."),
+        (status = 404, body = Problem, description = "No block entry with that identifier owned by this companion."),
+        (status = 429, body = Problem, description = "Per-token write rate limit exceeded (60/min).")
+    ))]
+pub(crate) async fn delete_companion_self_block(
+    State(st): State<CompanionsState>,
+    Path(entry): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let (p, grant) = require_block_write_token(&ext)?;
+    st.auth.check_companion_block_write_rate(
+        companion_rate_key(&p, &grant.companion_id),
+        now_secs(),
+    )?;
+    let removed = st
+        .backend
+        .companion_delete_block(grant.companion_id.clone(), entry, true)
+        .await?;
+    let actor = crate::auth::Actor {
+        name: format!("companion:{}", grant.companion_id),
+        kind: "companion",
+        remote: Some(remote(&st.auth, &ext, &headers).to_string()),
+        reason: Some(removed.reason.clone()),
+        relay: None,
+    };
+    st.auth.record(
+        &actor,
+        "companion.block.remove",
+        &removed.id,
+        &serde_json::json!({
+            "companion": grant.companion_id,
+            "entry": removed.entry,
+            "ruleId": removed.id,
+            "domain": removed.domain,
+            "reason": removed.reason,
+        }),
+    );
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// REQ: API-912 (T55.2, ADR-1139) — list active block entries owned by companion `{id}` (admin only).
+#[utoipa::path(get, path = "/api/v1/companions/{id}/blocks", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    responses(
+        (status = 200, body = CompanionBlocksList, description = "Active block entries owned by the companion."),
+        (status = 400, body = Problem, description = "Reserved companion ID `self`."),
+        (status = 403, body = Problem, description = "Administrator role required."),
+        (status = 404, body = Problem, description = "Unknown companion with no stored entries.")
+    ))]
+pub(crate) async fn admin_list_companion_blocks(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionBlocksList>, Problem> {
+    let _p = require_full_admin(&ext)?;
+    if id == "self" {
+        return Err(Problem::new(
+            Code::InvalidParameter,
+            "`self` is reserved for companion tokens",
+        ));
+    }
+    Ok(Json(st.backend.companion_list_blocks(&id, false)?))
+}
+
+/// REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by companion `{id}` (admin only).
+#[utoipa::path(delete, path = "/api/v1/companions/{id}/blocks/{entry}", tag = "config",
+    params(
+        ("id" = String, Path, description = "Companion identifier."),
+        ("entry" = String, Path, description = "Entry identifier.")
+    ),
+    responses(
+        (status = 204, description = "Block entry removed."),
+        (status = 400, body = Problem, description = "Reserved companion ID `self`."),
+        (status = 403, body = Problem, description = "Administrator role required."),
+        (status = 404, body = Problem, description = "No block entry with that identifier owned by this companion.")
+    ))]
+pub(crate) async fn admin_delete_companion_block(
+    State(st): State<CompanionsState>,
+    Path((id, entry)): Path<(String, String)>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let p = require_full_admin(&ext)?;
+    if id == "self" {
+        return Err(Problem::new(
+            Code::InvalidParameter,
+            "`self` is reserved for companion tokens",
+        ));
+    }
+    let removed = st
+        .backend
+        .companion_delete_block(id.clone(), entry, false)
+        .await?;
+    let actor = admin_actor(&st.auth, &ext, &headers, &p);
+    st.auth.record(
+        &actor,
+        "companion.block.remove",
+        &removed.id,
+        &serde_json::json!({
+            "companion": id,
+            "entry": removed.entry,
+            "ruleId": removed.id,
+            "domain": removed.domain,
+            "reason": removed.reason,
+        }),
+    );
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// REQ: API-912 (T55.2, ADR-1139) — remove all block entries owned by companion `{id}` (admin only).
+#[utoipa::path(delete, path = "/api/v1/companions/{id}/blocks", tag = "config",
+    params(("id" = String, Path, description = "Companion identifier.")),
+    responses(
+        (status = 200, body = CompanionBlocksRemoved, description = "Count of removed block entries."),
+        (status = 400, body = Problem, description = "Reserved companion ID `self`."),
+        (status = 403, body = Problem, description = "Administrator role required."),
+        (status = 404, body = Problem, description = "Unknown companion with no stored entries.")
+    ))]
+pub(crate) async fn admin_delete_all_companion_blocks(
+    State(st): State<CompanionsState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionBlocksRemoved>, Problem> {
+    let p = require_full_admin(&ext)?;
+    if id == "self" {
+        return Err(Problem::new(
+            Code::InvalidParameter,
+            "`self` is reserved for companion tokens",
+        ));
+    }
+    let res = st.backend.companion_delete_all_blocks(id.clone()).await?;
+    if res.removed > 0 {
+        let actor = admin_actor(&st.auth, &ext, &headers, &p);
+        st.auth.record(
+            &actor,
+            "companion.block.remove",
+            &format!("companion:{id}"),
+            &serde_json::json!({
+                "companion": id,
+                "all": true,
+                "removed": res.removed,
+            }),
+        );
+    }
+    Ok(Json(res))
 }
 
 #[cfg(test)]

@@ -4720,6 +4720,26 @@ pub(crate) async fn delete_forward(
     .await
 }
 
+fn check_companion_rule_admin(id: &str, ext: &axum::http::Extensions) -> Result<(), Problem> {
+    if !wrendns_config::companion::is_companion_rule_id(id) {
+        return Ok(());
+    }
+    let p = principal(ext)?;
+    if p.is_custom_role
+        || p.role != crate::auth::Role::Admin
+        || p.agent.is_some()
+        || p.companion.is_some()
+        || p.display.is_some()
+    {
+        return Err(Problem::new(
+            Code::Forbidden,
+            "companion block rules (ids starting with `c-`) can only be changed or removed by an administrator",
+        )
+        .hint("Use an administrator account or remove the entry from Settings → Companions."));
+    }
+    Ok(())
+}
+
 /// Create or replace a quick rule (T6.12, ADR-067).
 ///
 /// Allows or blocks `domain` and its subdomains for `devices`, `groups`, or everyone (neither
@@ -4733,6 +4753,7 @@ pub(crate) async fn delete_forward(
     request_body = crate::model::RuleInput,
     responses(
         (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Companion block rule IDs (`c-…`) require an administrator."),
         (status = 409, body = Problem, description = "Defined in the config files, or an Idempotency-Key reused."),
         (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
         (status = 422, body = Problem, description = "An unknown device or group, a bad domain, or an expiry in the past."),
@@ -4745,6 +4766,9 @@ pub(crate) async fn put_rule(
     ext: axum::http::Extensions,
     b: Result<Json<crate::model::RuleInput>, JsonRejection>,
 ) -> Response {
+    if let Err(p) = check_companion_rule_admin(&id, &ext) {
+        return p.into_response();
+    }
     let input = match body(b) {
         Ok(i) => i,
         Err(p) => return p.into_response(),
@@ -4772,6 +4796,7 @@ pub(crate) async fn put_rule(
     params(("id" = String, Path, description = "The rule's ID."), DryRun),
     responses(
         (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Companion block rule IDs (`c-…`) require an administrator."),
         (status = 404, body = Problem, description = "No rule with that ID was created through the API."),
         (status = 409, body = Problem, description = "Defined in the config files."),
         (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
@@ -4783,6 +4808,9 @@ pub(crate) async fn delete_rule(
     headers: HeaderMap,
     ext: axum::http::Extensions,
 ) -> Response {
+    if let Err(p) = check_companion_rule_admin(&id, &ext) {
+        return p.into_response();
+    }
     let request = format!("DELETE /rules/{id}");
     write(
         backend,

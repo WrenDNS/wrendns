@@ -131,9 +131,19 @@ The CMDB companion is the registry entry `cmdb` (section `Devices`, icon `cmdb`;
 
 With no CMDB companion registered, the built-in CMDB works as before. Its address and its changes are the node's own.
 
+## 7B. Blocks from a companion (`block:write`)
+
+Any companion may be granted the opt-in **`block:write`** scope (never granted by default) through the guarded registration or Edit form on **Settings → Companions**. The guarded preview warns explicitly that the companion can add and remove DNS block rules taking effect immediately.
+
+- **API endpoints:** Companions call `GET /api/v1/companions/self/blocks`, `PUT /api/v1/companions/self/blocks/{entry}`, and `DELETE /api/v1/companions/self/blocks/{entry}` using their `wdt_` token (limited to 60 writes/min per token on each receiving node). On replicas, writes forward to the primary over the cluster link and replicate as ordinary quick rules.
+- **Storage & isolation:** Entries are stored as quick rules (`action = "block"`, `match = "subdomains"`, `created_by = "companion:<id>"`, ID `c-<id>-<entry>`, reason in `note`). Ownership is matched strictly on `created_by`, so hyphenated companion IDs (such as `xdr` and `xdr-lab`) cannot touch each other's entries. Non-admin callers cannot modify or remove `c-*` rules through `/api/v1/rules/{id}`.
+- **Limits & refused names:** Block-only (never allow); at most **500** active entries per companion (counting toward the 1,000 quick-rule cap); reason **1–200** characters (no control, bidi, or format characters); expiry **1 minute to 30 days** (default **24 hours**, optional `expires` RFC 3339 or `forMinutes`). Requests targeting the root, single-label TLDs, multi-label/shared-hosting public suffixes, `localhost`/`*.localhost`, `wrendns.internal`/`*.wrendns.internal`, `device_domain`, node names, `public_url`, `companion_origins`, cluster member hostnames, or any ancestor of those names are refused.
+- **Visibility & safety:** Expired entries stop blocking immediately at lookup time and are removed by the expiry sweeper (`companion.block.expire`). **Explain** names the companion, reason, targets, and RFC 3339 expiry. Every add, removal, and expiry is recorded in the audit log (`companion.block.add`, `companion.block.remove`, `companion.block.expire`).
+- **Administrator controls:** While a companion has active block entries, its row in **Settings → Companions** displays a warning banner with **View blocks** and **Remove all** (`GET` / `DELETE /api/v1/companions/{id}/blocks` and `DELETE /api/v1/companions/{id}/blocks/{entry}`). Removing a companion removes all block entries it owns in the same transaction (`companion.block.remove` with `"via": "companion.removed"`).
+
 ## 8. Disabling, removing, and troubleshooting
 
 - **Disable / Enable:** Toggling a companion off via **Settings → Companions** is a non-weakening change (no fresh sign-in required). It removes the companion from the sidebar and dynamic CSP immediately, refuses companion token calls with `401 companion_disabled`, and keeps its configuration, pairing token, and managed DNS record so re-enabling restores access without re-pairing.
-- **Remove:** Permanently removes the companion from the cluster registry, revokes its companion token (`401 companion_removed`), clears any pending sessions, and removes its managed DNS record unless you choose to keep the record.
+- **Remove:** Permanently removes the companion from the cluster registry, revokes its companion token (`401 companion_removed`), removes every block entry it owns, clears any pending sessions, and removes its managed DNS record unless you choose to keep the record.
 - **Companion shows "did not answer":** Confirm the companion's HTTPS certificate is trusted by your browser, that its `Content-Security-Policy: frame-ancestors` includes your node's origin from `/api/v1/companions/self`, and that it loads `wrendns-companion.js` (or posts `hello` within 10 seconds).
 - **Rotate signing keys / re-pair:** Use **Rotate signing key** on Settings → Companions for immediate Ed25519 key rotation, or **Issue pairing bundle** on a companion row to rotate its `wdt_` token and generate a fresh bundle.

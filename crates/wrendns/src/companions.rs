@@ -2059,6 +2059,14 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
                 token_states.get(c.id.as_str()).copied(),
                 is_admin,
             );
+            // REQ: API-912 (T55.2) — active block count is admin-only.
+            entry.active_blocks = is_admin.then(|| {
+                crate::companion_blocks::active_count_for(
+                    &cfg,
+                    c.id.as_str(),
+                    i64::try_from(now).unwrap_or(i64::MAX),
+                )
+            });
             entry
         })
         .collect();
@@ -2192,6 +2200,7 @@ pub(crate) fn entry_from_config(
         cert: if is_admin { cert } else { None },
         skew_seconds: if is_admin { skew_seconds } else { None },
         nodes,
+        active_blocks: None,
     }
 }
 
@@ -2926,7 +2935,41 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     let plan_cfg = crate::api_backend::plan_files(src);
     let previous_ids: BTreeSet<String> =
         entries.companions.iter().map(|(k, _)| k.clone()).collect();
+    let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
+    let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
     entries.companions = api_companions.clone();
+
+    // REQ: API-912 (T55.2, ADR-1139 point 4) — removing a companion removes every block entry it
+    // owns in the same transaction, with rollback on reload failure and one audit record per
+    // companion that held entries. Strip them before merge_on so merged reflects the deletion.
+    let mut removed_block_counts: Vec<(String, u32)> = Vec::new();
+    let mut rules_to_delete: Vec<String> = Vec::new();
+    let mut prev_rules: Vec<(String, String, String)> = Vec::new();
+    if !to_delete_companions.is_empty() {
+        let rule_rows = state.managed(crate::managed::RULE).ok().unwrap_or_default();
+        for comp_id in &to_delete_companions {
+            let mut count = 0u32;
+            let owner = format!("companion:{comp_id}");
+            for r in &entries.rules {
+                if crate::companion_blocks::owned_by_companion(r, comp_id) {
+                    let rid = r.id.to_string();
+                    if let Some(row) = rule_rows.iter().find(|row| row.name == rid) {
+                        prev_rules.push((rid.clone(), owner.clone(), row.body.clone()));
+                    }
+                    rules_to_delete.push(rid);
+                    count = count.saturating_add(1);
+                }
+            }
+            if count > 0 {
+                removed_block_counts.push((comp_id.clone(), count));
+            }
+        }
+        entries.rules.retain(|r| {
+            !to_delete_companions
+                .iter()
+                .any(|comp_id| crate::companion_blocks::owned_by_companion(r, comp_id))
+        });
+    }
 
     let merged = crate::managed::merge_on(&plan_cfg, &file_cfg, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
@@ -2961,8 +3004,6 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     )?;
 
     let now = u64::try_from(unix_now_i64()).unwrap_or(0);
-    let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
-    let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
 
     // Snapshot rows we are about to overwrite/delete so a failed reload rolls state.db back cleanly.
     let touched_records: BTreeSet<String> = records_to_delete
@@ -2995,6 +3036,7 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     let state_write = Arc::clone(&state);
     let by_write = by.clone();
     let del_write = to_delete_companions.clone();
+    let del_rules_write = rules_to_delete.clone();
     let put_write = api_companions.clone();
     tokio::task::spawn_blocking(move || -> Result<(), Problem> {
         for rec_name in &records_to_delete {
@@ -3013,6 +3055,9 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
                     &by_write,
                 )
                 .map_err(|e| Problem::internal(e.to_string()))?;
+        }
+        for rid in &del_rules_write {
+            let _ = state_write.delete_managed(crate::managed::RULE, rid, None);
         }
         for id in &del_write {
             let _ = state_write.delete_managed(crate::managed::COMPANION, id, None);
@@ -3065,6 +3110,17 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
                     }
                 }
             }
+            for (rid, owner, json) in prev_rules {
+                let _ = state_rb.put_managed(
+                    crate::managed::RULE,
+                    &rid,
+                    &json,
+                    None,
+                    None,
+                    now,
+                    &owner,
+                );
+            }
             for (id, body) in prev_companions {
                 match body {
                     Some(json) => {
@@ -3097,6 +3153,18 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         let _ = crate::companion_keys::ensure_registry_id(src);
     }
     if let Some(auth) = src.auth.get() {
+        for (id, count) in &removed_block_counts {
+            auth.record(
+                &wrendns_api::auth::Actor::system("companion removed"),
+                "companion.block.remove",
+                &format!("companion:{id}"),
+                &serde_json::json!({
+                    "companion": id,
+                    "via": "companion.removed",
+                    "removed": count,
+                }),
+            );
+        }
         for id in &to_delete_companions {
             let _ = auth.tombstone_companion_token(id, now);
         }

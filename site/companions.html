@@ -52,7 +52,7 @@
       <tr><td>Companion</td><td><code>GET manifest</code>, <code>GET health</code>, <code>POST revoke</code></td><td>Discovery (up to 16 menu pages, optional <code>product</code>), 30 s health probe (HTTP 200 JSON only), empty revocation refresh hint (204).</td></tr>
       <tr><td>Companion</td><td><code>GET embed</code>, <code>GET launch</code>, <code>POST callback</code></td><td>Static frame entry and new-tab launcher (refuses <code>step_up=1</code>), plus generated HTML callback for cross-site form POSTs.</td></tr>
       <tr><td>Companion</td><td><code>GET frame-origins</code>, <code>GET session</code>, <code>POST pre-session</code>, <code>POST handoff</code>, <code>POST end</code></td><td>Same-origin session bootstrap, 30-minute <code>__Host-wrendns_companion_pre</code> binding cookie, 11-step ticket verification, and sign-out.</td></tr>
-      <tr><td>Node</td><td><code>GET /api/v1/companions/self</code>, <code>/self/keys</code>, <code>/self/ended-sessions</code>, <code>/self/introspect</code>, <code>POST /self/token/rotated</code></td><td>Authenticated with the companion token (refused everywhere else with <code>403 companion_token_refused</code>); drives <code>frame-ancestors</code>, per-node Ed25519 JWKS, ended-session polling, and single-scope token introspection.</td></tr>
+      <tr><td>Node</td><td><code>GET /api/v1/companions/self</code>, <code>/self/keys</code>, <code>/self/ended-sessions</code>, <code>/self/introspect</code>, <code>POST /self/token/rotated</code>, <code>GET/PUT/DELETE /self/blocks[/{entry}]</code></td><td>Authenticated with the companion token (refused everywhere else with <code>403 companion_token_refused</code>); drives <code>frame-ancestors</code>, per-node Ed25519 JWKS, ended-session polling, single-scope token introspection, and opt-in <code>block:write</code> DNS block rules.</td></tr>
     </tbody>
   </table></div>
 </section>
@@ -87,6 +87,16 @@
 <section id="licences">
   <h2>Free and licensed companions</h2>
   <p>Free companions (such as WrenCMDB and third-party tools) omit <code>product</code> and run on unlinked clusters. Licensed companions (such as WrenHub or commercial extensions) declare a <code>product</code> ID and require a cluster linked to WrenDNS Cloud with a cloud-signed per-tenant entitlement (fetched daily over the tunnel, capped at 7 days billing grace and 30 days offline grace). Because WrenDNS itself is AGPL, enforcement lives in the licensed companion, which verifies the signed entitlement statement and ADR-1062 key manifest against offline root keys and checks that every ticket's <code>tenant</code> matches.</p>
+</section>
+
+<section id="blocks">
+  <h2>Blocks from a companion (<code>block:write</code>)</h2>
+  <p>Any companion can hold the opt-in <code>block:write</code> scope (never granted by default; guarded registration warns that it can block names). Companions manage entries under <code>GET</code>/<code>PUT</code>/<code>DELETE /api/v1/companions/self/blocks[/{entry}]</code>; administrators inspect or clear them under <code>/api/v1/companions/{id}/blocks[/{entry}]</code> (including <b>Remove all</b> on the companion card).</p>
+  <ul>
+    <li><b>Immediate, bounded quick rules.</b> Entries are block-only quick rules (<code>created_by = companion:&lt;id&gt;</code>, ID <code>c-&lt;id&gt;-&lt;entry&gt;</code>, reason in <code>note</code>), replicated from replicas to the primary with no new DNS-path lookup. Ownership checks match <code>created_by</code> exactly to prevent hyphenated-ID prefix collisions.</li>
+    <li><b>Limits and refused names.</b> 500 active entries per companion (counting toward 1,000 total rules), 60 writes/min per token, reason 1–200 chars, expiry 1 minute to 30 days (default 24 hours). The root, public and shared-hosting suffixes, <code>localhost</code>, <code>wrendns.internal</code>, <code>device_domain</code>, node/cluster/API origins, and their ancestors are refused.</li>
+    <li><b>Transparency and cleanup.</b> Expired entries stop blocking immediately and emit <code>companion.block.expire</code>. Adds and removals emit <code>companion.block.add</code> / <code>companion.block.remove</code>. Explain shows the companion, reason, and RFC 3339 expiry. Removing a companion deletes every entry it owns.</li>
+  </ul>
 </section>
 
 <section id="artifacts">

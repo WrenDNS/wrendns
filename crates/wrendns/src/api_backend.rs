@@ -5953,6 +5953,50 @@ impl Backend for ApiBackend {
             .revoke_for_session_companion(id, session_id_hash);
     }
 
+    // REQ: API-912 (T55.2, ADR-1139) — companion block hook backend methods.
+    fn companion_list_blocks(
+        &self,
+        companion_id: &str,
+        as_companion: bool,
+    ) -> Result<wrendns_api::companions_api::CompanionBlocksList, Problem> {
+        crate::companion_blocks::list_blocks(&self.src, companion_id, as_companion)
+    }
+
+    fn companion_put_block(
+        &self,
+        companion_id: String,
+        entry: String,
+        input: wrendns_api::companions_api::CompanionBlockInput,
+        as_companion: bool,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionBlockEntry, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            crate::companion_blocks::put_block(&src, companion_id, entry, input, as_companion).await
+        })
+    }
+
+    fn companion_delete_block(
+        &self,
+        companion_id: String,
+        entry: String,
+        as_companion: bool,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionBlockEntry, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move {
+            crate::companion_blocks::delete_block(&src, companion_id, entry, as_companion).await
+        })
+    }
+
+    fn companion_delete_all_blocks(
+        &self,
+        companion_id: String,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionBlocksRemoved, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(
+            async move { crate::companion_blocks::delete_all_blocks(&src, companion_id).await },
+        )
+    }
+
     fn companion_shell_origins_for_csp(
         &self,
         host: &str,
@@ -7332,14 +7376,41 @@ pub(crate) fn spawn_rule_sweep(
                     node_view: None,
                 };
                 match backend.write_managed(w).await {
-                    Ok(c) if c.applied => auth.record(
-                        &wrendns_api::auth::Actor::system("rule expiry"),
-                        "rule.expire",
-                        &r.id,
-                        &serde_json::json!({ "before": c.before, "configVersion": c.config_version }),
-                    ),
+                    Ok(c) if c.applied => {
+                        if let Some(comp) = r
+                            .created_by
+                            .as_deref()
+                            .and_then(|s| s.strip_prefix("companion:"))
+                        {
+                            // REQ: API-912 (T55.2, ADR-1139 point 6) — dedicated audit event when
+                            // a companion-owned block entry expires.
+                            auth.record(
+                                &wrendns_api::auth::Actor::system("rule expiry"),
+                                "companion.block.expire",
+                                &r.id,
+                                &serde_json::json!({
+                                    "companion": comp,
+                                    "ruleId": r.id,
+                                    "domain": r.domain,
+                                    "reason": r.note,
+                                    "expires": r.expires,
+                                    "before": c.before,
+                                    "configVersion": c.config_version,
+                                }),
+                            );
+                        } else {
+                            auth.record(
+                                &wrendns_api::auth::Actor::system("rule expiry"),
+                                "rule.expire",
+                                &r.id,
+                                &serde_json::json!({ "before": c.before, "configVersion": c.config_version }),
+                            );
+                        }
+                    }
                     Ok(_) => {}
-                    Err(e) => tracing::warn!(rule = %r.id, "an expired quick rule wasn't removed: {}", e.detail),
+                    Err(e) => {
+                        tracing::warn!(rule = %r.id, "an expired quick rule wasn't removed: {}", e.detail);
+                    }
                 }
             }
         }
@@ -8310,6 +8381,16 @@ fn plan_managed(
                 .iter()
                 .find(|r| r.id.as_str() == name)
                 .cloned();
+            // REQ: API-912 (T55.2, ADR-1139 point 4) — defence in depth: only full admins (or the
+            // node's own expiry sweeper) may touch `c-*` or `companion:*` rules via `/api/v1/rules`.
+            let is_full_admin = w.role == Some(wrendns_api::auth::Role::Admin)
+                && w.role_name.is_none()
+                && w.agent.is_none();
+            crate::companion_blocks::check_managed_rule_write(
+                &name,
+                before.as_ref().and_then(|b| b.created_by.as_deref()),
+                is_full_admin,
+            )?;
             entries.rules.retain(|r| r.id.as_str() != name);
             let after = match &w.body {
                 None => None,

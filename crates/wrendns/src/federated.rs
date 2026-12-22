@@ -678,6 +678,15 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::companions::handle_cluster_guarded(src, cluster, peer, body).await;
             }
+            if kind == crate::companion_blocks::KIND_BLOCKS {
+                // REQ: API-912 (T55.2; ADR-1139) — companion block entry write forwarded from a
+                // replica to the primary.
+                if ephemeral {
+                    return Err("an ephemeral member can't write companion blocks".into());
+                }
+                return crate::companion_blocks::handle_cluster_blocks(src, cluster, peer, body)
+                    .await;
+            }
             if kind == crate::companion_keys::KIND_KEYS {
                 // REQ: API-906 (T31.21; ADR-1121 point 6) — each full member answers with its own
                 // Ed25519 public JWKS, API addresses, TLS pins, and HTTPS shell origins.
@@ -5154,6 +5163,7 @@ mod bounded_tests {
             crate::guarded::prod::KIND_ENTRY,
             crate::companions::KIND_WRITE,
             crate::companions::KIND_GUARDED,
+            crate::companion_blocks::KIND_BLOCKS,
             crate::secrets::sync::KIND_ADOPT,
             crate::secrets_api::KIND_PUT,
             crate::secrets_api::KIND_DELETE,

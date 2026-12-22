@@ -8012,4 +8012,20 @@ REQ: CLU-001, CLU-005, CLU-006.
 
 REQ: OBS-905, OBS-906, CLU-010.
 
+## ADR-1160 — Companion block hook implementation details, `Feature::CompanionBlocks`, anti-prefix-collision ownership, and rate limiting (Proposed 2026-12-22; API-912, API-906, API-004, API-901, CLU-010; implements ADR-1139 points 1–6 and 12; T55.2; GitHub issue #319)
+
+**Context.** ADR-1139 settled the policy for companion blocks (`block:write` scope, immediate effect, 500-entry cap, 1–200 char reason, 1 min–30 day expiry defaulting to 24 h, quick rules with `created_by = companion:<id>` and ID `c-<id>-<entry>`, refused names, Explain, audit, and cleanup on companion removal). Six implementation choices were left to the build.
+
+**Decision (Proposed).**
+1. **Cluster gate (`Feature::CompanionBlocks`, `"companion_blocks"`).** Older members reject unknown companion scopes (`block:write`). `upgrade_gate::enforce_companions` gates granting `block:write` (when `uses_companion_blocks(after) && !uses_companion_blocks(before)`) behind `Feature::CompanionBlocks`.
+2. **Anti-prefix-collision ownership.** Every ownership check compares `r.created_by.as_deref() == Some("companion:<id>")` verbatim instead of prefix-matching `r.id` against `c-<id>-`, preventing companion `xdr` from reading, overwriting, or deleting companion `xdr-lab`'s entry `evil` via `entry = "lab-evil"`. Non-admin rule writes via `/api/v1/rules/{id}` refuse any `c-`-prefixed ID (case-insensitive, trimmed) and any existing rule whose `created_by` starts with `"companion:"` (`check_companion_rule_admin` in `config_api.rs` and `check_managed_rule_write` in `plan_managed`).
+3. **Replica-to-primary forwarding (`KIND_BLOCKS = "companions.blocks"`).** Replicas forward `Put`, `DeleteOne`, and `DeleteAll` over the cluster link to the primary, which rejects unknown and ephemeral members. On `Put`, the replica waits until its loaded config matches the returned rule's `domain`, `expires`, and `note` (up to 5 s) so updates to an existing entry never return stale data.
+4. **Per-token write rate limit.** `CompanionAuthStore::check_block_write_rate` enforces 60 `PUT`/`DELETE` requests per minute per token ID (bounded at 1,024 tracked keys, per receiving node) before JSON body extraction so malformed write requests are also rate-limited, returning `429 rate_limited` with `Retry-After`.
+5. **Refused-domain policy.** `validate_block_domain` strips at most one trailing dot, refuses the root, single-label TLDs, 2-label ccTLD public suffixes and common multi-tenant hosting suffixes, `localhost`/`*.localhost`, `wrendns.internal`/`*.wrendns.internal`, and any name equal to or an ancestor of `cfg.local.device_domain`, `cfg.node.name`, `node_name(cfg)`, `cfg.api.public_url`, `cfg.api.companion_origins`, `cfg.cluster.name`, `cfg.cluster.init.advertise`, `cfg.cluster.join_url`, `cluster.identity.meta`, registry members, or live members' `node_id`/`advertise`/`api_url`.
+6. **Explain without touching the hot path.** `Policy` stores `companion_rule_owners: Vec<(Box<str>, Box<str>)>` populated in `Policy::from_config` for `created_by` starting with `"companion:"`. Only `explain::quick_decision` reads it to display the companion ID, reason, targets, and RFC 3339 expiry.
+
+**Consequences.** Zero new runtime dependencies, zero hot-path crate changes, zero allocation/locking on the DNS query path, and N−1 safe cluster rollout. `T55.2` remains held for AC 6 (one Fable security review before merge).
+
+REQ: API-912, API-906, API-004, API-901, CLU-010.
+
 

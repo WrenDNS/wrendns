@@ -47,6 +47,7 @@ fn sample_entry(id: &str, min_role: &str, enabled: bool) -> CompanionEntry {
         cert: None,
         skew_seconds: None,
         nodes: None,
+        active_blocks: None,
     }
 }
 
@@ -1359,4 +1360,293 @@ async fn dsc_918_the_companion_409_on_cmdb_settings_follows_the_role_check() {
             assert_ne!(v["reason"], "companion_owns_cmdb", "{name} {method}: {v}");
         }
     }
+}
+
+// REQ: API-912 (T55.2 AC 3) — companion token without `block:write` gets 403
+// `companion_token_refused` on GET/PUT/DELETE `/api/v1/companions/self/blocks*`.
+#[tokio::test]
+async fn api_912_companion_without_block_write_scope_gets_403() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![sample_entry("xdr", "viewer", true)];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tok = app
+        .auth
+        .issue_companion_token("xdr", &["companion:self".into()], now)
+        .unwrap();
+    let payload = serde_json::json!({
+        "domain": "bad.example.net",
+        "reason": "test block",
+        "forMinutes": 10
+    })
+    .to_string();
+    for (method, path, body) in [
+        ("GET", "/api/v1/companions/self/blocks", ""),
+        ("PUT", "/api/v1/companions/self/blocks/e1", payload.as_str()),
+        ("DELETE", "/api/v1/companions/self/blocks/e1", ""),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}: {v}");
+        assert_eq!(v["code"], "companion_token_refused", "{method} {path}: {v}");
+    }
+}
+
+// REQ: API-912 (T55.2 AC 3) — companion token with `block:write` cannot call another companion's
+// admin block routes or `/api/v1/rules/*`; non-admins cannot call admin companion block routes.
+#[tokio::test]
+async fn api_912_companion_cannot_access_other_companion_or_admin_rules() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![
+        sample_entry("xdr", "viewer", true),
+        sample_entry("other", "viewer", true),
+    ];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tok = app
+        .auth
+        .issue_companion_token("xdr", &["companion:self".into(), "block:write".into()], now)
+        .unwrap();
+    let rule_body =
+        serde_json::json!({ "action": "block", "domain": "bad.example.net" }).to_string();
+    for (method, path, body) in [
+        ("GET", "/api/v1/companions/other/blocks", ""),
+        ("DELETE", "/api/v1/companions/other/blocks", ""),
+        ("DELETE", "/api/v1/companions/other/blocks/e1", ""),
+        ("PUT", "/api/v1/rules/c-xdr-a", rule_body.as_str()),
+        ("DELETE", "/api/v1/rules/c-xdr-a", ""),
+        ("PUT", "/api/v1/rules/admin-rule", rule_body.as_str()),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {path}: {v}");
+        assert_eq!(v["code"], "companion_token_refused", "{method} {path}: {v}");
+    }
+
+    for (name, role) in [("vera", auth::Role::Viewer), ("olga", auth::Role::Operator)] {
+        let bearer = super::obs_901_map::bearer_for(&app, name, role, "write");
+        for (method, path) in [
+            ("GET", "/api/v1/companions/xdr/blocks"),
+            ("DELETE", "/api/v1/companions/xdr/blocks/e1"),
+            ("DELETE", "/api/v1/companions/xdr/blocks"),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                .body(Body::empty())
+                .unwrap();
+            let (s, _, v) = send(&app, req).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{name} {method} {path}: {v}");
+        }
+    }
+
+    // Reserved `self` ID is refused on admin block routes.
+    let (s, _, v) = send(
+        &app,
+        app.signed_in(
+            "GET",
+            "/api/v1/companions/self/blocks",
+            serde_json::json!(null),
+        ),
+    )
+    .await;
+    assert!(
+        s == StatusCode::FORBIDDEN || s == StatusCode::BAD_REQUEST,
+        "session on /self/blocks: {s} {v}"
+    );
+}
+
+// REQ: API-912 (T55.2 AC 3) — `/api/v1/rules/{id}` refuses `c-` prefixed IDs for operators,
+// custom roles, and admin-owned agent tokens, while allowing a full administrator.
+#[tokio::test]
+async fn api_912_admin_rule_routes_refuse_c_prefix_for_non_admin() {
+    let (app, fake) = app();
+    fake.rules_ok
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let body = serde_json::json!({ "action": "block", "domain": "bad.example.net" });
+
+    // Operator is refused 403 on PUT and DELETE for `c-xdr-a` (and trimmed/uppercase variants).
+    let op_tok = super::obs_901_map::bearer_for(&app, "op-user", auth::Role::Operator, "write");
+    for (method, path) in [
+        ("PUT", "/api/v1/rules/c-xdr-a"),
+        ("DELETE", "/api/v1/rules/c-xdr-a"),
+        ("PUT", "/api/v1/rules/C-xdr-a"),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {op_tok}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "operator {method} {path}: {v}");
+        assert_eq!(v["code"], "forbidden", "{v}");
+    }
+
+    // Custom role with full rules permissions is still refused on `c-` IDs.
+    let role_body = serde_json::json!({
+        "name": "rule-mgr",
+        "permissions": ["rules:read", "rules:create", "rules:update", "rules:remove"]
+    });
+    let (rs, _, rv) = send(&app, app.signed_in("POST", "/api/v1/roles", role_body)).await;
+    assert!(rs.is_success(), "create custom role: {rs} {rv}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let custom_user = app
+        .auth
+        .create_user_with_role(
+            "custom-rule",
+            "a very long test pass",
+            "rule-mgr",
+            false,
+            now,
+        )
+        .unwrap();
+    let (cid, csecret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    app.auth
+        .state()
+        .create_token(
+            &cid,
+            custom_user.id,
+            "c-tok",
+            &auth::crypto::secret_hash(&csecret),
+            "write",
+            None,
+            now,
+        )
+        .unwrap();
+    let custom_tok = format!("tt_{cid}_{csecret}");
+    let req = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/rules/c-xdr-a")
+        .header(header::AUTHORIZATION, format!("Bearer {custom_tok}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (s, _, v) = send(&app, req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "custom role: {v}");
+
+    // Admin-owned agent token is refused on `c-` IDs.
+    let admin = app.auth.state().user_by_name("root").unwrap().unwrap();
+    let (aid, asecret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    app.auth
+        .state()
+        .create_token(
+            &aid,
+            admin.id,
+            "agent-rule",
+            &auth::crypto::secret_hash(&asecret),
+            "write",
+            None,
+            now,
+        )
+        .unwrap();
+    app.auth
+        .state()
+        .set_token_agent(&aid, "rules:write", None, None)
+        .unwrap();
+    let agent_tok = format!("tt_{aid}_{asecret}");
+    let req = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/rules/c-xdr-a")
+        .header(header::AUTHORIZATION, format!("Bearer {agent_tok}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-wrendns-reason", "automated test")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (s, _, v) = send(&app, req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "agent token: {v}");
+
+    // Full administrator session is allowed on `c-xdr-a`.
+    let (s, _, v) = send(&app, app.signed_in("PUT", "/api/v1/rules/c-xdr-a", body)).await;
+    assert_eq!(s, StatusCode::OK, "full admin: {v}");
+}
+
+// REQ: API-912 (T55.2 AC 4) — per-token write rate limit allows 60 writes/min, returns 429
+// `rate_limited` with `Retry-After` on the 61st (including malformed JSON bodies), and tracks
+// each token independently.
+#[tokio::test]
+async fn api_912_per_token_write_rate_limit_returns_429_with_retry_after() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![
+        sample_entry("xdr", "viewer", true),
+        sample_entry("other", "viewer", true),
+    ];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let tok1 = app
+        .auth
+        .issue_companion_token("xdr", &["companion:self".into(), "block:write".into()], now)
+        .unwrap();
+    let tok2 = app
+        .auth
+        .issue_companion_token(
+            "other",
+            &["companion:self".into(), "block:write".into()],
+            now,
+        )
+        .unwrap();
+    for i in 0..60 {
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/api/v1/companions/self/blocks/e1")
+            .header(header::AUTHORIZATION, format!("Bearer {tok1}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            // Malformed JSON still counts against the rate limit before body extraction.
+            .body(Body::from("{"))
+            .unwrap();
+        let (s, _, _) = send(&app, req).await;
+        assert_ne!(
+            s,
+            StatusCode::TOO_MANY_REQUESTS,
+            "request {i} limited early"
+        );
+    }
+    let req61 = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/companions/self/blocks/e1")
+        .header(header::AUTHORIZATION, format!("Bearer {tok1}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{"))
+        .unwrap();
+    let (s61, hdr61, v61) = send(&app, req61).await;
+    assert_eq!(s61, StatusCode::TOO_MANY_REQUESTS, "{v61}");
+    assert_eq!(v61["code"], "rate_limited", "{v61}");
+    assert!(
+        hdr61.get(header::RETRY_AFTER).is_some(),
+        "missing Retry-After"
+    );
+
+    // Second token has its own independent quota.
+    let req_other = Request::builder()
+        .method("PUT")
+        .uri("/api/v1/companions/self/blocks/e1")
+        .header(header::AUTHORIZATION, format!("Bearer {tok2}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{"))
+        .unwrap();
+    let (s_other, _, _) = send(&app, req_other).await;
+    assert_ne!(s_other, StatusCode::TOO_MANY_REQUESTS);
 }

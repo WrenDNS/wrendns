@@ -238,18 +238,29 @@ pub(crate) fn uses_companions(cfg: &wrendns_config::Config) -> bool {
     !cfg.companion.is_empty()
 }
 
-/// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) - the gate for the first companion entry: `Ok`
-/// unless `after` starts using `[[companion]]` (`before` did not) while a member's build does not
-/// announce `companions`. Used by the guarded/API write path and by the file loader on reload.
+/// REQ: API-912, CLU-010 (T55.2; ADR-1139) - whether any companion holds `block:write`, which an
+/// older member rejects as an unknown scope.
+pub(crate) fn uses_companion_blocks(cfg: &wrendns_config::Config) -> bool {
+    cfg.companion
+        .iter()
+        .any(|c| c.scopes.iter().any(|s| s.as_str() == "block:write"))
+}
+
+/// REQ: API-906, API-912, CLU-010 (T31.20, T55.2; ADR-1121 point 2, ADR-1139) - the gate for the
+/// first companion entry and for newly granted `block:write` scopes. Used by the guarded/API write
+/// path and by the file loader on reload.
 pub(crate) fn enforce_companions(
     cluster: Option<&Cluster>,
     before: &wrendns_config::Config,
     after: &wrendns_config::Config,
 ) -> Result<(), String> {
-    if !uses_companions(after) || uses_companions(before) {
-        return Ok(());
+    if uses_companions(after) && !uses_companions(before) {
+        enforce(cluster, Feature::Companions)?;
     }
-    enforce(cluster, Feature::Companions)
+    if uses_companion_blocks(after) && !uses_companion_blocks(before) {
+        enforce(cluster, Feature::CompanionBlocks)?;
+    }
+    Ok(())
 }
 
 /// REQ: FLT-005, OBS-903, CLU-010 (T58.3; ADR-1148 point 4) - whether a configuration uses a match
