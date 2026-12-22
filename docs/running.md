@@ -2826,7 +2826,12 @@ on that node. It resets the mark, so the node's next configuration from the prim
 replica it also resets the version of the configuration it holds (`applied.json` goes back to
 version 0; the configuration stays until the primary's next version replaces it), and the running
 node picks the reset up without a restart. Use it only for that; it is not part of a normal
-rotation. During a rotation, `--status` lists members on an older build (they take any CA bundle
+rotation. During the switch window, manifests and key shares are accepted only from an eligible
+member listed in the registry (or the node joined through before the first manifest arrives),
+epoch jumps are bounded against elected/voter-attested epochs rather than peer claims, manifests
+with an empty CA bundle go through the same cluster ID, epoch, signing-CA, and order checks, and a
+verified switch to the newly promoted CA automatically clears any same-epoch version pinned by the
+retiring CA. During a rotation, `--status` lists members on an older build (they take any CA bundle
 that verifies, so upgrade them first). One `rotate-ca` run starts a rotation at a time: a second
 waits on the rotation lock (an OS file lock on `rotation.lock`), and the primary's steps wait one
 tick while it is held. A step the node can't run because it can't open that file is logged once a

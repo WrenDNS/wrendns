@@ -4582,6 +4582,22 @@ async fn clu_009_a_join_after_a_ca_switch_is_signed_by_the_ca_now_in_use() {
 fn clu_005_highest_epoch_primary_wins_in_urls_and_main_link() {
     let dir = tempfile::tempdir().unwrap();
     let id = Identity::init(dir.path(), "home", vec!["https://self:8443".into()], "lab").unwrap();
+    let mut reg = id.registry();
+    for (node_id, url) in [
+        ("old-p", "https://old-p:8443"),
+        ("new-p", "https://new-p:8443"),
+    ] {
+        reg.push(crate::node::NodeRecord {
+            node_id: node_id.into(),
+            site: node_id.into(),
+            eligible: true,
+            advertise: vec![url.into()],
+            joined: 0,
+            witness: false,
+            ephemeral: false,
+        });
+    }
+    id.save_registry(&reg).unwrap();
     let c = Cluster::new(id, "0.1.0");
     c.set_role(Role::Replica, 2).unwrap();
     let cid = c.identity.meta.cluster_id.clone();

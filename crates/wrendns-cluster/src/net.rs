@@ -2669,9 +2669,12 @@ impl Cluster {
     /// own epoch, so stale lower-epoch primaries are never preferred or mistaken for the current one.
     fn best_primary_epoch(&self, members: &[Member]) -> Option<u64> {
         let min_epoch = self.role().1;
+        let enforce = self.identity.has_registry() || self.identity.meta.joined_via.is_some();
         members
             .iter()
-            .filter(|m| m.primary && m.epoch >= min_epoch)
+            .filter(|m| {
+                m.primary && m.epoch >= min_epoch && (!enforce || self.may_be_primary(&m.node_id))
+            })
             .map(|m| m.epoch)
             .max()
     }
@@ -2924,16 +2927,80 @@ impl Cluster {
             .clone()
     }
 
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — whether `node` may act as the cluster's primary
+    /// (deliver manifests or key shares): an eligible non-witness non-ephemeral member in the
+    /// registry, or (before the first manifest writes `members.json`) the TLS-authenticated node
+    /// this one joined through (`joined_via`).
+    pub fn may_be_primary(&self, node: &str) -> bool {
+        let id = self.identity.reload();
+        let registry = id.registry();
+        let has_registry = id.has_registry();
+        if has_registry {
+            registry
+                .iter()
+                .any(|r| r.node_id == node && r.eligible && !r.witness && !r.ephemeral)
+        } else {
+            id.meta.joined_via.as_deref() == Some(node)
+        }
+    }
+
     /// Whether `node` may announce an epoch (ADR-051): a voter, that is an eligible node or a
-    /// witness, in the registry. REQ: CLU-005 (T10.7, ADR-143) — a member the registry doesn't
-    /// know may not (it used to be taken at its word, for clusters from before registries):
-    /// otherwise a resolver pod that left could fence the primary with one frame.
+    /// witness, in the registry, or (before the first manifest writes `members.json`) the
+    /// TLS-authenticated node this one joined through (`joined_via`, ADR-1158). REQ: CLU-005
+    /// (T10.7, ADR-143) — a member the registry doesn't know may not (it used to be taken at its
+    /// word, for clusters from before registries): otherwise a resolver pod that left could fence
+    /// the primary with one frame.
     pub fn may_announce_epoch(&self, node: &str) -> bool {
-        self.identity
-            .registry()
-            .iter()
-            .find(|n| n.node_id == node)
-            .is_some_and(crate::node::NodeRecord::voter)
+        let id = self.identity.reload();
+        let registry = id.registry();
+        let has_registry = id.has_registry();
+        if has_registry {
+            registry.iter().any(|r| r.node_id == node && r.voter())
+        } else {
+            id.meta.joined_via.as_deref() == Some(node)
+        }
+    }
+
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — highest epoch known from elected or voter-attested
+    /// sources only (`role().1`, persisted `ballot().epoch`, and active `Elector::max_epoch`),
+    /// never self-asserted epochs from non-voter Hello/heartbeat records.
+    pub fn elected_epoch(&self) -> u64 {
+        let mut known = self.role().1.max(self.identity.ballot().epoch);
+        if let Some(el) = self
+            .election
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            known = known.max(el.max_epoch);
+        }
+        known
+    }
+
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — whether `id` is the believed primary according to
+    /// the registry (or `joined_via` before the first manifest) and currently announced primary
+    /// state at or above `self.role().1` with no higher-epoch eligible primary.
+    fn is_believed_primary_locked(
+        &self,
+        id: &str,
+        members: &std::collections::BTreeMap<String, Member>,
+    ) -> bool {
+        if !self.may_be_primary(id) {
+            return false;
+        }
+        let min_epoch = self.role().1;
+        let Some(p) = members.get(id) else {
+            return false;
+        };
+        if !p.primary || p.epoch < min_epoch {
+            return false;
+        }
+        let best = members
+            .values()
+            .filter(|m| m.primary && m.epoch >= min_epoch && self.may_be_primary(&m.node_id))
+            .map(|m| m.epoch)
+            .max();
+        best.is_none_or(|max_ep| p.epoch >= max_ep)
     }
 
     /// Fencing (ADR-051): a primary that hears of a higher epoch steps down at once.
@@ -3685,9 +3752,7 @@ impl Cluster {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if held.as_ref().is_some_and(|(from, _)| from == id)
-                && members
-                    .get(id)
-                    .is_some_and(|p| p.primary && p.epoch >= self.role().1)
+                && self.is_believed_primary_locked(id, &members)
                 && let Some((_, signed)) = held.take()
             {
                 self.incoming.send_replace(Some(signed));
@@ -3998,9 +4063,7 @@ impl Cluster {
             }
             Some(Body::KeyShare(k)) => {
                 let id = peer.as_ref().ok_or("key before Hello")?;
-                let from_primary = members
-                    .get(id)
-                    .is_some_and(|m| m.primary && m.epoch >= self.role().1);
+                let from_primary = self.is_believed_primary_locked(id, &members);
                 drop(members);
                 if !from_primary {
                     // Refused, but the stream stays up: an old primary that comes back sends
@@ -4031,12 +4094,17 @@ impl Cluster {
             }
             Some(Body::Manifest(m)) => {
                 let id = peer.as_ref().ok_or("manifest before Hello")?;
-                // REQ: CLU-001, CLU-005 (ADR-1143) - a manifest is taken only from the node this
-                // one believes is the primary (as a key share is): a replay from any other
-                // authenticated peer, or from a former primary, goes no further.
-                let from_primary = members
-                    .get(id)
-                    .is_some_and(|p| p.primary && p.epoch >= self.role().1);
+                // REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158) - a manifest is taken only from an
+                // eligible primary-capable node this one believes is the primary (as a key share
+                // is): a replay from any non-voter, resolver pod, or former primary goes no
+                // further, and ineligible senders never overwrite `dropped_manifest`.
+                if !self.may_be_primary(id) {
+                    let from = id.clone();
+                    drop(members);
+                    warn!(%from, "cluster: ignoring a manifest from a member that cannot be primary");
+                    return Ok(());
+                }
+                let from_primary = self.is_believed_primary_locked(id, &members);
                 if !from_primary {
                     let from = id.clone();
                     drop(members);
@@ -5415,34 +5483,52 @@ const SYNC_RETRY: Duration = Duration::from_secs(2);
 /// ahead would pin the trust mark ([`Identity::trust_mark`]) above every real manifest.
 const EPOCH_JUMP_MARGIN: u64 = 4;
 
-/// REQ: CLU-001, CLU-005 (ADR-1143) - whether `signed` was signed by a CA that may move this
-/// node's trust now: the CA that signs in this node's own bundle (the first), or, while a switch
-/// reaches it, the CA its manifest's bundle puts first when this node already trusts that CA. A
-/// retiring or retired CA's key never moves trust after the switch (forging with it needs a key
-/// the rotation's last steps delete).
-fn signed_by_signing_ca(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
+/// Which CA signed a manifest that may move trust (ADR-1158).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignerKind {
+    /// The CA currently signing in this node's bundle (`mine[0]`).
+    Current,
+    /// A newly promoted CA already trusted in `mine[1..]` and not listed in `ca.retired`.
+    Switch,
+}
+
+/// REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158) - whether `signed` was signed by a CA that may move
+/// this node's trust now: the CA that signs in this node's own bundle (the first), or, while a
+/// switch reaches it, the CA its manifest's bundle puts first when this node already trusts that
+/// CA in `mine[1..]` and it is not in `ca.retired`. A retiring or retired CA's key never moves
+/// trust after the switch (forging with it needs a key the rotation's last steps delete).
+fn signed_by_signing_ca(
+    cluster: &Cluster,
+    signed: &Signed,
+    m: &ClusterManifest,
+) -> Option<SignerKind> {
     let mine = cluster.identity.reload().ca_pem;
     let mine = crate::pki::certs_of(&mine);
     let by = |ca: &str| crate::sync::verify_bytes(&signed.json, &signed.sig, ca);
     if mine.first().is_some_and(|c| by(c)) {
-        return true;
+        return Some(SignerKind::Current);
+    }
+    if m.ca_bundle.is_empty() {
+        return None;
     }
     // An unreadable list refuses (it is not an empty one): nothing moves trust until it reads.
     let Ok(retired) = cluster.identity.retired_cas() else {
         warn!("cluster: ca.retired can't be read; not taking CAs from a manifest");
-        return false;
+        return None;
     };
     let theirs = crate::pki::certs_of(&m.ca_bundle);
-    theirs.first().is_some_and(|first| {
-        let fp = crate::pki::fingerprint(first).ok();
-        // Not a CA that signed here and was replaced: its key would only demote the CA that
-        // signs now.
-        let replaced = fp.is_some_and(|f| retired.contains(&crate::pki::hex(&f)));
-        !replaced
-            && fp.is_some()
-            && mine.iter().any(|c| crate::pki::fingerprint(c).ok() == fp)
-            && by(first)
-    })
+    let first = theirs.first()?;
+    let fp = crate::pki::fingerprint(first).ok()?;
+    // Not a CA that signed here and was replaced: its key would only demote the CA that
+    // signs now.
+    if retired.contains(&crate::pki::hex(&fp)) {
+        return None;
+    }
+    let promoted = mine
+        .iter()
+        .skip(1)
+        .any(|c| crate::pki::fingerprint(c).ok() == Some(fp));
+    (promoted && by(first)).then_some(SignerKind::Switch)
 }
 
 /// REQ: CLU-001, CLU-005 (ADR-1143) - checks a manifest's signature against the CAs this node
@@ -5456,52 +5542,64 @@ pub fn verify_now(cluster: &Cluster, signed: &Signed) -> Result<ClusterManifest,
 /// REQ: CLU-001 (T5.4c) — adopts the CAs a verified manifest says to trust (step by step,
 /// never dropping every CA this node trusts) and rebuilds TLS for new connections.
 ///
-/// REQ: CLU-001, CLU-005 (ADR-1143; upstream 402a41be4) — in order only, and only from a manifest
-/// that may move trust: nothing from one of an older epoch than this node knows, nor older than
-/// the manifest it last took its CAs from (or, with no mark, than the configuration it runs), nor
-/// one whose epoch jumps more than [`EPOCH_JUMP_MARGIN`] past every epoch it knows of, nor one not
-/// signed by the CA that signs now ([`signed_by_signing_ca`]). Returns `false` for such a
-/// manifest: it is not taken, so it isn't applied or kept either.
-pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
-    if m.ca_bundle.is_empty() {
-        return true;
+/// REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158; upstream 402a41be4) — in order only, and only from
+/// a manifest that may move trust: matches `cluster_id`, nothing from an older epoch than this
+/// node knows, nor older than the manifest it last took its CAs from (or, with no mark, than the
+/// configuration it runs), nor one whose epoch jumps more than [`EPOCH_JUMP_MARGIN`] past
+/// [`Cluster::elected_epoch`], nor one not signed by the CA that signs now
+/// ([`signed_by_signing_ca`]) — including manifests with an empty `ca_bundle`. A verified CA
+/// switch returns [`TrustStep::Switched`], clearing same-epoch `seq` pinning. Returns `None` for
+/// any refused or failed manifest.
+pub(crate) fn adopt_manifest_trust_step(
+    cluster: &Cluster,
+    signed: &Signed,
+    m: &ClusterManifest,
+) -> Option<TrustStep> {
+    if m.cluster_id != cluster.identity.meta.cluster_id {
+        warn!("cluster: ignoring a manifest from another cluster");
+        return None;
     }
-    let known = cluster
-        .members()
-        .iter()
-        .filter(|p| p.primary)
-        .map(|p| p.epoch)
-        .fold(cluster.role().1, u64::max);
-    let step = if m.epoch < cluster.role().1 {
-        Ok(TrustStep::Older)
-    } else if m.epoch > known.saturating_add(EPOCH_JUMP_MARGIN) {
+    let known = cluster.elected_epoch();
+    if m.epoch < cluster.role().1 {
+        // One line, at debug: a replay can repeat it as often as it likes.
+        debug!(
+            epoch = m.epoch,
+            seq = m.seq,
+            "cluster: not taking the CAs of an older manifest"
+        );
+        return None;
+    }
+    if m.epoch > known.saturating_add(EPOCH_JUMP_MARGIN) {
         warn!(
             epoch = m.epoch,
             known,
             "cluster: not taking the CAs of a manifest whose epoch is far ahead of any known"
         );
-        return false;
-    } else if !signed_by_signing_ca(cluster, signed, m) {
+        return None;
+    }
+    let Some(ca_kind) = signed_by_signing_ca(cluster, signed, m) else {
         warn!(
             epoch = m.epoch,
             seq = m.seq,
             "cluster: not taking the CAs of a manifest the signing CA didn't sign"
         );
-        return false;
-    } else {
-        let at = TrustVersion {
-            cluster_id: m.cluster_id.clone(),
-            epoch: m.epoch,
-            seq: m.seq,
-        };
-        let floor = *cluster
-            .applied_floor
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        cluster
-            .identity
-            .adopt_trust(&m.ca_bundle, &at, (floor != (0, 0)).then_some(floor))
+        return None;
     };
+    let at = TrustVersion {
+        cluster_id: m.cluster_id.clone(),
+        epoch: m.epoch,
+        seq: m.seq,
+    };
+    let floor = *cluster
+        .applied_floor
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let step = cluster.identity.adopt_trust_with_switch(
+        &m.ca_bundle,
+        &at,
+        (floor != (0, 0)).then_some(floor),
+        ca_kind == SignerKind::Switch,
+    );
     match step {
         Ok(TrustStep::Older) => {
             // One line, at debug: a replay can repeat it as often as it likes.
@@ -5510,9 +5608,9 @@ pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManif
                 seq = m.seq,
                 "cluster: not taking the CAs of an older manifest"
             );
-            return false;
+            None
         }
-        Ok(TrustStep::Changed) => {
+        Ok(step @ (TrustStep::Changed | TrustStep::Switched)) => {
             cluster.bump_cert_generation();
             let n = crate::pki::certs_of(&m.ca_bundle).len();
             info!(cas = n, "cluster: trusted CAs updated from the primary");
@@ -5521,11 +5619,20 @@ pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManif
                 &cluster.identity.meta.node_id,
                 format!("{n} CA(s) trusted"),
             );
+            Some(step)
         }
-        Ok(TrustStep::Unchanged) => {}
-        Err(e) => warn!("cluster: the primary's CA bundle was refused: {e}"),
+        Ok(TrustStep::Unchanged) => Some(TrustStep::Unchanged),
+        Err(e) => {
+            warn!("cluster: the primary's CA bundle was refused: {e}");
+            None
+        }
     }
-    true
+}
+
+/// REQ: CLU-001, CLU-005 (ADR-1143, ADR-1158) — returns whether `m` passed trust, epoch,
+/// signing-CA, and ordering checks (see [`adopt_manifest_trust_step`]).
+pub fn adopt_manifest_trust(cluster: &Cluster, signed: &Signed, m: &ClusterManifest) -> bool {
+    adopt_manifest_trust_step(cluster, signed, m).is_some()
 }
 
 /// For nodes that don't apply configuration (witnesses): follows the primary's manifests only
@@ -5603,9 +5710,17 @@ pub async fn follow<F, Fut>(
                 cluster.set_applied_floor((0, 0));
                 warn!("cluster: the configuration version held was reset by the operator");
             }
-            // REQ: CLU-001 (ADR-1143) — the CAs first, in order; one out of order isn't applied.
-            let in_order = adopt_manifest_trust(&cluster, &signed, &m);
-            if !in_order || !m.newer_than(epoch, seq) || m.epoch < cluster.role().1 {
+            // REQ: CLU-001 (ADR-1143, ADR-1158) — the CAs first, in order; one out of order isn't
+            // applied, and a verified CA switch unpins any `(epoch, seq)` pinned by the retiring
+            // CA within the same epoch.
+            let Some(trust_step) = adopt_manifest_trust_step(&cluster, &signed, &m) else {
+                break;
+            };
+            if trust_step == TrustStep::Switched {
+                (epoch, seq) = (0, 0);
+                cluster.set_applied_floor((0, 0));
+            }
+            if !m.newer_than(epoch, seq) || m.epoch < cluster.role().1 {
                 break;
             }
             let t = tokio::time::Instant::now();

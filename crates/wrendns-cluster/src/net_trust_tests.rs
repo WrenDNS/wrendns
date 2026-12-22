@@ -139,6 +139,21 @@ impl Rotating {
         })
     }
 
+    /// Registers `id` in this node's member registry (`members.json`).
+    fn register(&self, id: &str, eligible: bool, witness: bool, ephemeral: bool) {
+        let mut reg = self.node.identity.registry();
+        reg.push(crate::node::NodeRecord {
+            node_id: id.to_owned(),
+            site: "lab".into(),
+            eligible,
+            advertise: vec![],
+            joined: 0,
+            witness,
+            ephemeral,
+        });
+        self.node.identity.save_registry(&reg).unwrap();
+    }
+
     /// Writes the mark file as a node in another state would have left it.
     fn write_mark(&self, cluster_id: &str, epoch: u64, seq: u64) {
         std::fs::write(
@@ -434,6 +449,8 @@ fn hello(r: &Rotating, node_id: &str, primary: bool, epoch: u64) -> Frame {
 #[test]
 fn clu_001_a_manifest_from_a_peer_that_isnt_the_primary_goes_nowhere() {
     let r = Rotating::new();
+    r.register("node-a", true, false, false);
+    r.register("node-b", true, false, false);
     let signed = r.signed(&r.manifest(1, 1, &r.before()));
     let frame = || manifest_frame(&signed);
     let mut incoming = r.node.incoming();
@@ -538,8 +555,7 @@ async fn clu_001_resetting_the_trust_mark_recovers_a_replica_that_took_a_forged_
         stop,
     ));
     let send = |epoch: u64, seq: u64| {
-        let mut m = r.manifest(epoch, seq, "");
-        m.ca_bundle.clear();
+        let m = r.manifest(epoch, seq, &r.before());
         r.node
             .incoming
             .send_replace(Some(Arc::new(Signed::sign(&m, &r.old.key_pem).unwrap())));
@@ -556,7 +572,8 @@ async fn clu_001_resetting_the_trust_mark_recovers_a_replica_that_took_a_forged_
             false
         }
     };
-    send(900, 1);
+    // Current signing key pins `seq` within epoch 1 (ADR-1158 blocks empty-bundle epoch jumps).
+    send(1, 900);
     assert!(applied_is(1).await, "the forged version wasn't applied");
     send(1, 5);
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -578,6 +595,7 @@ async fn clu_001_resetting_the_trust_mark_recovers_a_replica_that_took_a_forged_
 fn clu_005_a_manifest_held_for_an_unknown_primary_is_let_in_after_its_heartbeat() {
     use crate::wire::Heartbeat;
     let r = Rotating::new();
+    r.register("node-a", true, false, false);
     let echo = EchoSlot::default();
     let mut incoming = r.node.incoming();
     let mut peer = Some("node-a".to_owned());
@@ -608,4 +626,314 @@ fn clu_005_a_manifest_held_for_an_unknown_primary_is_let_in_after_its_heartbeat(
         incoming.borrow_and_update().is_some(),
         "the held manifest was never looked at again"
     );
+}
+
+// REQ: CLU-001, CLU-005 (ADR-1158, #335) — non-voters, witnesses, and resolver pods cannot
+// impersonate the primary to deliver manifests/key shares, overwrite `dropped_manifest`, or
+// inflate the `+4` epoch jump bound via self-asserted Hello/heartbeat epochs.
+#[test]
+fn clu_001_non_voter_and_pod_cannot_impersonate_primary_or_inflate_epoch_bound() {
+    let r = Rotating::new();
+    r.register("real-p", true, false, false);
+    r.register("pod", false, false, true);
+    r.register("witness", false, true, false);
+    let echo = EchoSlot::default();
+    let mut incoming = r.node.incoming();
+
+    // Real eligible primary held as not-primary yet so its manifest sits in `dropped_manifest`.
+    let mut real_peer = Some("real-p".to_owned());
+    r.node
+        .on_frame(
+            &mut real_peer,
+            hello(&r, "real-p", false, 1),
+            "inbound",
+            &echo,
+        )
+        .unwrap();
+    let real_signed = r.signed(&r.manifest(1, 2, &r.before()));
+    r.node
+        .on_frame(
+            &mut real_peer,
+            manifest_frame(&real_signed),
+            "inbound",
+            &echo,
+        )
+        .unwrap();
+    assert!(incoming.borrow_and_update().is_none());
+
+    // Resolver pod and unregistered member claim primary at epoch 100: ignored completely.
+    // Witness (a voter, so it may announce epochs) claims primary at epoch 1: still cannot
+    // deliver manifests/key shares or overwrite `dropped_manifest`.
+    for (attacker, claimed_epoch) in [("pod", 100), ("unregistered", 100), ("witness", 1)] {
+        let mut peer = Some(attacker.to_owned());
+        r.node
+            .on_frame(
+                &mut peer,
+                hello(&r, attacker, true, claimed_epoch),
+                "inbound",
+                &echo,
+            )
+            .unwrap();
+        let forged = r.signed(&r.manifest(claimed_epoch, 1, &r.before()));
+        r.node
+            .on_frame(&mut peer, manifest_frame(&forged), "inbound", &echo)
+            .unwrap();
+        assert!(
+            incoming.borrow_and_update().is_none(),
+            "{attacker} must not deliver manifests"
+        );
+        let ks = Frame {
+            body: Some(Body::KeyShare(crate::wire::KeyShare {
+                ca_key_pem: "not-a-key".into(),
+                next_ca_key_pem: String::new(),
+            })),
+        };
+        assert_eq!(r.node.on_frame(&mut peer, ks, "inbound", &echo), Ok(()));
+    }
+
+    // `elected_epoch()` ignores the self-asserted epoch 100 from pod/unregistered.
+    assert_eq!(r.node.elected_epoch(), 1);
+    let far_m = r.manifest(1 + EPOCH_JUMP_MARGIN + 1, 1, &r.before());
+    assert!(!r.adopt(&far_m));
+    assert!(r.node.may_be_primary("real-p"));
+    assert!(!r.node.may_be_primary("pod"));
+    assert!(!r.node.may_be_primary("witness"));
+    assert!(!r.node.may_be_primary("unregistered"));
+
+    // Attacker did not overwrite `dropped_manifest`: promoting real-p lets real-p's manifest in.
+    let beat = |primary: Option<bool>| Frame {
+        body: Some(Body::Heartbeat(crate::wire::Heartbeat {
+            ts_ms: 1,
+            epoch: 1,
+            primary,
+            ..crate::wire::Heartbeat::default()
+        })),
+    };
+    r.node
+        .on_frame(&mut real_peer, beat(Some(true)), "inbound", &echo)
+        .unwrap();
+    r.node
+        .on_frame(&mut real_peer, beat(None), "inbound", &echo)
+        .unwrap();
+    let got = incoming
+        .borrow_and_update()
+        .clone()
+        .expect("real manifest released");
+    assert_eq!(got.json, real_signed.json);
+}
+
+// REQ: CLU-001, CLU-005 (ADR-1158, #335) — empty `ca_bundle` manifests must still pass
+// `cluster_id`, epoch, signing-CA, and trust-mark order checks.
+#[test]
+fn clu_001_empty_ca_bundle_manifest_enforces_signing_ca_epoch_and_order() {
+    let r = Rotating::new();
+    r.take(&whole_rotation(&r)[..3]);
+    assert_eq!(r.trust(), ["new", "old"]);
+    let sign = |m: &ClusterManifest, key: &str| Arc::new(Signed::sign(m, key).unwrap());
+
+    // During `[new, old]` switch window, retiring CA (`old.key`) with empty ca_bundle is refused.
+    let old_empty = r.manifest(1, 10, "");
+    assert!(!adopt_manifest_trust(
+        &r.node,
+        &sign(&old_empty, &r.old.key_pem),
+        &old_empty
+    ));
+    // Wrong cluster_id with active CA (`new.key`) and empty ca_bundle is refused.
+    let mut wrong_cluster = r.manifest(1, 11, "");
+    wrong_cluster.cluster_id = "other-cluster".into();
+    assert!(!adopt_manifest_trust(
+        &r.node,
+        &sign(&wrong_cluster, &r.new.key_pem),
+        &wrong_cluster
+    ));
+    // Epoch jump beyond EPOCH_JUMP_MARGIN with active CA and empty ca_bundle is refused.
+    let high_epoch = r.manifest(100, 1, "");
+    assert!(!adopt_manifest_trust(
+        &r.node,
+        &sign(&high_epoch, &r.new.key_pem),
+        &high_epoch
+    ));
+    // Older seq than trust mark (1, 3) with active CA and empty ca_bundle is refused.
+    let older_seq = r.manifest(1, 2, "");
+    assert!(!adopt_manifest_trust(
+        &r.node,
+        &sign(&older_seq, &r.new.key_pem),
+        &older_seq
+    ));
+    // Active CA at valid epoch and newer seq passes.
+    let valid_empty = r.manifest(1, 4, "");
+    assert!(adopt_manifest_trust(
+        &r.node,
+        &sign(&valid_empty, &r.new.key_pem),
+        &valid_empty
+    ));
+}
+
+// REQ: CLU-001, CLU-005 (ADR-1158, #335) — if the retiring CA key pins `(epoch, seq)` to
+// `(1, u64::MAX)` during the trust phase, a verified CA switch signed by the newly promoted CA
+// returns `TrustStep::Switched`, overwrites `ca.version`, and resets `follow()` so lower-seq
+// post-switch manifests apply immediately.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clu_001_ca_switch_unpins_seq_pinned_by_retiring_ca_within_current_epoch() {
+    let r = Rotating::new();
+    let store = BlobStore::open(r.data.path()).unwrap();
+    store
+        .put(&crate::sync::blob_ref("config.json", b"{}"), b"{}")
+        .unwrap();
+    let applied = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+    let (stop_tx, stop) = watch::channel(false);
+    let a = Arc::clone(&applied);
+    let follower = tokio::spawn(follow(
+        Arc::clone(&r.node),
+        store,
+        (1, 1),
+        move |m| {
+            let a = Arc::clone(&a);
+            async move {
+                a.lock().unwrap().push((m.epoch, m.seq));
+                Ok(())
+            }
+        },
+        stop,
+    ));
+    let wait_applied = |want: Vec<(u64, u64)>| {
+        let applied = Arc::clone(&applied);
+        async move {
+            for _ in 0..400 {
+                if *applied.lock().unwrap() == want {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+    };
+
+    // Trust phase completes, then retiring CA pins epoch 1 to `u64::MAX`.
+    let trust_m = r.manifest(1, 2, &r.trusting());
+    r.node.incoming.send_replace(Some(r.signed(&trust_m)));
+    assert!(wait_applied(vec![(1, 2)]).await);
+    let pinned = r.manifest(1, u64::MAX, &r.trusting());
+    r.node.incoming.send_replace(Some(r.signed(&pinned)));
+    assert!(wait_applied(vec![(1, 2), (1, u64::MAX)]).await);
+    assert_eq!(r.node.identity.trust_mark().map(|m| m.seq), Some(u64::MAX));
+
+    // Verified switch manifest signed by `new.key` at `(1, 3)` unpins and applies.
+    let switch_m = r.manifest(1, 3, &r.switched());
+    let switch_s = r.signed(&switch_m);
+    r.node.incoming.send_replace(Some(switch_s));
+    assert!(
+        wait_applied(vec![(1, 2), (1, u64::MAX), (1, 3)]).await,
+        "got {:?}",
+        *applied.lock().unwrap()
+    );
+    assert_eq!(r.trust(), ["new", "old"]);
+    assert_eq!(
+        r.node.identity.trust_mark().map(|m| (m.epoch, m.seq)),
+        Some((1, 3))
+    );
+    let _ = stop_tx.send(true);
+    follower.await.unwrap();
+
+    // Also assert direct `adopt_manifest_trust_step` returns `TrustStep::Switched`.
+    let r2 = Rotating::new();
+    r2.take(&whole_rotation(&r2)[..2]);
+    let pin2 = r2.manifest(1, u64::MAX, &r2.trusting());
+    assert!(r2.adopt(&pin2));
+    let sw2 = r2.manifest(1, 3, &r2.switched());
+    assert_eq!(
+        adopt_manifest_trust_step(&r2.node, &r2.signed(&sw2), &sw2),
+        Some(TrustStep::Switched)
+    );
+    assert_eq!(
+        r2.node.identity.trust_mark().map(|m| (m.epoch, m.seq)),
+        Some((1, 3))
+    );
+}
+
+// REQ: CLU-005 (ADR-1158, #335) — before the first manifest writes `members.json`, a freshly
+// joined node accepts epochs and manifests only from `joined_via`, and switches to the registry
+// once `members.json` exists.
+#[test]
+fn clu_005_fresh_join_accepts_joined_via_epoch_and_manifest_until_registry_arrives() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut id = Identity::init(
+        dir.path(),
+        "home",
+        vec!["https://127.0.0.1:1".into()],
+        "lab",
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(id.dir.join("members.json"));
+    id.meta.role = Some(Role::Replica);
+    id.meta.epoch = 1;
+    id.meta.joined_via = Some("issuer-p".into());
+    std::fs::write(
+        id.dir.join("cluster.json"),
+        serde_json::to_string_pretty(&id.meta).unwrap(),
+    )
+    .unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    assert!(!c.identity.has_registry());
+    assert!(c.may_be_primary("issuer-p"));
+    assert!(c.may_announce_epoch("issuer-p"));
+    assert!(!c.may_be_primary("stranger"));
+    assert!(!c.may_announce_epoch("stranger"));
+
+    let echo = EchoSlot::default();
+    let cid = c.identity.meta.cluster_id.clone();
+    let hello_for = |node_id: &str, primary: bool, epoch: u64| Frame {
+        body: Some(Body::Hello(Hello {
+            protocol: crate::wire::PROTOCOL,
+            cluster_id: cid.clone(),
+            node_id: node_id.to_owned(),
+            version: "0.1.0".into(),
+            site: "lab".into(),
+            eligible: true,
+            advertise: vec![],
+            epoch,
+            applied_seq: 0,
+            primary,
+            config_source: String::new(),
+            instance: String::new(),
+            features: Vec::new(),
+            api_url: String::new(),
+            source_commit: String::new(),
+        })),
+    };
+    let mut stranger = Some("stranger".to_owned());
+    c.on_frame(
+        &mut stranger,
+        hello_for("stranger", true, 5),
+        "inbound",
+        &echo,
+    )
+    .unwrap();
+    assert_eq!(c.role(), (Role::Replica, 1));
+    let mut issuer = Some("issuer-p".to_owned());
+    c.on_frame(
+        &mut issuer,
+        hello_for("issuer-p", true, 2),
+        "inbound",
+        &echo,
+    )
+    .unwrap();
+    assert_eq!(c.role(), (Role::Replica, 2));
+
+    // Once `members.json` arrives listing only `other-p`, `issuer-p` loses bootstrap privilege.
+    c.identity
+        .save_registry(&[crate::node::NodeRecord {
+            node_id: "other-p".into(),
+            site: "lab".into(),
+            eligible: true,
+            advertise: vec![],
+            joined: 0,
+            witness: false,
+            ephemeral: false,
+        }])
+        .unwrap();
+    assert!(!c.may_be_primary("issuer-p"));
+    assert!(!c.may_announce_epoch("issuer-p"));
+    assert!(c.may_be_primary("other-p"));
+    assert!(c.may_announce_epoch("other-p"));
 }
