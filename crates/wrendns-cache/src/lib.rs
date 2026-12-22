@@ -558,6 +558,58 @@ impl Cache {
         out
     }
 
+    /// REQ: DSC-925 (T44.8) — fresh positive PTR wire responses currently cached for any wire
+    /// qname in `names`, in one read-only pass across the shards. Never mutates cache stats, hit
+    /// counts, or prefetch flags, and never sends a query. When several views or flag variants
+    /// exist for the same name, picks the smallest `(view, flags)` deterministically.
+    pub fn fresh_ptr_wires(
+        &self,
+        names: &std::collections::HashSet<Vec<u8>>,
+        now: Instant,
+    ) -> std::collections::HashMap<Vec<u8>, Vec<u8>> {
+        use std::collections::HashMap;
+        type BestPtr = ((u16, u8), Vec<u8>);
+        if names.is_empty() {
+            return HashMap::new();
+        }
+        let mut best: HashMap<Vec<u8>, BestPtr> = HashMap::new();
+        for s in &self.shards {
+            s.0.lock().fifo.for_each(|k, e| {
+                if k.qtype != wrendns_proto::rtype::PTR || k.qclass != 1 {
+                    return;
+                }
+                if e.elapsed_secs(now) >= e.ttl {
+                    return;
+                }
+                let wire = e.wire();
+                let rcode = u16::from(wire.get(3).copied().unwrap_or(0) & 0x0f);
+                let answers = wire
+                    .get(6..8)
+                    .map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+                if rcode != wrendns_proto::rcode::NOERROR || answers == 0 {
+                    return;
+                }
+                let name = e.name();
+                if !names.contains(name) {
+                    return;
+                }
+                let rank = (k.view, k.flags);
+                match best.get_mut(name) {
+                    Some((prev_rank, prev_wire)) if rank < *prev_rank => {
+                        *prev_rank = rank;
+                        prev_wire.clear();
+                        prev_wire.extend_from_slice(wire);
+                    }
+                    Some(_) => {}
+                    None => {
+                        best.insert(name.to_vec(), (rank, wire.to_vec()));
+                    }
+                }
+            });
+        }
+        best.into_iter().map(|(k, (_, w))| (k, w)).collect()
+    }
+
     /// REQ: DNS-006, OBS-003 (T6.15) — the `limit` entries ranking highest `by`, and what the
     /// cache holds by kind, in one pass. Off the query path (the Cache page): it holds one
     /// shard lock at a time while it walks that shard, allocating only for entries that make

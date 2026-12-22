@@ -75,6 +75,9 @@ pub(crate) struct Providers {
     /// REQ: DSC-925 (T44.0) - the configured local names by address, refreshed at each reload
     /// (`None`: not read).
     pub(crate) local_names: Option<Arc<ArcSwap<super::local_names::LocalNames>>>,
+    /// REQ: DSC-925 (T44.8) - read-only handle to the node's DNS cache for filling `dns_ptr` from
+    /// already-cached PTR answers without issuing queries (`None`: not read).
+    pub(crate) cache: Option<Arc<wrendns_cache::Cache>>,
 }
 
 /// A running inventory thread.
@@ -296,6 +299,13 @@ pub(crate) fn tick(inv: &mut Inventory, providers: &Providers, now: u64) {
     if let Some(view) = &providers.local_names {
         let names = view.load();
         inv.set_local_names(&|ip| names.get(ip), now);
+    }
+    // REQ: DSC-925 (T44.8) - fill `dns_ptr` from already-cached PTR answers for local addresses
+    // without issuing any DNS query.
+    if let Some(cache) = &providers.cache {
+        let ips = inv.current_mac_ips();
+        let ptrs = super::local_names::cached_ptrs(&ips, cache, std::time::Instant::now());
+        inv.set_ptr_names(&|ip| ptrs.get(&ip).cloned(), now);
     }
     inv.sweep(now, RETENTION_SECS, IMPORT_RETENTION_SECS);
 }

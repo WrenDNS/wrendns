@@ -2360,3 +2360,97 @@ async fn api_906_origins_status_checks_public_url_and_frame_origins() {
     );
     fx.reload.abort();
 }
+
+/// REQ: API-906, CLU-010 (#399) — a restarting primary whose published config already contains
+/// `[[companion]]` announces `Feature::Companions` so `upgrade_gate::HOLD` does not strip them.
+#[test]
+fn api_906_published_features_includes_companions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    let cdir = wrendns_cluster::node::dir_of(dir.path());
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(
+        cdir.join("published-config.json"),
+        serde_json::to_vec(&json!({
+            "companion": [sample_companion_json("hub", "hub.home.example.net", "192.0.2.40")]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        crate::replication::published_features(&cfg)
+            .contains(&wrendns_cluster::gate::Feature::Companions),
+        "published_features must include Feature::Companions when companion[] is non-empty"
+    );
+}
+
+/// REQ: API-906, API-902, CLU-002 (#399) — a guarded `companions` preview and apply forwarded to
+/// the primary runs against the primary's engine (phrase names the primary's node ID, audit lands
+/// on the primary, and the companion edit takes effect).
+#[tokio::test]
+async fn api_906_replica_guarded_companions_forwards_preview_and_apply_to_primary() {
+    let fx = Fixture::new(|_, _| {});
+    let _ = fx.src.guarded.set(Arc::clone(&fx.engine));
+    let val = json!({
+        "companion": [sample_companion_json("hub", "hub.home.example.net", "192.0.2.41")]
+    });
+    let wire_caller = json!({
+        "actor_name": "admin",
+        "actor_kind": "session",
+        "actor_remote": "192.0.2.1",
+        "actor_reason": "move companion",
+        "relay": null,
+        "username": "admin",
+        "session": "sess-1",
+        "signed_in_at": crate::guarded::now_secs(),
+        "remote": "192.0.2.1",
+        "peer": "192.0.2.1",
+        "tls": true,
+    });
+    let prev_body = serde_json::to_vec(&json!({
+        "op": "preview",
+        "caller": wire_caller,
+        "req": { "value": val, "options": {} }
+    }))
+    .unwrap();
+    let prev_bytes = crate::companions::run_cluster_guarded_for_test(&fx.src, &prev_body)
+        .await
+        .expect("preview rpc");
+    let prev_json: serde_json::Value = serde_json::from_slice(&prev_bytes).unwrap();
+    assert_eq!(prev_json["reply"], "preview", "{prev_json}");
+    let phrase = prev_json["preview"]["phrase"].as_str().unwrap();
+    let preview_id = prev_json["preview"]["previewId"].as_str().unwrap();
+    assert!(
+        phrase.contains("node-a") || prev_json["preview"]["node"].as_str().is_some(),
+        "phrase targets primary node: {prev_json}"
+    );
+    let apply_body = serde_json::to_vec(&json!({
+        "op": "apply",
+        "caller": wire_caller,
+        "req": {
+            "previewId": preview_id,
+            "confirm": phrase,
+            "reason": "move companion",
+            "value": val,
+            "options": {}
+        }
+    }))
+    .unwrap();
+    let apply_bytes = crate::companions::run_cluster_guarded_for_test(&fx.src, &apply_body)
+        .await
+        .expect("apply rpc");
+    let apply_json: serde_json::Value = serde_json::from_slice(&apply_bytes).unwrap();
+    assert_eq!(apply_json["reply"], "applied", "{apply_json}");
+    assert_eq!(apply_json["applied"]["status"], "applied", "{apply_json}");
+    assert_eq!(
+        fx.src.config.load().companion.len(),
+        1,
+        "primary applied the forwarded companion"
+    );
+    assert_eq!(
+        fx.src.config.load().companion[0].address[0],
+        "192.0.2.41".parse::<std::net::IpAddr>().unwrap()
+    );
+    fx.reload.abort();
+}
