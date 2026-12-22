@@ -434,3 +434,104 @@ async fn clu_006_node_only_row_survives_a_failback() {
         "node_only row lost on failback"
     );
 }
+
+/// REQ: API-906, CLU-015 (#399) — a promoted primary adopts companions both from a fresh
+/// `node-managed.json` blob and from an already-promoted primary's pre-`#399` blob (`managed: true`
+/// with zero companion rows and `managed-seeded` already set), preserving edits already saved in
+/// `state.db` and keeping deleted companions deleted.
+#[tokio::test]
+async fn clu_015_promoted_primary_edits_and_deletes_companion() {
+    let comp = |id: &str, ip: &str| json!({"id": id, "upstream": format!("https://{id}.home.example.net"), "address": [ip], "record": "managed", "tls_pin": ["webpki"], "label": id, "icon": "inventory", "section": "Companions", "pages": [{"id": "home", "label": "Home", "path": "/"}], "min_role": "viewer", "claims": ["name"], "scopes": ["companion:self"], "enabled": true});
+
+    // Case 1: fresh promotion from a primary whose blob carries COMPANION rows.
+    let (a, b) = (harness(""), harness(""));
+    a.auth
+        .state()
+        .put_managed(
+            crate::managed::COMPANION,
+            "hub",
+            &comp("hub", "192.0.2.10").to_string(),
+            None,
+            None,
+            100,
+            "admin",
+        )
+        .unwrap();
+    let (merged, blob) = published(&a);
+    assert!(
+        crate::node_managed::parse_shared(&blob)
+            .unwrap()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == crate::managed::COMPANION && e.name == "hub"),
+        "SHARED_KINDS carries companions"
+    );
+    let file = follow(&b, NodeRole::Replica, 1, &merged, &blob);
+    promote(&b, 2);
+    let eff = crate::replication::effective(&file);
+    assert_eq!(eff.companion.len(), 1);
+    assert_eq!(
+        eff.companion[0].address[0],
+        "192.0.2.10".parse::<std::net::IpAddr>().unwrap()
+    );
+    // Editing the adopted row takes effect immediately instead of being shadowed by the manifest.
+    b.auth
+        .state()
+        .put_managed(
+            crate::managed::COMPANION,
+            "hub",
+            &comp("hub", "192.0.2.20").to_string(),
+            None,
+            None,
+            101,
+            "admin",
+        )
+        .unwrap();
+    let eff = crate::replication::effective(&file);
+    assert_eq!(
+        eff.companion[0].address[0],
+        "192.0.2.20".parse::<std::net::IpAddr>().unwrap()
+    );
+    // Deleting the adopted row removes it instead of resurrecting it from the manifest.
+    b.auth
+        .state()
+        .delete_managed(crate::managed::COMPANION, "hub", None)
+        .unwrap();
+    let eff = crate::replication::effective(&file);
+    assert!(eff.companion.is_empty(), "deleted companion stays deleted");
+
+    // Case 2: already-promoted primary whose pre-#399 blob had `managed: true` with NO companion
+    // rows, `managed-seeded` already set, and an edit already saved in `state.db`.
+    let c = harness("");
+    let old_blob = crate::node_managed::encode(&[]);
+    let c_file = follow(&c, NodeRole::Replica, 3, &merged, &old_blob);
+    let c_hash = crate::replication::last_applied(&c_file)
+        .unwrap()
+        .node_managed
+        .unwrap()
+        .hash;
+    c.auth
+        .state()
+        .meta_set("managed-seeded", Some(&c_hash))
+        .unwrap();
+    c.auth
+        .state()
+        .put_managed(
+            crate::managed::COMPANION,
+            "hub",
+            &comp("hub", "192.0.2.30").to_string(),
+            None,
+            None,
+            102,
+            "admin",
+        )
+        .unwrap();
+    promote(&c, 4);
+    let eff = crate::replication::effective(&c_file);
+    assert_eq!(eff.companion.len(), 1);
+    assert_eq!(
+        eff.companion[0].address[0],
+        "192.0.2.30".parse::<std::net::IpAddr>().unwrap(),
+        "already-saved state.db edit wins over pre-#399 inherited manifest"
+    );
+}

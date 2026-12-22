@@ -681,6 +681,13 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "aa:bb:cc:dd:ee:01",
         &json!({"mac": "aa:bb:cc:dd:ee:01", "ip": "192.0.2.50"}),
     );
+    // REQ: API-906, CLU-015 (#399) - a companion by id.
+    put_row(
+        &a,
+        "companion",
+        "hub",
+        &json!({"id": "hub", "upstream": "https://hub.example.net", "address": ["192.0.2.40"], "record": "managed", "tls_pin": ["webpki"], "label": "Hub", "icon": "inventory", "section": "Companions", "pages": [{"id": "home", "label": "Home", "path": "/"}], "min_role": "viewer", "claims": ["name"], "scopes": ["companion:self"], "enabled": true}),
+    );
     let file = crate::managed_adopt_tests::file_of(&a);
     let merged = crate::managed::merge(&file, &entries(a.auth.state())).unwrap();
     let derived = crate::managed_adopt::derive(&merged, &file);
