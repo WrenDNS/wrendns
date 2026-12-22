@@ -662,3 +662,110 @@ fn clu_005_higher_epoch_vote_reply_and_ask_demote_cluster_role() {
     assert_eq!(vc.role(), (Role::Replica, 9));
     drop(dirs);
 }
+
+// REQ: CLU-005 (#39) — a winning vote reply and a voter heartbeat echoing that epoch must never
+// demote the candidate/winner, a replica granting a vote must not bump its role early, and a late
+// `elected(4)` after fencing to epoch 5 must not roll back to primary at epoch 4.
+#[test]
+fn clu_005_winning_vote_reply_and_peer_heartbeat_at_same_epoch_do_not_demote_winner() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let p = first_node(dirs[0].path());
+    let pid = p.meta.node_id.clone();
+    let e = joined(&p, dirs[1].path(), Kind::Eligible, Some(&pid));
+    let eid_str = e.meta.node_id.clone();
+    let _w = joined(&p, dirs[2].path(), Kind::Witness, Some(&pid));
+    let reg = p.registry();
+    p.save_failover("auto").unwrap();
+    e.save_registry(&reg).unwrap();
+    e.save_failover("auto").unwrap();
+
+    // 1. Winning vote reply at epoch 4 must not self-fence cluster.role() before elected().
+    // `p` holds ca.key so `can_lead` is true.
+    let ec = Cluster::new(p.reload(), "0.1.0");
+    ec.set_role(Role::Replica, 3).unwrap();
+    let cid = ec.identity.reload();
+    let mut state = PrimaryState::default();
+    step(&ec, &cid, None, 1_000, &mut state);
+    {
+        let mut g = ec.election.lock().unwrap();
+        let el = g.as_mut().unwrap();
+        el.phase = Phase::Candidate {
+            epoch: 4,
+            round: 10,
+            started_ms: 1_500,
+            grants: std::collections::BTreeSet::from([pid.clone()]),
+        };
+    }
+    let outs = step(
+        &ec,
+        &cid,
+        Some((
+            eid_str.clone(),
+            Reply {
+                round: 10,
+                granted: true,
+                epoch: 4,
+            },
+        )),
+        2_000,
+        &mut state,
+    );
+    assert!(
+        outs.iter().any(|o| matches!(o, Out::Elected { epoch: 4 })),
+        "winning vote reply must emit Out::Elected {{ epoch: 4 }}: {outs:?}"
+    );
+    assert_eq!(
+        ec.election
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(Elector::leading),
+        Some(4)
+    );
+    assert_eq!(ec.role(), (Role::Replica, 3));
+
+    // 2. Heartbeat echoing epoch 4 before elected() must not demote or clear the lease.
+    assert!(!ec.observe_peer_epoch(&eid_str, 4));
+    assert_eq!(
+        ec.election
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(Elector::leading),
+        Some(4)
+    );
+    assert_eq!(ec.role(), (Role::Replica, 3));
+
+    // 3. elected(4) promotes to (Primary, 4); another echo at epoch 4 is ignored.
+    elected(&ec, &cid, 4);
+    assert_eq!(ec.role(), (Role::Primary, 4));
+    assert!(!ec.observe_peer_epoch(&eid_str, 4));
+    assert_eq!(ec.role(), (Role::Primary, 4));
+
+    // 4. A Replica voter at (Replica, 3) granting Ask { epoch: 4 } does not bump its role early.
+    let vc = Cluster::new(e.reload(), "0.1.0");
+    vc.set_role(Role::Replica, 3).unwrap();
+    let vid = vc.identity.reload();
+    let mut vstate = PrimaryState::default();
+    step(&vc, &vid, None, 1_000, &mut vstate);
+    let ask = serde_json::to_vec(&Ask {
+        epoch: 4,
+        candidate: pid.clone(),
+        round: 10,
+        pre: false,
+        applied: (3, 0),
+        fallback: None,
+    })
+    .unwrap();
+    let reply: Reply =
+        serde_json::from_slice(&answer_at(&vc, &pid, &ask, 3_000 + LEASE_MS).unwrap()).unwrap();
+    assert!(reply.granted);
+    assert_eq!(vc.role(), (Role::Replica, 3));
+
+    // 5. A genuinely higher epoch (5) before a late elected(4) must not be rolled back.
+    assert!(ec.observe_peer_epoch(&eid_str, 5));
+    assert_eq!(ec.role(), (Role::Replica, 5));
+    elected(&ec, &cid, 4);
+    assert_eq!(ec.role(), (Role::Replica, 5));
+    drop(dirs);
+}

@@ -179,7 +179,7 @@ fn answer_at(cluster: &Cluster, peer: &str, body: &[u8], now: u64) -> Result<Vec
     drop(guard);
     // REQ: CLU-005 (#39) — demote `cluster.role` immediately after releasing `election` lock so a
     // restarted primary doesn't keep advertising its stale epoch/role after granting a newer vote.
-    if reply.granted && !ask.pre && ask.epoch > cluster.role().1 {
+    if reply.granted && !ask.pre && cluster.is_primary() && ask.epoch > cluster.role().1 {
         cluster.observe_peer_epoch(peer, ask.epoch);
     }
     if reply.granted && !ask.pre && voted {
@@ -486,11 +486,19 @@ fn step(
     let mut outs = el.observe(seen, now);
     let mut fence_from = None;
     if let Some((from, r)) = reply {
-        if r.epoch > cluster.role().1 {
-            fence_from = Some((from.clone(), r.epoch));
-        }
         cluster.note_voter_reply(&from, r.granted, r.epoch);
         outs.extend(el.on_reply(&from, &r, now));
+        if !r.granted
+            && r.epoch > cluster.role().1
+            && !matches!(
+                el.phase,
+                crate::election::Phase::Leader { epoch, .. }
+                    | crate::election::Phase::Candidate { epoch, .. }
+                    if r.epoch <= epoch
+            )
+        {
+            fence_from = Some((from.clone(), r.epoch));
+        }
         // REQ: CLU-005 (ADR-1130, 3b) - the grant times on the election clock, which the choice of
         // the fallback needs (the wall-clock `last_grant_ms` jumps when NTP sets the time).
         if r.granted && el.leading().is_some() {
@@ -717,21 +725,19 @@ fn elected(cluster: &Cluster, id: &Identity, epoch: u64) {
     } else {
         Role::Primary
     };
-    match cluster.set_role(role, epoch) {
-        Ok(()) => {
-            if let Some(el) = cluster
-                .election
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_mut()
-            {
-                el.role_stored();
-            }
+    match cluster.apply_elected_role(role, epoch) {
+        Ok(true) => {
             info!(epoch, ?role, "cluster: elected primary");
             cluster.event(
                 "elected",
                 &id.meta.node_id,
                 format!("epoch {epoch} by vote"),
+            );
+        }
+        Ok(false) => {
+            debug!(
+                epoch,
+                "cluster: election win superseded by a newer epoch before role was stored"
             );
         }
         Err(e) => {

@@ -2854,9 +2854,12 @@ impl Cluster {
         Err(errors.join("; "))
     }
 
-    /// Changes the role (persisted in `cluster.json`) and tells every stream and task.
-    pub fn set_role(&self, role: Role, epoch: u64) -> Result<(), String> {
-        let _fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+    fn set_role_locked(
+        &self,
+        _fence: &std::sync::MutexGuard<'_, ()>,
+        role: Role,
+        epoch: u64,
+    ) -> Result<(), String> {
         let mut id = self.identity.reload();
         id.save_role(role, epoch)?;
         if !matches!(role, Role::Primary | Role::Emergency) {
@@ -2868,6 +2871,40 @@ impl Cluster {
         // `(epoch, applied_seq)` didn't move, so peers learn `primary` flipped without waiting 5 s.
         self.local_changed.send_modify(|n| *n += 1);
         Ok(())
+    }
+
+    /// Changes the role (persisted in `cluster.json`) and tells every stream and task.
+    pub fn set_role(&self, role: Role, epoch: u64) -> Result<(), String> {
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        self.set_role_locked(&fence, role, epoch)
+    }
+
+    /// REQ: CLU-005 (#39) — atomically persists a won election if no higher epoch has fenced this
+    /// node since `Out::Elected { epoch }` was emitted. Returns `Ok(true)` if applied, `Ok(false)`
+    /// if a newer epoch already superseded `epoch`.
+    pub(crate) fn apply_elected_role(&self, role: Role, epoch: u64) -> Result<bool, String> {
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.role().1 > epoch {
+            return Ok(false);
+        }
+        {
+            let guard = self.election.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(el) = guard.as_ref()
+                && el.leading() != Some(epoch)
+            {
+                return Ok(false);
+            }
+        }
+        self.set_role_locked(&fence, role, epoch)?;
+        if let Some(el) = self
+            .election
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            el.role_stored();
+        }
+        Ok(true)
     }
 
     /// How this node's own configuration is managed (`gitops` or `file`), for Hello.
@@ -2906,8 +2943,7 @@ impl Cluster {
     /// acknowledging the message. Ignores non-voters (`may_announce_epoch`). Returns `true` when
     /// `epoch` raised this node's epoch.
     pub fn observe_peer_epoch(&self, peer: &str, epoch: u64) -> bool {
-        let (role, mine) = self.role();
-        if epoch <= mine {
+        if epoch <= self.role().1 {
             return false;
         }
         if !self.may_announce_epoch(peer) {
@@ -2918,6 +2954,37 @@ impl Cluster {
                 from = peer,
                 "ignoring a newer epoch from a member that can't vote"
             );
+            return false;
+        }
+        let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
+        let (role, mine) = self.role();
+        if epoch <= mine {
+            return false;
+        }
+        // REQ: CLU-005 (#39) — never fence or clear the lease when our own elector is already
+        // campaigning for or leading `epoch` (e.g. a voter echoes `epoch` in a heartbeat before
+        // `elected()` finishes persisting `Role::Primary`).
+        let demote = {
+            let mut guard = self.election.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(el) = guard.as_mut() {
+                if matches!(
+                    el.phase,
+                    crate::election::Phase::Leader { epoch: e, .. }
+                        | crate::election::Phase::Candidate { epoch: e, .. }
+                        if epoch <= e
+                ) {
+                    false
+                } else {
+                    let _ = el.observe(epoch, crate::clock::now_ms());
+                    self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+                    true
+                }
+            } else {
+                self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
+                true
+            }
+        };
+        if !demote {
             return false;
         }
         if matches!(role, Role::Primary | Role::Emergency) {
@@ -2933,17 +3000,7 @@ impl Cluster {
                 format!("epoch {epoch} from {peer} is newer than ours ({mine}); now a replica"),
             );
         }
-        // REQ: CLU-903, CLU-005 (T51.7, rule 3(b)) — step down the elector and clear its lease
-        // snapshot immediately under the election lock before `set_role`, so the DHCP thread
-        // never observes a stale leadership lease even before the next failover tick.
-        {
-            let mut guard = self.election.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(el) = guard.as_mut() {
-                let _ = el.observe(epoch, crate::clock::now_ms());
-            }
-            self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
-        }
-        if let Err(e) = self.set_role(Role::Replica, epoch) {
+        if let Err(e) = self.set_role_locked(&fence, Role::Replica, epoch) {
             warn!("cluster: can't record the newer epoch: {e}");
         }
         true
