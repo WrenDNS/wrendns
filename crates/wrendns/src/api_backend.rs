@@ -691,6 +691,88 @@ const MAX_WORKLOAD_ADDRESSES: usize = 64;
 const MAX_CLIENT_TOKENS: usize = 100;
 const MAX_CLIENT_ADDRESSES: usize = 256;
 
+/// REQ: FLT-017, FLT-006, OBS-003, OBS-907 (#352) — resolved addresses for a comma-separated
+/// `client` value.
+struct ResolvedClients {
+    any: Vec<[u8; 16]>,
+    direct: Vec<[u8; 16]>,
+    workloads: Vec<Box<str>>,
+    truncated: bool,
+}
+
+fn canonical_ip(raw: [u8; 16]) -> IpAddr {
+    let v6 = std::net::Ipv6Addr::from(raw);
+    v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4)
+}
+
+/// REQ: FLT-017, FLT-006, OBS-003, OBS-907 (#352) — resolves client tokens (IPs,
+/// `hostname:<label>`, or Kubernetes workloads `namespace/kind/name` / analytics keys) against
+/// the current router-name and workload tables for `[from_us, to_us]`.
+fn resolve_client_tokens(
+    clients: &wrendns_policy::clients::ClientTable,
+    table: &wrendns_policy::workloads::WorkloadTable,
+    tokens: &[&str],
+    from_us: u64,
+    to_us: u64,
+) -> Result<ResolvedClients, Problem> {
+    if tokens.len() > MAX_CLIENT_TOKENS {
+        return Err(
+            Problem::invalid(format!("`client`: at most {MAX_CLIENT_TOKENS} clients"))
+                .hint("Pick a group or fewer devices."),
+        );
+    }
+    let until_s = if to_us == 0 {
+        u64::MAX
+    } else {
+        to_us / 1_000_000 + 1
+    };
+    let mut any: Vec<[u8; 16]> = Vec::new();
+    let mut direct: Vec<[u8; 16]> = Vec::new();
+    let mut workloads: Vec<Box<str>> = Vec::new();
+    let mut truncated = false;
+    for t in tokens {
+        let mut ips: Vec<[u8; 16]> = Vec::new();
+        if wrendns_policy::clients::is_router_key(t) {
+            let mut v = clients.router_name_addresses(&t[9..].to_ascii_lowercase());
+            v.sort();
+            truncated |= v.len() > MAX_WORKLOAD_ADDRESSES;
+            v.truncate(MAX_WORKLOAD_ADDRESSES);
+            ips.extend(v.into_iter().map(mapped));
+            direct.extend(ips.iter().copied());
+        } else if let Some(text) = crate::kubernetes::workload_ref(t, table) {
+            let mut v = table.addresses_of(&text, from_us / 1_000_000, until_s);
+            truncated |= v.len() > MAX_WORKLOAD_ADDRESSES;
+            v.truncate(MAX_WORKLOAD_ADDRESSES);
+            ips.extend(v.into_iter().map(mapped));
+            workloads.push(text.into());
+        } else {
+            let ip = t.parse::<IpAddr>().map_err(|_| {
+                Problem::invalid(format!(
+                    "`client`: `{t}` is not an IP address, a router name or a Kubernetes workload"
+                ))
+                .hint("Give addresses, `hostname:<label>`, or workloads as namespace/kind/name, comma-separated.")
+            })?;
+            ips.push(mapped(ip));
+            direct.push(mapped(ip));
+        }
+        for ip in ips {
+            if !any.contains(&ip) {
+                any.push(ip);
+            }
+        }
+    }
+    if any.len() > MAX_CLIENT_ADDRESSES {
+        truncated = true;
+        any.truncate(MAX_CLIENT_ADDRESSES);
+    }
+    Ok(ResolvedClients {
+        any,
+        direct,
+        workloads,
+        truncated,
+    })
+}
+
 fn qlog_filter(q: &QueryParams, from_us: u64, to_us: u64) -> Result<qlog::Filter, Problem> {
     let name = q
         .name
@@ -1992,66 +2074,13 @@ impl Backend for ApiBackend {
         // Addresses named outright or through a router name (not through a workload).
         let mut direct: Vec<[u8; 16]> = Vec::new();
         if resolve {
-            if tokens.len() > MAX_CLIENT_TOKENS {
-                return Err(Problem::invalid(format!(
-                    "`client`: at most {MAX_CLIENT_TOKENS} clients"
-                ))
-                .hint("Pick a group or fewer devices."));
-            }
-            let until_s = if to_us == 0 {
-                u64::MAX
-            } else {
-                to_us / 1_000_000 + 1
-            };
-            let mut any: Vec<[u8; 16]> = Vec::new();
-            for t in &tokens {
-                let mut ips: Vec<[u8; 16]> = Vec::new();
-                if wrendns_policy::clients::is_router_key(t) {
-                    let mut v = self
-                        .src
-                        .pipeline
-                        .current()
-                        .policy
-                        .clients
-                        .router_name_addresses(&t[9..].to_ascii_lowercase());
-                    v.sort();
-                    client_truncated |= v.len() > MAX_WORKLOAD_ADDRESSES;
-                    v.truncate(MAX_WORKLOAD_ADDRESSES);
-                    ips.extend(v.into_iter().map(mapped));
-                    direct.extend(ips.iter().copied());
-                } else if let Some(text) =
-                    crate::kubernetes::workload_ref(t, &self.src.pipeline.workloads.load())
-                {
-                    let mut v = self.src.pipeline.workloads.load().addresses_of(
-                        &text,
-                        from_us / 1_000_000,
-                        until_s,
-                    );
-                    client_truncated |= v.len() > MAX_WORKLOAD_ADDRESSES;
-                    v.truncate(MAX_WORKLOAD_ADDRESSES);
-                    ips.extend(v.into_iter().map(mapped));
-                    workloads.push(text.into());
-                } else {
-                    let ip = t.parse::<IpAddr>().map_err(|_| {
-                        Problem::invalid(format!(
-                            "`client`: `{t}` is not an IP address, a router name or a Kubernetes workload"
-                        ))
-                        .hint("Give addresses, `hostname:<label>`, or workloads as namespace/kind/name, comma-separated.")
-                    })?;
-                    ips.push(mapped(ip));
-                    direct.push(mapped(ip));
-                }
-                for ip in ips {
-                    if !any.contains(&ip) {
-                        any.push(ip);
-                    }
-                }
-            }
-            if any.len() > MAX_CLIENT_ADDRESSES {
-                client_truncated = true;
-                any.truncate(MAX_CLIENT_ADDRESSES);
-            }
-            filter.client_any = any;
+            let snap = self.src.pipeline.current();
+            let table = self.src.pipeline.workloads.load();
+            let r = resolve_client_tokens(&snap.policy.clients, &table, &tokens, from_us, to_us)?;
+            client_truncated = r.truncated;
+            workloads = r.workloads;
+            direct = r.direct;
+            filter.client_any = r.any;
             if filter.client_any.is_empty() {
                 // No address carries any of the names: a sentinel key no row has (a workload key
                 // never has a colon). Plain, it matches no row; with clientNot it matches every row.
@@ -2098,6 +2127,28 @@ impl Backend for ApiBackend {
             });
         }
         Ok(page)
+    }
+
+    // REQ: OBS-907 (#352) — resolves literal IPs, `hostname:<label>` router names, and Kubernetes
+    // workloads in `[from_us, to_us]` to canonical `IpAddr`s for `/queries/compare` overlap checks.
+    fn resolve_client_addresses(
+        &self,
+        client: &str,
+        from_us: u64,
+        to_us: u64,
+    ) -> Result<Vec<IpAddr>, Problem> {
+        let tokens: Vec<&str> = client
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        if tokens.is_empty() {
+            return Ok(Vec::new());
+        }
+        let snap = self.src.pipeline.current();
+        let table = self.src.pipeline.workloads.load();
+        let r = resolve_client_tokens(&snap.policy.clients, &table, &tokens, from_us, to_us)?;
+        Ok(r.any.into_iter().map(canonical_ip).collect())
     }
 
     // REQ: DNS-904 (T40.3), FLT-013 — a real lookup through one of this node's `recursive://`
@@ -12021,6 +12072,81 @@ mod picker_clients_tests {
             .collect();
         assert!(run(&lots.join(","), false).is_err());
         assert!(run("192.168.1.10,nope", false).is_err());
+    }
+
+    #[test]
+    fn obs_907_resolve_client_addresses_router_names_and_workloads() {
+        use wrendns_policy::workloads::{GroupOrigin, Interval, Pod, Workload, WorkloadTable};
+        let src = Arc::new(crate::http::tests::sources());
+        let snap = src.pipeline.current();
+        snap.policy.clients.set_router_names(names(&[
+            ("192.168.1.10", "laptop"),
+            ("192.168.1.11", "laptop"),
+            ("192.168.1.12", "phone"),
+        ]));
+        let text: Arc<str> = Arc::from("media/deploy/app");
+        let pod_ip: IpAddr = "10.42.0.5".parse().unwrap();
+        let old_ip: IpAddr = "10.42.0.9".parse().unwrap();
+        let mut history = std::collections::HashMap::new();
+        history.insert(
+            old_ip,
+            vec![Interval {
+                text: Arc::clone(&text),
+                key: wrendns_telemetry::workload::key(&text),
+                from_s: 100,
+                to_s: Some(200),
+            }],
+        );
+        let table = WorkloadTable::new(vec![Workload {
+            namespace: "media".into(),
+            kind: "deploy".into(),
+            name: "app".into(),
+            text: Arc::clone(&text),
+            key: wrendns_telemetry::workload::key(&text),
+            group: None,
+            origin: GroupOrigin::None,
+            pods: vec![Pod {
+                name: "app-0".into(),
+                ips: vec![pod_ip],
+                deleted_s: None,
+            }],
+            labels: Vec::new(),
+        }])
+        .with_history(history);
+        src.pipeline.workloads.replace(table);
+        let api = ApiBackend { src };
+        // Router name resolves to sorted canonical IPv4 addresses.
+        assert_eq!(
+            api.resolve_client_addresses("hostname:laptop", 500_000_000, 600_000_000)
+                .unwrap(),
+            vec![
+                "192.168.1.10".parse::<IpAddr>().unwrap(),
+                "192.168.1.11".parse::<IpAddr>().unwrap()
+            ]
+        );
+        // Literal IPv4-mapped IPv6 is canonicalized to IPv4.
+        assert_eq!(
+            api.resolve_client_addresses("::ffff:192.168.1.12", 500_000_000, 600_000_000)
+                .unwrap(),
+            vec!["192.168.1.12".parse::<IpAddr>().unwrap()]
+        );
+        // Workload includes live pod always, and historical pod only when window overlaps [100, 200).
+        let in_win = api
+            .resolve_client_addresses("media/deploy/app", 150_000_000, 180_000_000)
+            .unwrap();
+        assert!(
+            in_win.contains(&pod_ip) && in_win.contains(&old_ip),
+            "{in_win:?}"
+        );
+        let after = api
+            .resolve_client_addresses("media/deploy/app", 500_000_000, 600_000_000)
+            .unwrap();
+        assert_eq!(after, vec![pod_ip]);
+        // Unknown token is rejected.
+        assert!(
+            api.resolve_client_addresses("not-an-address", 500_000_000, 600_000_000)
+                .is_err()
+        );
     }
 }
 

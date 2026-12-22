@@ -45,8 +45,8 @@ const PAGE: usize = 1_000;
 pub struct CompareDevicesParams {
     /// A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or
     /// several addresses of one device, comma-separated. Repeat it for each device: two to eight. Two
-    /// devices may not name the same address; only addresses written out are compared (a router name or
-    /// workload is not resolved for that check).
+    /// devices may not resolve to the same address (router names and Kubernetes workloads are resolved
+    /// to their addresses in the window for that check).
     pub client: Option<Vec<String>>,
     /// Start: RFC 3339 or relative. Default: `-1h`. At most 7 days before `to`.
     pub from: Option<String>,
@@ -552,6 +552,29 @@ pub(crate) async fn run(
     let backend = pick(&crate::request_backend(&shared), p.scope.as_deref())?;
     let clients = devices_of(&p)?;
     let (window, (from_us, to_us)) = window_of(&p, backend.now_unix_seconds())?;
+    let mut seen_ip: BTreeMap<std::net::IpAddr, usize> = BTreeMap::new();
+    for (i, c) in clients.iter().enumerate() {
+        for ip in backend.resolve_client_addresses(c, from_us, to_us)? {
+            let ip = match ip {
+                std::net::IpAddr::V6(v6) => v6
+                    .to_ipv4_mapped()
+                    .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4),
+                std::net::IpAddr::V4(v4) => std::net::IpAddr::V4(v4),
+            };
+            if let Some(&other) = seen_ip.get(&ip)
+                && other != i
+            {
+                return Err(Problem::invalid(format!(
+                    "`client`: `{}` and `{c}` share address `{ip}`",
+                    clients[other]
+                ))
+                .hint(
+                    "Each address belongs to one device, or the same queries would count for both.",
+                ));
+            }
+            seen_ip.insert(ip, i);
+        }
+    }
     let started = Instant::now();
     let mut tally = Tally::default();
     let mut reads: Vec<Read> = clients

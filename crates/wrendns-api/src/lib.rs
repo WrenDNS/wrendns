@@ -416,6 +416,33 @@ pub trait Backend: Send + Sync + 'static {
         to_us: u64,
         limit: usize,
     ) -> Result<QueryPage, Problem>;
+    /// REQ: OBS-907 (#352) — resolves one `client` value (comma-separated IPs,
+    /// `hostname:<label>` router names, or `namespace/kind/name` Kubernetes workloads)
+    /// to its canonical IP addresses in `[from_us, to_us]`, for `/queries/compare`
+    /// overlap detection. Backends without router/workload tables parse literal IPs.
+    fn resolve_client_addresses(
+        &self,
+        client: &str,
+        from_us: u64,
+        to_us: u64,
+    ) -> Result<Vec<std::net::IpAddr>, Problem> {
+        let _ = (from_us, to_us);
+        let mut out = Vec::new();
+        for t in client.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            if let Ok(ip) = t.parse::<std::net::IpAddr>() {
+                let ip = match ip {
+                    std::net::IpAddr::V6(v6) => v6
+                        .to_ipv4_mapped()
+                        .map_or(std::net::IpAddr::V6(v6), std::net::IpAddr::V4),
+                    std::net::IpAddr::V4(v4) => std::net::IpAddr::V4(v4),
+                };
+                if !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
+        }
+        Ok(out)
+    }
     fn explain(&self, p: &ExplainParams) -> Result<Explanation, Problem>;
     /// REQ: DNS-906 (T40.5) — each node's root trust anchors and their RFC 5011 states.
     fn trust_anchors(&self) -> Vec<model::TrustAnchorStatus> {

@@ -31464,8 +31464,8 @@ export interface operations {
                 /**
                  * @description A device: an address, `hostname:<label>`, a Kubernetes workload (`namespace/kind/name`), or
                  *     several addresses of one device, comma-separated. Repeat it for each device: two to eight. Two
-                 *     devices may not name the same address; only addresses written out are compared (a router name or
-                 *     workload is not resolved for that check).
+                 *     devices may not resolve to the same address (router names and Kubernetes workloads are resolved
+                 *     to their addresses in the window for that check).
                  */
                 client?: string[];
                 /** @description Start: RFC 3339 or relative. Default: `-1h`. At most 7 days before `to`. */
