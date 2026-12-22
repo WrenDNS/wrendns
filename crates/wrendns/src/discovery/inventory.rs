@@ -912,6 +912,31 @@ impl Inventory {
     /// the configuration's map ([`super::local_names::LocalNames`]). It never creates an entry and
     /// adds no address.
     pub(crate) fn set_local_names(&mut self, lookup: &dyn Fn(IpAddr) -> Option<String>, now: u64) {
+        self.set_dns_names(NameKind::LocalRecord, lookup, now);
+    }
+
+    /// REQ: DSC-925 (T44.8) - fills `dns_ptr` from cached PTR answers for each MAC entry's current
+    /// address, clearing it when the cache no longer holds a fresh answer. Never creates an entry
+    /// and adds no address.
+    pub(crate) fn set_ptr_names(&mut self, lookup: &dyn Fn(IpAddr) -> Option<String>, now: u64) {
+        self.set_dns_names(NameKind::DnsPtr, lookup, now);
+    }
+
+    /// REQ: DSC-925 (T44.8) - the best current (class 1–3) address of each MAC entry.
+    pub(crate) fn current_mac_ips(&self) -> Vec<IpAddr> {
+        self.entries
+            .values()
+            .filter(|e| matches!(e.key, Key::Mac(_)))
+            .filter_map(|e| e.addrs.iter().find(|b| b.is_current()).map(|b| b.ip))
+            .collect()
+    }
+
+    fn set_dns_names(
+        &mut self,
+        kind: NameKind,
+        lookup: &dyn Fn(IpAddr) -> Option<String>,
+        now: u64,
+    ) {
         let mut changed = false;
         for e in self.entries.values_mut() {
             if !matches!(e.key, Key::Mac(_)) {
@@ -924,7 +949,7 @@ impl Inventory {
                 .and_then(|b| lookup(b.ip))
                 .map(|n| sanitize(&n, NAME_MAX))
                 .filter(|n| !n.is_empty());
-            let at = e.names.iter().position(|n| n.kind == NameKind::LocalRecord);
+            let at = e.names.iter().position(|n| n.kind == kind);
             match (name, at) {
                 (Some(label), Some(i)) => {
                     if let Some(n) = e.names.get_mut(i) {
@@ -938,7 +963,7 @@ impl Inventory {
                 }
                 (Some(label), None) => {
                     e.names.push(NameEntry {
-                        kind: NameKind::LocalRecord,
+                        kind,
                         label,
                         origin: None,
                         changed: now,
