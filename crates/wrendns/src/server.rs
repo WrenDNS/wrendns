@@ -2440,11 +2440,6 @@ async fn reload(
     // the UI's, or a replicated node-managed entry) apply now, without a restart; discovery and
     // keys are read off this task, and a failure keeps the previous settings.
     sources.oidc_changed.notify_one();
-    // REQ: OBS-006 (T41.3, issue #155) — refresh `otlp_logs` sinks' shared OTLP resource
-    // immediately on reload without restarting sink threads.
-    sources
-        .sinks
-        .set_otlp_resource(current, crate::otlp::cluster_name(sources).as_deref());
     // REQ: API-016 (T23.11, ADR-984) - event sinks and the OTLP export follow the configuration
     // (the files', the UI's, or a replicated node-managed entry) without a restart.
     sources.notify_telemetry_changed();

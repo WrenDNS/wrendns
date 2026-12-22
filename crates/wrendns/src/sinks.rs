@@ -475,7 +475,6 @@ fn start_one(
                     &d,
                     &client,
                     &rt,
-                    &host_t,
                     spill.as_ref(),
                     store.as_deref(),
                     &otlp_t,
@@ -976,7 +975,6 @@ fn webhook_writer(
     dropped: &AtomicU64,
     client: &wrendns_filter::fetch::Client,
     rt: &tokio::runtime::Handle,
-    host: &str,
     spill: Option<&Spill>,
     store: Option<&crate::secrets::SecretStore>,
     otlp_resource: &ArcSwap<serde_json::Value>,
@@ -1029,7 +1027,7 @@ fn webhook_writer(
                 && let Some(s) = spill
             {
                 last_idle = Instant::now();
-                replay(s, c, client, rt, host, batch, store, otlp_resource);
+                replay(s, c, client, rt, batch, store, otlp_resource);
             }
             continue;
         }
@@ -1044,7 +1042,6 @@ fn webhook_writer(
                     dropped,
                     client,
                     rt,
-                    host,
                     spill,
                     store,
                     batch,
@@ -1091,13 +1088,12 @@ fn deliver(
     dropped: &AtomicU64,
     client: &wrendns_filter::fetch::Client,
     rt: &tokio::runtime::Handle,
-    host: &str,
     spill: Option<&Spill>,
     store: Option<&crate::secrets::SecretStore>,
     batch: usize,
     otlp_resource: &ArcSwap<serde_json::Value>,
 ) {
-    let body = webhook_body_with_resource(c, events, host, &otlp_resource.load());
+    let body = webhook_body_with_resource(c, events, &otlp_resource.load());
     let mut delivered = false;
     for attempt in 0..3u32 {
         match rt.block_on(post(client, c, body.clone(), store)) {
@@ -1120,7 +1116,7 @@ fn deliver(
         // REQ: OBS-010 (T9.11) — the collector is back: send what was kept, oldest first (not
         // while stopping: the sink is on its way out).
         (true, Some(s)) if !ctl.stopping() => {
-            replay(s, c, client, rt, host, batch, store, otlp_resource);
+            replay(s, c, client, rt, batch, store, otlp_resource);
         }
         (true, _) => {}
         (false, _) => keep_or_drop(c, events, ctl, dropped, spill),
@@ -1131,7 +1127,6 @@ fn deliver(
 pub(crate) fn webhook_body_with_resource(
     c: &SinkConfig,
     events: &[String],
-    _host: &str,
     resource: &serde_json::Value,
 ) -> String {
     match c.format {
@@ -1149,18 +1144,16 @@ pub(crate) fn webhook_body_with_resource(
 /// A webhook request body for `events`.
 #[cfg(test)]
 pub(crate) fn webhook_body(c: &SinkConfig, events: &[String], host: &str) -> String {
-    webhook_body_with_resource(c, events, host, &crate::otlp::resource(host))
+    webhook_body_with_resource(c, events, &crate::otlp::resource(host))
 }
 
 /// REQ: OBS-010 (T9.11) — sends up to 20 kept batches, stopping at the first failure (the
 /// rest wait for the next chance).
-#[allow(clippy::too_many_arguments)]
 fn replay(
     s: &Spill,
     c: &SinkConfig,
     client: &wrendns_filter::fetch::Client,
     rt: &tokio::runtime::Handle,
-    host: &str,
     batch: usize,
     store: Option<&crate::secrets::SecretStore>,
     otlp_resource: &ArcSwap<serde_json::Value>,
@@ -1170,7 +1163,7 @@ fn replay(
         if events.is_empty() {
             return;
         }
-        let body = webhook_body_with_resource(c, &events, host, &otlp_resource.load());
+        let body = webhook_body_with_resource(c, &events, &otlp_resource.load());
         if rt.block_on(post(client, c, body, store)).is_err() {
             return;
         }

@@ -623,8 +623,8 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
 }
 
 /// REQ: OBS-006 (T41.3, issue #155) — `otlp_logs` webhook sinks attach `wrendns.cluster.name`
-/// and `[telemetry.otlp] resource_attributes` from `Manager::apply` and pick up attribute updates
-/// without restarting the sink thread.
+/// and `[telemetry.otlp] resource_attributes` via `Manager::set_otlp_resource` (the post-
+/// `cluster::start` hook) and `Manager::apply` (reload), without restarting the sink thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn obs_006_otlp_logs_sink_carries_cluster_and_resource_attributes() {
     let (hook, dir) = (Collector::new(), tempfile::tempdir().unwrap());
@@ -645,7 +645,8 @@ async fn obs_006_otlp_logs_sink_carries_cluster_and_resource_attributes() {
     );
     let (m, rx) = Manager::new();
     let rt = tokio::runtime::Handle::current();
-    m.apply(&cfg, Some("home-cluster"), &rt, None);
+    // Simulate `sinks::start` before `cluster::start`: no cluster name yet.
+    m.apply(&cfg, None, &rt, None);
     let outs = latest(&rx);
     let first_ctl = Arc::clone(&m.inner.lock().unwrap().running[0].ctl);
     let ev = r#"{"time":"t","tsUnixMicros":1700000000000000,"client":"192.168.1.5","name":"ads.example","qtype":"A","status":"blocked","rcode":"NOERROR","proto":"udp","list":"ads","totalMs":0.2}"#;
@@ -661,10 +662,26 @@ async fn obs_006_otlp_logs_sink_carries_cluster_and_resource_attributes() {
             .and_then(|a| a["value"]["stringValue"].as_str())
             .map(str::to_owned)
     };
-    let doc1: serde_json::Value = serde_json::from_str(&hook.requests()[0].body).unwrap();
-    assert_eq!(attr(&doc1, "service.name").as_deref(), Some("wrendns"));
-    assert_eq!(attr(&doc1, "host.name").as_deref(), Some("pi-a"));
-    assert_eq!(attr(&doc1, "service.instance.id").as_deref(), Some("pi-a"));
+    let doc0: serde_json::Value = serde_json::from_str(&hook.requests()[0].body).unwrap();
+    assert_eq!(attr(&doc0, "service.name").as_deref(), Some("wrendns"));
+    assert_eq!(attr(&doc0, "host.name").as_deref(), Some("pi-a"));
+    assert_eq!(attr(&doc0, "service.instance.id").as_deref(), Some("pi-a"));
+    assert_eq!(attr(&doc0, "wrendns.cluster.name"), None);
+    assert_eq!(
+        attr(&doc0, "deployment.environment").as_deref(),
+        Some("home")
+    );
+    assert_eq!(attr(&doc0, "team").as_deref(), Some("net"));
+
+    // Simulate `server.rs` calling `set_otlp_resource` right after `cluster::start`.
+    m.set_otlp_resource(&cfg, Some("home-cluster"));
+    assert!(
+        Arc::ptr_eq(&first_ctl, &m.inner.lock().unwrap().running[0].ctl),
+        "set_otlp_resource must not restart the sink thread"
+    );
+    outs[0].tx.try_send(ev.to_owned()).unwrap();
+    assert!(wait_for(|| hook.requests().len() >= 2, 5));
+    let doc1: serde_json::Value = serde_json::from_str(&hook.requests()[1].body).unwrap();
     assert_eq!(
         attr(&doc1, "wrendns.cluster.name").as_deref(),
         Some("home-cluster")
@@ -683,7 +700,7 @@ async fn obs_006_otlp_logs_sink_carries_cluster_and_resource_attributes() {
             .any(|a| a["key"] == "dns.question.name" && a["value"]["stringValue"] == "ads.example")
     );
 
-    // Update resource_attributes and re-apply: the sink thread must not restart.
+    // Update resource_attributes and re-apply (as `sinks::run` does after `notify_telemetry_changed`).
     cfg.telemetry.otlp.resource_attributes.clear();
     cfg.telemetry.otlp.resource_attributes.insert(
         wrendns_config::SafeString::new("deployment.environment").unwrap(),
@@ -695,8 +712,8 @@ async fn obs_006_otlp_logs_sink_carries_cluster_and_resource_attributes() {
         "updating resource_attributes must not restart the sink thread"
     );
     outs[0].tx.try_send(ev.to_owned()).unwrap();
-    assert!(wait_for(|| hook.requests().len() >= 2, 5));
-    let doc2: serde_json::Value = serde_json::from_str(&hook.requests()[1].body).unwrap();
+    assert!(wait_for(|| hook.requests().len() >= 3, 5));
+    let doc2: serde_json::Value = serde_json::from_str(&hook.requests()[2].body).unwrap();
     assert_eq!(
         attr(&doc2, "wrendns.cluster.name").as_deref(),
         Some("home-cluster")
