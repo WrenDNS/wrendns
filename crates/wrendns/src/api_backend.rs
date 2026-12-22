@@ -12127,7 +12127,10 @@ mod picker_clients_tests {
         let in_win = api
             .resolve_client_addresses("media/deploy/app", 150_000_000, 180_000_000)
             .unwrap();
-        assert!(in_win.contains(&pod_ip) && in_win.contains(&old_ip), "{in_win:?}");
+        assert!(
+            in_win.contains(&pod_ip) && in_win.contains(&old_ip),
+            "{in_win:?}"
+        );
         let after = api
             .resolve_client_addresses("media/deploy/app", 500_000_000, 600_000_000)
             .unwrap();

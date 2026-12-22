@@ -568,7 +568,9 @@ pub(crate) async fn run(
                     "`client`: `{}` and `{c}` share address `{ip}`",
                     clients[other]
                 ))
-                .hint("Each address belongs to one device, or the same queries would count for both."));
+                .hint(
+                    "Each address belongs to one device, or the same queries would count for both.",
+                ));
             }
             seen_ip.insert(ip, i);
         }
