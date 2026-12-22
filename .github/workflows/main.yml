@@ -368,7 +368,7 @@ jobs:
           persist-credentials: false
       # On a self-hosted runner this only fetches Node 24 from the network into the runner tool
       # cache (the image has Node 22); the npm cache is the GitHub-hosted runners' alone.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
@@ -430,7 +430,7 @@ jobs:
         run: docker compose -f tests/oidc/compose.yml up -d --wait --wait-timeout 600
       # On a self-hosted runner this only fetches Node 24 from the network into the runner tool
       # cache (the image has Node 22); the npm cache is the GitHub-hosted runners' alone.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
