@@ -451,6 +451,10 @@ pub(crate) async fn delete_geoip(
     .await
 }
 
+// Match GeoIP download bounds so a stalled or drip-fed upload cannot hold `busy` and `.upload.part` indefinitely.
+const UPLOAD_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const UPLOAD_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_hours(6);
+
 /// Upload a GeoIP database file.
 ///
 /// Streams a `.mmdb`, `.mmdb.gz`, or `.tar.gz` database straight to disk on this node (bounded
@@ -466,6 +470,7 @@ pub(crate) async fn delete_geoip(
         (status = 404, body = Problem, description = "This node keeps no GeoIP database (a resolver pod)."),
         (status = 409, body = Problem, description = "GeoIP or the edition is off, not enough free space, or another install is running."),
         (status = 413, body = Problem, description = "`body_too_large`: exceeds `[map.geoip] max_size`.")))]
+#[allow(clippy::too_many_lines)] // auth, streaming backpressure, idle/total timeouts, finish, audit
 pub(crate) async fn upload_geoip(
     State((backend, auth)): State<(Shared, Arc<crate::auth::Auth>)>,
     Query(q): Query<EditionParam>,
@@ -512,10 +517,29 @@ pub(crate) async fn upload_geoip(
         }
         Ok(session)
     });
+    let total_deadline = tokio::time::Instant::now() + UPLOAD_TOTAL_TIMEOUT;
     let mut stream = body.into_data_stream();
     let mut stream_err: Option<Problem> = None;
-    while let Some(item) = stream.next().await {
-        match item {
+    loop {
+        let wait = UPLOAD_IDLE_TIMEOUT
+            .min(total_deadline.saturating_duration_since(tokio::time::Instant::now()));
+        if wait.is_zero() {
+            stream_err = Some(Problem::invalid(
+                "timeout: upload exceeded the 6 hour limit",
+            ));
+            break;
+        }
+        let next = match tokio::time::timeout(wait, stream.next()).await {
+            Ok(Some(item)) => item,
+            Ok(None) => break,
+            Err(_) => {
+                stream_err = Some(Problem::invalid(
+                    "timeout: upload received no data for 60 seconds",
+                ));
+                break;
+            }
+        };
+        match next {
             Ok(bytes) => {
                 if bytes.is_empty() {
                     continue;

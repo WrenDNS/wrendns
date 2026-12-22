@@ -1221,10 +1221,13 @@ mod tests {
                 ("/final".to_owned(), None),
             ]
         );
-        // Invalid header chars in password never echo the password.
-        let bad = client
+        // A failed request carrying Basic Auth never echoes the password.
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let err = client
             .get_auth(
-                &format!("http://127.0.0.1:{pa}/step1"),
+                &format!("http://127.0.0.1:{closed_port}/step1"),
                 &Conditional::default(),
                 1024,
                 Some(BasicAuth {
@@ -1232,11 +1235,13 @@ mod tests {
                     pass: "SUPER-SECRET-PW\r\n",
                 }),
             )
-            .await;
-        // Note: base64 encodes CR/LF safely, so header itself is valid; just verify no leak on bad URL.
-        if let Err(e) = bad {
-            assert!(!e.message.contains("SUPER-SECRET-PW"));
-        }
+            .await
+            .unwrap_err();
+        assert!(
+            !err.message.contains("SUPER-SECRET-PW"),
+            "password leaked in error: {}",
+            err.message
+        );
     }
 }
 
