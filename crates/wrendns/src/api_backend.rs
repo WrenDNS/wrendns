@@ -5610,12 +5610,11 @@ impl Backend for ApiBackend {
     }
 
     // REQ: API-015 (ADR-903 §4) — stored secrets: metadata only.
-    /// REQ: AGT-904 (T59.2) — the price table and this node's books.
-    fn assistant_status(&self) -> wrendns_api::assistant_api::AssistantStatus {
-        crate::assistant::status(
-            i64::try_from(self.now_unix_seconds()).unwrap_or(i64::MAX),
-            &self.src.config.load(),
-        )
+    /// REQ: AGT-904 (T59.2(b)) — the price table and persistent ledgers.
+    fn assistant_status(&self) -> BoxFuture<wrendns_api::assistant_api::AssistantStatus> {
+        let src = Arc::clone(&self.src);
+        let now = i64::try_from(self.now_unix_seconds()).unwrap_or(i64::MAX);
+        Box::pin(crate::assistant::cluster_ledger::local_status(src, now))
     }
     fn secrets_status(&self) -> Result<wrendns_api::secrets_api::SecretsStatus, Problem> {
         Ok(crate::secrets_api::status(&self.src))

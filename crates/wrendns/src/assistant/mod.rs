@@ -14,12 +14,16 @@
 
 pub(crate) mod call;
 pub(crate) mod client;
+pub(crate) mod cluster_ledger;
 pub(crate) mod ledger;
 pub(crate) mod mask;
 pub(crate) mod price;
 pub(crate) mod request;
 pub(crate) mod sse;
+pub(crate) mod store;
 
+#[cfg(test)]
+mod cluster_ledger_tests;
 #[cfg(test)]
 pub(crate) mod fake;
 #[cfg(test)]
@@ -32,15 +36,6 @@ use wrendns_config::AssistantConfig;
 /// no outbound connection.
 pub(crate) fn runtime_needed(cfg: &AssistantConfig, key_stored: bool) -> bool {
     cfg.enabled && cfg.monthly_cap_usd.is_some_and(|c| c > 0.0) && key_stored
-}
-
-/// REQ: AGT-904 (T59.2, design section 6.6) - this node's books: the primary's ledgers when it is
-/// the primary, and its own local allowance. Held in memory from the first use; nothing is
-/// allocated while the assistant is never used. Storing them in `state.db` and replicating them
-/// with the primary's state is part of the cluster work still open (see the task note).
-pub(crate) fn books() -> &'static std::sync::Mutex<call::Books> {
-    static BOOKS: std::sync::OnceLock<std::sync::Mutex<call::Books>> = std::sync::OnceLock::new();
-    BOOKS.get_or_init(Default::default)
 }
 
 /// REQ: AGT-904 (design section 5 item 4) - the Anthropic key for the model client: the one
@@ -61,11 +56,14 @@ fn dollars(n: u64) -> f64 {
     d
 }
 
-/// REQ: AGT-904 (T59.2, design section 9) - the price table and the ledgers as the settings card
-/// and the usage view show them.
-pub(crate) fn status(
+/// REQ: AGT-904 (T59.2, design section 9) - formats the price table and the given primary/local
+/// ledger snapshots as the settings card and the usage view show them.
+pub(crate) fn status_from_snapshots(
     now: i64,
     cfg: &wrendns_config::Config,
+    s: ledger::Snapshot,
+    a: &ledger::Snapshot,
+    allowance_in_use: bool,
 ) -> wrendns_api::assistant_api::AssistantStatus {
     use wrendns_api::assistant_api::{
         AssistantPersonDay, AssistantPrice, AssistantStatus, AssistantUsage,
@@ -83,11 +81,6 @@ pub(crate) fn status(
             output: per_mtok(p.output),
         })
         .collect();
-    let b = books()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let s = b.ledger.snapshot(now);
-    let a = b.allowance.snapshot(now);
     AssistantStatus {
         prices,
         prices_checked: price::CHECKED.to_owned(),
@@ -104,7 +97,7 @@ pub(crate) fn status(
                     spent_usd: dollars(n),
                 })
                 .collect(),
-            allowance_in_use: b.primary_unreachable,
+            allowance_in_use,
             allowance_spent_usd: dollars(a.month_spent),
         },
         call_floor_usd: wrendns_config::assistant::reservation_floor_usd(),

@@ -220,19 +220,19 @@ pub(crate) async fn get_settings(
         Err(e) => return e.into_response(),
     };
     let b = Arc::clone(&backend);
-    let (key, status) = match crate::blocking(move || {
-        let key = b.secrets_status().ok().and_then(|s| {
+    let key = match crate::blocking(move || {
+        Ok(b.secrets_status().ok().and_then(|s| {
             s.items
                 .into_iter()
                 .find(|m| m.set && wrendns_config::assistant::is_anthropic_key_name(&m.name))
-        });
-        Ok((key, b.assistant_status()))
+        }))
     })
     .await
     {
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+    let status = backend.assistant_status().await;
     let settings = e.definition.unwrap_or(serde_json::Value::Null);
     let daily = usd(&settings, "daily_budget_usd")
         .or_else(|| usd(&settings, "monthly_cap_usd").map(|c| c * 0.2));
@@ -336,9 +336,5 @@ pub(crate) async fn get_usage(
     if let Err(e) = principal(&ext).and_then(|p| may_read(&p)) {
         return e.into_response();
     }
-    let b = Arc::clone(&backend);
-    match crate::blocking(move || Ok(b.assistant_status())).await {
-        Ok(s) => Json(s).into_response(),
-        Err(e) => e.into_response(),
-    }
+    Json(backend.assistant_status().await).into_response()
 }

@@ -9,6 +9,8 @@
 //! failure after the request was sent or a cancelled call settles from observed partial usage
 //! when reported and otherwise keeps the whole reservation (it may have been billed).
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -19,6 +21,8 @@ use super::client::{ApiKey, CallError, Client, Message};
 use super::ledger::{Allowance, Caps, Ledger, Refusal};
 use super::price::{self, Cost};
 use super::sse;
+
+pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Retries after the first attempt (design section 12).
 pub(crate) const RETRIES: u32 = 2;
@@ -39,7 +43,7 @@ pub(crate) struct Books {
 
 /// Which book a reservation came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Book {
+pub(crate) enum Book {
     Ledger(u64),
     Allowance(u64),
 }
@@ -75,6 +79,65 @@ impl Books {
             Book::Ledger(id) => self.ledger.release(id),
             Book::Allowance(id) => self.allowance.release(id),
         }
+    }
+}
+
+/// Why a reservation could not be made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReserveError {
+    Refused(Refusal),
+    UpgradeRequired,
+    Unavailable(String),
+}
+
+/// Storage and cluster transport for reserving, settling, and releasing assistant call budgets.
+pub(crate) trait BookKeeper: Sync {
+    type Ticket: Send + 'static;
+
+    fn reserve<'a>(
+        &'a self,
+        now: i64,
+        person: &'a str,
+        amount: u64,
+        caps: Caps,
+    ) -> BoxFuture<'a, Result<Self::Ticket, ReserveError>>;
+
+    fn settle(&self, now: i64, ticket: Self::Ticket, cost: Option<u64>) -> BoxFuture<'_, u64>;
+
+    fn release(&self, ticket: Self::Ticket) -> BoxFuture<'_, ()>;
+
+    /// Synchronous best-effort settlement used when a call future is dropped mid-flight.
+    fn settle_on_drop(&self, now: i64, ticket: Self::Ticket, cost: Option<u64>);
+}
+
+impl BookKeeper for Mutex<Books> {
+    type Ticket = Book;
+
+    fn reserve<'a>(
+        &'a self,
+        now: i64,
+        person: &'a str,
+        amount: u64,
+        caps: Caps,
+    ) -> BoxFuture<'a, Result<Self::Ticket, ReserveError>> {
+        let res = lock(self)
+            .reserve(now, person, amount, caps)
+            .map_err(ReserveError::Refused);
+        Box::pin(std::future::ready(res))
+    }
+
+    fn settle(&self, now: i64, ticket: Self::Ticket, cost: Option<u64>) -> BoxFuture<'_, u64> {
+        let charged = lock(self).settle(now, ticket, cost);
+        Box::pin(std::future::ready(charged))
+    }
+
+    fn release(&self, ticket: Self::Ticket) -> BoxFuture<'_, ()> {
+        lock(self).release(ticket);
+        Box::pin(std::future::ready(()))
+    }
+
+    fn settle_on_drop(&self, now: i64, ticket: Self::Ticket, cost: Option<u64>) {
+        lock(self).settle(now, ticket, cost);
     }
 }
 
@@ -122,42 +185,44 @@ const UNOBSERVED: u64 = u64::MAX;
 /// the browser went away), settled from the usage observed so far if the stream reported any, else
 /// at the whole reservation (the request may have been sent and billed). Without it a cancelled call
 /// would hold its reservation until the node restarts.
-struct Held<'a> {
-    books: &'a Mutex<Books>,
-    book: Option<Book>,
+struct Held<'a, B: BookKeeper> {
+    books: &'a B,
+    ticket: Option<B::Ticket>,
     now: &'a (dyn Fn() -> i64 + Send + Sync),
     observed: &'a std::sync::atomic::AtomicU64,
 }
 
-impl Held<'_> {
-    fn settle(mut self, cost: Option<u64>) -> u64 {
-        self.book
-            .take()
-            .map_or(0, |b| lock(self.books).settle((self.now)(), b, cost))
+impl<B: BookKeeper> Held<'_, B> {
+    async fn settle(mut self, cost: Option<u64>) -> u64 {
+        match self.ticket.take() {
+            Some(t) => self.books.settle((self.now)(), t, cost).await,
+            None => 0,
+        }
     }
 
-    fn release(mut self) {
-        if let Some(b) = self.book.take() {
-            lock(self.books).release(b);
+    async fn release(mut self) {
+        if let Some(t) = self.ticket.take() {
+            self.books.release(t).await;
         }
     }
 }
 
-impl Drop for Held<'_> {
+impl<B: BookKeeper> Drop for Held<'_, B> {
     fn drop(&mut self) {
-        if let Some(b) = self.book.take() {
+        if let Some(t) = self.ticket.take() {
             let seen = self.observed.load(std::sync::atomic::Ordering::Acquire);
             let cost = (seen != UNOBSERVED).then_some(seen);
-            lock(self.books).settle((self.now)(), b, cost);
+            self.books.settle_on_drop((self.now)(), t, cost);
         }
     }
 }
 
-/// Makes one call: checks, reserves, sends, settles; retries 429 and 529.
-pub(crate) async fn call(
+/// Makes one call against any [`BookKeeper`]: checks, reserves, sends, settles; retries 429 and
+/// 529.
+pub(crate) async fn call_with<B: BookKeeper>(
     client: &Client,
     key: &ApiKey,
-    books: &Mutex<Books>,
+    books: &B,
     plan: &Plan,
     now: &(dyn Fn() -> i64 + Send + Sync),
     on_event: &mut (dyn FnMut(&sse::Event) + Send),
@@ -177,13 +242,26 @@ pub(crate) async fn call(
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let book = lock(books)
+        let ticket = books
             .reserve(now(), &plan.person, worst, plan.caps)
-            .map_err(Failure::Refused)?;
+            .await
+            .map_err(|e| match e {
+                ReserveError::Refused(r) => Failure::Refused(r),
+                ReserveError::UpgradeRequired => Failure::Call {
+                    error: CallError::Connect(
+                        "the primary node must be upgraded to reserve assistant budget".to_owned(),
+                    ),
+                    charged: 0,
+                },
+                ReserveError::Unavailable(msg) => Failure::Call {
+                    error: CallError::Connect(msg),
+                    charged: 0,
+                },
+            })?;
         let observed = std::sync::atomic::AtomicU64::new(UNOBSERVED);
         let held = Held {
             books,
-            book: Some(book),
+            ticket: Some(ticket),
             now,
             observed: &observed,
         };
@@ -200,7 +278,7 @@ pub(crate) async fn call(
             Ok(message) => {
                 let cost =
                     price::response_cost(&message.model, &message.usage, &message.iterations);
-                held.settle(Some(cost.nanos));
+                held.settle(Some(cost.nanos)).await;
                 return Ok(Done {
                     message,
                     cost,
@@ -208,7 +286,7 @@ pub(crate) async fn call(
                 });
             }
             Err(e) if e.retryable() && attempt <= RETRIES => {
-                held.release();
+                held.release().await;
                 let wait = match &e {
                     CallError::Status { retry_after, .. } => retry_after
                         .unwrap_or(DEFAULT_RETRY_AFTER)
@@ -229,15 +307,29 @@ pub(crate) async fn call(
                         .partial()
                         .filter(|m| m.has_usage())
                         .map(|m| price::response_cost(&m.model, &m.usage, &m.iterations).nanos);
-                    held.settle(cost)
+                    held.settle(cost).await
                 } else {
-                    held.release();
+                    held.release().await;
                     0
                 };
                 return Err(Failure::Call { error: e, charged });
             }
         }
     }
+}
+
+/// Makes one call against in-memory [`Books`]: checks, reserves, sends, settles; retries 429 and
+/// 529.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) async fn call(
+    client: &Client,
+    key: &ApiKey,
+    books: &Mutex<Books>,
+    plan: &Plan,
+    now: &(dyn Fn() -> i64 + Send + Sync),
+    on_event: &mut (dyn FnMut(&sse::Event) + Send),
+) -> Result<Done, Failure> {
+    call_with(client, key, books, plan, now, on_event).await
 }
 
 fn lock(m: &Mutex<Books>) -> std::sync::MutexGuard<'_, Books> {
