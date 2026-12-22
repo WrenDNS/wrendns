@@ -7,6 +7,7 @@
 // `1-ui.spec.ts` created, so run the whole suite, not this file alone.
 import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:https';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -23,6 +24,30 @@ test.describe.configure({ mode: 'serial' });
 const ADMIN = { user: 'admin', pass: 'correct horse battery' };
 const OPERATOR = { user: 'geo-operator', pass: 'geo operator long password' };
 const VIEWER = { user: 'worldviewer', pass: 'a viewer pass phrase 7' };
+const MAXMIND_ACCOUNT = '987654';
+const MAXMIND_KEY = 'maxmind-e2e-license-key';
+const MAXMIND_AUTH = `Basic ${Buffer.from(`${MAXMIND_ACCOUNT}:${MAXMIND_KEY}`).toString('base64')}`;
+
+/** Minimal ustar `.tar.gz` builder holding a single `.mmdb` member. */
+function makeTarGz(entryName: string, body: Buffer): Buffer {
+  const header = Buffer.alloc(512, 0);
+  header.write(entryName, 0, Math.min(entryName.length, 100), 'utf8');
+  header.write('0000644\0', 100, 8, 'ascii');
+  header.write('0000000\0', 108, 8, 'ascii');
+  header.write('0000000\0', 116, 8, 'ascii');
+  header.write(`${body.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+  header.write('00000000000\0', 136, 12, 'ascii');
+  header.write('        ', 148, 8, 'ascii');
+  header[156] = 0x30; // '0' regular file
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+  let sum = 0;
+  for (const b of header) sum += b;
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+  const rem = body.length % 512;
+  const pad = rem === 0 ? Buffer.alloc(0) : Buffer.alloc(512 - rem, 0);
+  return gzipSync(Buffer.concat([header, body, pad, Buffer.alloc(1024, 0)]));
+}
 
 // ---- The fake source: a gzip CSV with both families and four countries (the harness accepts a small one).
 // 192.0.2.0/24 is where the e2e node's stub upstream (`server.mjs`) points every answer.
@@ -46,6 +71,45 @@ test.beforeAll(async () => {
     { key: readFileSync(join(fixtures, 'geoip-source-key.pem')), cert: readFileSync(join(fixtures, 'geoip-source-cert.pem')) },
     (req, res) => {
       hits++;
+      const parsed = new URL(req.url ?? '/', 'https://127.0.0.1');
+      const mmMatch = /^\/maxmind\/([^/]+)\/download$/.exec(parsed.pathname);
+      if (mmMatch) {
+        if (req.headers.authorization !== MAXMIND_AUTH) {
+          res.writeHead(401, { 'content-length': '0' });
+          res.end();
+          return;
+        }
+        const edId = mmMatch[1];
+        const suffix = parsed.searchParams.get('suffix');
+        const dbBytes = edId.includes('ASN')
+          ? mmdb(edId, [
+              { cidr: '8.8.8.0/24', record: owner(15169, 'Example Org') },
+              { cidr: '192.0.2.0/24', record: owner(64500, 'Example Hosting') },
+            ])
+          : edId.includes('City')
+            ? mmdb(edId, [
+                { cidr: '8.8.8.0/24', record: city('US', 'Mountain View', 37.4, -122.1) },
+                { cidr: '192.0.2.0/24', record: city('IE', 'Dublin', 53.3, -6.3) },
+              ])
+            : mmdb(edId, [
+                { cidr: '8.8.8.0/24', record: { country: { iso_code: 'US' } } },
+                { cidr: '192.0.2.0/24', record: { country: { iso_code: 'IE' } } },
+              ]);
+        const archive = makeTarGz(`${edId}_20261222/${edId}.mmdb`, dbBytes);
+        if (suffix === 'tar.gz') {
+          res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(archive.length) });
+          res.end(archive);
+        } else if (suffix === 'tar.gz.sha256') {
+          const hex = createHash('sha256').update(archive).digest('hex');
+          const line = Buffer.from(`${hex}  ${edId}.tar.gz\n`);
+          res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(line.length) });
+          res.end(line);
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+        return;
+      }
       if (req.url === '/dbip.csv.gz') {
         // A real source announces its length: Check and the space gate go by it.
         const body = gzipSync(Buffer.from(CSV + '\n'));
@@ -88,8 +152,8 @@ test.afterAll(async () => {
 });
 const SOURCE_URL = `https://127.0.0.1:${PORTS.geoipSource}/dbip.csv.gz`;
 const BIG_URL = `https://127.0.0.1:${PORTS.geoipSource}/big.csv.gz`;
-// Every control of the GeoIP card an admin has and nobody else does (T26.9 added the check and the limits).
-const GEOIP_CONTROLS = ['geoip-toggle', 'geoip-url', 'geoip-sha', 'geoip-home', 'geoip-save', 'geoip-update', 'geoip-delete', 'geoip-check-btn', 'geoip-limits', 'geoip-max-size', 'geoip-min-free', 'geoip-keep-previous', 'geoip-dir', 'geoip-write-rate', 'geoip-databases', 'geoip-db-country', 'geoip-db-city', 'geoip-db-network-owner'];
+// Every control of the GeoIP card an admin has and nobody else does (T26.9 added the check and the limits; T26.11 added providers, secret key and upload).
+const GEOIP_CONTROLS = ['geoip-toggle', 'geoip-provider', 'geoip-url', 'geoip-sha', 'geoip-home', 'geoip-save', 'geoip-update', 'geoip-delete', 'geoip-check-btn', 'geoip-upload-btn', 'geoip-city-upload-btn', 'geoip-owner-upload-btn', 'geoip-account-id', 'geoip-license-key', 'geoip-limits', 'geoip-max-size', 'geoip-min-free', 'geoip-keep-previous', 'geoip-dir', 'geoip-write-rate', 'geoip-databases', 'geoip-db-country', 'geoip-db-city', 'geoip-db-network-owner'];
 
 let adminState: Awaited<ReturnType<BrowserContext['storageState']>>;
 test.beforeAll(async ({ browser }) => {
@@ -1119,6 +1183,102 @@ test('obs_902_obs_901 the GeoIP and Network map cards never save over each other
   expect((await p.request.delete('/api/v1/map-settings/default', { headers: { 'x-csrf-token': csrf } })).status()).toBe(200);
   expect(o.problems).toEqual([]);
   await o.ctx.close();
+});
+
+test('obs_902 admin uploads an mmdb', async ({ browser }) => {
+  const o = await card(browser);
+  const p = o.page;
+  await p.getByTestId('geoip-toggle').check();
+  await p.getByTestId('geoip-db-country').check();
+  await p.getByTestId('geoip-db-city').check();
+  await p.getByTestId('geoip-save').click();
+  await expect(p.getByTestId('geoip-notice')).toContainText('Saved');
+  await expect(p.getByTestId('geoip-city')).toBeVisible({ timeout: 30_000 });
+  const buf = mmdb('Upload-City-Test', [
+    { cidr: '8.8.8.0/24', record: city('US', 'Mountain View', 37.4, -122.1) },
+    { cidr: '192.0.2.0/24', record: city('IE', 'Dublin', 53.3, -6.3) },
+  ]);
+  await p.getByTestId('geoip-city-upload-input').setInputFiles({
+    name: 'upload-city.mmdb',
+    mimeType: 'application/octet-stream',
+    buffer: buf,
+  });
+  await expect(p.getByTestId('geoip-city-notice')).toContainText('Uploaded and verified', { timeout: 30_000 });
+  await expect(p.getByTestId('geoip-city-state')).toContainText('Ready', { timeout: 30_000 });
+  await expect(p.getByTestId('geoip-city-type')).toContainText('Upload-City-Test');
+  const st = await (await p.request.get('/api/v1/map/geoip')).json();
+  const cityEntry = (st.editions as Array<{ edition: string; state: string; databaseType?: string }>).find((e) => e.edition === 'city');
+  expect(cityEntry?.state).toBe('ready');
+  expect(cityEntry?.databaseType).toBe('Upload-City-Test');
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
+test('obs_902 admin sets a licensed provider', async ({ browser }) => {
+  const o = await card(browser);
+  const p = o.page;
+  await p.getByTestId('geoip-toggle').check();
+  await p.getByTestId('geoip-db-country').check();
+  await p.getByTestId('geoip-db-city').check();
+  await p.getByTestId('geoip-provider').selectOption('maxmind');
+  await p.getByTestId('geoip-account-id').fill(MAXMIND_ACCOUNT);
+  const secret = p.getByTestId('geoip-license-key');
+  await secret.getByLabel('MaxMind licence key', { exact: true }).fill(MAXMIND_KEY);
+  await secret.getByRole('button', { name: 'Save secret' }).click();
+  await expect(secret).toHaveAttribute('data-mode', 'set', { timeout: 30_000 });
+  await expect(p.getByTestId('geoip-save')).toBeEnabled();
+  await p.getByTestId('geoip-save').click();
+  await expect(p.getByTestId('geoip-notice')).toContainText('Saved');
+  await p.getByTestId('geoip-check-btn').click();
+  await expect(p.getByTestId('geoip-check-verdict')).toContainText('can go ahead', { timeout: 30_000 });
+  await p.getByTestId('geoip-update').click();
+  await expect(p.getByTestId('geoip-state')).toContainText('Ready', { timeout: 30_000 });
+  await expect(p.getByTestId('geoip-attribution')).toContainText('MaxMind');
+  await expect(p.getByTestId('geoip-attribution')).toContainText('https://www.maxmind.com');
+  await p.goto('/#/world');
+  await expect(p.getByTestId('world-attribution')).toContainText('MaxMind', { timeout: 30_000 });
+  expect(o.problems).toEqual([]);
+  await o.ctx.close();
+});
+
+test('obs_902 operator sees no key', async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const problems: string[] = [];
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !problemFilter(m.text())) problems.push(`console: ${m.text()}`);
+  });
+  await page.goto('/#/settings?tab=queries');
+  await page.getByLabel('Username', { exact: true }).fill(OPERATOR.user);
+  await page.getByLabel('Password', { exact: true }).fill(OPERATOR.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByTestId('geoip-card')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('geoip-readonly')).toContainText('MaxMind');
+  for (const id of ['geoip-license-key', 'geoip-account-id', 'geoip-upload-btn', 'geoip-city-upload-btn', 'geoip-owner-upload-btn']) {
+    await expect(page.getByTestId(id)).toHaveCount(0);
+  }
+  expect(await page.locator('body').innerText()).not.toContain(MAXMIND_KEY);
+  const statusJson = JSON.stringify(await (await ctx.request.get('/api/v1/map/geoip')).json());
+  expect(statusJson).not.toContain(MAXMIND_KEY);
+  const opCsrf = (await (await ctx.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+  const uploadRes = await ctx.request.put('/api/v1/map/geoip/file?edition=city', {
+    headers: { 'x-csrf-token': opCsrf, 'content-type': 'application/octet-stream' },
+    data: Buffer.from('denied'),
+  });
+  expect(uploadRes.status()).toBe(403);
+  expect(problems).toEqual([]);
+  await ctx.close();
+
+  // Restore defaults and remove the test secret as admin.
+  const adminCtx = await browser.newContext({ storageState: adminState });
+  const csrf = (await (await adminCtx.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+  const h = { 'x-csrf-token': csrf };
+  expect((await adminCtx.request.delete('/api/v1/map-settings/default', { headers: h })).status()).toBe(200);
+  await adminCtx.request.delete('/api/v1/map/geoip', { headers: h });
+  await adminCtx.request.delete('/api/v1/map/geoip?edition=city', { headers: h });
+  expect((await adminCtx.request.delete('/api/v1/secrets/geoip.maxmind.license-key', { headers: h })).status()).toBe(200);
+  await adminCtx.close();
 });
 
 // ================================================================== upstream groups

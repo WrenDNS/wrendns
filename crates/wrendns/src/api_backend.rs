@@ -3497,7 +3497,7 @@ impl Backend for ApiBackend {
             )
             .hint("Settings, Query handling, GeoIP database: the switch of that database (an admin's)."));
         }
-        if !self.src.geoip.update_for(id) {
+        if !self.src.geoip.update_for_config(id, &cfg.map.geoip) {
             return Err(Problem::new(
                 Code::Conflict,
                 "a GeoIP download is already running on this node",
@@ -3552,6 +3552,39 @@ impl Backend for ApiBackend {
             .model(&cfg.map.geoip, crate::pipeline::unix_now()))
     }
 
+    // REQ: OBS-902, NFR-001 (T26.11) - streamed upload directly to disk under `max_size`.
+    fn geoip_upload_begin(
+        &self,
+        edition: &str,
+        announced_bytes: Option<u64>,
+    ) -> Result<Box<dyn wrendns_api::GeoipUpload>, Problem> {
+        let cfg = self.src.config.load();
+        if cfg.node.role == wrendns_config::Role::Resolver {
+            return Err(Problem::not_found("this node keeps no GeoIP database"));
+        }
+        let id = geoip_edition(edition)?;
+        if !cfg.map.geoip.enabled {
+            return Err(
+                Problem::new(Code::Conflict, "GeoIP is off: turn on [map.geoip] first")
+                    .hint("Settings, Query handling, GeoIP database: the toggle (an admin's)."),
+            );
+        }
+        if !id.on(&cfg.map.geoip) {
+            return Err(Problem::new(
+                Code::Conflict,
+                format!("the {} database is switched off", id.word()),
+            )
+            .hint("Settings, Query handling, GeoIP database: the switch of that database (an admin's)."));
+        }
+        self.src.geoip.begin_upload(
+            id,
+            &cfg.map.geoip,
+            std::path::Path::new(cfg.node.data_dir.as_str()),
+            announced_bytes,
+            crate::pipeline::unix_now(),
+        )
+    }
+
     fn geoip_locate(&self, ips: &[IpAddr]) -> wrendns_api::map::GeoAnswer {
         use wrendns_api::map::{GeoAnswer, GeoCity, GeoOwner, GeoState};
         let cfg = self.src.config.load();
@@ -3561,11 +3594,14 @@ impl Backend for ApiBackend {
             .home_country
             .as_ref()
             .map(|c| c.as_str().to_ascii_uppercase());
-        let missing = |home| GeoAnswer {
+        let missing = |home, attribution| GeoAnswer {
             state: GeoState::Missing,
             home,
+            attribution,
             ..GeoAnswer::default()
         };
+        let attribution =
+            Some(crate::geoip::attribution_for(&cfg.map.geoip)).filter(|s| !s.is_empty());
         // REQ: OBS-902 (T26.12) - the world view goes through the node's one set of locate permits
         // and 250 ms budget, as the located rows do.
         match self.src.geoip.place(&cfg.map.geoip, ips) {
@@ -3618,9 +3654,10 @@ impl Backend for ApiBackend {
                         Vec::new()
                     },
                     partial: p.cut,
+                    attribution,
                 }
             }
-            Ok(_) | Err(crate::geoip::Unavailable::Missing) => missing(home),
+            Ok(_) | Err(crate::geoip::Unavailable::Missing) => missing(home, attribution),
             Err(crate::geoip::Unavailable::Off) => GeoAnswer::default(),
         }
     }
@@ -8654,15 +8691,32 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
         {
             Some(wrendns_cluster::gate::Feature::OwnFetchBypass)
         }
-        // REQ: OBS-902, CLU-010 (T26.10, ADR-1122 section 4) - `[map.geoip] databases` is left out
-        // of the stored entry while it is the default; a value that is not (the city or the network
-        // owner on, or the country off) is a key an older member's `[map.geoip]` refuses.
-        ManagedKind::Map
-            if w.body.as_ref().is_some_and(geoip_databases_stored)
-                // A value the files set is kept in the stored entry too.
-                || (w.body.is_some() && !src.file_config.load().map.geoip.databases.is_default()) =>
-        {
-            Some(wrendns_cluster::gate::Feature::GeoipDatabases)
+        // REQ: OBS-902, CLU-010 (T26.10, T26.11, ADR-1122 section 4) - `[map.geoip] databases` and
+        // provider fields are left out of the stored entry while default; any non-default value is
+        // refused by an older member's `[map.geoip]`, so check both gates independently.
+        ManagedKind::Map if w.body.is_some() => {
+            let file_geo = &src.file_config.load().map.geoip;
+            if (w.body.as_ref().is_some_and(geoip_databases_stored)
+                || !file_geo.databases.is_default())
+                && let Err(why) = crate::upgrade_gate::enforce(
+                    src.cluster.as_deref(),
+                    wrendns_cluster::gate::Feature::GeoipDatabases,
+                )
+            {
+                return Err(Problem::new(Code::UpgradeRequired, why)
+                    .hint("Upgrade the member named, then make this change again."));
+            }
+            if (w.body.as_ref().is_some_and(geoip_providers_stored)
+                || file_geo.has_provider_fields())
+                && let Err(why) = crate::upgrade_gate::enforce(
+                    src.cluster.as_deref(),
+                    wrendns_cluster::gate::Feature::GeoipProviders,
+                )
+            {
+                return Err(Problem::new(Code::UpgradeRequired, why)
+                    .hint("Upgrade the member named, then make this change again."));
+            }
+            None
         }
         _ => None,
     };
@@ -8705,6 +8759,14 @@ fn geoip_databases_stored(body: &serde_json::Value) -> bool {
         .and_then(|g| g.get("databases"))
         .and_then(|d| serde_json::from_value::<wrendns_config::GeoipDatabases>(d.clone()).ok())
         .is_some_and(|d| !d.is_default())
+}
+
+/// REQ: OBS-902, CLU-010 (T26.11) - whether a `[map]` body names any T26.11 provider field with
+/// a non-default value.
+fn geoip_providers_stored(body: &serde_json::Value) -> bool {
+    body.get("geoip")
+        .and_then(|g| serde_json::from_value::<wrendns_config::MapGeoipConfig>(g.clone()).ok())
+        .is_some_and(|g| g.has_provider_fields())
 }
 
 /// REQ: DNS-014 (T27.14h, ADR-1098 point 4) - one warning for each public range the change adds to

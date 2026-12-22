@@ -14097,6 +14097,95 @@
         }
       }
     },
+    "/api/v1/map/geoip/file": {
+      "put": {
+        "tags": [
+          "map"
+        ],
+        "summary": "Upload a GeoIP database file.",
+        "description": "Streams a `.mmdb`, `.mmdb.gz`, or `.tar.gz` database straight to disk on this node (bounded\nby `[map.geoip] max_size`, never buffered in memory), checks the tree and records, and swaps it\nin atomically. Over-limit uploads are rejected with `413 body_too_large`; invalid files are\nrejected without replacing the database in use. Admin only (never an agent); audited as\n`map.geoip.upload`.",
+        "operationId": "upload_geoip",
+        "parameters": [
+          {
+            "name": "edition",
+            "in": "query",
+            "description": "`country` (the default), `city` or `network_owner`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Raw `.mmdb`, `.mmdb.gz`, or `.tar.gz` database file.",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The status after the upload.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeoipStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid edition or database file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This node keeps no GeoIP database (a resolver pod).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "GeoIP or the edition is off, not enough free space, or another install is running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`body_too_large`: exceeds `[map.geoip] max_size`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/map/geoip/update": {
       "post": {
         "tags": [
@@ -41754,6 +41843,13 @@
           "unlocated"
         ],
         "properties": {
+          "attribution": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: OBS-902 (T26.11) — attribution text for the answering node's active GeoIP provider\n(DB-IP, `MaxMind`, or custom text set for `url`/`file`). Absent when unset."
+          },
           "available": {
             "type": "boolean",
             "description": "True when answers are placed (`regions`). False when they can't be: `reason` says why\n(`geoip_off`, `geoip_missing`, `address_not_recorded` or `privacy`). With\n`address_not_recorded` the upstream `markers` are still there: they are where the\nupstreams are, not where answers point (a node of an older version, which does not record\nthe lookup's answer address: ADR-1122)."

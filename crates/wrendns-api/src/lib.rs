@@ -119,6 +119,14 @@ pub struct BackupOutput {
 
 /// What the API needs from the server. Implemented by the `wrendns` binary; calls may block
 /// (query-log search reads files) and run on a blocking thread.
+/// REQ: OBS-902, NFR-001 (T26.11) — streaming sink for `PUT /api/v1/map/geoip/file`.
+/// Chunks are written directly to disk under `max_size`; dropping without calling [`finish`](Self::finish)
+/// removes the temporary upload file and releases the busy flag.
+pub trait GeoipUpload: Send {
+    fn chunk(&mut self, data: &[u8]) -> Result<(), Problem>;
+    fn finish(self: Box<Self>) -> Result<model::GeoipStatus, Problem>;
+}
+
 pub trait Backend: Send + Sync + 'static {
     /// Seconds since the Unix epoch (overridable for tests).
     fn now_unix_seconds(&self) -> u64 {
@@ -627,6 +635,16 @@ pub trait Backend: Send + Sync + 'static {
     /// REQ: OBS-902 (T26.4) - "Delete database": removes this node's copy.
     fn geoip_delete(&self, edition: &str) -> Result<model::GeoipStatus, Problem> {
         let _ = edition;
+        Err(Problem::not_found("this node has no GeoIP database"))
+    }
+    /// REQ: OBS-902, NFR-001 (T26.11) - begins a streamed GeoIP database upload (`PUT
+    /// /api/v1/map/geoip/file?edition=`). Chunks go straight to disk under `max_size`.
+    fn geoip_upload_begin(
+        &self,
+        edition: &str,
+        announced_bytes: Option<u64>,
+    ) -> Result<Box<dyn GeoipUpload>, Problem> {
+        let _ = (edition, announced_bytes);
         Err(Problem::not_found("this node has no GeoIP database"))
     }
     /// REQ: OBS-902 (T26.4, T26.5) - the countries of `ips` from this node's database, read by
@@ -2692,7 +2710,7 @@ async fn fallback(
         license(name = "AGPL-3.0-or-later", identifier = "AGPL-3.0-or-later")
     ),
     paths(
-        system_info, system_notice_dismiss, system_health, system_probes, cloud_api::cloud_status, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, hosted_api::hosted_verify, hosted_api::self_totp_setup, hosted_api::self_totp_enable, hosted_api::self_passkey_begin, hosted_api::self_passkey_finish, hosted_api::get_hosted_state, hosted_api::approve_pending, hosted_api::reject_pending, hosted_api::upsert_subject, hosted_api::delete_subject, hosted_api::admin_subject_totp_setup, hosted_api::admin_subject_totp_enable, hosted_api::admin_subject_totp_disable, hosted_api::admin_subject_passkey_begin, hosted_api::admin_subject_passkey_finish, hosted_api::admin_subject_passkey_delete, hosted_api::update_hosted_settings, hosted_api::ack_ct_alert, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, assistant_api::get_settings, assistant_api::put_settings, assistant_api::get_usage, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries, match_preview::match_preview, queries_compare::queries_compare,
+        system_info, system_notice_dismiss, system_health, system_probes, cloud_api::cloud_status, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, hosted_api::hosted_verify, hosted_api::self_totp_setup, hosted_api::self_totp_enable, hosted_api::self_passkey_begin, hosted_api::self_passkey_finish, hosted_api::get_hosted_state, hosted_api::approve_pending, hosted_api::reject_pending, hosted_api::upsert_subject, hosted_api::delete_subject, hosted_api::admin_subject_totp_setup, hosted_api::admin_subject_totp_enable, hosted_api::admin_subject_totp_disable, hosted_api::admin_subject_passkey_begin, hosted_api::admin_subject_passkey_finish, hosted_api::admin_subject_passkey_delete, hosted_api::update_hosted_settings, hosted_api::ack_ct_alert, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::upload_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, assistant_api::get_settings, assistant_api::put_settings, assistant_api::get_usage, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries, match_preview::match_preview, queries_compare::queries_compare,
         queries_stream,
         explain, lists, groups, services, clients, upstreams,
         auth::routes::status, auth::routes::setup, auth::routes::login, auth::routes::logout,

@@ -77,6 +77,8 @@ mod federated_wedge_tests;
 mod forward;
 mod gate_host;
 mod geoip;
+#[cfg(test)]
+mod geoip_providers_tests;
 mod gitsource;
 mod group_sources;
 mod guarded;

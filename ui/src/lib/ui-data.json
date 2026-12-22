@@ -40,7 +40,21 @@
     "mmdb_bad_type": "the file holds a data type this node does not read",
     "mmdb_bad_size": "a value in the file has a size its type does not allow",
     "mmdb_corrupt": "the file is damaged (a value runs past the end of its data)",
-    "mmdb_unreadable": "the file couldn't be read"
+    "mmdb_unreadable": "the file couldn't be read",
+    "secrets_locked": "the node's secret store is locked, so licensed downloads are paused (DNS is unaffected)",
+    "secret_missing": "the stored secret named by license_key_ref doesn't exist on this node",
+    "secret_unreadable": "the stored secret named by license_key_ref couldn't be decrypted on this node",
+    "missing_credentials": "MaxMind needs both an account ID and a stored licence key",
+    "auth_failed": "the source rejected the account ID or licence key (401/403)",
+    "rate_limited": "the source rate-limited the download (429; MaxMind GeoLite allows 30/day)",
+    "bad_sha256": "the source's .sha256 checksum file was not valid",
+    "tar_unsafe_entry": "the archive contains a link, device node, FIFO, or unsupported entry and was refused",
+    "tar_unsafe_path": "the archive contains an absolute or parent-directory (..) path and was refused",
+    "tar_no_mmdb": "the archive does not contain a .mmdb file",
+    "tar_multiple_mmdb": "the archive contains more than one .mmdb file",
+    "path_missing": "no file path is configured or the file doesn't exist on this node",
+    "path_unreadable": "the placed file isn't a readable regular file on this node",
+    "url_missing": "no URL is configured for this edition"
   },
   "tuning": {
     "slo": {

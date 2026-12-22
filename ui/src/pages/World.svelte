@@ -418,8 +418,15 @@
       </section>
     {/if}
     <p class="small muted attribution" data-testid="world-attribution">
-      IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP.com</a>, under
-      <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+      {#if !raw.attribution || raw.attribution.includes('DB-IP.com')}
+        IP geolocation by <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">DB-IP.com</a>, under
+        <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>.
+      {:else if raw.attribution.includes('https://www.maxmind.com')}
+        This product includes GeoLite Data created by MaxMind, available from
+        <a href="https://www.maxmind.com" target="_blank" rel="noopener noreferrer">https://www.maxmind.com</a>.
+      {:else}
+        {raw.attribution}
+      {/if}
       Country accuracy is a database's: good for a picture, not for compliance.
     </p>
   {:else if !error}

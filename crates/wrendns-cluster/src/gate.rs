@@ -120,11 +120,16 @@ pub enum Feature {
     /// (`order=asc`, `after`): an older peer does not know `Read::QueriesForward`, so forward
     /// searches skip peers that do not announce this and list them in `missingNodes`.
     QlogForward,
+    /// REQ: OBS-902, CLU-010 (T26.11) — provider fields (`provider`, `account_id`,
+    /// `license_key_ref`, `maxmind_editions`, `url`, `path`, `attribution`) in `[map.geoip]`:
+    /// `[map.geoip]` refuses unknown fields, so an older member refuses an entry carrying any of
+    /// them until every member announces this.
+    GeoipProviders,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 27] = [
+    pub const ALL: [Feature; 28] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -152,6 +157,7 @@ impl Feature {
         Self::MatchKinds,
         Self::DnsProviderRelease,
         Self::QlogForward,
+        Self::GeoipProviders,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -184,6 +190,7 @@ impl Feature {
             Self::MatchKinds => "match_kinds",
             Self::DnsProviderRelease => "dns_provider_release",
             Self::QlogForward => "qlog_forward",
+            Self::GeoipProviders => "geoip_providers",
         }
     }
 
@@ -221,6 +228,7 @@ impl Feature {
             }
             Self::DnsProviderRelease => "releasing DNS-provider records from the ownership ledger",
             Self::QlogForward => "forward query-log cursor and stable row IDs (order=asc, after)",
+            Self::GeoipProviders => "MaxMind, custom URL and file GeoIP providers",
         }
     }
 }
@@ -235,7 +243,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 27] = [
+const ANNOUNCED: [Feature; 28] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -263,6 +271,7 @@ const ANNOUNCED: [Feature; 27] = [
     Feature::MatchKinds,
     Feature::DnsProviderRelease,
     Feature::QlogForward,
+    Feature::GeoipProviders,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -416,7 +425,8 @@ mod tests {
                 "custom_roles".to_owned(),
                 "match_kinds".to_owned(),
                 "dns_provider_release".to_owned(),
-                "qlog_forward".to_owned()
+                "qlog_forward".to_owned(),
+                "geoip_providers".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -629,5 +639,25 @@ mod tests {
         );
         let r = check_members(&[], &["pi-c".to_owned()], Feature::CustomRoles).unwrap_err();
         assert_eq!(r.blockers[0].node, "pi-c");
+    }
+
+    // REQ: OBS-902, CLU-010 (T26.11) — this build announces `geoip_providers`, and a member
+    // without it blocks writing provider fields into `[map.geoip]`.
+    #[test]
+    fn clu_010_geoip_providers_gate() {
+        assert!(knows(&own_features(), Feature::GeoipProviders));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::GeoipDatabases]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::GeoipProviders).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know MaxMind, custom URL and file GeoIP providers; upgrade it first"
+        );
     }
 }

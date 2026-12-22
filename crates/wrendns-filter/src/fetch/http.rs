@@ -10,10 +10,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{
-    ACCEPT_ENCODING, ETAG, HOST, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED,
-    LOCATION, RANGE, USER_AGENT,
+    ACCEPT_ENCODING, AUTHORIZATION, ETAG, HOST, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE,
+    LAST_MODIFIED, LOCATION, RANGE, USER_AGENT,
 };
-use http::{Request, StatusCode, Uri};
+use http::{HeaderValue, Request, StatusCode, Uri};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -60,6 +60,23 @@ pub struct Conditional {
     /// `If-Range` (so a changed file comes back whole, as a 200). It needs a validator: without
     /// one the request is sent whole, and the conditional headers are not sent with a range.
     pub range_from: Option<u64>,
+}
+
+/// REQ: OBS-902, OPS-014 (T26.11) - HTTP Basic credentials for a single origin (never forwarded
+/// across a cross-origin redirect, never printed by `Debug`, never quoted in errors).
+#[derive(Clone, Copy)]
+pub struct BasicAuth<'a> {
+    pub user: &'a str,
+    pub pass: &'a str,
+}
+
+impl std::fmt::Debug for BasicAuth<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BasicAuth")
+            .field("user", &self.user)
+            .field("pass", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -351,8 +368,23 @@ impl Client {
         cond: &Conditional,
         max_bytes: u64,
     ) -> Result<Response, HttpError> {
+        self.get_auth(url, cond, max_bytes, None).await
+    }
+
+    /// Like [`Self::get`], with optional HTTP Basic Auth sent only to the initial origin (and
+    /// permanently stripped on the first cross-origin redirect).
+    pub async fn get_auth(
+        &self,
+        url: &str,
+        cond: &Conditional,
+        max_bytes: u64,
+        auth: Option<BasicAuth<'_>>,
+    ) -> Result<Response, HttpError> {
         let mut sink = VecSink(Vec::new());
-        match self.get_into(url, cond, max_bytes, &mut sink).await? {
+        match self
+            .get_into_auth(url, cond, max_bytes, &mut sink, auth)
+            .await?
+        {
             Streamed::NotModified => Ok(Response::NotModified),
             Streamed::Body {
                 etag,
@@ -377,11 +409,33 @@ impl Client {
         max_bytes: u64,
         sink: &mut dyn BodySink,
     ) -> Result<Streamed, HttpError> {
+        self.get_into_auth(url, cond, max_bytes, sink, None).await
+    }
+
+    /// Like [`Self::get_into`], with optional HTTP Basic Auth sent only to the initial origin.
+    /// Any cross-origin redirect permanently clears the `Authorization` header (REQ: OBS-902,
+    /// OPS-014, T26.11).
+    pub async fn get_into_auth(
+        &self,
+        url: &str,
+        cond: &Conditional,
+        max_bytes: u64,
+        sink: &mut dyn BodySink,
+        auth: Option<BasicAuth<'_>>,
+    ) -> Result<Streamed, HttpError> {
         let mut uri: Uri = url
             .parse()
             .map_err(|e| HttpError::fatal(format!("invalid URL: {e}")))?;
+        let origin = uri_origin(&uri);
+        let mut auth_header = auth.map(basic_auth_header).transpose()?;
         for _ in 0..=MAX_REDIRECTS {
-            match self.get_once(&uri, cond, max_bytes, sink).await? {
+            if uri_origin(&uri) != origin {
+                auth_header = None;
+            }
+            match self
+                .get_once(&uri, cond, max_bytes, sink, auth_header.as_ref())
+                .await?
+            {
                 Step::Done(r) => return Ok(r),
                 Step::Redirect(location) => {
                     let next = resolve_location(&uri, &location)?;
@@ -389,6 +443,9 @@ impl Client {
                         return Err(HttpError::fatal(format!(
                             "refusing redirect from https to {next}"
                         )));
+                    }
+                    if uri_origin(&next) != origin {
+                        auth_header = None;
                     }
                     uri = next;
                 }
@@ -406,6 +463,7 @@ impl Client {
         cond: &Conditional,
         max_bytes: u64,
         sink: &mut dyn BodySink,
+        auth_header: Option<&HeaderValue>,
     ) -> Result<Step, HttpError> {
         let https = match uri.scheme_str() {
             Some("https") => true,
@@ -426,11 +484,14 @@ impl Client {
         let tcp = self.connect(bare_host, port).await?;
 
         let path = uri.path_and_query().map_or("/", |p| p.as_str());
-        let req = Request::get(path)
+        let mut req = Request::get(path)
             .header(HOST, host_header(uri, host))
             .header(USER_AGENT, &self.user_agent)
             // Lists are text; asking for identity keeps the size cap meaningful.
             .header(ACCEPT_ENCODING, "identity");
+        if let Some(auth) = auth_header {
+            req = req.header(AUTHORIZATION, auth);
+        }
         let (req, range) = conditional_headers(req, cond);
         let req = req
             .body(Empty::<Bytes>::new())
@@ -884,6 +945,55 @@ fn host_header(uri: &Uri, host: &str) -> String {
     }
 }
 
+/// Normalized `(scheme, lowercased_host, effective_port)` for same-origin checks on redirects.
+fn uri_origin(uri: &Uri) -> (String, String, u16) {
+    let scheme = uri.scheme_str().unwrap_or("").to_ascii_lowercase();
+    let host = uri.host().unwrap_or("").to_ascii_lowercase();
+    let port = uri
+        .port_u16()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
+    (scheme, host, port)
+}
+
+/// Builds `Authorization: Basic <base64(user:pass)>`, marking it sensitive so hyper/tracing redact it.
+fn basic_auth_header(auth: BasicAuth<'_>) -> Result<HeaderValue, HttpError> {
+    let mut raw = Vec::with_capacity(auth.user.len() + 1 + auth.pass.len());
+    raw.extend_from_slice(auth.user.as_bytes());
+    raw.push(b':');
+    raw.extend_from_slice(auth.pass.as_bytes());
+    let encoded = base64_encode(&raw);
+    raw.fill(0);
+    let mut val = HeaderValue::from_str(&format!("Basic {encoded}"))
+        .map_err(|_| HttpError::fatal("invalid credential header"))?;
+    val.set_sensitive(true);
+    Ok(val)
+}
+
+/// Minimal RFC 4648 standard Base64 encoder (with `=` padding) — avoids adding a crate.
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(char::from(TABLE[((n >> 18) & 0x3f) as usize]));
+        out.push(char::from(TABLE[((n >> 12) & 0x3f) as usize]));
+        if chunk.len() > 1 {
+            out.push(char::from(TABLE[((n >> 6) & 0x3f) as usize]));
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(char::from(TABLE[(n & 0x3f) as usize]));
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1004,6 +1114,129 @@ mod tests {
         assert_eq!(r("/other.txt"), "https://lists.example.com/other.txt");
         assert_eq!(r("next.txt"), "https://lists.example.com/a/b/next.txt");
         assert_eq!(r("//mirror.example.org/l"), "https://mirror.example.org/l");
+    }
+
+    // REQ: OBS-902, OPS-014 (T26.11) - Basic Auth goes to the initial origin and same-origin
+    // redirects, is permanently stripped on a cross-origin redirect (even if redirected back), and
+    // is never printed by Debug or errors.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn obs_902_basic_auth_strips_on_cross_origin_redirect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let auth = BasicAuth {
+            user: "12345",
+            pass: "SUPER-SECRET-PW",
+        };
+        assert!(!format!("{auth:?}").contains("SUPER-SECRET-PW"));
+        assert_eq!(
+            base64_encode(b"12345:SUPER-SECRET-PW"),
+            "MTIzNDU6U1VQRVItU0VDUkVULVBX"
+        );
+        assert_eq!(base64_encode(b"a"), "YQ==");
+        assert_eq!(base64_encode(b"ab"), "YWI=");
+        assert_eq!(base64_encode(b"abc"), "YWJj");
+
+        let la = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lb = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pa = la.local_addr().unwrap().port();
+        let pb = lb.local_addr().unwrap().port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Option<String>)>::new()));
+
+        let sa = Arc::clone(&seen);
+        let ta = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = la.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_owned();
+                let hdr = text
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                    .map(|l| l.split_once(':').unwrap().1.trim().to_owned());
+                sa.lock().unwrap().push((path.clone(), hdr));
+                let resp = match path.as_str() {
+                    "/step1" => {
+                        "HTTP/1.1 302 Found\r\nLocation: /step2\r\nContent-Length: 0\r\n\r\n"
+                            .to_owned()
+                    }
+                    "/step2" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{pb}/step3\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                    _ => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_owned(),
+                };
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+        let sb = Arc::clone(&seen);
+        let tb = tokio::spawn(async move {
+            let (mut sock, _) = lb.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let text = String::from_utf8_lossy(&buf[..n]).to_string();
+            let hdr = text
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+                .map(|l| l.split_once(':').unwrap().1.trim().to_owned());
+            sb.lock().unwrap().push(("/step3".to_owned(), hdr));
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{pa}/final\r\nContent-Length: 0\r\n\r\n"
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let client = Client::new(Arc::new(SystemResolver), &[]).unwrap();
+        let res = client
+            .get_auth(
+                &format!("http://127.0.0.1:{pa}/step1"),
+                &Conditional::default(),
+                1024,
+                Some(auth),
+            )
+            .await
+            .unwrap();
+        ta.await.unwrap();
+        tb.await.unwrap();
+        match res {
+            Response::Body { data, .. } => assert_eq!(data, b"ok"),
+            other @ Response::NotModified => panic!("unexpected {other:?}"),
+        }
+        let log = seen.lock().unwrap().clone();
+        let want = Some("Basic MTIzNDU6U1VQRVItU0VDUkVULVBX".to_owned());
+        assert_eq!(
+            log,
+            vec![
+                ("/step1".to_owned(), want.clone()),
+                ("/step2".to_owned(), want),
+                ("/step3".to_owned(), None),
+                ("/final".to_owned(), None),
+            ]
+        );
+        // Invalid header chars in password never echo the password.
+        let bad = client
+            .get_auth(
+                &format!("http://127.0.0.1:{pa}/step1"),
+                &Conditional::default(),
+                1024,
+                Some(BasicAuth {
+                    user: "12345",
+                    pass: "SUPER-SECRET-PW\r\n",
+                }),
+            )
+            .await;
+        // Note: base64 encodes CR/LF safely, so header itself is valid; just verify no leak on bad URL.
+        if let Err(e) = bad {
+            assert!(!e.message.contains("SUPER-SECRET-PW"));
+        }
     }
 }
 

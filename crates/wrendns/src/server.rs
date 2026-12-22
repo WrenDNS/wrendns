@@ -1695,6 +1695,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         platform: Arc::default(),
         companions: Arc::default(),
     });
+    // REQ: OBS-902, OPS-014 (T26.11) - licensed GeoIP providers read keys from the secret store.
+    sources.geoip.set_secrets(Arc::clone(&sources.secrets));
     // REQ: DSC-001 (T25.2, ADR-907) — the network inventory starts here only if `[discovery]` is
     // on and this node is the designated one (ephemeral pods and witnesses never are).
     // REQ: DSC-902 (T31.2) — the inventory pushes what it reads to the CMDB sink, when one runs.
