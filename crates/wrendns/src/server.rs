@@ -1594,6 +1594,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     }
     // REQ: CLU-001, CLU-004 — the cluster channel runs beside DNS and never gates it.
     let cluster = crate::cluster::start(&cfg, &http_stopped);
+    // REQ: OBS-006 (T41.3, issue #155) — `sinks::start` ran before `cluster::start`; attach
+    // `wrendns.cluster.name` to `otlp_logs` sinks now without restarting them.
+    if let Some(c) = cluster.as_deref() {
+        sink_manager.set_otlp_resource(&cfg, Some(c.identity.meta.cluster_name.as_str()));
+    }
     // REQ: OPS-010 — a maintenance window from before a restart takes effect before the node
     // first reports ready: the operator or the clock, not a reboot, says when it's back.
     let maintenance = Arc::new(crate::maintenance::Maintenance::open(

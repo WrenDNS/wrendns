@@ -173,11 +173,12 @@ async fn api_016_sink_added_without_restart() {
     let (hook, dir) = (Collector::new(), tempfile::tempdir().unwrap());
     let (m, rx) = Manager::new();
     let rt = tokio::runtime::Handle::current();
-    m.apply(&config_with(dir.path(), &[]), &rt, None);
+    m.apply(&config_with(dir.path(), &[]), None, &rt, None);
     assert!(latest(&rx).is_empty(), "no sink yet");
     let a = webhook("hook", &hook.url(), "");
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -204,7 +205,7 @@ async fn api_016_sink_added_without_restart() {
         "name = \"second\"\ntype = \"file\"\npath = \"{}\"\n",
         file.display()
     ));
-    m.apply(&config_with(dir.path(), &[a, b]), &rt, None);
+    m.apply(&config_with(dir.path(), &[a, b]), None, &rt, None);
     let outs2 = latest(&rx);
     assert_eq!(outs2.len(), 2);
     assert!(
@@ -238,6 +239,7 @@ async fn api_016_removed_sink_flushes_then_stops() {
     ));
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -259,7 +261,7 @@ async fn api_016_removed_sink_flushes_then_stops() {
     let rt2 = rt.clone();
     let dir_path = dir.path().to_owned();
     let m2 = Arc::clone(&m);
-    tokio::task::spawn_blocking(move || m2.apply(&config_with(&dir_path, &[]), &rt2, None))
+    tokio::task::spawn_blocking(move || m2.apply(&config_with(&dir_path, &[]), None, &rt2, None))
         .await
         .unwrap();
     assert!(
@@ -300,7 +302,7 @@ async fn api_016_failing_sink_build_isolated() {
     ));
     let (m, rx) = Manager::new();
     let rt = tokio::runtime::Handle::current();
-    m.apply(&config_with(dir.path(), &[bad, good]), &rt, None);
+    m.apply(&config_with(dir.path(), &[bad, good]), None, &rt, None);
     let states = m.states();
     assert_eq!(states.len(), 2);
     let bad_state = states.iter().find(|s| s.name == "bad").unwrap();
@@ -335,6 +337,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     let a = webhook("hook", dead, "spill_max_bytes = \"1MiB\"\n");
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -345,6 +348,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     let a2 = webhook("hook", dead, "spill_max_bytes = \"1MiB\"\n").tap_batch(2);
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a2)),
+        None,
         &rt,
         None,
     );
@@ -357,6 +361,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     tokio::task::spawn_blocking(move || {
         m2.apply(
             &config_with(&dir_path, std::slice::from_ref(&b)),
+            None,
             &rt2,
             None,
         );
@@ -378,7 +383,7 @@ async fn api_016_readded_sink_name_new_url_no_replay() {
     let m3 = Arc::clone(&m);
     let (rt3, dir_path) = (rt.clone(), dir.path().to_owned());
     tokio::task::spawn_blocking(move || {
-        m3.apply(&config_with(&dir_path, &[]), &rt3, None);
+        m3.apply(&config_with(&dir_path, &[]), None, &rt3, None);
     })
     .await
     .unwrap();
@@ -409,6 +414,7 @@ async fn nfr_007_sink_drops_counted_across_reload() {
     let rt = tokio::runtime::Handle::current();
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -423,6 +429,7 @@ async fn nfr_007_sink_drops_counted_across_reload() {
     ));
     m.apply(
         &config_with(dir.path(), &[a.clone(), other.clone()]),
+        None,
         &rt,
         None,
     );
@@ -430,14 +437,14 @@ async fn nfr_007_sink_drops_counted_across_reload() {
     // A change to its settings restarts it; the counter is the same one.
     let mut changed = a.clone();
     changed.keep = 9;
-    m.apply(&config_with(dir.path(), &[changed, other]), &rt, None);
+    m.apply(&config_with(dir.path(), &[changed, other]), None, &rt, None);
     let outs = latest(&rx);
     out(&outs, "d").dropped.fetch_add(3, Ordering::Relaxed);
     assert_eq!(m.drops()[0], ("d".to_owned(), 10));
     // Removed, then back: not reset.
-    m.apply(&config_with(dir.path(), &[]), &rt, None);
+    m.apply(&config_with(dir.path(), &[]), None, &rt, None);
     assert!(m.drops().is_empty(), "no sink, nothing to report");
-    m.apply(&config_with(dir.path(), &[a]), &rt, None);
+    m.apply(&config_with(dir.path(), &[a]), None, &rt, None);
     assert_eq!(m.drops(), vec![("d".to_owned(), 10)]);
 }
 
@@ -451,7 +458,7 @@ async fn api_016_ephemeral_member_skips_sinks_that_need_stored_secrets() {
     let mut cfg = config_with(dir.path(), &[needs, plain]);
     cfg.cluster.ephemeral = true;
     let (m, rx) = Manager::new();
-    m.apply(&cfg, &tokio::runtime::Handle::current(), None);
+    m.apply(&cfg, None, &tokio::runtime::Handle::current(), None);
     let states = m.states();
     let needs = states.iter().find(|s| s.name == "needs").unwrap();
     assert!(!needs.running);
@@ -501,6 +508,7 @@ async fn api_016_sink_token_ref_read_per_batch() {
     let (m, rx) = Manager::new();
     m.apply(
         &cfg,
+        None,
         &tokio::runtime::Handle::current(),
         Some(&h.src.secrets),
     );
@@ -561,6 +569,7 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
     let a = webhook("hole", &url, "spill_max_bytes = \"1MiB\"\n");
     m.apply(
         &config_with(dir.path(), std::slice::from_ref(&a)),
+        None,
         &rt,
         None,
     );
@@ -581,6 +590,7 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
     tokio::task::spawn_blocking(move || {
         m2.apply(
             &config_with(&dir_path, std::slice::from_ref(&b)),
+            None,
             &rt2,
             None,
         );
@@ -610,4 +620,107 @@ async fn api_016_stopped_sink_against_blackhole_leaves_replacement_spill_alone()
     );
     let (events, _) = spill.take(100);
     assert_eq!(events, vec!["{\"mine\":1}".to_owned()]);
+}
+
+/// REQ: OBS-006 (T41.3, issue #155) — `otlp_logs` webhook sinks attach `wrendns.cluster.name`
+/// and `[telemetry.otlp] resource_attributes` via `Manager::set_otlp_resource` (the post-
+/// `cluster::start` hook) and `Manager::apply` (reload), without restarting the sink thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn obs_006_otlp_logs_sink_carries_cluster_and_resource_attributes() {
+    let (hook, dir) = (Collector::new(), tempfile::tempdir().unwrap());
+    let s = webhook(
+        "otel-logs",
+        &format!("{}/v1/logs", hook.url_base()),
+        "format = \"otlp_logs\"\n",
+    );
+    let mut cfg = config_with(dir.path(), &[s]);
+    cfg.node.name = wrendns_config::SafeString::new("pi-a").unwrap();
+    cfg.telemetry.otlp.resource_attributes.insert(
+        wrendns_config::SafeString::new("deployment.environment").unwrap(),
+        wrendns_config::SafeString::new("home").unwrap(),
+    );
+    cfg.telemetry.otlp.resource_attributes.insert(
+        wrendns_config::SafeString::new("team").unwrap(),
+        wrendns_config::SafeString::new("net").unwrap(),
+    );
+    let (m, rx) = Manager::new();
+    let rt = tokio::runtime::Handle::current();
+    // Simulate `sinks::start` before `cluster::start`: no cluster name yet.
+    m.apply(&cfg, None, &rt, None);
+    let outs = latest(&rx);
+    let first_ctl = Arc::clone(&m.inner.lock().unwrap().running[0].ctl);
+    let ev = r#"{"time":"t","tsUnixMicros":1700000000000000,"client":"192.168.1.5","name":"ads.example","qtype":"A","status":"blocked","rcode":"NOERROR","proto":"udp","list":"ads","totalMs":0.2}"#;
+    outs[0].tx.try_send(ev.to_owned()).unwrap();
+    assert!(wait_for(|| !hook.requests().is_empty(), 5));
+
+    let attr = |doc: &serde_json::Value, key: &str| {
+        doc["resourceLogs"][0]["resource"]["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["key"] == key)
+            .and_then(|a| a["value"]["stringValue"].as_str())
+            .map(str::to_owned)
+    };
+    let doc0: serde_json::Value = serde_json::from_str(&hook.requests()[0].body).unwrap();
+    assert_eq!(attr(&doc0, "service.name").as_deref(), Some("wrendns"));
+    assert_eq!(attr(&doc0, "host.name").as_deref(), Some("pi-a"));
+    assert_eq!(attr(&doc0, "service.instance.id").as_deref(), Some("pi-a"));
+    assert_eq!(attr(&doc0, "wrendns.cluster.name"), None);
+    assert_eq!(
+        attr(&doc0, "deployment.environment").as_deref(),
+        Some("home")
+    );
+    assert_eq!(attr(&doc0, "team").as_deref(), Some("net"));
+
+    // Simulate `server.rs` calling `set_otlp_resource` right after `cluster::start`.
+    m.set_otlp_resource(&cfg, Some("home-cluster"));
+    assert!(
+        Arc::ptr_eq(&first_ctl, &m.inner.lock().unwrap().running[0].ctl),
+        "set_otlp_resource must not restart the sink thread"
+    );
+    outs[0].tx.try_send(ev.to_owned()).unwrap();
+    assert!(wait_for(|| hook.requests().len() >= 2, 5));
+    let doc1: serde_json::Value = serde_json::from_str(&hook.requests()[1].body).unwrap();
+    assert_eq!(
+        attr(&doc1, "wrendns.cluster.name").as_deref(),
+        Some("home-cluster")
+    );
+    assert_eq!(
+        attr(&doc1, "deployment.environment").as_deref(),
+        Some("home")
+    );
+    assert_eq!(attr(&doc1, "team").as_deref(), Some("net"));
+    let rec1 = &doc1["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+    assert!(
+        rec1["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["key"] == "dns.question.name" && a["value"]["stringValue"] == "ads.example")
+    );
+
+    // Update resource_attributes and re-apply (as `sinks::run` does after `notify_telemetry_changed`).
+    cfg.telemetry.otlp.resource_attributes.clear();
+    cfg.telemetry.otlp.resource_attributes.insert(
+        wrendns_config::SafeString::new("deployment.environment").unwrap(),
+        wrendns_config::SafeString::new("staging").unwrap(),
+    );
+    m.apply(&cfg, Some("home-cluster"), &rt, None);
+    assert!(
+        Arc::ptr_eq(&first_ctl, &m.inner.lock().unwrap().running[0].ctl),
+        "updating resource_attributes must not restart the sink thread"
+    );
+    outs[0].tx.try_send(ev.to_owned()).unwrap();
+    assert!(wait_for(|| hook.requests().len() >= 3, 5));
+    let doc2: serde_json::Value = serde_json::from_str(&hook.requests()[2].body).unwrap();
+    assert_eq!(
+        attr(&doc2, "wrendns.cluster.name").as_deref(),
+        Some("home-cluster")
+    );
+    assert_eq!(
+        attr(&doc2, "deployment.environment").as_deref(),
+        Some("staging")
+    );
+    assert_eq!(attr(&doc2, "team"), None);
 }

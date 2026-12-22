@@ -7956,5 +7956,16 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 
 **Consequences.** Zero hot-path crates are touched and no new runtime dependencies are added. Mixed-version clusters remain N−1 safe during rolling upgrades. External pollers can consume query logs incrementally with stable deduplication keys and recover cleanly from peer outages.
 
+## ADR-1156 — Shared OTLP resource attributes on `otlp_logs` event sinks and OpenTelemetry Collector container E2E (Proposed 2026-12-22; OBS-006, OBS-017, API-016, DOC-006; T41.3; GitHub issue #155; follows ADR-1111 and ADR-1114)
+
+**Context.** T41.1 (ADR-1111) and T41.2 (ADR-1114) delivered gzip compression, `service.instance.id`, `wrendns.cluster.name`, owner-defined `resource_attributes`, private CA trust, protobuf, gRPC, UI controls, and the Home Assistant OTel Collector setup guide. Two gaps remained to close GitHub issue `#155`: (1) `otlp_logs` webhook event sinks still built their OTLP resource with `otlp::resource(host)` instead of `otlp::resource_for(cfg, cluster, &host)`, so query-event logs lacked `wrendns.cluster.name` and `[telemetry.otlp] resource_attributes`; (2) CI only tested against an in-process fake receiver rather than a real OpenTelemetry Collector container.
+
+**Decision (Proposed).**
+1. Hold the current OTLP resource in an `Arc<ArcSwap<serde_json::Value>>` owned by `sinks::Manager`, updated by `Manager::apply` (on startup and after every reload via `notify_telemetry_changed`) and `Manager::set_otlp_resource` (called in `server.rs` immediately after `cluster::start`, since `sinks::start` runs before the cluster joins). `webhook_body_with_resource` passes that resource to `otlp::logs_body` for `SinkFormat::OtlpLogs` without restarting sink threads. Event sinks keep their own URL, token, and plain JSON request path (gzip/protobuf/gRPC for `otlp_logs` event sinks remain deferred).
+2. Add `deploy/otel-e2e.sh` running the pinned `otel/opentelemetry-collector-contrib:0.167.0` container with OTLP/HTTP (`4318`) and OTLP/gRPC (`4317`) receivers and JSON `file` exporters, verifying metrics, traces, and `otlp_logs` from three WrenDNS nodes (`protobuf`+`gzip`, `grpc`+`gzip`, and `json`+`none`) with the expected resource and DNS attributes. Wire it into `.github/workflows/pr.yml` (`native-lite`) and `.github/workflows/main.yml` (`migration`).
+3. Update `docs/home-assistant-otel.md`, `docs/running.md`, and `site/guide-monitoring.html` accordingly.
+
+**Consequences.** Zero new runtime dependencies, zero UI bundle delta, zero config-schema or N−1 cluster-gate changes, and no hot-path crate is touched. Metrics, traces, and `otlp_logs` event sinks share one consistent resource definition that updates live without restart, and CI verifies wire compatibility against the real OpenTelemetry Collector.
+
 
 

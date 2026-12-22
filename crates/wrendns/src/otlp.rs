@@ -231,10 +231,11 @@ pub(crate) fn resource(node: &str) -> Value {
     ]})
 }
 
-/// REQ: OBS-006 (T41.2) - the resource of the metrics and traces the export sends: the node's
-/// (see [`resource`]), the cluster's name when the node is a member (`wrendns.cluster.name`), and the
-/// attributes the owner added (`resource_attributes`; the reserved names were refused when
-/// they were set, and are skipped here too).
+/// REQ: OBS-006 (T41.2, T41.3) - the resource of the metrics, traces and query-event logs
+/// (`otlp_logs` event sinks) the export sends: the node's (see [`resource`]), the cluster's name
+/// when the node is a member (`wrendns.cluster.name`), and the attributes the owner added
+/// (`resource_attributes`; the reserved names were refused when they were set, and are skipped
+/// here too).
 pub(crate) fn resource_for(
     cfg: &wrendns_config::Config,
     cluster: Option<&str>,
