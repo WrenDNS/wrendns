@@ -331,6 +331,13 @@ pub(crate) fn fields(
             ),
         );
     }
+    // REQ: OBS-902, OPS-014 (T26.11) - MaxMind licence key status (reference only).
+    add(
+        "geoip",
+        "default",
+        "license_key",
+        Credential::of(None, cfg.map.geoip.license_key_ref.as_ref()),
+    );
     out
 }
 

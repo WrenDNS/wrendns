@@ -220,6 +220,13 @@ pub fn references(cfg: &Config) -> Vec<Reference> {
             g.webhook_secret_ref.as_ref(),
         );
     }
+    // REQ: OBS-902, OPS-014 (T26.11) - reference-only stored secret for MaxMind downloads.
+    add(
+        "geoip",
+        "default",
+        "license_key_ref",
+        cfg.map.geoip.license_key_ref.as_ref(),
+    );
     out.sort();
     out
 }

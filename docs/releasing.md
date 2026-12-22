@@ -33,10 +33,13 @@ does, what to check, and what to do when a step fails. Decision record: ADR-097.
    checks pass, then wait for CI (`main.yml`) to pass on `main`'s new head. Tasks may start the
    file early, with upgrade items, under a first line beginning `_Draft`: preflight refuses
    the notes until that line is gone.
-2. **Re-check DB-IP's terms** (ADR-959 section 1): open the DB-IP.com IP to Country Lite page,
-   confirm the licence is still CC BY 4.0 with free redistribution of the derived file and the
-   attribution wording in `docs/third-party-notices.md` is still what they ask for. If it
-   changed, stop here, before the workflow, and open an issue: the GeoIP feature's source needs a new ADR.
+2. **Re-check DB-IP's and MaxMind's terms** (ADR-959 section 1, T26.11): open the DB-IP.com IP to
+   Country Lite page (confirm CC BY 4.0, free redistribution of the derived file, and the
+   attribution wording in `docs/third-party-notices.md`) and the MaxMind GeoLite EULA
+   (`https://www.maxmind.com/en/geolite/eula`: confirm the attribution wording, the 30-day old-copy
+   destruction window stays above our 7-day `.prev` deletion, and the permalink/SHA-256 download
+   rules). If either changed, stop here, before the workflow, and open an issue: the GeoIP
+   feature's source terms need a new ADR.
 3. **Run the workflow:** GitHub → Actions → **release** → Run workflow, version `X.Y.Z`
    (`next` is optional; the default is `X.Y+1.0`).
 4. **Watch two runs:**

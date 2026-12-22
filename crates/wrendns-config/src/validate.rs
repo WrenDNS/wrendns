@@ -3535,6 +3535,7 @@ fn map(cfg: &Config, r: &mut Report<'_>) {
 
 // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP source is HTTPS, a pin is a SHA-256, and the home
 // country is a two-letter code.
+#[allow(clippy::too_many_lines)] // all `[map.geoip]` validation rules together
 fn map_geoip(g: &crate::MapGeoipConfig, r: &mut Report<'_>) {
     if let Some(u) = &g.source_url {
         let u = u.as_str();
@@ -3591,6 +3592,97 @@ fn map_geoip(g: &crate::MapGeoipConfig, r: &mut Report<'_>) {
         r.err(
             "map.geoip.databases",
             "switch on at least one database (country, city or network_owner), or turn GeoIP off",
+        );
+    }
+    // REQ: OBS-902, OPS-014 (T26.11) - provider credentials, URLs, placed paths, and attribution.
+    let valid_id = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if let Some(a) = &g.account_id
+        && !valid_id(a.as_str())
+    {
+        r.err(
+            "map.geoip.account_id",
+            "1 to 64 ASCII letters, digits, hyphens or underscores",
+        );
+    }
+    if let Some(k) = &g.license_key_ref
+        && !crate::secret_refs::valid_name(k.as_str())
+    {
+        r.err(
+            "map.geoip.license_key_ref",
+            "a valid stored secret name (lowercase letters, digits, dots, underscores or dashes)",
+        );
+    }
+    if g.enabled && g.provider == crate::GeoipProvider::Maxmind {
+        if g.account_id.is_none() {
+            r.err("map.geoip.account_id", "required when provider is maxmind");
+        }
+        if g.license_key_ref.is_none() {
+            r.err(
+                "map.geoip.license_key_ref",
+                "required when provider is maxmind (store the licence key in the secret store)",
+            );
+        }
+    }
+    for ed in ["country", "city", "network_owner"] {
+        if let Some(eid) = g.maxmind_editions.get(ed)
+            && !valid_id(eid)
+        {
+            r.err(
+                format!("map.geoip.maxmind_editions.{ed}"),
+                "1 to 64 ASCII letters, digits, hyphens or underscores",
+            );
+        }
+        if let Some(u) = g.url.get(ed) {
+            let host_ok = u
+                .strip_prefix("https://")
+                .and_then(|rest| rest.split(['/', '?', '#']).next())
+                .is_some_and(|h| !h.is_empty() && !h.contains('@'));
+            if !host_ok || u.contains('?') || u.contains('#') {
+                r.err(
+                    format!("map.geoip.url.{ed}"),
+                    "an https:// URL with a host, no credentials and no query string",
+                );
+            }
+        }
+        if let Some(p) = g.path.get(ed)
+            && (!(p.starts_with('/') || p.as_bytes().get(1) == Some(&b':'))
+                || p.split(['/', '\\']).any(|c| c == ".."))
+        {
+            r.err(
+                format!("map.geoip.path.{ed}"),
+                "an absolute path without `..`",
+            );
+        }
+    }
+    if g.enabled && g.provider == crate::GeoipProvider::Url {
+        for (ed, on) in [
+            ("country", g.databases.country),
+            ("city", g.databases.city),
+            ("network_owner", g.databases.network_owner),
+        ] {
+            if !on {
+                continue;
+            }
+            let has_url = g.url.get(ed).is_some() || (ed == "country" && g.source_url.is_some());
+            if !has_url {
+                r.err(
+                    format!("map.geoip.url.{ed}"),
+                    "required for this enabled database when provider is url",
+                );
+            }
+        }
+    }
+    if let Some(attr) = &g.attribution
+        && (attr.len() > 256 || attr.chars().any(char::is_control))
+    {
+        r.err(
+            "map.geoip.attribution",
+            "at most 256 bytes without control characters",
         );
     }
     if let Some(c) = &g.home_country

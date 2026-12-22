@@ -3168,6 +3168,34 @@
       },
       "additionalProperties": false
     },
+    "GeoipEditionStrings": {
+      "description": "REQ: OBS-902 (T26.11) - optional per-edition string values (URLs, paths, or `MaxMind` edition\nIDs) for `country`, `city`, and `network_owner`.",
+      "type": "object",
+      "properties": {
+        "city": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "country": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "network_owner": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false
+    },
     "GeoipKeepPrevious": {
       "description": "REQ: OBS-902 (T26.9) - when the database in use is kept as `.prev` during an install.",
       "oneOf": [
@@ -3182,6 +3210,31 @@
           "description": "On up to 256 MiB.",
           "type": "string",
           "const": "auto"
+        }
+      ]
+    },
+    "GeoipProvider": {
+      "description": "REQ: OBS-902 (T26.11, ADR-1122 section 2) - the source of GeoIP databases.",
+      "oneOf": [
+        {
+          "description": "DB-IP's free monthly Lite databases (default; CC BY 4.0).",
+          "type": "string",
+          "const": "dbip_lite"
+        },
+        {
+          "description": "`MaxMind` `GeoLite` or `GeoIP2` databases downloaded with `account_id` + `license_key_ref`.",
+          "type": "string",
+          "const": "maxmind"
+        },
+        {
+          "description": "Custom HTTPS URLs per edition (`[map.geoip.url]`).",
+          "type": "string",
+          "const": "url"
+        },
+        {
+          "description": "Files placed on disk (`[map.geoip.path]`) or uploaded through the UI/API.",
+          "type": "string",
+          "const": "file"
         }
       ]
     },
@@ -4053,6 +4106,22 @@
       "description": "REQ: OBS-902 (T26.4, ADR-959) - the optional country database for the world view: nothing is\ndownloaded until an admin turns this on, and it is never bundled. Each node that serves the\nconsole fetches its own copy from the source below, at most once a day, in the background.",
       "type": "object",
       "properties": {
+        "account_id": {
+          "description": "REQ: OBS-902 (T26.11) - `MaxMind` account ID (non-secret; used with `license_key_ref` for\nHTTP Basic Auth against `download.maxmind.com`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "attribution": {
+          "description": "REQ: OBS-902 (T26.11) - attribution text for `url` and `file` providers (or an override\nfor `maxmind`), shown as plain text in the GeoIP card and world view footer.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
         "databases": {
           "description": "REQ: OBS-902 (T26.10, ADR-1122 section 4) - which databases this node keeps: the country\nfile (the default), DB-IP's City Lite and its ASN Lite (the network owner). Left out of the\nstored entry while it is the default, so a member that does not know the key still reads it.",
           "$ref": "#/$defs/GeoipDatabases"
@@ -4083,6 +4152,14 @@
           "$ref": "#/$defs/GeoipKeepPrevious",
           "default": "auto"
         },
+        "license_key_ref": {
+          "description": "REQ: OBS-902, OPS-014 (T26.11, ADR-903) - name of a stored `text` secret holding the\n`MaxMind` licence key. The key itself never appears in configuration, logs, or status.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
         "max_size": {
           "description": "REQ: OBS-902, NFR-001 (T26.9, ADR-1122 section 5) - the largest file a download may be\n(16 MiB to 4 GiB; default 2 GiB). A file whose announced length is above it is refused\nbefore a byte is written, with both numbers.",
           "default": "2GiB",
@@ -4096,6 +4173,10 @@
               "pattern": "^\\s*[0-9]+\\s*(B|K|k|KiB|M|MiB|G|GiB|T|TiB|KB|kB|MB|GB|TB)?\\s*$"
             }
           ]
+        },
+        "maxmind_editions": {
+          "description": "REQ: OBS-902 (T26.11) - optional `MaxMind` edition ID overrides (for paid `GeoIP2`\nsubscriptions such as `GeoIP2-Country`, `GeoIP2-City`, `GeoIP2-ISP`). Defaults to\n`GeoLite2-Country`, `GeoLite2-City`, and `GeoLite2-ASN`.",
+          "$ref": "#/$defs/GeoipEditionStrings"
         },
         "min_free": {
           "description": "The space that must stay free on the database's disk after an install (0 to 64 GiB).\nUnset: the larger of 64 MiB and 10 % of the space the install needs.",
@@ -4118,6 +4199,14 @@
             }
           ]
         },
+        "path": {
+          "description": "REQ: OBS-902 (T26.11) - per-edition absolute file paths on disk for `provider = \"file\"`.\nEach file is copied into `dir` through the same validation and swap path as a download.",
+          "$ref": "#/$defs/GeoipEditionStrings"
+        },
+        "provider": {
+          "description": "REQ: OBS-902 (T26.11, ADR-1122 section 2) - where the GeoIP databases come from:\n`dbip_lite` (the default), `maxmind`, `url`, or `file` (placed or uploaded). Left out of\nthe stored entry while default so older cluster members still read `[map]`.",
+          "$ref": "#/$defs/GeoipProvider"
+        },
         "sha256": {
           "description": "Pin the download to this SHA-256 (64 hex digits). Useful only with a fixed mirror URL\nwhose content you control: the publisher's monthly file changes digest every month.",
           "type": [
@@ -4133,6 +4222,10 @@
             "null"
           ],
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "url": {
+          "description": "REQ: OBS-902 (T26.11) - per-edition HTTPS URLs for `provider = \"url\"` (`.mmdb`, `.mmdb.gz`,\n`.tar.gz`, or `.csv.gz` for `country`).",
+          "$ref": "#/$defs/GeoipEditionStrings"
         },
         "write_rate": {
           "description": "The most bytes a second an install writes (1 MiB/s to 1 GiB/s; default 8 MiB/s), so the\npage cache and the disk's queue stay free for DNS.",

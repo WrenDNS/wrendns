@@ -2528,6 +2528,106 @@ pub struct MapGeoipConfig {
     /// stored entry while it is the default, so a member that does not know the key still reads it.
     #[serde(skip_serializing_if = "GeoipDatabases::is_default")]
     pub databases: GeoipDatabases,
+    /// REQ: OBS-902 (T26.11, ADR-1122 section 2) - where the GeoIP databases come from:
+    /// `dbip_lite` (the default), `maxmind`, `url`, or `file` (placed or uploaded). Left out of
+    /// the stored entry while default so older cluster members still read `[map]`.
+    #[serde(default, skip_serializing_if = "GeoipProvider::is_default")]
+    pub provider: GeoipProvider,
+    /// REQ: OBS-902 (T26.11) - `MaxMind` account ID (non-secret; used with `license_key_ref` for
+    /// HTTP Basic Auth against `download.maxmind.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<SafeString>,
+    /// REQ: OBS-902, OPS-014 (T26.11, ADR-903) - name of a stored `text` secret holding the
+    /// `MaxMind` licence key. The key itself never appears in configuration, logs, or status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_key_ref: Option<SafeString>,
+    /// REQ: OBS-902 (T26.11) - optional `MaxMind` edition ID overrides (for paid `GeoIP2`
+    /// subscriptions such as `GeoIP2-Country`, `GeoIP2-City`, `GeoIP2-ISP`). Defaults to
+    /// `GeoLite2-Country`, `GeoLite2-City`, and `GeoLite2-ASN`.
+    #[serde(default, skip_serializing_if = "GeoipEditionStrings::is_empty")]
+    pub maxmind_editions: GeoipEditionStrings,
+    /// REQ: OBS-902 (T26.11) - per-edition HTTPS URLs for `provider = "url"` (`.mmdb`, `.mmdb.gz`,
+    /// `.tar.gz`, or `.csv.gz` for `country`).
+    #[serde(default, skip_serializing_if = "GeoipEditionStrings::is_empty")]
+    pub url: GeoipEditionStrings,
+    /// REQ: OBS-902 (T26.11) - per-edition absolute file paths on disk for `provider = "file"`.
+    /// Each file is copied into `dir` through the same validation and swap path as a download.
+    #[serde(default, skip_serializing_if = "GeoipEditionStrings::is_empty")]
+    pub path: GeoipEditionStrings,
+    /// REQ: OBS-902 (T26.11) - attribution text for `url` and `file` providers (or an override
+    /// for `maxmind`), shown as plain text in the GeoIP card and world view footer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<SafeString>,
+}
+
+impl MapGeoipConfig {
+    /// REQ: OBS-902, CLU-010 (T26.11) - whether any provider field added in T26.11 is set to a
+    /// non-default value (so older cluster members refuse `[map]` only when one is present).
+    #[must_use]
+    pub fn has_provider_fields(&self) -> bool {
+        !self.provider.is_default()
+            || self.account_id.is_some()
+            || self.license_key_ref.is_some()
+            || !self.maxmind_editions.is_empty()
+            || !self.url.is_empty()
+            || !self.path.is_empty()
+            || self.attribution.is_some()
+    }
+}
+
+/// REQ: OBS-902 (T26.11, ADR-1122 section 2) - the source of GeoIP databases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GeoipProvider {
+    /// DB-IP's free monthly Lite databases (default; CC BY 4.0).
+    #[default]
+    DbipLite,
+    /// `MaxMind` `GeoLite` or `GeoIP2` databases downloaded with `account_id` + `license_key_ref`.
+    Maxmind,
+    /// Custom HTTPS URLs per edition (`[map.geoip.url]`).
+    Url,
+    /// Files placed on disk (`[map.geoip.path]`) or uploaded through the UI/API.
+    File,
+}
+
+impl GeoipProvider {
+    /// Whether this is the default provider (`dbip_lite`).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::DbipLite
+    }
+}
+
+/// REQ: OBS-902 (T26.11) - optional per-edition string values (URLs, paths, or `MaxMind` edition
+/// IDs) for `country`, `city`, and `network_owner`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct GeoipEditionStrings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<SafeString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<SafeString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_owner: Option<SafeString>,
+}
+
+impl GeoipEditionStrings {
+    /// Whether none of the three edition strings is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.country.is_none() && self.city.is_none() && self.network_owner.is_none()
+    }
+
+    /// Value for `country`, `city`, or `network_owner`.
+    #[must_use]
+    pub fn get(&self, edition: &str) -> Option<&str> {
+        match edition {
+            "country" => self.country.as_deref(),
+            "city" => self.city.as_deref(),
+            "network_owner" => self.network_owner.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 /// REQ: OBS-902 (T26.10, ADR-1122 section 4) - the editions of the GeoIP database a node keeps.
@@ -2595,6 +2695,13 @@ impl Default for MapGeoipConfig {
             dir: None,
             write_rate: ByteSize::mib(8),
             databases: GeoipDatabases::default(),
+            provider: GeoipProvider::default(),
+            account_id: None,
+            license_key_ref: None,
+            maxmind_editions: GeoipEditionStrings::default(),
+            url: GeoipEditionStrings::default(),
+            path: GeoipEditionStrings::default(),
+            attribution: None,
         }
     }
 }

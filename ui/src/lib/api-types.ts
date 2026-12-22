@@ -4876,6 +4876,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/map/geoip/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload a GeoIP database file.
+         * @description Streams a `.mmdb`, `.mmdb.gz`, or `.tar.gz` database straight to disk on this node (bounded
+         *     by `[map.geoip] max_size`, never buffered in memory), checks the tree and records, and swaps it
+         *     in atomically. Over-limit uploads are rejected with `413 body_too_large`; invalid files are
+         *     rejected without replacing the database in use. Admin only (never an agent); audited as
+         *     `map.geoip.upload`.
+         */
+        put: operations["upload_geoip"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/map/geoip/update": {
         parameters: {
             query?: never;
@@ -15448,6 +15472,11 @@ export interface components {
         };
         /** @description `GET /api/v1/map/world`: where answers point. */
         MapWorld: {
+            /**
+             * @description REQ: OBS-902 (T26.11) — attribution text for the answering node's active GeoIP provider
+             *     (DB-IP, `MaxMind`, or custom text set for `url`/`file`). Absent when unset.
+             */
+            attribution?: string | null;
             /**
              * @description True when answers are placed (`regions`). False when they can't be: `reason` says why
              *     (`geoip_off`, `geoip_missing`, `address_not_recorded` or `privacy`). With
@@ -29836,6 +29865,70 @@ export interface operations {
             };
             /** @description This node has no GeoIP database (a resolver pod). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    upload_geoip: {
+        parameters: {
+            query?: {
+                /** @description `country` (the default), `city` or `network_owner`. */
+                edition?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Raw `.mmdb`, `.mmdb.gz`, or `.tar.gz` database file. */
+        requestBody: {
+            content: {
+                "application/octet-stream": number[];
+            };
+        };
+        responses: {
+            /** @description The status after the upload. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeoipStatus"];
+                };
+            };
+            /** @description Invalid edition or database file. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node keeps no GeoIP database (a resolver pod). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description GeoIP or the edition is off, not enough free space, or another install is running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `body_too_large`: exceeds `[map.geoip] max_size`. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };

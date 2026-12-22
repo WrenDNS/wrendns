@@ -24,7 +24,7 @@ mod t36_6_hosted_auth;
 /// Records what it was asked for; returns fixed data.
 #[derive(Default)]
 struct Fake {
-    seen: Mutex<Vec<String>>,
+    seen: Arc<Mutex<Vec<String>>>,
     /// REQ: OBS-014 — acknowledged finding IDs.
     acks: Mutex<Vec<String>>,
     /// REQ: OBS-033 — markers written.
@@ -367,6 +367,56 @@ impl Backend for Fake {
         self.geoip_status()
             .ok_or_else(|| Problem::not_found("no database"))
     }
+    fn geoip_upload_begin(
+        &self,
+        edition: &str,
+        announced_bytes: Option<u64>,
+    ) -> Result<Box<dyn crate::GeoipUpload>, Problem> {
+        const FAKE_MAX: u64 = 1024;
+        struct FakeUpload {
+            seen: Arc<Mutex<Vec<String>>>,
+            status: crate::model::GeoipStatus,
+            edition: String,
+            len: u64,
+        }
+        impl crate::GeoipUpload for FakeUpload {
+            fn chunk(&mut self, data: &[u8]) -> Result<(), Problem> {
+                self.len = self.len.saturating_add(data.len() as u64);
+                if self.len > FAKE_MAX {
+                    return Err(Problem::new(
+                        crate::problem::Code::BodyTooLarge,
+                        "too_large: exceeds fake limit",
+                    ));
+                }
+                Ok(())
+            }
+            fn finish(self: Box<Self>) -> Result<crate::model::GeoipStatus, Problem> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("geoip upload {} {}", self.edition, self.len));
+                Ok(self.status)
+            }
+        }
+        if self.geoip.lock().unwrap().is_none() {
+            return Err(Problem::not_found("no database"));
+        }
+        if announced_bytes.is_some_and(|n| n > FAKE_MAX) {
+            return Err(Problem::new(
+                crate::problem::Code::BodyTooLarge,
+                "too_large: exceeds fake limit",
+            ));
+        }
+        let status = self
+            .geoip_status()
+            .ok_or_else(|| Problem::not_found("no database"))?;
+        Ok(Box::new(FakeUpload {
+            seen: Arc::clone(&self.seen),
+            status,
+            edition: edition.to_owned(),
+            len: 0,
+        }))
+    }
     // REQ: OBS-902 (T26.12) - 203.0.113.0/24 is in Amsterdam; 192.0.2.250 stands for "the privacy
     // level is above 0" and 192.0.2.251 for "the budget ran out"; the rest have no entry.
     fn geoip_place(&self, ips: &[std::net::IpAddr]) -> crate::locate::PlaceAnswer {
@@ -410,9 +460,11 @@ impl Backend for Fake {
         if !status.enabled {
             return crate::map::GeoAnswer::default();
         }
+        let attribution = (!status.attribution.is_empty()).then(|| status.attribution.clone());
         if status.state != "ready" {
             return crate::map::GeoAnswer {
                 state: crate::map::GeoState::Missing,
+                attribution,
                 ..crate::map::GeoAnswer::default()
             };
         }
@@ -428,6 +480,7 @@ impl Backend for Fake {
                         .map(|(_, c)| c.clone())
                 })
                 .collect(),
+            attribution,
             ..crate::map::GeoAnswer::default()
         }
     }
@@ -2974,7 +3027,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 283 with AGT-904's /assistant/settings and /assistant/usage (T59.2).
     // 284 with CLD-919's /dns-providers/{name}/records/release (release, the inverse of adopt).
     // 285 with API-906's /companions/origins (#395).
-    assert_eq!(paths.len(), 285);
+    // 286 with OBS-902's PUT /map/geoip/file (T26.11).
+    assert_eq!(paths.len(), 286);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

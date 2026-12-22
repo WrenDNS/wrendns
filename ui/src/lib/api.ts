@@ -533,6 +533,40 @@ export const api = {
   // REQ: OBS-902, API-901 (T26.9) - asks the source for the size and reports the space: nothing is written.
   geoipCheck: (edition?: GeoipEdition) => call<S['GeoipCheck']>('POST', '/map/geoip/check', { body: {}, query: { edition } }),
   geoipDelete: (edition?: GeoipEdition) => del<S['GeoipStatus']>('/map/geoip', { edition }),
+  // REQ: OBS-902, NFR-001 (T26.11) - streamed upload of an .mmdb, .mmdb.gz or .tar.gz file with progress.
+  geoipUpload: (edition: GeoipEdition, file: File, onProgress?: (loaded: number, total: number) => void): Promise<S['GeoipStatus']> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', `/api/v1/map/geoip/file${qs({ edition })}`);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('accept', 'application/json');
+      xhr.setRequestHeader('content-type', 'application/octet-stream');
+      if (csrf) xhr.setRequestHeader('x-csrf-token', csrf);
+      xhr.upload.onprogress = (ev) => {
+        onProgress?.(ev.loaded, ev.lengthComputable ? ev.total : file.size);
+      };
+      xhr.onerror = () => reject(new ApiError({ status: 0, code: 'unavailable', detail: 'cannot reach the server' }));
+      xhr.onabort = () => reject(new ApiError({ status: 0, code: 'unavailable', detail: 'upload cancelled' }));
+      xhr.onload = () => {
+        const text = xhr.responseText ?? '';
+        let json: unknown;
+        try {
+          json = text ? JSON.parse(text) : undefined;
+        } catch {
+          json = undefined;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(json as S['GeoipStatus']);
+          return;
+        }
+        const p = (json ?? {}) as Partial<Problem>;
+        const wait = Number(xhr.getResponseHeader('retry-after'));
+        const err = new ApiError({ ...p, status: xhr.status, detail: p.detail ?? (text || xhr.statusText), retryAfter: wait > 0 ? wait : undefined });
+        if (xhr.status === 401 && err.code === 'unauthorized') onSignedOut?.();
+        reject(err);
+      };
+      xhr.send(file);
+    }),
   // `[map]` as a whole: the GeoIP card reads it and writes it back with its own `geoip` part (an admin's).
   geoipSettings: () => get<S['ConfigEntry']>('/map-settings/default'),
   putGeoipSettings: (body: Record<string, unknown>) => putCfg('/map-settings/default', body),

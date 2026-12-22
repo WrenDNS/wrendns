@@ -116,6 +116,15 @@ Checked against the format's published specification (version 2.0, read 2026-11-
 
 **MaxMind's download** is a `.tar.gz` with the `.mmdb` inside a directory. A minimal reader of `ustar` headers (512-byte blocks, take the one regular file ending in `.mmdb`, refuse links and paths with `..`) is about 120 lines. MaxMind also serves a `.sha256` file for each download (check), which T26.11 verifies.
 
+### What MaxMind's terms and download API showed (T26.11 step 1, 2026-12-22)
+
+- **Product name (rebranding).** MaxMind renamed its free line from *GeoLite2* to *GeoLite* (the terms note that "GeoLite" may be used with the same meaning as "GeoLite2"), while download edition IDs remain `GeoLite2-Country`, `GeoLite2-City`, and `GeoLite2-ASN` (and paid `GeoIP2-Country`, `GeoIP2-City`, `GeoIP2-ISP`). `[map.geoip] maxmind_editions` allows overriding the edition IDs for paid GeoIP2 subscriptions.
+- **Attribution.** The GeoLite End User License Agreement (`https://www.maxmind.com/en/geolite/eula`) requires: *"This product includes GeoLite Data created by MaxMind, available from https://www.maxmind.com."* (GeoLite2 wording is also accepted.) This is the default attribution when `provider = "maxmind"` and `[map.geoip] attribution` is unset.
+- **Retention of old copies.** The GeoLite EULA requires destroying older versions of the database within **thirty (30) days** following release of the updated database (and immediately upon licence termination). Deleting a MaxMind `.prev` copy once the replacement has served for **7 days** (regardless of `keep_previous`) stays strictly inside that 30-day limit.
+- **Daily download limit.** Free GeoLite accounts are capped at **30 database downloads per day**; exceeding it returns `HTTP 429`, mapped to `rate_limited` with exponential backoff.
+- **Direct download URL and checksum.** Current permalinks are `https://download.maxmind.com/geoip/databases/<edition_id>/download?suffix=tar.gz` and `?suffix=tar.gz.sha256`, authenticated with HTTP Basic Auth (`account_id:license_key`). `download.maxmind.com` responds with a `302` redirect to object storage (Cloudflare R2); the HTTP client **strips `Authorization` permanently** on any cross-origin redirect so credentials are never forwarded. The `.sha256` body is `<64 hex>  <filename>\n`.
+
+
 ## 3. Large files without memory
 
 ### The download

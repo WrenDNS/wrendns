@@ -20,8 +20,8 @@ use tracing::{debug, info, warn};
 use wrendns_config::Config;
 
 pub use self::http::{
-    BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response, Streamed,
-    SystemResolver, is_link_local_or_metadata,
+    BasicAuth, BodyInfo, BodySink, BodyStream, Client, Conditional, HttpError, Resolve, Response,
+    Streamed, SystemResolver, is_link_local_or_metadata,
 };
 pub use self::store::{ListMeta, Store, content_hash, count_lines};
 

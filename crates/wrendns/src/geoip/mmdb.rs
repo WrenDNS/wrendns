@@ -1148,9 +1148,23 @@ impl Mmdb {
     /// the records of a fixed set of addresses are decoded (a valid tree over garbage data is
     /// refused), and `database_type` must contain `kind` (a city file under the ASN name is
     /// refused). The word is compared without case.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "tests and single-kind checks call this wrapper over verify_records_any"
+        )
+    )]
     pub(crate) fn verify_records(&self, kind: &str) -> Result<(), Error> {
+        self.verify_records_any(&[kind])
+    }
+
+    /// REQ: OBS-902 (T26.11) - like [`Self::verify_records`], accepting any of `kinds` in
+    /// `database_type` (case-insensitive) so `MaxMind`, DB-IP, and custom MMDB editions all pass
+    /// while mismatched editions are still refused.
+    pub(crate) fn verify_records_any(&self, kinds: &[&str]) -> Result<(), Error> {
         let ty = self.meta.database_type.to_ascii_lowercase();
-        if !ty.contains(&kind.to_ascii_lowercase()) {
+        if !kinds.iter().any(|k| ty.contains(&k.to_ascii_lowercase())) {
             return Err(Error::BadMetadata);
         }
         let mut pages = Pages::new();

@@ -3069,6 +3069,14 @@ impl Backend for Federated {
     fn geoip_delete(&self, edition: &str) -> Result<wrendns_api::model::GeoipStatus, Problem> {
         self.local.geoip_delete(edition)
     }
+    // REQ: OBS-902, NFR-001 (T26.11) - uploads go straight to the node that serves the request.
+    fn geoip_upload_begin(
+        &self,
+        edition: &str,
+        announced_bytes: Option<u64>,
+    ) -> Result<Box<dyn wrendns_api::GeoipUpload>, Problem> {
+        self.local.geoip_upload_begin(edition, announced_bytes)
+    }
     fn geoip_locate(&self, ips: &[std::net::IpAddr]) -> wrendns_api::map::GeoAnswer {
         self.local.geoip_locate(ips)
     }
