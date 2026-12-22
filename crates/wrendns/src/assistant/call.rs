@@ -6,8 +6,8 @@
 //! retried twice after `retry-after`, each retry reserving again; nothing else is retried. The
 //! month's and the day's reservation reads the input twice and writes the output twice (a refusal
 //! fallback bills its own passes, [`price::INPUT_PASSES`] and [`price::OUTPUT_PASSES`]), a
-//! failure after the request was sent keeps the whole reservation (it may have been billed), and
-//! a cancelled call settles its reservation as a cut stream.
+//! failure after the request was sent or a cancelled call settles from observed partial usage
+//! when reported and otherwise keeps the whole reservation (it may have been billed).
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -114,15 +114,19 @@ pub(crate) struct Done {
     pub attempts: u32,
 }
 
-/// REQ: AGT-904 (design section 9) - an open reservation that is closed whatever happens: settled
-/// or released by the call, or, when the call's future is dropped (the person pressed Stop, the
-/// browser went away), settled as a cut stream is (the whole reservation charged: the request may
-/// have been sent and billed). Without it a cancelled call would hold its reservation until the
-/// node restarts.
+/// Sentinel stored in `observed` before the stream reports any usage.
+const UNOBSERVED: u64 = u64::MAX;
+
+/// REQ: AGT-904 (design section 9, #367) - an open reservation that is closed whatever happens:
+/// settled or released by the call, or, when the call's future is dropped (the person pressed Stop,
+/// the browser went away), settled from the usage observed so far if the stream reported any, else
+/// at the whole reservation (the request may have been sent and billed). Without it a cancelled call
+/// would hold its reservation until the node restarts.
 struct Held<'a> {
     books: &'a Mutex<Books>,
     book: Option<Book>,
     now: &'a (dyn Fn() -> i64 + Send + Sync),
+    observed: &'a std::sync::atomic::AtomicU64,
 }
 
 impl Held<'_> {
@@ -142,7 +146,9 @@ impl Held<'_> {
 impl Drop for Held<'_> {
     fn drop(&mut self) {
         if let Some(b) = self.book.take() {
-            lock(self.books).settle((self.now)(), b, None);
+            let seen = self.observed.load(std::sync::atomic::Ordering::Acquire);
+            let cost = (seen != UNOBSERVED).then_some(seen);
+            lock(self.books).settle((self.now)(), b, cost);
         }
     }
 }
@@ -174,13 +180,21 @@ pub(crate) async fn call(
         let book = lock(books)
             .reserve(now(), &plan.person, worst, plan.caps)
             .map_err(Failure::Refused)?;
+        let observed = std::sync::atomic::AtomicU64::new(UNOBSERVED);
         let held = Held {
             books,
             book: Some(book),
             now,
+            observed: &observed,
         };
         match client
-            .send(key, plan.body.clone(), plan.deadline, on_event)
+            .send(
+                key,
+                plan.body.clone(),
+                plan.deadline,
+                Some(&observed),
+                on_event,
+            )
             .await
         {
             Ok(message) => {
@@ -211,7 +225,11 @@ pub(crate) async fn call(
             }
             Err(e) => {
                 let charged = if e.maybe_billed() {
-                    held.settle(None)
+                    let cost = e
+                        .partial()
+                        .filter(|m| m.has_usage())
+                        .map(|m| price::response_cost(&m.model, &m.usage, &m.iterations).nanos);
+                    held.settle(cost)
                 } else {
                     held.release();
                     0

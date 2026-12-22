@@ -1330,7 +1330,7 @@
           "default": "claude-sonnet-5-5"
         },
         "monthly_cap_usd": {
-          "description": "The cluster's monthly spending cap in US dollars (no default: an admin sets one to switch\nthe assistant on, Q10). Warning at 80 %, new calls refused at 100 %.",
+          "description": "The cluster's monthly spending cap in US dollars (no default: an admin sets one to switch\nthe assistant on, Q10). Warning at 80 %, new calls refused at 100 %. Until the persisted\ncluster-wide ledger lands, caps are enforced per node in memory (each node may spend up to\nthe cap and restarts reset its count).",
           "type": [
             "number",
             "null"

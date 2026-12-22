@@ -471,4 +471,27 @@ mod tests {
         ));
         assert!(al.reserve(NOW, "bob", DOLLAR, tight).is_ok());
     }
+
+    #[test]
+    fn agt_904_local_allowance_below_one_reservation_is_refused() {
+        let mut al = Allowance::default();
+        // $5 monthly cap -> 10% allowance is $0.50, below one $0.825 reservation.
+        let five = Caps {
+            month: 5 * DOLLAR,
+            day: 2 * DOLLAR,
+        };
+        let reservation = 825 * DOLLAR / 1_000;
+        let r = al.reserve(NOW, "ann", reservation, five).unwrap_err();
+        assert!(
+            matches!(
+                r,
+                Refusal::Allowance {
+                    allowance,
+                    used: 0,
+                    ..
+                } if allowance == DOLLAR / 2
+            ),
+            "{r:?}"
+        );
+    }
 }

@@ -104,8 +104,18 @@ if render "${on[@]}" --set cmdb.nodeUrl=node-a:8443 >/dev/null 2>&1; then
 else
   echo "ok:   the schema refuses a node address without a scheme"
 fi
+# REQ: DSC-918 (#367) - with networkPolicy.enabled and apiFrom set, this release's CMDB companion
+# pod is still allowed to pull from the node API.
+np=(--set networkPolicy.enabled=true --set "networkPolicy.apiFrom={10.0.0.0/8}")
+check "networkPolicy: allows CMDB companion pod on apiFrom" yes "app.kubernetes.io/component: cmdb" "${on[@]}" "${np[@]}"
+if out=$(render "${on[@]}" "${np[@]}") && grep -A3 "podSelector:" <<<"$out" | grep -q "app.kubernetes.io/component: cmdb"; then
+  echo "ok:   networkPolicy: podSelector targets CMDB companion"
+else
+  echo "FAIL: networkPolicy: no podSelector targeting CMDB companion"
+  fail=1
+fi
 # Lint, on and with scaled mode (the DNS Service there selects by the node's pod labels).
-for extra in "" "--set mode=scaled" "--set cmdb.tls.existingSecret=cmdb-tls"; do
+for extra in "" "--set mode=scaled" "--set cmdb.tls.existingSecret=cmdb-tls" "--set networkPolicy.enabled=true --set networkPolicy.apiFrom={10.0.0.0/8}"; do
   # shellcheck disable=SC2086
   if helm lint "$chart" --strict "${on[@]}" $extra >/dev/null; then
     echo "ok:   helm lint --strict cmdb.enabled=true $extra"

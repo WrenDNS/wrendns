@@ -86,6 +86,14 @@
       out.push(`one conversation's budget is below one call on Claude Opus 5.5 ($${view.status.conversationFloorUsd.toFixed(2)})`);
     return out;
   });
+  /** REQ: AGT-904 (#367) — warn when the 10% offline allowance is smaller than one reservation. */
+  const allowanceBelowFloor = $derived.by(() => {
+    if (!view || !draft || !draft.enabled) return null;
+    const floor = view.status.callFloorUsd;
+    const cap = txt(draft.monthly_cap_usd) ? Number(draft.monthly_cap_usd) : null;
+    if (cap == null || cap < floor || cap * 0.1 >= floor) return null;
+    return { cap, allowance: cap * 0.1, floor, minCap: floor * 10 };
+  });
   const remoteDirty = $derived(!!view && (remoteChat !== view.status.remoteChat || remoteApprove !== view.status.remoteApprove));
 
   const editable = $derived(view?.canEdit === true);
@@ -201,6 +209,13 @@
     {#if floorProblems.length}
       <div class="notice warn small" role="status" data-testid="assistant-floor-warning">
         Every call would be refused: {floorProblems.join('; ')}.
+      </div>
+    {/if}
+    {#if allowanceBelowFloor}
+      <div class="notice small" role="note" data-testid="assistant-allowance-note">
+        With a monthly cap below ${allowanceBelowFloor.minCap.toFixed(2)}, this node's 10 % offline allowance
+        (${allowanceBelowFloor.allowance.toFixed(2)}) is smaller than one call's reservation
+        ({usd(allowanceBelowFloor.floor)}), so calls pause while the primary is unreachable.
       </div>
     {/if}
     {#if view.setByFile.length}

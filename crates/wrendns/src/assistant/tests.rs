@@ -635,12 +635,21 @@ async fn agt_904_the_response_bound_counts_block_starts_and_blocks() {
 #[tokio::test]
 async fn agt_904_a_cut_stream_keeps_its_reservation() {
     let mut s = text_reply("claude-sonnet-5-5", "partial", 10, 10);
-    s.truncate(4); // no content_block_stop, message_delta or message_stop
-    let f = Fake::start(KEY, vec![Reply::Sse(s)]).await;
+    s.truncate(4); // message_start reported usage (10 in, 1 out), then cut before message_stop
+    let f = Fake::start(KEY, vec![Reply::Sse(s), Reply::Sse(Vec::new())]).await;
     let books = Mutex::new(Books::default());
     let p = plan(roomy());
+    let partial_cost = price::response_cost(
+        "claude-sonnet-5-5",
+        &price::Usage {
+            input_tokens: 10,
+            output_tokens: 1,
+            ..price::Usage::default()
+        },
+        &[],
+    )
+    .nanos;
     let r = run(&f, &books, &p).await.unwrap_err();
-    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
     let Failure::Call {
         error: CallError::Cut { partial, .. },
         charged,
@@ -649,9 +658,21 @@ async fn agt_904_a_cut_stream_keeps_its_reservation() {
         panic!("{r:?}")
     };
     assert_eq!(partial.content[0]["text"], "partial");
-    assert_eq!(*charged, worst, "the whole reservation is kept");
-    assert_eq!(spent(&books), (worst, 0));
+    assert_eq!(
+        *charged, partial_cost,
+        "settled from observed partial usage"
+    );
+    assert_eq!(spent(&books), (partial_cost, 0));
     assert_eq!(f.count(), 1, "a cut stream is not retried");
+    // A cut before any usage event still keeps the full reservation.
+    let books2 = Mutex::new(Books::default());
+    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
+    let r2 = run(&f, &books2, &p).await.unwrap_err();
+    let Failure::Call { charged: c2, .. } = r2 else {
+        panic!("{r2:?}")
+    };
+    assert_eq!(c2, worst, "no usage seen: the whole reservation is kept");
+    assert_eq!(spent(&books2), (worst, 0));
 }
 
 #[tokio::test]
@@ -964,21 +985,38 @@ async fn agt_904_in_flight_reservations_count_and_a_cancelled_call_settles() {
     let books = std::sync::Arc::new(Mutex::new(Books::default()));
     let p = plan(roomy());
     let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
+    let partial_cost = price::response_cost(
+        "claude-sonnet-5-5",
+        &price::Usage {
+            input_tokens: 10,
+            output_tokens: 1,
+            ..price::Usage::default()
+        },
+        &[],
+    )
+    .nanos;
+    let saw_start = std::sync::Arc::new(tokio::sync::Notify::new());
     let task = {
-        let (c, b, p) = (client(&f), std::sync::Arc::clone(&books), p.clone());
+        let (c, b, p, n) = (
+            client(&f),
+            std::sync::Arc::clone(&books),
+            p.clone(),
+            std::sync::Arc::clone(&saw_start),
+        );
         tokio::spawn(async move {
             let k = key();
             let now = || NOW;
-            let mut on = |_: &super::sse::Event| {};
+            let mut on = |ev: &super::sse::Event| {
+                if ev.event == "message_start" {
+                    n.notify_one();
+                }
+            };
             call(&c, &k, &b, &p, &now, &mut on).await
         })
     };
-    for _ in 0..500 {
-        if f.count() == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), saw_start.notified())
+        .await
+        .expect("saw message_start");
     assert_eq!(
         spent(&books),
         (0, worst),
@@ -1009,12 +1047,42 @@ async fn agt_904_in_flight_reservations_count_and_a_cancelled_call_settles() {
     );
     b.caps.month = 2 * worst;
     let other = run(&f, &books, &b).await.unwrap().cost.nanos;
-    // Stop: the first call's future is dropped mid-stream.
+    // Stop after message_start: settled at reported partial usage; nothing stays reserved.
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     assert_eq!(
         spent(&books),
-        (worst + other, 0),
-        "the cancelled call was settled at its reservation; nothing stays reserved"
+        (partial_cost + other, 0),
+        "the cancelled call settled from observed partial usage; nothing stays reserved"
+    );
+}
+
+#[tokio::test]
+async fn agt_904_cancelled_call_before_usage_keeps_reservation() {
+    let f = Fake::start(KEY, vec![Reply::Stall(Vec::new())]).await;
+    let books = std::sync::Arc::new(Mutex::new(Books::default()));
+    let p = plan(roomy());
+    let worst = price::reservation(price::estimate_tokens(p.body.len()), p.max_tokens);
+    let task = {
+        let (c, b, p) = (client(&f), std::sync::Arc::clone(&books), p.clone());
+        tokio::spawn(async move {
+            let k = key();
+            let now = || NOW;
+            let mut on = |_: &super::sse::Event| {};
+            call(&c, &k, &b, &p, &now, &mut on).await
+        })
+    };
+    for _ in 0..500 {
+        if f.count() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        spent(&books),
+        (worst, 0),
+        "no usage seen before cancellation: the full reservation is kept"
     );
 }
