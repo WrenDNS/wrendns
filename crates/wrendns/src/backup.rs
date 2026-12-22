@@ -505,6 +505,8 @@ fn write_into(
                 "DELETE FROM secrets",
                 "DELETE FROM secrets_shadow",
                 "DELETE FROM meta WHERE key = 'secrets_stamp'",
+                // REQ: AGT-901 (T59.3; design section 6.3) — conversations stay on the node only.
+                "DELETE FROM assistant_conversations",
             ][..],
         ),
         ("rollups.db", &[][..]),
