@@ -292,16 +292,22 @@ fn router_lease_names(
     let mut hostname = l.hostname.clone();
     let mut client_name = device_name(src, l.ip.to_ipv6_mapped().octets());
     let mut stale_router_name = None;
-    let from_ha = l.router.as_deref().is_some_and(|name| {
-        routers
-            .iter()
-            .any(|r| r.kind == wrendns_config::RouterKind::HomeAssistant && r.name.as_str() == name)
-    });
     if !l.offline
-        && !from_ha
+        && let Some(inv) = inv
         && let Some(mac) = crate::discovery::sources::parse_mac(&l.mac)
+        && let Some(entry) = inv.get(&crate::discovery::inventory::Key::Mac(mac))
+        && let Some(stale) = entry.stale_router_name()
+        && l.hostname
+            .as_deref()
+            .is_some_and(|h| crate::discovery::inventory::same_name(h, &stale.router.label))
     {
-        let configured = clients.by_exact_mac(mac).is_some()
+        let from_ha = l.router.as_deref().is_some_and(|name| {
+            routers.iter().any(|r| {
+                r.kind == wrendns_config::RouterKind::HomeAssistant && r.name.as_str() == name
+            })
+        });
+        let configured = from_ha
+            || clients.by_exact_mac(mac).is_some()
             || clients
                 .client(clients.identify(
                     IpAddr::V4(l.ip),
@@ -311,14 +317,7 @@ fn router_lease_names(
                     &src.pipeline.workloads,
                 ))
                 .is_some();
-        if !configured
-            && let Some(inv) = inv
-            && let Some(entry) = inv.get(&crate::discovery::inventory::Key::Mac(mac))
-            && let Some(stale) = entry.stale_router_name()
-            && l.hostname
-                .as_deref()
-                .is_some_and(|h| crate::discovery::inventory::same_name(h, &stale.router.label))
-        {
+        if !configured {
             let superseded_by = match stale.shown.kind {
                 crate::discovery::inventory::NameKind::DhcpHostname => "dhcp",
                 _ => "mdns",

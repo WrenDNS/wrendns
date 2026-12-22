@@ -1076,6 +1076,11 @@ impl Inventory {
     }
 
     /// REQ: DSC-925 (T44.7) - explicitly confirms an entry's router name(s) at `at`.
+    ///
+    /// This is the persisted explicit-confirmation seam for T25.12 (device-page confirmation) and
+    /// T44.3b (verified gateway write). Routine router polls intentionally leave `confirmed`
+    /// unchanged because UniFi and OPNsense carry no per-name modification timestamp; confirming on
+    /// routine polls would clear the stale mark after one poll cycle.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn confirm_router_name(&mut self, key: &Key, at: u64) -> bool {
         let Some(e) = self.entries.get_mut(key) else {

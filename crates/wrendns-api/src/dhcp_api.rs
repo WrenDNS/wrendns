@@ -456,11 +456,14 @@ pub fn hash_hostname(name: &str) -> String {
 /// Applies `docs/design/dhcp.md` section 9.1 privacy shaping to lease rows.
 ///
 /// - Level 0: returns all rows unchanged.
-/// - Level 1: hashes `hostname` (and `client_name` on own `source == "dhcp"` rows) with the
-///   cluster privacy key; MACs and IP addresses remain clear.
+/// - Level 1: hashes `hostname` (and `client_name` on own `source == "dhcp"` rows, and `hostname`,
+///   `client_name`, and `stale_router_name.name` whenever `stale_router_name` is set, for both
+///   `"dhcp"` and `"mdns"`) with the cluster privacy key; MACs and IP addresses remain clear.
 /// - Level 2+: strips host names everywhere on `source == "dhcp"` rows (and never exposes a DNS
-///   name); for non-admins, removes per-lease `source == "dhcp"` rows so viewers/operators see
-///   only per-pool counts from `/api/v1/dhcp/status`.
+///   name) and strips `hostname`, `client_name`, and `stale_router_name` whenever
+///   `stale_router_name` is set (for both `"dhcp"` and `"mdns"`); for non-admins, removes
+///   per-lease `source == "dhcp"` rows so viewers/operators see only per-pool counts from
+///   `/api/v1/dhcp/status`.
 pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -> Vec<DhcpLease> {
     match privacy_level {
         0 => leases,
@@ -471,13 +474,12 @@ pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -
                     l.hostname = l.hostname.as_deref().map(hash_hostname);
                     l.client_name = l.client_name.as_deref().map(hash_hostname);
                     l.dns_name = None;
-                } else if l
-                    .stale_router_name
-                    .as_ref()
-                    .is_some_and(|s| s.superseded_by == "dhcp")
-                {
+                } else if l.stale_router_name.is_some() {
                     l.hostname = l.hostname.as_deref().map(hash_hostname);
                     l.client_name = l.client_name.as_deref().map(hash_hostname);
+                }
+                if let Some(s) = l.stale_router_name.as_mut() {
+                    s.name = hash_hostname(&s.name);
                 }
                 l
             })
@@ -493,11 +495,7 @@ pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -
                     l.client_name = None;
                     l.dns_name = None;
                     l.stale_router_name = None;
-                } else if l
-                    .stale_router_name
-                    .as_ref()
-                    .is_some_and(|s| s.superseded_by == "dhcp")
-                {
+                } else if l.stale_router_name.is_some() {
                     l.hostname = None;
                     l.client_name = None;
                     l.stale_router_name = None;
@@ -736,40 +734,59 @@ mod tests {
         }
     }
 
-    /// REQ: DSC-925 (T44.7) — when a router lease shows a newer DHCP hostname in place of a stale
-    /// router name, level 1 hashes the hostname and level 2+ strips hostname, `client_name`, and
-    /// `stale_router_name`.
+    /// REQ: DSC-925 (T44.7) — when a router lease shows a newer DHCP hostname or mDNS name in
+    /// place of a stale router name, level 1 hashes `hostname`, `client_name`, and
+    /// `stale_router_name.name`, and level 2+ strips all three for both admins and non-admins.
     #[test]
     fn dsc_925_shape_leases_stale_dhcp_privacy() {
         wrendns_telemetry::event::set_privacy_key([7u8; 32]);
-        let router_row = DhcpLease {
-            mac: "00:11:22:33:44:55".into(),
-            ip: "192.0.2.44".into(),
-            hostname: Some("new-nas".into()),
-            client_name: Some("new-nas".into()),
-            expires_unix_seconds: 0,
-            source: "router".into(),
-            router: Some("udm".into()),
-            dns_name: None,
-            offline: false,
-            ipv6: Vec::new(),
-            reserved: false,
-            node: None,
-            state: None,
-            stale_router_name: Some(crate::model::StaleRouterName {
-                name: "old-nas".into(),
+        for superseded_by in ["dhcp", "mdns"] {
+            let router_row = DhcpLease {
+                mac: "00:11:22:33:44:55".into(),
+                ip: "192.0.2.44".into(),
+                hostname: Some("new-nas".into()),
+                client_name: Some("new-nas".into()),
+                expires_unix_seconds: 0,
+                source: "router".into(),
                 router: Some("udm".into()),
-                confirmed_at: Some(100),
-                superseded_by: "dhcp".into(),
-            }),
-        };
-        let l1 = shape_leases(vec![router_row.clone()], 1, false);
-        assert_eq!(l1[0].hostname, Some(hash_hostname("new-nas")));
-        assert_eq!(l1[0].client_name, Some(hash_hostname("new-nas")));
-        assert!(l1[0].stale_router_name.is_some());
-        let l2 = shape_leases(vec![router_row], 2, true);
-        assert_eq!(l2[0].hostname, None);
-        assert_eq!(l2[0].client_name, None);
-        assert_eq!(l2[0].stale_router_name, None);
+                dns_name: None,
+                offline: false,
+                ipv6: Vec::new(),
+                reserved: false,
+                node: None,
+                state: None,
+                stale_router_name: Some(crate::model::StaleRouterName {
+                    name: "old-nas".into(),
+                    router: Some("udm".into()),
+                    confirmed_at: Some(100),
+                    superseded_by: superseded_by.into(),
+                }),
+            };
+            let l1 = shape_leases(vec![router_row.clone()], 1, false);
+            assert_eq!(
+                l1[0].hostname,
+                Some(hash_hostname("new-nas")),
+                "{superseded_by}"
+            );
+            assert_eq!(
+                l1[0].client_name,
+                Some(hash_hostname("new-nas")),
+                "{superseded_by}"
+            );
+            assert_eq!(
+                l1[0].stale_router_name.as_ref().map(|s| s.name.as_str()),
+                Some(hash_hostname("old-nas").as_str()),
+                "{superseded_by}"
+            );
+            for is_admin in [true, false] {
+                let l2 = shape_leases(vec![router_row.clone()], 2, is_admin);
+                assert_eq!(l2[0].hostname, None, "{superseded_by} admin={is_admin}");
+                assert_eq!(l2[0].client_name, None, "{superseded_by} admin={is_admin}");
+                assert_eq!(
+                    l2[0].stale_router_name, None,
+                    "{superseded_by} admin={is_admin}"
+                );
+            }
+        }
     }
 }
