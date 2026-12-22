@@ -177,6 +177,11 @@ fn answer_at(cluster: &Cluster, peer: &str, body: &[u8], now: u64) -> Result<Vec
         cluster.identity.save_ballot(&b)?;
     }
     drop(guard);
+    // REQ: CLU-005 (#39) — demote `cluster.role` immediately after releasing `election` lock so a
+    // restarted primary doesn't keep advertising its stale epoch/role after granting a newer vote.
+    if reply.granted && !ask.pre && ask.epoch > cluster.role().1 {
+        cluster.observe_peer_epoch(peer, ask.epoch);
+    }
     if reply.granted && !ask.pre && voted {
         cluster.note_vote(&ask.candidate, ask.epoch);
     }
@@ -374,6 +379,7 @@ fn store_or_withhold(
 }
 
 /// One turn of the election, under its lock: returns what to send and do.
+#[allow(clippy::too_many_lines)] // one election turn: reload, elector init, observe, reply, tick, view, fence
 fn step(
     cluster: &Cluster,
     id: &Identity,
@@ -478,7 +484,11 @@ fn step(
         .map(|m| m.epoch)
         .fold(cluster.role().1, u64::max);
     let mut outs = el.observe(seen, now);
+    let mut fence_from = None;
     if let Some((from, r)) = reply {
+        if r.epoch > cluster.role().1 {
+            fence_from = Some((from.clone(), r.epoch));
+        }
         cluster.note_voter_reply(&from, r.granted, r.epoch);
         outs.extend(el.on_reply(&from, &r, now));
         // REQ: CLU-005 (ADR-1130, 3b) - the grant times on the election clock, which the choice of
@@ -517,6 +527,11 @@ fn step(
         fallback_since_ms: fb_since,
         fallback_heard_epoch: fb_epoch,
     });
+    // REQ: CLU-005 (#39) — release `election` lock before `observe_peer_epoch` (which acquires it).
+    drop(guard);
+    if let Some((peer, epoch)) = fence_from {
+        cluster.observe_peer_epoch(&peer, epoch);
+    }
     outs
 }
 

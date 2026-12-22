@@ -608,3 +608,57 @@ fn clu_005_a_win_without_the_cluster_key_steps_down_and_is_in_the_timeline() {
     );
     drop(dirs);
 }
+
+// REQ: CLU-005 (#39) — both a higher-epoch rejected vote reply in `step` and a granted
+// higher-epoch vote ask in `answer_at` immediately demote `cluster.role` (without deadlocking).
+#[test]
+fn clu_005_higher_epoch_vote_reply_and_ask_demote_cluster_role() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let primary = first_node(dirs[0].path());
+    let via = primary.meta.node_id.clone();
+    let eligible = joined(&primary, dirs[1].path(), Kind::Eligible, Some(&via));
+    let _witness = joined(&primary, dirs[2].path(), Kind::Witness, Some(&via));
+    let reg = primary.registry();
+    primary.save_failover("auto").unwrap();
+    eligible.save_registry(&reg).unwrap();
+    eligible.save_failover("auto").unwrap();
+
+    let pc = Cluster::new(primary.reload(), "0.1.0");
+    pc.set_role(Role::Primary, 3).unwrap();
+    let id = pc.identity.reload();
+    let mut state = PrimaryState::default();
+    step(&pc, &id, None, 1_000, &mut state);
+    let reply = Reply {
+        round: 1,
+        granted: false,
+        epoch: 7,
+    };
+    step(
+        &pc,
+        &id,
+        Some((eligible.meta.node_id.clone(), reply)),
+        2_000,
+        &mut state,
+    );
+    assert_eq!(pc.role(), (Role::Replica, 7));
+
+    let vc = Cluster::new(eligible.reload(), "0.1.0");
+    vc.set_role(Role::Primary, 3).unwrap();
+    let vid = vc.identity.reload();
+    let mut vstate = PrimaryState::default();
+    step(&vc, &vid, None, 1_000, &mut vstate);
+    let ask = serde_json::to_vec(&Ask {
+        epoch: 9,
+        candidate: via.clone(),
+        round: 9,
+        pre: false,
+        applied: (3, 0),
+        fallback: None,
+    })
+    .unwrap();
+    let reply: Reply =
+        serde_json::from_slice(&answer_at(&vc, &via, &ask, 3_000 + LEASE_MS).unwrap()).unwrap();
+    assert!(reply.granted);
+    assert_eq!(vc.role(), (Role::Replica, 9));
+    drop(dirs);
+}
