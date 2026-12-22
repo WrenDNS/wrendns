@@ -1353,3 +1353,280 @@ fn dsc_001_ops_008_dhcp_source_is_class_1_and_skips_probe_mac() {
     );
     assert!(!inv.snmp_eligible_address(IpAddr::V4(live_ip)));
 }
+
+fn ptr_query(qname: &str, dnssec_ok: bool) -> Vec<u8> {
+    use wrendns_proto::{NameBuf, rtype};
+    let wire = NameBuf::from_presentation(qname).unwrap();
+    let mut msg = vec![
+        0x12,
+        0x34,
+        0x01,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        u8::from(dnssec_ok),
+    ];
+    msg.extend_from_slice(wire.as_wire());
+    msg.extend_from_slice(&rtype::PTR.to_be_bytes());
+    msg.extend_from_slice(&1u16.to_be_bytes());
+    if dnssec_ok {
+        // Minimal OPT pseudo-record with DO bit set (RFC 3225).
+        msg.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0]);
+    }
+    msg
+}
+
+fn insert_ptr(
+    cache: &wrendns_cache::Cache,
+    qname: &str,
+    target: Option<&str>,
+    rc: u16,
+    ttl: u32,
+    view_do: (u16, bool),
+    now: std::time::Instant,
+) {
+    use wrendns_cache::CacheKey;
+    use wrendns_proto::{NameBuf, ResponseBuilder, parse_query, rtype};
+    let (view, dnssec_ok) = view_do;
+    let req = ptr_query(qname, dnssec_ok);
+    let q = parse_query(&req).unwrap();
+    let mut out = [0u8; 512];
+    let mut b = ResponseBuilder::new(&q, &mut out, rc).unwrap();
+    if let Some(t) = target {
+        let name = NameBuf::from_presentation(t).unwrap();
+        b.answer_rdata(None, rtype::PTR, ttl, name.as_wire())
+            .unwrap();
+    } else if rc == 0 || rc == 3 {
+        let zone = NameBuf::from_presentation("1.168.192.in-addr.arpa.").unwrap();
+        let mut rdata = Vec::new();
+        rdata.extend_from_slice(NameBuf::from_presentation("ns.lan.").unwrap().as_wire());
+        rdata.extend_from_slice(NameBuf::from_presentation("hm.lan.").unwrap().as_wire());
+        for v in [1u32, 3600, 600, 86_400, ttl] {
+            rdata.extend_from_slice(&v.to_be_bytes());
+        }
+        b.authority_rdata(&zone, rtype::SOA, ttl, &rdata).unwrap();
+    }
+    let len = b.finish(None).unwrap();
+    let key = CacheKey::new(&q, q.qname.hash64(1), view);
+    cache
+        .insert(&key, &q, out.get(..len).unwrap(), now)
+        .unwrap();
+}
+
+/// REQ: DSC-925 (T44.8) — fresh cached PTR answers for local IPv4 and IPv6 ULA addresses populate
+/// `dns_ptr` without mutating cache counters, rank above `router_alias` (triggering a conflict
+/// mark), and remain below `local_record`.
+#[test]
+fn dsc_925_ptr_name_from_the_cache() {
+    use crate::discovery::local_names::{LocalNames, ptr_name_from_wire, reverse_name};
+    use wrendns_cache::{Cache, CachePolicy};
+    let cache = Arc::new(Cache::new(CachePolicy::default()));
+    let now_inst = std::time::Instant::now();
+    let v4: IpAddr = "192.168.1.25".parse().unwrap();
+    let v6: IpAddr = "fd00::25".parse().unwrap();
+    let rev4 = reverse_name(v4);
+    let rev6 = reverse_name(v6);
+
+    insert_ptr(
+        &cache,
+        &rev4,
+        Some("z-other.lan."),
+        0,
+        300,
+        (1, true),
+        now_inst,
+    );
+    insert_ptr(
+        &cache,
+        &rev4,
+        Some("printer.lan."),
+        0,
+        300,
+        (0, false),
+        now_inst,
+    );
+    insert_ptr(
+        &cache,
+        &rev6,
+        Some("printer-v6.lan."),
+        0,
+        300,
+        (0, false),
+        now_inst,
+    );
+
+    let mut leases: Leases = HashMap::new();
+    leases.insert(
+        Ipv4Addr::new(192, 168, 1, 25),
+        Lease {
+            mac: "00:11:22:33:44:55".to_owned(),
+            ip: Ipv4Addr::new(192, 168, 1, 25),
+            hostname: Some("old-router-name".to_owned()),
+            expires: 0,
+            router: Some("gateway".to_owned()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    let providers = thread::Providers {
+        routers: Some(Arc::new(ArcSwap::from_pointee(leases))),
+        cache: Some(Arc::clone(&cache)),
+        ..Default::default()
+    };
+    let mut inv = Inventory::new(0);
+    let mut o6 = obs(Source::Router, Some(B), Some("fd00::25"), 100);
+    o6.name = Some((NameKind::RouterAlias, "old-v6".to_owned()));
+    inv.apply(&[o6], 100);
+    thread::tick(&mut inv, &providers, 100);
+
+    let e4 = inv.get(&key_mac(A)).unwrap();
+    assert_eq!(e4.display_name().unwrap().kind, NameKind::DnsPtr);
+    assert_eq!(e4.display_name().unwrap().label, "printer.lan");
+    let (shown, other) = e4
+        .name_conflict()
+        .expect("dns_ptr vs router_alias conflict");
+    assert_eq!(shown.label, "printer.lan");
+    assert_eq!(other.label, "old-router-name");
+
+    let e6 = inv.get(&key_mac(B)).unwrap();
+    assert_eq!(e6.display_name().unwrap().kind, NameKind::DnsPtr);
+    assert_eq!(e6.display_name().unwrap().label, "printer-v6.lan");
+
+    let stats = cache.stats();
+    assert_eq!((stats.hits, stats.misses), (0, 0), "peek must not count");
+
+    // LocalRecord still outranks DnsPtr.
+    let local = LocalNames::from_parts([("local-printer.lan", "A", "192.168.1.25")], []);
+    let with_local = thread::Providers {
+        local_names: Some(Arc::new(ArcSwap::from_pointee(local))),
+        ..providers
+    };
+    thread::tick(&mut inv, &with_local, 160);
+    let e4 = inv.get(&key_mac(A)).unwrap();
+    assert_eq!(e4.display_name().unwrap().kind, NameKind::LocalRecord);
+    assert_eq!(e4.display_name().unwrap().label, "local-printer.lan");
+
+    // Verify compression pointer decoding in PTR RDATA (`host.<qname>` pointer to offset 12).
+    let req = ptr_query("25.1.168.192.in-addr.arpa", false);
+    let mut comp = req.clone();
+    *comp.get_mut(2).unwrap() = 0x81;
+    *comp.get_mut(7).unwrap() = 1;
+    comp.extend_from_slice(&[0xc0, 0x0c, 0, 12, 0, 1, 0, 0, 0, 60, 0, 7, 4]);
+    comp.extend_from_slice(b"host");
+    comp.extend_from_slice(&[0xc0, 0x0c]);
+    assert_eq!(
+        ptr_name_from_wire(&comp).as_deref(),
+        Some("host.25.1.168.192.in-addr.arpa")
+    );
+}
+
+/// REQ: DSC-925 (T44.8) — with no cached PTR answer, the inventory sets no `dns_ptr` name and
+/// sends zero upstream queries.
+#[test]
+fn dsc_925_ptr_no_cached_answer_sends_no_query() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use wrendns_cache::{Cache, CachePolicy};
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_millis(20)))
+        .unwrap();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let (s_cnt, s_done) = (Arc::clone(&seen), Arc::clone(&done));
+    let counter = std::thread::spawn(move || {
+        let mut buf = [0u8; 512];
+        while !s_done.load(Ordering::Acquire) {
+            if sock.recv_from(&mut buf).is_ok() {
+                s_cnt.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+
+    let mut leases: Leases = HashMap::new();
+    leases.insert(
+        Ipv4Addr::new(192, 168, 1, 30),
+        Lease {
+            mac: "00:11:22:33:44:55".to_owned(),
+            ip: Ipv4Addr::new(192, 168, 1, 30),
+            hostname: Some("router-only".to_owned()),
+            expires: 0,
+            router: Some("gateway".to_owned()),
+            offline: false,
+            ipv6: Vec::new(),
+        },
+    );
+    let providers = thread::Providers {
+        routers: Some(Arc::new(ArcSwap::from_pointee(leases))),
+        cache: Some(Arc::new(Cache::new(CachePolicy::default()))),
+        ..Default::default()
+    };
+    let mut inv = Inventory::new(0);
+    thread::tick(&mut inv, &providers, 100);
+    done.store(true, Ordering::Release);
+    counter.join().unwrap();
+
+    assert_eq!(seen.load(Ordering::Acquire), 0);
+    let e = inv.get(&key_mac(A)).unwrap();
+    assert!(e.names.iter().all(|n| n.kind != NameKind::DnsPtr));
+    assert_eq!(e.display_name().unwrap().label, "router-only");
+}
+
+/// REQ: DSC-925 (T44.8) — expired entries, negative responses (NXDOMAIN/NODATA/SERVFAIL), and
+/// non-local addresses (public, loopback) never populate `dns_ptr`.
+#[test]
+fn dsc_925_ptr_expired_and_negative_set_no_name() {
+    use crate::discovery::local_names::{cached_ptrs, reverse_name};
+    use std::time::{Duration, Instant};
+    use wrendns_cache::{Cache, CachePolicy};
+    let cache = Cache::new(CachePolicy::default());
+    let t0 = Instant::now();
+    let expiring: IpAddr = "192.168.1.40".parse().unwrap();
+    let nxd: IpAddr = "192.168.1.41".parse().unwrap();
+    let nodata: IpAddr = "192.168.1.42".parse().unwrap();
+    let servfail: IpAddr = "192.168.1.43".parse().unwrap();
+    let public_ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+
+    insert_ptr(
+        &cache,
+        &reverse_name(expiring),
+        Some("box.lan."),
+        0,
+        30,
+        (0, false),
+        t0,
+    );
+    insert_ptr(&cache, &reverse_name(nxd), None, 3, 300, (0, false), t0);
+    insert_ptr(&cache, &reverse_name(nodata), None, 0, 300, (0, false), t0);
+    insert_ptr(&cache, &reverse_name(servfail), None, 2, 5, (0, false), t0);
+    insert_ptr(
+        &cache,
+        &reverse_name(public_ip),
+        Some("dns.google."),
+        0,
+        300,
+        (0, false),
+        t0,
+    );
+    insert_ptr(
+        &cache,
+        &reverse_name(loopback),
+        Some("localhost."),
+        0,
+        300,
+        (0, false),
+        t0,
+    );
+
+    let all = [expiring, nxd, nodata, servfail, public_ip, loopback];
+    let fresh = cached_ptrs(&all, &cache, t0 + Duration::from_secs(10));
+    assert_eq!(fresh.get(&expiring).map(String::as_str), Some("box.lan"));
+    assert_eq!(fresh.len(), 1, "{fresh:?}");
+
+    let after = cached_ptrs(&all, &cache, t0 + Duration::from_secs(31));
+    assert!(after.is_empty(), "expired PTR must not be used: {after:?}");
+}
