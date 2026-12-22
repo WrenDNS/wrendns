@@ -6009,7 +6009,12 @@ impl Backend for ApiBackend {
         if has_forwarding && self.src.config.load().api.public_url.is_none() {
             return Vec::new();
         }
-        if crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed).is_none() {
+        let Some(verified) =
+            crate::companion_keys::verify_shell_origin(&self.src, host, https, relayed)
+        else {
+            return Vec::new();
+        };
+        if verified.contains('[') {
             return Vec::new();
         }
         crate::companion_keys::shell_origins_of(&self.src, https, relayed)

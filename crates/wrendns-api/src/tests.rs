@@ -3028,7 +3028,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 284 with CLD-919's /dns-providers/{name}/records/release (release, the inverse of adopt).
     // 285 with API-906's /companions/origins (#395).
     // 286 with OBS-902's PUT /map/geoip/file (T26.11).
-    assert_eq!(paths.len(), 286);
+    // 290 with API-912's /companions/self/blocks, /self/blocks/{entry}, /{id}/blocks, and /{id}/blocks/{entry} (T55.2).
+    assert_eq!(paths.len(), 290);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
