@@ -13,8 +13,8 @@ workspace = true
 
 [dependencies]
 # REQ: DNS-004/UPS-002 (T7.8) — DoH over HTTP/3; `02` §7 names h3 and h3-quinn.
-h3 = "0.0.8"
-h3-quinn = { version = "0.0.10", default-features = false }
+h3 = "0.0.9"
+h3-quinn = { version = "0.0.12", default-features = false }
 # REQ: UPS-002 (T7.7) — DoQ upstreams (RFC 9250).
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
