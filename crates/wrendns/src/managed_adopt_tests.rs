@@ -343,8 +343,12 @@ async fn clu_015_the_blob_carries_the_shared_rows() {
     ] {
         assert!(shared.iter().any(|e| e.kind == kind), "{kind}");
     }
-    // The node-managed readers don't see them.
-    assert_eq!(crate::node_managed::parse(&blob).unwrap().len(), 0);
+    // The node-managed readers don't see the shared rows (only the client's name metadata).
+    let nm = crate::node_managed::parse(&blob).unwrap();
+    assert!(
+        nm.iter().all(|e| e.kind == crate::client_names::KIND),
+        "shared rows must not appear in node_managed::parse: {nm:?}"
+    );
 }
 
 /// REQ: CLU-015 (T24.37) — the record of an adoption lives in `state.db` with the rows, so a
