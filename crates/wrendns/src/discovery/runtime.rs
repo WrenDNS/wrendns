@@ -132,6 +132,8 @@ pub(crate) struct Runtime {
     local_names: Arc<ArcSwap<super::local_names::LocalNames>>,
     /// REQ: DSC-925 (T44.8) - read-only handle to the node's DNS cache for filling `dns_ptr`.
     cache: ArcSwap<Option<Arc<wrendns_cache::Cache>>>,
+    /// REQ: DSC-925 (T44.7) - read-only handle to the running inventory snapshot.
+    inventory: ArcSwap<Option<Arc<ArcSwap<super::inventory::Inventory>>>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -158,6 +160,7 @@ impl Default for Runtime {
                 super::local_names::LocalNames::default(),
             )),
             cache: ArcSwap::from_pointee(None),
+            inventory: ArcSwap::from_pointee(None),
         }
     }
 }
@@ -176,6 +179,22 @@ impl Runtime {
     /// REQ: DSC-925 (T44.8) — tells the inventory where the node's DNS cache lives (read-only).
     pub(crate) fn set_cache(&self, cache: Arc<wrendns_cache::Cache>) {
         self.cache.store(Arc::new(Some(cache)));
+    }
+
+    /// REQ: DSC-925 (T44.7) — read-only snapshot of the running inventory, when active here.
+    pub(crate) fn inventory(&self) -> Option<Arc<super::inventory::Inventory>> {
+        self.inventory
+            .load()
+            .as_ref()
+            .as_ref()
+            .map(|s| s.load_full())
+    }
+
+    /// REQ: DSC-925 (T44.7) — sets a static inventory snapshot for unit tests.
+    #[cfg(test)]
+    pub(crate) fn set_inventory_for_tests(&self, inv: super::inventory::Inventory) {
+        self.inventory
+            .store(Arc::new(Some(Arc::new(ArcSwap::from_pointee(inv)))));
     }
 
     /// The status the API shows: enabled, designated, and each worker.
@@ -288,6 +307,7 @@ impl Runtime {
             return;
         }
         if let Some(r) = running.take() {
+            self.inventory.store(Arc::new(None));
             stop_running(r, &self.board, &self.reads);
         }
         self.agents.clear();
@@ -335,6 +355,8 @@ impl Runtime {
         };
         match thread::spawn(data_dir.to_path_buf(), providers) {
             Ok(handle) => {
+                self.inventory
+                    .store(Arc::new(Some(Arc::clone(&handle.shared))));
                 tracing::info!(node = %own.node_id, "network inventory started on this node");
                 *running = Some(Running {
                     handle,
@@ -350,6 +372,7 @@ impl Runtime {
 
     /// Stops the inventory, if it runs (shutdown).
     pub(crate) fn stop(&self) {
+        self.inventory.store(Arc::new(None));
         self.agents.clear();
         self.test_ctx.store(Arc::new(None));
         let r = self

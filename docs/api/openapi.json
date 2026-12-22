@@ -31361,6 +31361,17 @@
             "type": "string",
             "description": "`router` (read from a `[[router]]`) or `mdns` (the name the device announces,\n`[clients] mdns`; no MAC)."
           },
+          "staleRouterName": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StaleRouterName",
+                "description": "REQ: DSC-925 (T44.7) — set on a live router lease whose `router_alias` was contradicted by\na newer DHCP hostname or mDNS name for the same non-randomised MAC."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "state": {
             "type": [
               "string",
@@ -37664,6 +37675,17 @@
                 "source": {
                   "type": "string",
                   "description": "`router` (read from a `[[router]]`) or `mdns` (the name the device announces,\n`[clients] mdns`; no MAC)."
+                },
+                "staleRouterName": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/StaleRouterName",
+                      "description": "REQ: DSC-925 (T44.7) — set on a live router lease whose `router_alias` was contradicted by\na newer DHCP hostname or mDNS name for the same non-randomised MAC."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "state": {
                   "type": [
@@ -47253,6 +47275,40 @@
           "weight": {
             "type": "string",
             "description": "`light` or `heavy`."
+          }
+        }
+      },
+      "StaleRouterName": {
+        "type": "object",
+        "description": "REQ: DSC-925 (T44.7) — a router name (`router_alias`) contradicted by a newer DHCP hostname\nor mDNS name for the same non-randomised MAC.",
+        "required": [
+          "name",
+          "supersededBy"
+        ],
+        "properties": {
+          "confirmedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the router's name was last confirmed (Unix seconds), when known.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "The router's old name."
+          },
+          "router": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `[[router]]` that reported the old name, when known."
+          },
+          "supersededBy": {
+            "type": "string",
+            "description": "What supplied the newer name: `dhcp` or `mdns`."
           }
         }
       },

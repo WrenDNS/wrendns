@@ -3216,6 +3216,27 @@ pub struct DhcpLease {
     /// `abandoned`) for own DHCP leases (`source = "dhcp"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// REQ: DSC-925 (T44.7) — set on a live router lease whose `router_alias` was contradicted by
+    /// a newer DHCP hostname or mDNS name for the same non-randomised MAC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stale_router_name: Option<StaleRouterName>,
+}
+
+/// REQ: DSC-925 (T44.7) — a router name (`router_alias`) contradicted by a newer DHCP hostname
+/// or mDNS name for the same non-randomised MAC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleRouterName {
+    /// The router's old name.
+    pub name: String,
+    /// The `[[router]]` that reported the old name, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<String>,
+    /// When the router's name was last confirmed (Unix seconds), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_at: Option<u64>,
+    /// What supplied the newer name: `dhcp` or `mdns`.
+    pub superseded_by: String,
 }
 
 /// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool configured on a network.
@@ -5369,6 +5390,7 @@ mod dhcp_lease_tests {
             reserved: false,
             node: None,
             state: None,
+            stale_router_name: None,
         };
         let on = serde_json::to_value(lease(true)).expect("serializes");
         let off = serde_json::to_value(lease(false)).expect("serializes");

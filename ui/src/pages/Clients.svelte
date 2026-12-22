@@ -579,7 +579,18 @@
                   <td class="mono"><ClientChip ip={l.ip} onchanged={load} />{#if l.offline}
                       <span class="badge warn" data-testid="offline-badge" title="The router remembers this client but doesn't see it now">offline</span>
                     {/if}</td>
-                  <td class:mono={!!l.hostname && isHashed(l.hostname)}>{l.hostname ?? ''}</td>
+                  <td>
+                    <span class:mono={!!l.hostname && isHashed(l.hostname)}>{l.hostname ?? ''}</span>
+                    {#if l.staleRouterName}
+                      {@const sr = l.staleRouterName}
+                      <!-- REQ: DSC-925 (T44.7) — a router name contradicted by a newer DHCP hostname or mDNS name for the same MAC. -->
+                      <div class="muted small" data-testid="stale-router-name">
+                        <span class="badge warn" data-testid="stale-router-badge">stale</span>
+                        {sr.router ? `Router (${sr.router})` : 'Router'}: <span>{sr.name}</span>{#if sr.confirmedAt} · last confirmed {ago(sr.confirmedAt)}{/if}
+                        <HelpButton id="stale-router-name" />
+                      </div>
+                    {/if}
+                  </td>
                   <td class="mono small" data-testid="dns-name">
                     {#if l.dnsName}
                       {l.dnsName}

@@ -7930,3 +7930,15 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 
 **Consequences.** New users no longer see dead Mullvad preset choices, and nightly `presets-online` checks only live public resolvers. Existing user-configured upstreams pointing at custom URLs are unaffected.
 
+## ADR-1154 — Stale router name detection via `NameKind::DhcpHostname` and explicit confirmation timestamps (Proposed 2026-12-22; DSC-925; GitHub issue #225; M44, T44.7)
+
+**Context.** Issue #225 described a renamed host whose router kept reporting its old alias (`router_alias`) while newer evidence for the same device came from the device itself (DHCP hostname or mDNS). T44.0 added `local_record` and `dns_ptr` above `router_alias` and tracked `changed`/`seen`, but `Source::Dhcp` reused `NameKind::RouterAlias`, routine polls updated `seen` without distinguishing explicit confirmation, and no surface existed to mark a contradicted router alias stale before T25.12 builds the inventory's device page.
+
+**Decision (Proposed).**
+1. Add `NameKind::DhcpHostname` (`dhcp_hostname`, rank 7, `Source::Dhcp`) for WrenDNS's own DHCPv4 lease hostnames. The CMDB observation feed maps `DhcpHostname` to `router_alias` so `wrendns.observation/1` stays unchanged.
+2. Add optional `confirmed: u64` on `NameEntry` (default 0, omitted when zero for backward compatibility with older `inventory.json` files) with `confirmed_at() = changed.max(confirmed)`. A `router_alias` on a non-randomised MAC entry whose only non-history source is the router is marked stale when a `DhcpHostname` or `Mdns` name for the same MAC differs (`same_name` false) and has `changed > router.confirmed_at()`. Strict `>` prevents simultaneous initial observations at the same timestamp from flagging staleness. Routine polls update `seen` only; changing the router's label or setting `name_confirmed` (or calling `Inventory::confirm_router_name`) advances `confirmed_at()` and clears the stale mark.
+3. Expose optional `staleRouterName` (`name`, `router`, `confirmedAt`, `supersededBy`) on `DhcpLease` in `GET /api/v1/dhcp/leases` and show it on **Clients → Discovered** until T25.12 builds the inventory's device list and device page. `dhcp_leases()` skips offline leases, Home Assistant routers, configured `[[client]]` matches, and mismatched router labels; `shape_leases` hashes `hostname` at privacy level 1 and clears `hostname`, `client_name`, and `stale_router_name` at level 2+ when `supersededBy == "dhcp"`.
+
+**Consequences.** Existing `inventory.json` files deserialize cleanly. No hot-path crate is touched. Person-set names (`ClientName`, `HaUser`), `LocalRecord`, `DnsPtr`, and randomised (locally administered) MACs are never displaced by this rule.
+
+

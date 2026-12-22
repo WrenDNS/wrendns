@@ -742,6 +742,7 @@ impl Runtime {
                     reserved,
                     node: Some(snap.node_name.clone()),
                     state: Some(state),
+                    stale_router_name: None,
                 }
             })
             .collect()

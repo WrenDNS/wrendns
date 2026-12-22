@@ -82,8 +82,7 @@ pub(crate) struct Providers {
 
 /// A running inventory thread.
 pub(crate) struct Handle {
-    /// The latest inventory, for readers (the API, T25.12).
-    #[allow(dead_code)] // REQ: DSC-013 — read by the API's device list (T25.12).
+    /// The latest inventory, for readers (DSC-925 T44.7, and the API, T25.12).
     pub(crate) shared: Arc<ArcSwap<Inventory>>,
     /// Set to make the next save follow the one-minute cadence (after an import or `public`).
     #[allow(dead_code)] // REQ: DSC-008 — set by the import path (T25.11).

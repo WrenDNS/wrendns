@@ -471,6 +471,13 @@ pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -
                     l.hostname = l.hostname.as_deref().map(hash_hostname);
                     l.client_name = l.client_name.as_deref().map(hash_hostname);
                     l.dns_name = None;
+                } else if l
+                    .stale_router_name
+                    .as_ref()
+                    .is_some_and(|s| s.superseded_by == "dhcp")
+                {
+                    l.hostname = l.hostname.as_deref().map(hash_hostname);
+                    l.client_name = l.client_name.as_deref().map(hash_hostname);
                 }
                 l
             })
@@ -485,6 +492,15 @@ pub fn shape_leases(leases: Vec<DhcpLease>, privacy_level: u8, is_admin: bool) -
                     l.hostname = None;
                     l.client_name = None;
                     l.dns_name = None;
+                    l.stale_router_name = None;
+                } else if l
+                    .stale_router_name
+                    .as_ref()
+                    .is_some_and(|s| s.superseded_by == "dhcp")
+                {
+                    l.hostname = None;
+                    l.client_name = None;
+                    l.stale_router_name = None;
                 }
                 Some(l)
             })
@@ -600,6 +616,7 @@ mod tests {
             reserved,
             node: Some("node-a".into()),
             state: Some("active".into()),
+            stale_router_name: None,
         }
     }
 
@@ -717,5 +734,42 @@ mod tests {
             assert_ne!(shaped[0].source, "inventory");
             assert_ne!(shaped[0].source, "cmdb");
         }
+    }
+
+    /// REQ: DSC-925 (T44.7) — when a router lease shows a newer DHCP hostname in place of a stale
+    /// router name, level 1 hashes the hostname and level 2+ strips hostname, `client_name`, and
+    /// `stale_router_name`.
+    #[test]
+    fn dsc_925_shape_leases_stale_dhcp_privacy() {
+        wrendns_telemetry::event::set_privacy_key([7u8; 32]);
+        let router_row = DhcpLease {
+            mac: "00:11:22:33:44:55".into(),
+            ip: "192.0.2.44".into(),
+            hostname: Some("new-nas".into()),
+            client_name: Some("new-nas".into()),
+            expires_unix_seconds: 0,
+            source: "router".into(),
+            router: Some("udm".into()),
+            dns_name: None,
+            offline: false,
+            ipv6: Vec::new(),
+            reserved: false,
+            node: None,
+            state: None,
+            stale_router_name: Some(crate::model::StaleRouterName {
+                name: "old-nas".into(),
+                router: Some("udm".into()),
+                confirmed_at: Some(100),
+                superseded_by: "dhcp".into(),
+            }),
+        };
+        let l1 = shape_leases(vec![router_row.clone()], 1, false);
+        assert_eq!(l1[0].hostname, Some(hash_hostname("new-nas")));
+        assert_eq!(l1[0].client_name, Some(hash_hostname("new-nas")));
+        assert!(l1[0].stale_router_name.is_some());
+        let l2 = shape_leases(vec![router_row], 2, true);
+        assert_eq!(l2[0].hostname, None);
+        assert_eq!(l2[0].client_name, None);
+        assert_eq!(l2[0].stale_router_name, None);
     }
 }

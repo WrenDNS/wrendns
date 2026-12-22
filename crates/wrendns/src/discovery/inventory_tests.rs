@@ -1014,6 +1014,7 @@ fn dsc_008_entry_size_at_caps() {
                 origin: Some("gateway".to_owned()),
                 changed: 1,
                 seen: 1,
+                confirmed: 0,
             });
         }
         e.ports = (0..u16::try_from(MAX_PORTS).unwrap_or(0)).collect();
@@ -1247,6 +1248,203 @@ fn dsc_925_older_inventory_name_reads_unknown() {
         serde_json::to_string(&NameKind::DnsPtr).unwrap(),
         r#""dns_ptr""#
     );
+    assert_eq!(
+        serde_json::to_string(&NameKind::DhcpHostname).unwrap(),
+        r#""dhcp_hostname""#
+    );
+    assert_eq!((n.changed, n.seen, n.confirmed), (0, 0, 0));
+}
+
+/// REQ: DSC-925 (T44.7) — a router name (`router_alias`) whose only source is the router is
+/// marked stale when a newer DHCP hostname or mDNS name arrives for the same non-randomised MAC.
+#[test]
+fn dsc_925_a_contradicted_router_name_is_stale() {
+    let mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+    // 1. Contradicted by a newer DHCP hostname; routine router polls (`seen`) do not clear it.
+    let mut inv = Inventory::new(0);
+    let mut r = obs(Source::Router, Some(mac), Some("192.168.1.40"), 100);
+    r.name = Some((NameKind::RouterAlias, "old-nas".to_owned()));
+    r.name_origin = Some("udm".to_owned());
+    inv.apply(&[r], 100);
+    let mut d = obs(Source::Dhcp, Some(mac), Some("192.168.1.40"), 200);
+    d.name = Some((NameKind::DhcpHostname, "new-nas".to_owned()));
+    inv.apply(&[d], 200);
+    let mut r_poll = obs(Source::Router, Some(mac), Some("192.168.1.40"), 260);
+    r_poll.name = Some((NameKind::RouterAlias, "old-nas".to_owned()));
+    r_poll.name_origin = Some("udm".to_owned());
+    inv.apply(&[r_poll], 260);
+    let e = inv.get(&key_mac(mac)).unwrap();
+    let shown = e.display_name().unwrap();
+    assert_eq!(shown.kind, NameKind::DhcpHostname);
+    assert_eq!(shown.label, "new-nas");
+    let stale = e.stale_router_name().expect("router name is stale");
+    assert_eq!(stale.shown.label, "new-nas");
+    assert_eq!(stale.router.label, "old-nas");
+    assert_eq!(stale.router.confirmed_at(), 100);
+    let (c_shown, c_other) = e.name_conflict().expect("name conflict");
+    assert_eq!(c_shown.label, "new-nas");
+    assert_eq!(c_other.label, "old-nas");
+    assert!(
+        e.names
+            .iter()
+            .any(|n| n.kind == NameKind::RouterAlias && n.label == "old-nas")
+    );
+
+    // 2. Contradicted by a newer mDNS name attached via current IP to the same non-randomised MAC.
+    let mut inv_mdns = Inventory::new(0);
+    let mut rm = obs(Source::Router, Some(mac), Some("192.168.1.41"), 100);
+    rm.name = Some((NameKind::RouterAlias, "old-printer".to_owned()));
+    inv_mdns.apply(&[rm], 100);
+    let mut m = obs(Source::Mdns, None, Some("192.168.1.41"), 200);
+    m.name = Some((NameKind::Mdns, "new-printer".to_owned()));
+    inv_mdns.apply(&[m], 200);
+    let em = inv_mdns.get(&key_mac(mac)).unwrap();
+    assert_eq!(em.display_name().unwrap().kind, NameKind::Mdns);
+    assert_eq!(em.display_name().unwrap().label, "new-printer");
+    let sm = em.stale_router_name().expect("stale via mdns");
+    assert_eq!(sm.router.label, "old-printer");
+    assert_eq!(sm.router.confirmed_at(), 100);
+
+    // 3. Simultaneous initial observations at the same timestamp are not stale.
+    let mut inv_same = Inventory::new(0);
+    let mut rs = obs(Source::Router, Some(mac), Some("192.168.1.42"), 100);
+    rs.name = Some((NameKind::RouterAlias, "router-name".to_owned()));
+    let mut ds = obs(Source::Dhcp, Some(mac), Some("192.168.1.42"), 100);
+    ds.name = Some((NameKind::DhcpHostname, "dhcp-name".to_owned()));
+    inv_same.apply(&[rs, ds], 100);
+    let es = inv_same.get(&key_mac(mac)).unwrap();
+    assert!(es.stale_router_name().is_none());
+    assert_eq!(es.display_name().unwrap().kind, NameKind::RouterAlias);
+}
+
+/// REQ: DSC-925 (T44.7) — confirming or changing the router's name after the newer evidence
+/// clears the stale marker and restores the router name, surviving save/load.
+#[test]
+fn dsc_925_router_name_confirmed_after_newer_evidence_is_not_stale() {
+    let mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x56];
+    let mut inv = Inventory::new(0);
+    let mut r = obs(Source::Router, Some(mac), Some("192.168.1.43"), 100);
+    r.name = Some((NameKind::RouterAlias, "old-nas".to_owned()));
+    r.name_origin = Some("udm".to_owned());
+    let mut d = obs(Source::Dhcp, Some(mac), Some("192.168.1.43"), 200);
+    d.name = Some((NameKind::DhcpHostname, "new-nas".to_owned()));
+    inv.apply(&[r], 100);
+    inv.apply(&[d], 200);
+    assert!(
+        inv.get(&key_mac(mac))
+            .unwrap()
+            .stale_router_name()
+            .is_some()
+    );
+
+    // (a) Explicit confirmation via Inventory::confirm_router_name.
+    assert!(inv.confirm_router_name(&key_mac(mac), 300));
+    let e = inv.get(&key_mac(mac)).unwrap();
+    assert!(e.stale_router_name().is_none());
+    assert_eq!(e.display_name().unwrap().kind, NameKind::RouterAlias);
+    assert_eq!(e.display_name().unwrap().confirmed_at(), 300);
+    let back = store::from_json(&store::to_json(&inv).unwrap()).unwrap();
+    assert_eq!(
+        back.get(&key_mac(mac))
+            .unwrap()
+            .display_name()
+            .unwrap()
+            .confirmed_at(),
+        300
+    );
+
+    // (b) Explicit confirmation via Observation::name_confirmed after newer mDNS evidence.
+    let mut m = obs(Source::Mdns, Some(mac), Some("192.168.1.43"), 400);
+    m.name = Some((NameKind::Mdns, "mdns-nas".to_owned()));
+    inv.apply(&[m], 400);
+    assert!(
+        inv.get(&key_mac(mac))
+            .unwrap()
+            .stale_router_name()
+            .is_some()
+    );
+    let mut rc = obs(Source::Router, Some(mac), Some("192.168.1.43"), 500);
+    rc.name = Some((NameKind::RouterAlias, "old-nas".to_owned()));
+    rc.name_origin = Some("udm".to_owned());
+    rc.name_confirmed = true;
+    inv.apply(&[rc], 500);
+    assert!(
+        inv.get(&key_mac(mac))
+            .unwrap()
+            .stale_router_name()
+            .is_none()
+    );
+
+    // (c) Router updates its label after newer evidence.
+    let mut m2 = obs(Source::Mdns, Some(mac), Some("192.168.1.43"), 600);
+    m2.name = Some((NameKind::Mdns, "mdns-nas-2".to_owned()));
+    inv.apply(&[m2], 600);
+    assert!(
+        inv.get(&key_mac(mac))
+            .unwrap()
+            .stale_router_name()
+            .is_some()
+    );
+    let mut ru = obs(Source::Router, Some(mac), Some("192.168.1.43"), 700);
+    ru.name = Some((NameKind::RouterAlias, "office-nas".to_owned()));
+    ru.name_origin = Some("udm".to_owned());
+    inv.apply(&[ru], 700);
+    let e = inv.get(&key_mac(mac)).unwrap();
+    assert!(e.stale_router_name().is_none());
+    assert_eq!(e.display_name().unwrap().label, "office-nas");
+}
+
+/// REQ: DSC-925 (T44.7) — a person-set name (configured client name or Home Assistant user name)
+/// is never displaced by newer DHCP or mDNS evidence.
+#[test]
+fn dsc_925_person_set_name_is_never_displaced() {
+    let mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x57];
+    for kind in [NameKind::ClientName, NameKind::HaUser] {
+        let mut inv = Inventory::new(0);
+        let mut p = obs(kind.source(), Some(mac), Some("192.168.1.44"), 50);
+        p.name = Some((kind, "Studio Mac".to_owned()));
+        let mut r = obs(Source::Router, Some(mac), Some("192.168.1.44"), 100);
+        r.name = Some((NameKind::RouterAlias, "old-mac".to_owned()));
+        let mut d = obs(Source::Dhcp, Some(mac), Some("192.168.1.44"), 200);
+        d.name = Some((NameKind::DhcpHostname, "new-mac".to_owned()));
+        inv.apply(&[p], 50);
+        inv.apply(&[r], 100);
+        inv.apply(&[d], 200);
+        let e = inv.get(&key_mac(mac)).unwrap();
+        assert!(e.stale_router_name().is_none(), "{kind:?}");
+        assert_eq!(e.display_name().unwrap().kind, kind);
+        assert_eq!(e.display_name().unwrap().label, "Studio Mac");
+    }
+}
+
+/// REQ: DSC-925 (T44.7) — locally administered (randomised) MACs and IP-only entries never match
+/// the stale-router-name rule.
+#[test]
+fn dsc_925_randomised_mac_never_matches_stale_router_name() {
+    let rand_mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x58];
+    let mut inv = Inventory::new(0);
+    let mut r = obs(Source::Router, Some(rand_mac), Some("192.168.1.45"), 100);
+    r.name = Some((NameKind::RouterAlias, "old-phone".to_owned()));
+    let mut d = obs(Source::Dhcp, Some(rand_mac), Some("192.168.1.45"), 200);
+    d.name = Some((NameKind::DhcpHostname, "new-phone".to_owned()));
+    inv.apply(&[r], 100);
+    inv.apply(&[d], 200);
+    let e = inv.get(&key_mac(rand_mac)).unwrap();
+    assert!(e.randomized);
+    assert!(e.stale_router_name().is_none());
+    assert_eq!(e.display_name().unwrap().label, "old-phone");
+
+    // IP-only entry also never matches.
+    let mut inv_ip = Inventory::new(0);
+    let mut ri = obs(Source::Router, None, Some("192.168.1.46"), 100);
+    ri.name = Some((NameKind::RouterAlias, "old-ip".to_owned()));
+    let mut mi = obs(Source::Mdns, None, Some("192.168.1.46"), 200);
+    mi.name = Some((NameKind::Mdns, "new-ip".to_owned()));
+    inv_ip.apply(&[ri], 100);
+    inv_ip.apply(&[mi], 200);
+    let ei = inv_ip.get(&Key::Ip(ip("192.168.1.46"))).unwrap();
+    assert!(ei.stale_router_name().is_none());
+    assert_eq!(ei.display_name().unwrap().label, "old-ip");
 }
 
 #[test]
@@ -1288,7 +1486,7 @@ fn dsc_011_default_community_finding_is_muteable() {
 }
 
 /// REQ: DSC-001, OPS-008, ADR-907 (T51.5) — own DHCPv4 leases are a class 1 inventory source
-/// (`Source::Dhcp`), SNMP-eligible, at router-alias name rank, expire cleanly when gone, and
+/// (`Source::Dhcp`), SNMP-eligible, with `NameKind::DhcpHostname`, expire cleanly when gone, and
 /// skip the node's probe MAC.
 #[test]
 fn dsc_001_ops_008_dhcp_source_is_class_1_and_skips_probe_mac() {
@@ -1338,7 +1536,7 @@ fn dsc_001_ops_008_dhcp_source_is_class_1_and_skips_probe_mac() {
     assert_eq!(e.current().unwrap().source, Source::Dhcp);
     assert_eq!(e.current().unwrap().ip, IpAddr::V4(live_ip));
     assert!(inv.snmp_eligible_address(IpAddr::V4(live_ip)));
-    assert_eq!(e.display_name().unwrap().kind, NameKind::RouterAlias);
+    assert_eq!(e.display_name().unwrap().kind, NameKind::DhcpHostname);
     assert_eq!(e.display_name().unwrap().label, "desk-printer");
 
     // Once the lease disappears and exceeds ROUTER_MAX_AGE_SECS, the class 1 binding expires.

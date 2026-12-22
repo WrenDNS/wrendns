@@ -140,6 +140,8 @@ pub(crate) enum NameKind {
     RouterAlias,
     /// A Home Assistant integration's name.
     HaIntegration,
+    /// REQ: DSC-925 (T44.7) - a device's own DHCP hostname from WrenDNS's DHCP server.
+    DhcpHostname,
     /// A passive mDNS name.
     Mdns,
     /// SNMP sysName or a printer name (labelled with its source).
@@ -161,10 +163,11 @@ impl NameKind {
             Self::DnsPtr => 4,
             Self::RouterAlias => 5,
             Self::HaIntegration => 6,
-            Self::Mdns => 7,
-            Self::Snmp => 8,
-            Self::Import => 9,
-            Self::History => 10,
+            Self::DhcpHostname => 7,
+            Self::Mdns => 8,
+            Self::Snmp => 9,
+            Self::Import => 10,
+            Self::History => 11,
         }
     }
 
@@ -174,6 +177,7 @@ impl NameKind {
             Self::ClientName => Source::Config,
             Self::HaUser | Self::HaIntegration => Source::HomeAssistant,
             Self::RouterAlias => Source::Router,
+            Self::DhcpHostname => Source::Dhcp,
             Self::LocalRecord | Self::DnsPtr => Source::Dns,
             Self::Mdns => Source::Mdns,
             Self::Snmp => Source::Snmp,
@@ -220,6 +224,33 @@ pub(crate) struct NameEntry {
     /// REQ: DSC-925 - when this source last reported the name (Unix seconds); 0: not known.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub(crate) seen: u64,
+    /// REQ: DSC-925 (T44.7) - when this name was last explicitly confirmed (Unix seconds), apart
+    /// from routine polls (`seen`). 0: not separately confirmed (or an older build's entry).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) confirmed: u64,
+}
+
+impl NameEntry {
+    /// REQ: DSC-925 (T44.7) - when this name was last confirmed: the later of `confirmed` and
+    /// `changed`, so a newly set or changed name is confirmed at that time, while routine polls
+    /// (`seen`) do not refresh it.
+    pub(crate) const fn confirmed_at(&self) -> u64 {
+        if self.confirmed > self.changed {
+            self.confirmed
+        } else {
+            self.changed
+        }
+    }
+}
+
+/// REQ: DSC-925 (T44.7) - a router name (`router_alias`) contradicted by a newer DHCP hostname
+/// or mDNS name for the same non-randomised MAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StaleRouterName<'a> {
+    /// The newer name from the device itself (`DhcpHostname` or `Mdns`), shown instead.
+    pub(crate) shown: &'a NameEntry,
+    /// The contradicted `RouterAlias`, kept beside it with `confirmed_at()`.
+    pub(crate) router: &'a NameEntry,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's `skip_serializing_if` passes a reference
@@ -353,21 +384,74 @@ impl Entry {
         self.addrs.first()
     }
 
-    /// The name shown: the best rank.
+    /// The name shown: the newer DHCP hostname or mDNS name when a router name is stale (DSC-925
+    /// T44.7), else the best rank.
     pub(crate) fn display_name(&self) -> Option<&NameEntry> {
+        if let Some(stale) = self.stale_router_name() {
+            return Some(stale.shown);
+        }
         self.names.first()
     }
 
-    /// REQ: DSC-925 (T44.0) - the name conflict: the name shown and the first name from another
-    /// source that differs from it ([`same_name`]), or `None` when the sources agree. UniFi's
-    /// client history is history, not a current name, so it takes no part. Nothing is stored:
-    /// the mark clears by itself once the sources agree.
+    /// REQ: DSC-925 (T44.7) - a router name (`router_alias`) whose only source is the router is
+    /// stale when a newer DHCP hostname or mDNS name exists for the same non-randomised MAC.
+    pub(crate) fn stale_router_name(&self) -> Option<StaleRouterName<'_>> {
+        if !matches!(self.key, Key::Mac(_)) || self.randomized {
+            return None;
+        }
+        let top = self.names.first()?;
+        if top.kind != NameKind::RouterAlias {
+            return None;
+        }
+        if self.names.iter().skip(1).any(|n| {
+            n.kind != NameKind::History
+                && n.kind.source() != Source::Router
+                && same_name(&n.label, &top.label)
+        }) {
+            return None;
+        }
+        let router_confirmed = self
+            .names
+            .iter()
+            .filter(|n| n.kind == NameKind::RouterAlias && same_name(&n.label, &top.label))
+            .map(NameEntry::confirmed_at)
+            .max()
+            .unwrap_or(0);
+        let shown = self
+            .names
+            .iter()
+            .filter(|n| matches!(n.kind, NameKind::DhcpHostname | NameKind::Mdns))
+            .filter(|n| n.changed > router_confirmed && !same_name(&n.label, &top.label))
+            .max_by(|a, b| {
+                a.changed
+                    .cmp(&b.changed)
+                    .then_with(|| b.kind.rank().cmp(&a.kind.rank()))
+            })?;
+        Some(StaleRouterName { shown, router: top })
+    }
+
+    /// REQ: DSC-925 (T44.7) - explicitly confirms this entry's router name(s) at `at`.
+    pub(crate) fn confirm_router_name(&mut self, at: u64) -> bool {
+        let mut changed = false;
+        for n in &mut self.names {
+            if n.kind == NameKind::RouterAlias && at > n.confirmed_at() {
+                n.confirmed = at;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// REQ: DSC-925 (T44.0, T44.7) - the name conflict: the name shown and the first name from
+    /// another source that differs from it ([`same_name`]), or `None` when the sources agree.
+    /// UniFi's client history is history, not a current name, so it takes no part. Nothing is
+    /// stored: the mark clears by itself once the sources agree.
     pub(crate) fn name_conflict(&self) -> Option<(&NameEntry, &NameEntry)> {
-        let shown = self.names.first()?;
+        let shown = self.display_name()?;
         if shown.kind == NameKind::History {
             return None;
         }
-        let other = self.names.iter().skip(1).find(|n| {
+        let other = self.names.iter().find(|n| {
             n.kind != NameKind::History
                 && n.kind.source() != shown.kind.source()
                 && !same_name(&n.label, &shown.label)
@@ -526,6 +610,9 @@ pub(crate) struct Observation {
     pub(crate) name: Option<(NameKind, String)>,
     /// The `[[router]]` that named it, for router aliases.
     pub(crate) name_origin: Option<String>,
+    /// REQ: DSC-925 (T44.7) - whether this observation explicitly confirmed the name (distinct
+    /// from a routine poll refreshing `seen`).
+    pub(crate) name_confirmed: bool,
     pub(crate) vlan: Option<u16>,
     pub(crate) port: Option<String>,
     /// Open TCP ports (imports).
@@ -559,6 +646,7 @@ impl Observation {
             ip: None,
             name: None,
             name_origin: None,
+            name_confirmed: false,
             vlan: None,
             port: None,
             ports: Vec::new(),
@@ -956,6 +1044,7 @@ impl Inventory {
                         if n.label != label {
                             n.label = label;
                             n.changed = now;
+                            n.confirmed = 0;
                             changed = true;
                         }
                         n.seen = n.seen.max(now);
@@ -968,6 +1057,7 @@ impl Inventory {
                         origin: None,
                         changed: now,
                         seen: now,
+                        confirmed: 0,
                     });
                     e.normalize();
                     changed = true;
@@ -983,6 +1073,19 @@ impl Inventory {
         if changed {
             self.dirty = true;
         }
+    }
+
+    /// REQ: DSC-925 (T44.7) - explicitly confirms an entry's router name(s) at `at`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn confirm_router_name(&mut self, key: &Key, at: u64) -> bool {
+        let Some(e) = self.entries.get_mut(key) else {
+            return false;
+        };
+        let changed = e.confirm_router_name(at);
+        if changed {
+            self.dirty = true;
+        }
+        changed
     }
 
     /// Whether a current (class 1–3) binding has `ip`, so SNMP may poll it (ADR-907, DSC-005).
@@ -1285,7 +1388,8 @@ fn fold_name(entry: &mut Entry, o: &Observation) {
     }
     let origin = o.name_origin.as_deref().map(|s| sanitize(s, NAME_MAX));
     // REQ: DSC-008 — a name from the same kind and origin replaces the old one.
-    // REQ: DSC-925 - it keeps when its value last changed, apart from when it was last seen.
+    // REQ: DSC-925 (T44.0, T44.7) - keep when its value last changed and when it was last
+    // explicitly confirmed, apart from routine polls (`seen`).
     match entry
         .names
         .iter_mut()
@@ -1295,6 +1399,9 @@ fn fold_name(entry: &mut Entry, o: &Observation) {
             if n.label != label {
                 n.label = label;
                 n.changed = o.seen;
+                n.confirmed = 0;
+            } else if o.name_confirmed {
+                n.confirmed = n.confirmed.max(o.seen);
             }
             n.seen = n.seen.max(o.seen);
         }
@@ -1304,6 +1411,7 @@ fn fold_name(entry: &mut Entry, o: &Observation) {
             origin,
             changed: o.seen,
             seen: o.seen,
+            confirmed: 0,
         }),
     }
 }
