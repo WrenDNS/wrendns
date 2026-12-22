@@ -7922,3 +7922,11 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 
 **Consequences.** One guarded companion edit made from any node behind a shared address behaves identically to ordinary cluster writes (CLU-002). Replicas stay unaffected if the primary is unreachable (`503 primary_unreachable`, CLU-004).
 
+## ADR-1153 — Retire discontinued Mullvad public DNS presets (Proposed 2026-12-21; UPS-004; GitHub issue #82)
+
+**Context.** Mullvad discontinued its public encrypted DNS service on 2026-11-02 (directing users to alternatives such as Quad9). The `mullvad` and `mullvad-adblock` entries in `presets/upstreams.toml` cause the nightly `presets-online` smoke check to fail permanently (#82) and offer dead endpoints in the Upstreams picker.
+
+**Decision (Proposed).** Remove `mullvad` and `mullvad-adblock` from `presets/upstreams.toml` and remove the Mullvad guided-setup choice from `deploy/systemd/install.sh` (renumbering subsequent choices in `install.sh` and `deploy/systemd/guided-e2e.sh`). Update the preset unit tests, MCP tool description, docs, site guide, and specification references (`spec/01-requirements.md`, `spec/04-upstreams.md`). Keep the Upstreams picker's encrypted-only fallback test coverage using a synthetic encrypted-only preset in `ui/tests/e2e/1-ui.spec.ts`.
+
+**Consequences.** New users no longer see dead Mullvad preset choices, and nightly `presets-online` checks only live public resolvers. Existing user-configured upstreams pointing at custom URLs are unaffected.
+
