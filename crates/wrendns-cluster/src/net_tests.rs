@@ -3121,6 +3121,111 @@ mod voters_linked {
         }
     }
 
+    // REQ: CLU-004, CLU-005 (#39, T24.38) — when the node holding the lowest ID steps down after
+    // another voter wins a higher epoch and the third voter moves away, all three voters stay
+    // linked and direct RPCs between the stepped-down node and the third voter still succeed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clu_005_t24_38_lowest_id_old_primary_redials_mesh_after_step_down() {
+        let mut nodes = three();
+        for n in &mut nodes {
+            n.start();
+        }
+        settled(&nodes).await;
+        let lowest = (0..3)
+            .min_by(|a, b| nodes[*a].id.cmp(&nodes[*b].id))
+            .unwrap();
+        let others: Vec<usize> = (0..3).filter(|i| *i != lowest).collect();
+        let new_primary = others[0];
+        let third = others[1];
+        nodes[lowest].c().set_role(Role::Primary, 2).unwrap();
+        nodes[third].c().set_role(Role::Replica, 2).unwrap();
+        nodes[new_primary].c().set_role(Role::Primary, 3).unwrap();
+        nodes[third].c().sever_main.notify_one();
+
+        wait_until("lowest-ID old primary steps down", || {
+            nodes[lowest].c().role() == (Role::Replica, 3)
+        })
+        .await;
+        wait_until("every voter reaches all three voters", || {
+            nodes.iter().all(|n| n.reachable_voters() == 3)
+        })
+        .await;
+        let third_id = nodes[third].id.clone();
+        let lowest_c = Arc::clone(nodes[lowest].c());
+        // Votes-only handler rejects non-vote RPCs with an app error (proving the stream worked).
+        let res = lowest_c
+            .call(&third_id, "ping", Vec::new(), Duration::from_secs(2))
+            .await;
+        assert_eq!(res.unwrap_err(), "votes only");
+    }
+
+    // REQ: CLU-004, CLU-005 (#39, T24.38) — a restarted old primary (still `(Primary, 1)` on disk)
+    // fences cleanly when another voter has won a higher epoch, and all three nodes reach 3 of 3
+    // voters without flapping.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clu_005_t24_38_restarted_primary_fenced_during_election_reaches_all_voters() {
+        let mut nodes = three();
+        for n in &mut nodes {
+            n.start();
+        }
+        settled(&nodes).await;
+        wait_until(
+            "primary holds lease and replicas hold CA key and saw the lease",
+            || {
+                nodes[0].c().may_publish()
+                    && nodes[1..].iter().all(|n| {
+                        let id = n.c().identity.reload();
+                        id.holds_ca() && id.ballot().epoch >= 1
+                    })
+            },
+        )
+        .await;
+        nodes[0].stop();
+        let elect_wait = std::time::Instant::now();
+        while !nodes[1].c().is_primary() && !nodes[2].c().is_primary() {
+            if elect_wait.elapsed() >= Duration::from_secs(60) {
+                for (i, node) in nodes.iter().enumerate().skip(1) {
+                    let c = node.c();
+                    let id = c.identity.reload();
+                    eprintln!(
+                        "survivor {i}: holds_ca={} ballot={:?} role={:?} view={:?} reachable={:?}",
+                        id.holds_ca(),
+                        id.ballot(),
+                        c.role(),
+                        c.failover_view(),
+                        c.reachable_peers().len()
+                    );
+                }
+                panic!("no survivor won an election while primary was stopped");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let winner_epoch = nodes[1].c().role().1.max(nodes[2].c().role().1);
+        nodes[0].start();
+        wait_until("restarted old primary steps down to winner epoch", || {
+            !nodes[0].c().is_primary() && nodes[0].c().role().1 >= winner_epoch
+        })
+        .await;
+        wait_until(
+            "every node reaches all three voters and replicas link to primary",
+            || {
+                nodes.iter().all(|n| n.reachable_voters() == 3)
+                    && nodes
+                        .iter()
+                        .all(|n| n.c().is_primary() || n.c().main_link_to_primary())
+            },
+        )
+        .await;
+        let r = watch_for(&nodes, 10).await;
+        for (i, (low, moves)) in r.iter().enumerate() {
+            assert_eq!(
+                *low, 3,
+                "node {i} dropped below 3 voters after old primary returned"
+            );
+            assert_eq!(*moves, 0, "node {i} flapped after old primary returned");
+        }
+    }
+
     // REQ: CLU-005 (T24.38, ADR-1018) — a stream that never got a Hello accepted (a peer refused
     // for its protocol) is not a link that dropped, and a heartbeat marks its peer connected.
     #[test]
@@ -4469,4 +4574,152 @@ async fn clu_009_a_join_after_a_ca_switch_is_signed_by_the_ca_now_in_use() {
     assert!(pki::verify_issued(&resp.cert_pem, &resp.ca_pem).is_ok());
     drop(rdir);
     let _ = stop_tx.send(true);
+}
+
+// REQ: CLU-005 (#39) — when two peers both claim `primary: true`, `reachable_primary`,
+// `primary_urls`, and `main_link_to_primary` select only the highest-epoch primary.
+#[test]
+fn clu_005_highest_epoch_primary_wins_in_urls_and_main_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = Identity::init(dir.path(), "home", vec!["https://self:8443".into()], "lab").unwrap();
+    let c = Cluster::new(id, "0.1.0");
+    c.set_role(Role::Replica, 2).unwrap();
+    let cid = c.identity.meta.cluster_id.clone();
+    let hello = |node_id: &str, url: &str, epoch: u64| Frame {
+        body: Some(Body::Hello(Hello {
+            protocol: PROTOCOL,
+            cluster_id: cid.clone(),
+            node_id: node_id.to_owned(),
+            version: "0.1.0".into(),
+            site: node_id.to_owned(),
+            eligible: true,
+            advertise: vec![url.to_owned()],
+            epoch,
+            applied_seq: 0,
+            primary: true,
+            config_source: String::new(),
+            instance: String::new(),
+            features: Vec::new(),
+            api_url: String::new(),
+            source_commit: String::new(),
+        })),
+    };
+    let echo = EchoSlot::default();
+    let (tx_old, _rx_old) = tokio::sync::mpsc::channel(4);
+    let (tx_new, _rx_new) = tokio::sync::mpsc::channel(4);
+    c.outbox
+        .lock()
+        .unwrap()
+        .insert("old-p".into(), vec![tx_old]);
+    c.outbox
+        .lock()
+        .unwrap()
+        .insert("new-p".into(), vec![tx_new]);
+
+    let mut p_old = Some("old-p".to_owned());
+    c.on_frame(
+        &mut p_old,
+        hello("old-p", "https://old-p:8443", 2),
+        "outbound",
+        &echo,
+    )
+    .unwrap();
+    let mut p_new = Some("new-p".to_owned());
+    c.on_frame(
+        &mut p_new,
+        hello("new-p", "https://new-p:8443", 3),
+        "outbound",
+        &echo,
+    )
+    .unwrap();
+
+    assert_eq!(c.reachable_primary().as_deref(), Some("new-p"));
+    assert_eq!(c.primary_urls(), vec!["https://new-p:8443".to_owned()]);
+    *c.connected.lock().unwrap() = Some(MainLink {
+        url: "https://old-p:8443".into(),
+        node: Some("old-p".into()),
+    });
+    assert!(
+        !c.main_link_to_primary(),
+        "stale epoch-2 primary must not satisfy main_link_to_primary"
+    );
+    *c.connected.lock().unwrap() = Some(MainLink {
+        url: "https://new-p:8443".into(),
+        node: Some("new-p".into()),
+    });
+    assert!(c.main_link_to_primary());
+}
+
+// REQ: CLU-004, CLU-005 (#39) — a peer that finishes TLS but stalls before answering HTTP/2
+// stream open causes `stream_once` to time out and cleans up the peer's outbox entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn clu_005_stream_once_times_out_stalled_handshake_and_cleans_outbox() {
+    let (pdir, rdir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (listener, addr) = bound_port().await;
+    let url = format!("https://{addr}");
+    let p_id = Identity::init(pdir.path(), "home", vec![url.clone()], "p").unwrap();
+    let token = p_id
+        .create_token_for(
+            600,
+            Some(vec![url.clone()]),
+            crate::node::TokenGrants {
+                eligible: true,
+                witness: false,
+            },
+        )
+        .unwrap();
+    let key = pki::new_node_key().unwrap();
+    let resp = p_id
+        .accept_join(
+            &JoinRequest {
+                witness: false,
+                ephemeral: false,
+                secret: token.secret,
+                csr_pem: key.csr_pem,
+                advertise: vec!["https://127.0.0.1:1".into()],
+                site: "r".into(),
+                eligible: true,
+                version: "0.1.0".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let r_id = Identity::save_joined(
+        rdir.path(),
+        &key.key_pem,
+        &resp,
+        "r",
+        true,
+        vec!["https://127.0.0.1:1".into()],
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(server_config(&p_id).unwrap());
+    let server = tokio::spawn(async move {
+        let (sock, _) = listener.accept().await.unwrap();
+        let _tls = acceptor.accept(sock).await.unwrap();
+        // Hold TLS open without sending HTTP/2 SETTINGS or stream response.
+        tokio::time::sleep(CONNECT_TIMEOUT + Duration::from_secs(5)).await;
+    });
+
+    let client = Cluster::new(r_id, "0.1.0");
+    let cfg = client_config(&client.identity).unwrap();
+    let started = std::time::Instant::now();
+    let err = stream_once(
+        Arc::clone(&client),
+        &url,
+        cfg,
+        false,
+        Arc::new(Switch::default()),
+    )
+    .await
+    .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(err.contains("timed out"), "unexpected error: {err}");
+    assert!(
+        elapsed < CONNECT_TIMEOUT + Duration::from_secs(3),
+        "stream_once took {elapsed:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(client.reachable_peers(), Vec::<String>::new());
+    server.abort();
 }

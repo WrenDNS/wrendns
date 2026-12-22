@@ -828,10 +828,15 @@ impl Identity {
     /// Persists a new role and epoch (promotion or fencing).
     pub fn save_role(&mut self, role: Role, epoch: u64) -> Result<(), String> {
         let _guard = META_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        self.meta.role = Some(role);
-        self.meta.epoch = epoch;
-        let b = serde_json::to_string_pretty(&self.meta).map_err(|e| e.to_string())?;
-        write(&self.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())
+        // REQ: CLU-005 (#39) — reload inside META_LOCK so concurrent updates (failover mode,
+        // live_primary_urls, authority) are never clobbered by a stale Identity copy.
+        let mut id = self.reload();
+        id.meta.role = Some(role);
+        id.meta.epoch = epoch;
+        let b = serde_json::to_string_pretty(&id.meta).map_err(|e| e.to_string())?;
+        write(&id.dir.join("cluster.json"), b.as_bytes(), false).map_err(|e| e.to_string())?;
+        self.meta = id.meta;
+        Ok(())
     }
 
     /// Signs a node's CSR with the cluster key (renewal, T5.4c): `(node_id, cert_pem)`.
@@ -1700,5 +1705,27 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         p.save_registry(&p.registry()).unwrap();
         assert!(p.has_registry(), "a list that was saved");
+    }
+
+    // REQ: CLU-005 (#39) — saving a role from a stale `Identity` handle must not revert
+    // concurrent `failover` or `live_primary_urls` updates in `cluster.json`.
+    #[test]
+    fn clu_005_save_role_preserves_concurrent_failover_mode() {
+        let a = tempfile::tempdir().unwrap();
+        let mut stale =
+            Identity::init(a.path(), "home", vec!["https://p:8443".into()], "x").unwrap();
+        let fresh = stale.reload();
+        fresh.save_failover("auto").unwrap();
+        let urls = vec!["https://new-p:8443".to_owned()];
+        assert!(fresh.save_primary_urls(&urls).unwrap());
+
+        stale.save_role(Role::Replica, 4).unwrap();
+        let after = stale.reload();
+        assert_eq!(after.meta.role, Some(Role::Replica));
+        assert_eq!(after.meta.epoch, 4);
+        assert_eq!(after.meta.failover, "auto");
+        assert_eq!(after.meta.live_primary_urls, urls);
+        assert_eq!(stale.meta.failover, "auto");
+        assert_eq!(stale.meta.live_primary_urls, urls);
     }
 }
