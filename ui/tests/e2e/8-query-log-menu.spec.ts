@@ -77,7 +77,9 @@ async function openLog(p: Page = page) {
   }).toPass({ timeout: 45_000 });
   await p.getByPlaceholder('ads.example.com').fill(NAME);
   await p.getByLabel('Match').selectOption('exact');
+  const searched = p.waitForResponse((r) => r.url().includes('/api/v1/queries?') && r.url().includes('match=exact') && r.ok());
   await p.getByRole('button', { name: 'Search' }).click();
+  await searched;
   await expect(p.locator('table.log tbody tr').first()).toContainText(NAME);
 }
 const menuButton = (p: Page = page) => p.getByTestId('row-menu-btn').first();

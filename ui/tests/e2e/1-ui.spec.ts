@@ -259,6 +259,7 @@ test('obs_003 query log filters by answer address', async () => {
   // An address nothing pointed at: no rows.
   await page.getByTestId('answer-filter').fill('198.51.100.9');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(page).toHaveURL(/answer=198\.51\.100\.9(?!.*192)/);
   await expect(page.getByText('No queries match.')).toBeVisible({ timeout: 10_000 });
   // Clear drops the address filter too.
   await page.getByRole('button', { name: 'Clear', exact: true }).click();

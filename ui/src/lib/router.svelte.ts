@@ -10,12 +10,15 @@ function parse() {
 
 export const route = $state(parse());
 
-window.addEventListener('hashchange', () => {
+function sync() {
   const r = parse();
+  if (r.raw === route.raw) return;
   route.path = r.path;
   route.params = r.params;
   route.raw = r.raw;
-});
+}
+
+window.addEventListener('hashchange', sync);
 
 export function href(path: string, params?: Record<string, string | undefined>): string {
   const p = new URLSearchParams();
@@ -28,11 +31,8 @@ export function navigate(path: string, params?: Record<string, string | undefine
   const h = href(path, params);
   if (replace) {
     history.replaceState(null, '', h);
-    const r = parse();
-    route.path = r.path;
-    route.params = r.params;
-    route.raw = r.raw;
   } else {
     location.hash = h;
   }
+  sync();
 }
