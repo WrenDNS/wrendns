@@ -5455,6 +5455,13 @@
           "default": 500,
           "minimum": 0
         },
+        "events": {
+          "description": "REQ: OBS-906 (T55.1, ADR-1139 point 10) — event kinds to export (`query`, `block`, `audit`).\nEmpty/omitted means `query` and `block` (audit is off unless named).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SinkEvent"
+          }
+        },
         "facility": {
           "description": "`syslog`: the facility number (16 = local0).",
           "type": "integer",
@@ -5470,7 +5477,7 @@
           "minimum": 0
         },
         "format": {
-          "description": "`webhook`: `json_lines` (Loki-style collectors, Vector, Fluent Bit) or `json_array`.",
+          "description": "`webhook`: `json_lines` (Loki-style collectors, Vector, Fluent Bit), `json_array`,\n`otlp_logs`, `cef`, `leef`, or `ecs`. `file` and `syslog` take `json_lines`, `cef`, `leef`,\nor `ecs` (REQ: OBS-905, T55.1).",
           "$ref": "#/$defs/SinkFormat",
           "default": "json_lines"
         },
@@ -5593,8 +5600,28 @@
         "type"
       ]
     },
+    "SinkEvent": {
+      "description": "REQ: OBS-906 (T55.1, ADR-1139 point 10) — which kinds of events an event sink exports.",
+      "oneOf": [
+        {
+          "description": "Non-blocked DNS query events.",
+          "type": "string",
+          "const": "query"
+        },
+        {
+          "description": "Blocked DNS query events.",
+          "type": "string",
+          "const": "block"
+        },
+        {
+          "description": "This node's own audit log entries (off unless explicitly listed).",
+          "type": "string",
+          "const": "audit"
+        }
+      ]
+    },
     "SinkFormat": {
-      "description": "A webhook sink's body format.",
+      "description": "An event sink's body format.",
       "oneOf": [
         {
           "type": "string",
@@ -5607,6 +5634,21 @@
           "description": "REQ: OBS-006 (T7.17) — OpenTelemetry logs (OTLP/HTTP JSON): point `url` at\n`<collector>/v1/logs`.",
           "type": "string",
           "const": "otlp_logs"
+        },
+        {
+          "description": "REQ: OBS-905 (T55.1, ADR-1139) — Common Event Format (CEF version 0).",
+          "type": "string",
+          "const": "cef"
+        },
+        {
+          "description": "REQ: OBS-905 (T55.1, ADR-1139) — Log Event Extended Format (LEEF 2.0).",
+          "type": "string",
+          "const": "leef"
+        },
+        {
+          "description": "REQ: OBS-905 (T55.1, ADR-1139) — Elastic Common Schema (ECS 8.x, one JSON object per line).",
+          "type": "string",
+          "const": "ecs"
         }
       ]
     },

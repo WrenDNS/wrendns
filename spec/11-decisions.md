@@ -7998,3 +7998,18 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 
 REQ: CLU-001, CLU-005, CLU-006.
 
+## ADR-1159 — SIEM sink format details, `events` filtering, `State::set_audit_hook`, and `Feature::SiemSinks` (Proposed 2026-12-22; OBS-905, OBS-906, CLU-010; implements ADR-1139 points 7–11; T55.1; GitHub issue #319)
+
+**Context.** ADR-1139 settled the twelve policy decisions for M55, including CEF 0, LEEF 2.0, ECS 8.x NDJSON, fixed severities (`1/3/5` for DNS and `2/5/6` for audit), and opt-in per-node audit export on event sinks. A few implementation details were not specified: (1) mixed-version cluster gating for new `SinkFormat` variants and the `events` field; (2) `json_array` validation on non-webhook sinks; (3) how `State::audit_append` hands entries to sinks without blocking or holding the SQLite mutex; (4) exact field mappings, escaping/length caps, and security-list/audit-action severity classifiers.
+
+**Decision (Proposed).**
+1. **Cluster gate (`Feature::SiemSinks`, `"siem_sinks"`).** Older members reject unknown `SinkFormat` variants and the `events` key on `[[telemetry.sink]]`. `events` uses `#[serde(default, skip_serializing_if = "Vec::is_empty")]`, so default sinks remain N−1 decodable. `sink_settings::plan_sink` enforces `Feature::SiemSinks` whenever `format` is `cef`, `leef`, or `ecs`, or `events` is non-empty.
+2. **Validation.** `json_lines`, `cef`, `leef`, and `ecs` are valid on `file`, `syslog`, and `webhook` sinks; `otlp_logs` and `json_array` are restricted to `webhook` sinks. Duplicate entries in `events` are rejected. Webhook content types are `application/x-ndjson` (`json_lines`, `ecs`), `text/plain; charset=utf-8` (`cef`, `leef`), and `application/json` (`json_array`, `otlp_logs`).
+3. **Lock-free audit feed (`State::set_audit_hook`).** `State` stores an optional `OnceLock<Arc<dyn Fn(&AuditEntry) + Send + Sync>>` invoked in `audit_append` *after* releasing the SQLite connection mutex and committing the transaction. `sinks::Manager::on_audit` reads an `ArcSwap<Vec<Out>>` (empty when no sink subscribes to `audit`), lazily formats once per needed format, and calls `SyncSender::try_send`, counting `Full`/`Disconnected` in `wrendns_sink_dropped_total`. `EventSinks` shares `privacy: Arc<AtomicU8>` with `Manager` so live privacy-level reloads apply to sinks without restart.
+4. **Pure formatting, escaping, and severity (`crates/wrendns/src/sinks_siem.rs`).** Caps are applied by Unicode scalar count *before* escaping (`255` domains, `256` identifiers, `1024` free text), control characters and Unicode line/paragraph separators (`U+2028`/`U+2029`) are stripped/escaped, CEF escapes `\`/`|` in headers and `\`/`=`/CR/LF in extensions, LEEF 2.0 uses delimiter `^` and escapes `\`/`^`/`=`/CR/LF/TAB in values, and ECS emits single-line `ecs.version = "8.11.0"` JSON. Security blocks (`5`) match catalog lists in group `"security"` or list names containing security/threat keywords (`malware`, `phish`, `threat`, `security`, `scam`, `ransom`, `botnet`, `spyware`, `trojan`, `abuse`, `tif`). Audit refusals/failed sign-ins (`6`), security changes (`5`), and routine audit entries (`2`) map by action name/prefix/suffix; RFC 5424 syslog maps those to severities `4`, `5`, and `6` with MSGID `audit` (`query` for DNS). OTLP `logs_body` also recognizes `"event": "audit"` lines.
+
+**Consequences.** Zero new runtime dependencies, zero hot-path crate changes, and N−1 safe cluster rollout. Full sink buffers drop and count audit events without delaying audit writes or DNS.
+
+REQ: OBS-905, OBS-906, CLU-010.
+
+

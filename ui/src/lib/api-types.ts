@@ -6236,9 +6236,11 @@ export interface paths {
         get?: never;
         /**
          * Add or change an event sink.
-         * @description API-016, OBS-010 (T23.11, ADR-903 section 7, ADR-984). The body has the fields of
+         * @description API-016, OBS-010, OBS-905, OBS-906 (T23.11, T55.1, ADR-903 section 7, ADR-984, ADR-1139). The body has the fields of
          *     `[[telemetry.sink]]` (the name comes from the path): `type` (`file`, `syslog` or `webhook`),
-         *     `address`, `url`, `format`, `batch`, `flush_secs`, `max_buffer`, `statuses`, `spill_max_bytes`.
+         *     `address`, `url`, `format` (`json_lines`, `cef`, `leef`, `ecs`; `json_array` and `otlp_logs` for webhooks only),
+         *     `events` (array of `query`, `block`, `audit`; empty/omitted means `query` and `block`),
+         *     `batch`, `flush_secs`, `max_buffer`, `statuses`, `spill_max_bytes`.
          *     A file sink's `path` is a file name, written under the node's data directory (`sinks/`).
          *     A webhook's token is a name, never a value: `token_ref` names a stored secret (422
          *     `secret_missing` when none has that name); `token_file`, `tls_ca` and a password in a URL are

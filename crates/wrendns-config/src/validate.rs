@@ -1081,6 +1081,9 @@ fn sink_one(s: &crate::SinkConfig, p: &str, r: &mut Report<'_>) {
     if s.format == crate::SinkFormat::OtlpLogs && s.kind != SinkKind::Webhook {
         r.err(format!("{p}.format"), "otlp_logs is for webhook sinks");
     }
+    if s.format == crate::SinkFormat::JsonArray && s.kind != SinkKind::Webhook {
+        r.err(format!("{p}.format"), "json_array is for webhook sinks");
+    }
     if s.max_buffer < 100 {
         r.err(format!("{p}.max_buffer"), "at least 100");
     }
@@ -1094,6 +1097,11 @@ fn sink_one(s: &crate::SinkConfig, p: &str, r: &mut Report<'_>) {
                     STATUSES.join(", ")
                 ),
             );
+        }
+    }
+    for (j, ev) in s.events.iter().enumerate() {
+        if s.events[..j].contains(ev) {
+            r.err(format!("{p}.events[{j}]"), "duplicate event");
         }
     }
 }

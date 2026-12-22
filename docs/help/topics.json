@@ -2324,12 +2324,32 @@
     },
     {
       "id": "sinks",
-      "title": "Send every query to your own log pipeline",
+      "title": "Send queries and audit entries to your own log pipeline",
       "term": "Event sink",
-      "summary": "A sink copies each query event, as it happens, to a file on this node, a syslog collector or a webhook (Loki, Vector, Splunk, a SIEM). You add, change or remove one here and it applies on every node within seconds, with no restart.",
-      "when": "You want the query log in your own tooling, or an alert on blocked queries in a SIEM.",
-      "example": "A webhook sink to https://logs.example.net/ingest with the token stored as sink.loki.token: events go out in batches of 500, or every 5 seconds, whichever comes first.",
-      "caution": "A slow or missing destination never slows DNS: its buffer fills and new events are dropped and counted (wrendns_sink_dropped_total). Names and clients follow the query log's privacy level. A sink the configuration file defines is read-only here, and so are its token file and CA: set those in the file.",
+      "summary": "A sink copies DNS query, block and (when enabled) audit events as they happen to a file on this node, a syslog collector or a webhook (Loki, Vector, Splunk, Elastic or a SIEM) in JSON, CEF, LEEF 2.0, ECS 8.x or OpenTelemetry logs. Changes apply on every node within seconds, with no restart.",
+      "when": "You want the query log or audit trail in your own tooling, or alerts on blocked queries and sign-in failures in a SIEM.",
+      "example": "A syslog sink to tls://siem.example.net:6514 with format cef and events set to Blocks and Audit (this node), or a webhook sink to https://logs.example.net/ingest with format ecs.",
+      "caution": "A slow or missing destination never slows DNS or audit writes: its buffer fills and new events are dropped and counted (wrendns_sink_dropped_total). Names and clients follow the query log's privacy level in every format. A sink the configuration file defines is read-only here, and so are its token file and CA: set those in the file.",
+      "docs": "event-sinks"
+    },
+    {
+      "id": "sink-formats",
+      "title": "Sink output formats (JSON, CEF, LEEF 2.0, ECS)",
+      "term": "Sink format",
+      "summary": "Choose json_lines (default), cef (CEF version 0), leef (LEEF 2.0 with ^ delimiter) or ecs (Elastic Common Schema 8.x, one JSON object per line) for file, syslog and webhook sinks. Webhooks also accept json_array and otlp_logs.",
+      "when": "Match the format your SIEM or log collector expects: cef for ArcSight and many SIEMs, leef for QRadar, ecs for Elastic and OpenSearch, json_lines for Loki/Vector/Fluent Bit.",
+      "example": "Webhooks send application/x-ndjson for json_lines and ecs, text/plain; charset=utf-8 for cef and leef, and application/json for json_array and otlp_logs. Syslog keeps RFC 5424 framing with the chosen format as the message.",
+      "caution": "Every value an outsider can influence is escaped and length-capped so it cannot end a record or forge a field. Severities follow a fixed table: allowed/cached 1, blocked 3, security/malware block 5, routine audit 2, security audit change 5, refusal or failed sign-in 6. Privacy levels 1 and 2 hold in every format. In a cluster, cef, leef and ecs wait until every member is upgraded.",
+      "docs": "event-sinks"
+    },
+    {
+      "id": "sink-events",
+      "title": "Choose which events a sink receives",
+      "term": "Sink events",
+      "summary": "Select Queries (non-blocked DNS queries), Blocks (blocked DNS queries) and Audit (this node's own audit log entries). Leaving all unchecked exports Queries and Blocks only; audit events are off unless checked.",
+      "when": "Create a dedicated audit sink for security changes and failed sign-ins, or send only Blocks and Audit to a SIEM to cut volume.",
+      "example": "Check Blocks and Audit (this node) to forward blocked DNS queries and local audit entries without logging allowed lookups.",
+      "caution": "Each node exports its own audit log (audit entries are not replicated). If a sink's buffer fills up, new audit entries are dropped and counted in wrendns_sink_dropped_total without delaying the audit write or DNS. In a cluster, setting events waits until every member is upgraded.",
       "docs": "event-sinks"
     },
     {

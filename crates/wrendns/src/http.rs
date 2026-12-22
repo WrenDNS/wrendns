@@ -1248,7 +1248,7 @@ fn render_process(w: &mut PromWriter, src: &Sources) {
         let f = w.family(
             "wrendns_sink_dropped_total",
             "counter",
-            "Query events an event sink dropped: its buffer was full, or its collector refused a batch (and it couldn't be kept on disk).",
+            "Events an event sink dropped: its buffer was full, or its collector refused a batch (and it couldn't be kept on disk).",
         );
         for (name, n) in &drops {
             f.sample("wrendns_sink_dropped_total", &[("sink", name.as_str())], *n);

@@ -164,6 +164,7 @@ mod sink_settings;
 #[cfg(test)]
 mod sink_settings_tests;
 mod sinks;
+mod sinks_siem;
 mod smtp;
 mod snmp_cli;
 mod support;

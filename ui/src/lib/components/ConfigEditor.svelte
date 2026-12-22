@@ -5,8 +5,10 @@
   export type Field = {
     key: string;
     label: string;
-    type: 'text' | 'number' | 'select' | 'multi' | 'lines' | 'bool' | 'secret';
+    type: 'text' | 'number' | 'select' | 'multi' | 'checks' | 'lines' | 'bool' | 'secret';
     options?: string[];
+    /** Options that depend on another field of the entry (for example, sink format by sink type). */
+    optionsFor?: (values: Record<string, unknown>) => string[];
     /** REQ: API-011 (T27.4) — a help topic beside the field (its `?`). */
     helpTopic?: string;
     /** REQ: API-901 (T27.4) — bounds of a `number` field (the server's limits, checked by the form). */
@@ -534,13 +536,38 @@
                 maxChips={4}
               />
             </div>
+          {:else if f.type === 'checks'}
+            {@const chosen = (editing.values[f.key] as string[] | undefined) ?? []}
+            {@const opts = f.optionsFor ? f.optionsFor(editing.values) : f.options ?? []}
+            <fieldset class="checks" data-setting={`${kind}.${f.key}`} disabled={locked(f)}>
+              <legend>{f.label}{#if f.helpTopic} <HelpButton id={f.helpTopic} />{/if}</legend>
+              <div class="check-row">
+                {#each opts as o (o)}
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      checked={chosen.includes(o)}
+                      onchange={(ev) => {
+                        const on = (ev.currentTarget as HTMLInputElement).checked;
+                        const next = new Set(chosen);
+                        if (on) next.add(o);
+                        else next.delete(o);
+                        editing!.values[f.key] = opts.filter((x) => next.has(x));
+                      }}
+                    />
+                    {f.optionLabels?.[o] ?? o}
+                  </label>
+                {/each}
+              </div>
+              {#if f.help}<span class="muted small">{f.help}</span>{/if}
+            </fieldset>
           {:else}
           <label data-setting={`${kind}.${f.key}`}>
             {f.label}
             {#if f.type === 'select'}
               <select bind:value={editing.values[f.key]} aria-label={f.label} disabled={locked(f)}>
                 <option value={undefined}>(default)</option>
-                {#each f.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}
+                {#each f.optionsFor ? f.optionsFor(editing.values) : f.options ?? [] as o (o)}<option value={o}>{f.optionLabels?.[o] ?? o}</option>{/each}
               </select>
             {:else if f.type === 'lines' && f.fromText}
               <textarea
@@ -660,6 +687,22 @@
     display: inline-flex !important;
     align-items: center;
     gap: 6px;
+  }
+  .checks {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 4px;
+  }
+  .checks legend {
+    padding: 0;
+    margin-bottom: 2px;
+  }
+  .check-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
   }
   .preview {
     border: 1px dashed var(--border);

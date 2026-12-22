@@ -3509,7 +3509,9 @@ pub struct SinkConfig {
     /// `format = "json_array"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<SafeString>,
-    /// `webhook`: `json_lines` (Loki-style collectors, Vector, Fluent Bit) or `json_array`.
+    /// `webhook`: `json_lines` (Loki-style collectors, Vector, Fluent Bit), `json_array`,
+    /// `otlp_logs`, `cef`, `leef`, or `ecs`. `file` and `syslog` take `json_lines`, `cef`, `leef`,
+    /// or `ecs` (REQ: OBS-905, T55.1).
     #[serde(default)]
     pub format: SinkFormat,
     /// `webhook`: a file holding a token sent as `Authorization: <token_scheme> <token>`.
@@ -3536,6 +3538,47 @@ pub struct SinkConfig {
     /// Only these statuses (`blocked`, `cached`, ...); empty means all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statuses: Vec<SafeString>,
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — event kinds to export (`query`, `block`, `audit`).
+    /// Empty/omitted means `query` and `block` (audit is off unless named).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<SinkEvent>,
+}
+
+impl SinkConfig {
+    /// True when this sink exports non-blocked DNS query events.
+    pub fn exports_query(&self) -> bool {
+        self.events.is_empty() || self.events.contains(&SinkEvent::Query)
+    }
+
+    /// True when this sink exports blocked DNS query events.
+    pub fn exports_block(&self) -> bool {
+        self.events.is_empty() || self.events.contains(&SinkEvent::Block)
+    }
+
+    /// True when this sink exports this node's own audit log entries.
+    pub fn exports_audit(&self) -> bool {
+        self.events.contains(&SinkEvent::Audit)
+    }
+
+    /// True when this sink uses T55.1 fields or variants that older cluster members reject.
+    pub fn uses_siem_features(&self) -> bool {
+        matches!(
+            self.format,
+            SinkFormat::Cef | SinkFormat::Leef | SinkFormat::Ecs
+        ) || !self.events.is_empty()
+    }
+}
+
+/// REQ: OBS-906 (T55.1, ADR-1139 point 10) — which kinds of events an event sink exports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SinkEvent {
+    /// Non-blocked DNS query events.
+    Query,
+    /// Blocked DNS query events.
+    Block,
+    /// This node's own audit log entries (off unless explicitly listed).
+    Audit,
 }
 
 /// An event sink's kind.
@@ -3547,7 +3590,7 @@ pub enum SinkKind {
     Webhook,
 }
 
-/// A webhook sink's body format.
+/// An event sink's body format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SinkFormat {
@@ -3557,6 +3600,12 @@ pub enum SinkFormat {
     /// REQ: OBS-006 (T7.17) — OpenTelemetry logs (OTLP/HTTP JSON): point `url` at
     /// `<collector>/v1/logs`.
     OtlpLogs,
+    /// REQ: OBS-905 (T55.1, ADR-1139) — Common Event Format (CEF version 0).
+    Cef,
+    /// REQ: OBS-905 (T55.1, ADR-1139) — Log Event Extended Format (LEEF 2.0).
+    Leef,
+    /// REQ: OBS-905 (T55.1, ADR-1139) — Elastic Common Schema (ECS 8.x, one JSON object per line).
+    Ecs,
 }
 
 const fn default_sink_max_bytes() -> ByteSize {

@@ -3923,21 +3923,26 @@ type = "syslog"                          # RFC 5424
 address = "udp://192.168.1.20:514"       # or tcp:// (octet-counted frames), or tls://host:6514
 # tls_ca = "/etc/wrendns/siem-ca.pem"   # tls://: a private collector's CA (public roots always work)
 facility = 16                            # local0
-statuses = ["blocked"]                   # only blocks; empty means every event
+format = "cef"                           # json_lines (default), cef, leef (2.0), or ecs (8.x)
+events = ["block", "audit"]              # query, block, audit; empty means query and block
+statuses = ["blocked"]                   # filter query events by status; empty means all
 
 [[telemetry.sink]]
 name = "loki"
 type = "webhook"                         # batched HTTP POST
 url = "https://logs.example.net/ingest"
-format = "json_lines"                    # or json_array, or otlp_logs (OpenTelemetry)
+format = "json_lines"                    # or json_array, otlp_logs, cef, leef, or ecs
 token_file = "/run/secrets/ingest-token" # sent as "Authorization: Bearer <token>"
 # token_scheme = "Splunk"                # for Splunk HEC
 batch = 500                              # events per POST
 flush_secs = 5                           # or whatever arrived in 5 s
 # spill_max_bytes = "64MiB"              # keep refused batches on disk until the collector is back
 ```
-- Each event is the same JSON object as a row of `GET /api/v1/queries` (`time`, `client`, `clientName`, `group`, `name`, `qtype`, `status`, `rcode`, `proto`, `list`, `rule`, `totalMs`, `upstreamMs`, `answers`, `node`), with the query log's `privacy_level` applied (names hashed at 1, clients removed at 2).
-- Syslog messages are `<PRI>1 <time> <host> wrendns - query - <JSON>`, with severity *notice* for blocks and *informational* for the rest.
+- Each JSON event is the same JSON object as a row of `GET /api/v1/queries` (`time`, `client`, `clientName`, `group`, `name`, `qtype`, `status`, `rcode`, `proto`, `list`, `rule`, `totalMs`, `upstreamMs`, `answers`, `node`), with the query log's `privacy_level` applied (names hashed at 1, clients removed at 2).
+- **SIEM formats (`format`, REQ: OBS-905, ADR-1139):** `json_lines` (default), `cef` (CEF version 0), `leef` (LEEF 2.0 with `^` delimiter) and `ecs` (Elastic Common Schema 8.x, one JSON object per line) work on `file`, `syslog` and `webhook` sinks; `json_array` and `otlp_logs` are for webhooks only. Webhooks send `application/x-ndjson` for `json_lines` and `ecs`, `text/plain; charset=utf-8` for `cef` and `leef`, and `application/json` for `json_array` and `otlp_logs`. Every untrusted value (queried name, client name, actor, target, reason, detail, node name) is capped in character count before escaping, stripped of control characters and Unicode line separators, and escaped so it cannot end a record or forge a field. Privacy levels 1 and 2 hold in every format (domains hashed at 1; client IP and client name omitted at 2).
+- **Severity table (ADR-1139 point 9):** CEF (`0–10`), LEEF `sev` (`1–10`) and ECS `event.severity` use the same numbers: allowed or cached query `1`, blocked query `3`, blocked by a security/malware/threat list `5`, routine audit entry `2`, security change in the audit log `5`, refusal or failed sign-in `6`.
+- **Events (`events`, REQ: OBS-906, ADR-1139 point 10):** choose `query` (non-blocked DNS queries), `block` (blocked DNS queries) and `audit` (this node's own audit log entries). Empty or omitted means `query` and `block`; audit events are off unless named. Audit entries are not replicated — each node exports its own. A full sink buffer drops and counts audit events in `wrendns_sink_dropped_total{sink}` without delaying the audit write or DNS. In a cluster, `cef`/`leef`/`ecs` and non-empty `events` wait until every member announces `siem_sinks` (`409 upgrade_required`).
+- Syslog messages keep RFC 5424 framing: `<PRI>1 <time> <host> wrendns - query - <payload>` for queries (severity *notice* for blocks, *informational* for the rest) and `<PRI>1 <time> <host> wrendns - audit - <payload>` for audit entries (severity *warning* for refusals/failed sign-ins, *notice* for security changes, *informational* for routine entries).
 - **Syslog over TLS** (`tls://`, RFC 5425) sends the same octet-counted frames as `tcp://`, encrypted. The collector's certificate must name the host in `address` and come from a public CA or the one in `tls_ca`.
 - **When a TCP or TLS collector is down,** the event in hand waits and the connection is retried with a growing pause (0.25 s up to 10 s); new events queue in the sink's buffer (`max_buffer`). Events that no longer fit, and any still waiting when the sink stops, are counted as dropped (the "dropped since start" figure on the sink in the UI, and `wrendns_sink_dropped_total`). A UDP datagram that can't be sent is counted as dropped too.
 - Sinks never slow DNS: each one has its own buffer (`max_buffer`, 10,000 events) and thread. When a destination is slow or down, the buffer fills and new events are dropped, logged once a minute (`event sink fell behind`), and counted in `wrendns_sink_dropped_total{sink}`. A webhook batch that fails is retried twice (after 1 s and 2 s), then dropped.

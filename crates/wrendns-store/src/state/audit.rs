@@ -111,7 +111,7 @@ const COLUMNS: &str =
 impl State {
     /// Appends an entry, linked to the newest one. Returns it.
     pub fn audit_append(&self, e: &NewAudit<'_>) -> Result<AuditEntry> {
-        self.with(|c| {
+        let entry = self.with(|c| {
             let tx = super::write_tx(c)?;
             let last: Option<(i64, Vec<u8>)> = tx
                 .query_row("SELECT seq, hash FROM audit ORDER BY seq DESC LIMIT 1", [], |r| {
@@ -142,7 +142,12 @@ impl State {
                 prev_hash: prev,
                 hash,
             })
-        })
+        })?;
+        // REQ: OBS-906 (T55.1, ADR-1139 point 10) — notify outside the database mutex.
+        if let Some(hook) = self.audit_hook.get() {
+            (hook.0)(&entry);
+        }
+        Ok(entry)
     }
 
     /// Newest first, entries before `before_seq`; `action` matches a prefix (`user.` or

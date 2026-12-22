@@ -125,11 +125,15 @@ pub enum Feature {
     /// `[map.geoip]` refuses unknown fields, so an older member refuses an entry carrying any of
     /// them until every member announces this.
     GeoipProviders,
+    /// REQ: OBS-905, OBS-906, CLU-010 (T55.1, ADR-1139) — CEF/LEEF/ECS formats and `events` on
+    /// `[[telemetry.sink]]`: older members refuse unknown `SinkFormat` variants and the `events`
+    /// field.
+    SiemSinks,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 28] = [
+    pub const ALL: [Feature; 29] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -158,6 +162,7 @@ impl Feature {
         Self::DnsProviderRelease,
         Self::QlogForward,
         Self::GeoipProviders,
+        Self::SiemSinks,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -191,6 +196,7 @@ impl Feature {
             Self::DnsProviderRelease => "dns_provider_release",
             Self::QlogForward => "qlog_forward",
             Self::GeoipProviders => "geoip_providers",
+            Self::SiemSinks => "siem_sinks",
         }
     }
 
@@ -229,6 +235,7 @@ impl Feature {
             Self::DnsProviderRelease => "releasing DNS-provider records from the ownership ledger",
             Self::QlogForward => "forward query-log cursor and stable row IDs (order=asc, after)",
             Self::GeoipProviders => "MaxMind, custom URL and file GeoIP providers",
+            Self::SiemSinks => "SIEM formats (cef, leef, ecs) and event selection on event sinks",
         }
     }
 }
@@ -243,7 +250,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 28] = [
+const ANNOUNCED: [Feature; 29] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -272,6 +279,7 @@ const ANNOUNCED: [Feature; 28] = [
     Feature::DnsProviderRelease,
     Feature::QlogForward,
     Feature::GeoipProviders,
+    Feature::SiemSinks,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -426,7 +434,8 @@ mod tests {
                 "match_kinds".to_owned(),
                 "dns_provider_release".to_owned(),
                 "qlog_forward".to_owned(),
-                "geoip_providers".to_owned()
+                "geoip_providers".to_owned(),
+                "siem_sinks".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
