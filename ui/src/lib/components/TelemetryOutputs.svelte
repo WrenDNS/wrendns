@@ -84,13 +84,21 @@
   }
 
   const type = (v: Record<string, unknown>) => v.type as string | undefined;
-  const WEBHOOK_KEYS = new Set(['url', 'format', 'token_ref', 'token_scheme', 'batch', 'flush_secs', 'spill_max_bytes']);
+  const WEBHOOK_KEYS = new Set(['url', 'token_ref', 'token_scheme', 'batch', 'flush_secs', 'spill_max_bytes']);
   const SYSLOG_KEYS = new Set(['address', 'facility']);
   const FILE_KEYS = new Set(['path', 'max_bytes', 'keep']);
   const sinkFields = $derived<Field[]>(
     patchFields(
       uiData.pageFields.sink,
-      { token_ref: { secretName: (n) => secretNameFor('sink', n, 'token') } },
+      {
+        token_ref: { secretName: (n) => secretNameFor('sink', n, 'token') },
+        format: {
+          optionsFor: (v) =>
+            type(v) === 'webhook'
+              ? ['json_lines', 'json_array', 'otlp_logs', 'cef', 'leef', 'ecs']
+              : ['json_lines', 'cef', 'leef', 'ecs'],
+        },
+      },
       (f) =>
         WEBHOOK_KEYS.has(f.key)
           ? { showIf: (v) => type(v) === 'webhook' }
@@ -105,7 +113,9 @@
   function summary(def: Record<string, unknown>): string {
     const t = String(def.type ?? '');
     const where = t === 'file' ? String(def.path ?? '') : t === 'syslog' ? String(def.address ?? '') : String(def.url ?? '');
-    return `${t}: ${where}${def.token_ref ? ' · token stored' : ''}`;
+    const fmt = typeof def.format === 'string' && def.format && def.format !== 'json_lines' ? ` · ${def.format}` : '';
+    const evs = Array.isArray(def.events) && def.events.length ? ` · ${def.events.join(', ')}` : '';
+    return `${t}: ${where}${fmt}${evs}${def.token_ref ? ' · token stored' : ''}`;
   }
 
 </script>

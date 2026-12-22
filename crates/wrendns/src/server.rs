@@ -1265,6 +1265,32 @@ pub(crate) fn internal_names(cfg: &Config) -> wrendns_telemetry::internal::Inter
     wrendns_telemetry::internal::InternalNames::new(names, true)
 }
 
+fn register_auth_hooks(
+    cfg: &Config,
+    sources: &Arc<http::Sources>,
+    auth: &Arc<wrendns_api::auth::Auth>,
+) {
+    let _ = auth.sync_companion_tokens(
+        cfg.companion
+            .iter()
+            .map(|c| {
+                (
+                    c.id.to_string(),
+                    wrendns_api::auth::CompanionTokenPolicy {
+                        enabled: c.enabled,
+                        scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                    },
+                )
+            })
+            .collect(),
+    );
+    let _ = sources.auth.set(Arc::clone(auth));
+    // REQ: OBS-906 (T55.1, ADR-1139 point 10) — bounded, non-blocking audit feed to event sinks.
+    let mgr = Arc::clone(&sources.sinks);
+    auth.state()
+        .set_audit_hook(Arc::new(move |entry| mgr.on_audit(entry)));
+}
+
 /// Starts the metrics and API listeners; both stop when `stop` turns true. Returns the API TLS
 /// certificate store when HTTPS is configured, so the cloud tunnel's relayed UI acceptor can reuse
 /// it without re-reading disk.
@@ -1308,21 +1334,7 @@ async fn start_http(
             .set(cfg.agents.enabled, cfg.agents.rate_per_minute);
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
-        let _ = auth.sync_companion_tokens(
-            cfg.companion
-                .iter()
-                .map(|c| {
-                    (
-                        c.id.to_string(),
-                        wrendns_api::auth::CompanionTokenPolicy {
-                            enabled: c.enabled,
-                            scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
-                        },
-                    )
-                })
-                .collect(),
-        );
-        let _ = sources.auth.set(Arc::clone(&auth));
+        register_auth_hooks(cfg, sources, &auth);
         // REQ: DSC-919 (second review of T42.1) - the devices' registry IDs were given before this
         // (`with_ids_at_start`, once the server held the data directory, a first start's
         // `state.db` made for them): the configuration served here already has them.
@@ -2419,6 +2431,7 @@ async fn reload(
         .pipeline
         .telemetry
         .set_privacy(new.telemetry.qlog.privacy_level);
+    sources.sinks.set_privacy(new.telemetry.qlog.privacy_level);
     // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
     // setting from the next row.
     if let Some(q) = &sources.qlog {

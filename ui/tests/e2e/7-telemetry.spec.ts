@@ -446,4 +446,54 @@ test.describe('api_016 telemetry in the UI', () => {
       await op.close();
     }
   });
+
+  // REQ: OBS-905, OBS-906, API-901 (T55.1, ADR-1139) — format choices follow sink type, events
+  // checkboxes persist and show in the row summary, and help topics open.
+  test('obs_905 obs_906 SIEM formats and events checkboxes in sink editor', async ({ browser }) => {
+    const page = await signIn(browser, ADMIN);
+    try {
+      await page.getByRole('button', { name: 'Add sink' }).click();
+      await page.getByRole('textbox', { name: 'Name', exact: true }).fill('e2e-siem');
+
+      const fmt = page.getByRole('combobox', { name: 'Format', exact: true });
+      await expect(fmt).toBeVisible();
+      for (const opt of ['json_lines', 'json_array', 'otlp_logs', 'cef', 'leef', 'ecs']) {
+        await expect(fmt.locator(`option[value="${opt}"]`)).toHaveCount(1);
+      }
+
+      await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('syslog');
+      await expect(fmt).toBeVisible();
+      for (const opt of ['json_lines', 'cef', 'leef', 'ecs']) {
+        await expect(fmt.locator(`option[value="${opt}"]`)).toHaveCount(1);
+      }
+      for (const opt of ['json_array', 'otlp_logs']) {
+        await expect(fmt.locator(`option[value="${opt}"]`)).toHaveCount(0);
+      }
+
+      await page.getByRole('textbox', { name: 'Address', exact: true }).fill('udp://127.0.0.1:9');
+      await fmt.selectOption('cef');
+      await page.getByRole('checkbox', { name: 'Blocks', exact: true }).check();
+      await page.getByRole('checkbox', { name: 'Audit (this node)', exact: true }).check();
+
+      await page.getByRole('button', { name: 'Check', exact: true }).click();
+      await expect(page.getByTestId('entry-preview')).toContainText('without a restart');
+      await page.getByRole('button', { name: 'Apply', exact: true }).click();
+
+      const row = page.getByTestId('entry-row').filter({ hasText: 'e2e-siem' });
+      await expect(row).toBeVisible({ timeout: 10_000 });
+      await expect(row).toContainText('syslog: udp://127.0.0.1:9');
+      await expect(row).toContainText('cef');
+      await expect(row).toContainText('block, audit');
+
+      const list = await (await page.request.get('/api/v1/sinks')).json();
+      const entry = list.items.find((s: { name: string }) => s.name === 'e2e-siem');
+      expect(entry?.definition?.format).toBe('cef');
+      expect(entry?.definition?.events).toEqual(['block', 'audit']);
+
+      await row.getByRole('button', { name: 'Remove' }).click();
+      await expect(row).toHaveCount(0, { timeout: 10_000 });
+    } finally {
+      await page.close();
+    }
+  });
 });

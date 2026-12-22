@@ -1579,6 +1579,65 @@ url = "https://logs.example.net/in"
     }
 }
 
+/// REQ: OBS-905, OBS-906 (T55.1, ADR-1139) — SIEM formats and `events` validation and defaults.
+#[test]
+fn obs_905_sink_formats_and_events_validate() {
+    let load = |toml: &str| {
+        wrendns_config::Loader::new()
+            .toml_str("t.toml", toml)
+            .env(Vec::<(String, String)>::new())
+            .load()
+    };
+    for fmt in ["json_lines", "cef", "leef", "ecs"] {
+        let ok = format!(
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nformat = \"{fmt}\"\n\
+             [[telemetry.sink]]\nname = \"s\"\ntype = \"syslog\"\naddress = \"udp://10.0.0.2:514\"\nformat = \"{fmt}\"\n\
+             [[telemetry.sink]]\nname = \"w\"\ntype = \"webhook\"\nurl = \"https://logs.example.net/in\"\nformat = \"{fmt}\"\n"
+        );
+        let cfg = load(&ok).unwrap_or_else(|e| panic!("{fmt}: {e:?}")).config;
+        for s in &cfg.telemetry.sink {
+            assert!(s.exports_query());
+            assert!(s.exports_block());
+            assert!(!s.exports_audit());
+        }
+    }
+    let audit_only = load(
+        "[[telemetry.sink]]\nname = \"a\"\ntype = \"file\"\npath = \"/tmp/a\"\nevents = [\"audit\"]\n",
+    )
+    .unwrap()
+    .config;
+    let s = &audit_only.telemetry.sink[0];
+    assert!(!s.exports_query());
+    assert!(!s.exports_block());
+    assert!(s.exports_audit());
+    assert!(s.uses_siem_features());
+    for (bad, why) in [
+        (
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nformat = \"json_array\"\n",
+            "json_array is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"s\"\ntype = \"syslog\"\naddress = \"udp://10.0.0.2:514\"\nformat = \"json_array\"\n",
+            "json_array is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nformat = \"otlp_logs\"\n",
+            "otlp_logs is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"s\"\ntype = \"syslog\"\naddress = \"udp://10.0.0.2:514\"\nformat = \"otlp_logs\"\n",
+            "otlp_logs is for webhook sinks",
+        ),
+        (
+            "[[telemetry.sink]]\nname = \"f\"\ntype = \"file\"\npath = \"/tmp/q\"\nevents = [\"audit\", \"audit\"]\n",
+            "duplicate event",
+        ),
+    ] {
+        let err = format!("{:?}", load(bad).unwrap_err());
+        assert!(err.contains(why), "{why}: {err}");
+    }
+}
+
 /// REQ: DNS-001 (review 01 q2) — a listener's connection caps parse, `0` per address means no
 /// limit, and neither applies to a udp listener (or `max_connections = 0`).
 #[test]

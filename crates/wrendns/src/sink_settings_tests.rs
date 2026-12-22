@@ -2179,3 +2179,64 @@ async fn api_014_a_hidden_delete_on_a_git_source_node_carries_no_git_advice() {
     assert_eq!(s, StatusCode::OK, "{out}");
     assert!(out["keepInGit"].is_string(), "{out}");
 }
+
+/// REQ: OBS-905, OBS-906, CLU-010 (T55.1, ADR-1139) — SIEM formats and `events` wait until every
+/// member announces `siem_sinks`; plain `json_lines` without `events` is still accepted.
+#[tokio::test(flavor = "multi_thread")]
+async fn obs_905_clu_010_siem_sinks_wait_for_cluster_feature() {
+    let _turn = crate::secrets_api_tests::GATE.lock().await;
+    let (replica, old) = crate::credential_tests::older_primary_and_replica_features(
+        "1.1.0",
+        None,
+        Some(Vec::new()),
+    )
+    .await;
+    let member = replica.identity.meta.node_id.clone();
+    let h = member_of(Arc::clone(&old.primary));
+    for (name, body) in [
+        (
+            "siem-cef",
+            json!({"type": "syslog", "address": "udp://192.0.2.5:514", "format": "cef"}),
+        ),
+        (
+            "siem-ev",
+            json!({"type": "file", "path": "audit.jsonl", "events": ["audit"]}),
+        ),
+    ] {
+        let (s, _, v) = h.call("PUT", &format!("{SINKS}/{name}"), Some(&body)).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{name}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{name}: {v}");
+        let detail = v["detail"].as_str().unwrap_or("");
+        assert!(
+            detail.contains("SIEM formats") && detail.contains(&member),
+            "{name}: {v}"
+        );
+    }
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            &format!("{SINKS}/plain"),
+            Some(&json!({"type": "file", "path": "plain.jsonl"})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let _ = old.stop.send(true);
+
+    let (_replica, new) = crate::credential_tests::older_primary_and_replica("1.1.0").await;
+    let h = member_of(Arc::clone(&new.primary));
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            &format!("{SINKS}/siem-cef"),
+            Some(&json!({
+                "type": "syslog",
+                "address": "udp://192.0.2.5:514",
+                "format": "cef",
+                "events": ["block", "audit"]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let _ = new.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}

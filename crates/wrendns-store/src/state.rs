@@ -515,12 +515,23 @@ pub enum StateError {
 pub type Result<T> = std::result::Result<T, StateError>;
 
 /// The node's `state.db`.
+struct AuditHook(std::sync::Arc<dyn Fn(&AuditEntry) + Send + Sync>);
+
+impl std::fmt::Debug for AuditHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AuditHook(..)")
+    }
+}
+
 #[derive(Debug)]
 pub struct State {
     conn: Mutex<Connection>,
     /// REQ: API-014 (ADR-1118) - a [`State::checkpoint_brief`] that another connection kept from
     /// finishing: it is owed until one finishes.
     owed: AtomicBool,
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — non-blocking observer notified after each
+    /// committed [`Self::audit_append`], outside the database mutex.
+    audit_hook: std::sync::OnceLock<AuditHook>,
 }
 
 /// How long a statement waits for another connection's lock (`busy_timeout`).
@@ -599,7 +610,14 @@ impl State {
         Ok(Self {
             conn: Mutex::new(conn),
             owed: AtomicBool::new(false),
+            audit_hook: std::sync::OnceLock::new(),
         })
+    }
+
+    /// REQ: OBS-906 (T55.1, ADR-1139 point 10) — installs a non-blocking observer invoked
+    /// immediately after each committed [`Self::audit_append`], outside the database mutex.
+    pub fn set_audit_hook(&self, hook: std::sync::Arc<dyn Fn(&AuditEntry) + Send + Sync>) {
+        let _ = self.audit_hook.set(AuditHook(hook));
     }
 
     /// REQ: API-014 (ADR-903 §4) — copies the WAL into the database and truncates it, so pages

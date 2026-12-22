@@ -276,6 +276,59 @@ pub(crate) fn logs_body(lines: &[String], resource: &Value) -> String {
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .map(|e| {
             let s = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            // REQ: OBS-906 (T55.1, ADR-1139) — audit entries fed through `events = ["audit"]`.
+            if e.get("event").and_then(Value::as_str) == Some("audit") {
+                let ts = e
+                    .get("ts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    .saturating_mul(1_000_000_000);
+                let sev = e.get("severity").and_then(Value::as_u64).unwrap_or(2);
+                let (sev_num, sev_text) = if sev >= 6 {
+                    (17, "ERROR")
+                } else if sev >= 5 {
+                    (13, "WARN")
+                } else {
+                    (9, "INFO")
+                };
+                let action = s("action");
+                let target = s("target");
+                let actor = s("actor");
+                let mut a = vec![
+                    ("wrendns.event", "audit".to_owned()),
+                    ("wrendns.audit.action", action.clone()),
+                    ("wrendns.audit.target", target.clone()),
+                    ("wrendns.audit.actor", actor.clone()),
+                    ("wrendns.audit.actor_kind", s("actorKind")),
+                ];
+                for (k, f) in [
+                    ("client.address", "remote"),
+                    ("wrendns.audit.reason", "reason"),
+                    ("wrendns.node", "node"),
+                ] {
+                    let v = s(f);
+                    if !v.is_empty() {
+                        a.push((k, v));
+                    }
+                }
+                let mut attributes: Vec<Value> = a
+                    .into_iter()
+                    .map(|(k, v)| json!({"key": k, "value": {"stringValue": v}}))
+                    .collect();
+                if let Some(seq) = e.get("seq").and_then(Value::as_u64) {
+                    attributes.push(
+                        json!({"key": "wrendns.audit.seq", "value": {"intValue": seq.to_string()}}),
+                    );
+                }
+                return json!({
+                    "timeUnixNano": ts.to_string(),
+                    "observedTimeUnixNano": ts.to_string(),
+                    "severityNumber": sev_num,
+                    "severityText": sev_text,
+                    "body": {"stringValue": format!("audit {action} on {target} by {actor}")},
+                    "attributes": attributes,
+                });
+            }
             let ts = e.get("tsUnixMicros").and_then(Value::as_u64).unwrap_or(0).saturating_mul(1000);
             let status = s("status");
             let blocked = status == "blocked";
