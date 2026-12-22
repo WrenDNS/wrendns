@@ -1804,6 +1804,12 @@ fn witness_keep(cluster: &Cluster, signed: &wrendns_cluster::sync::Signed) -> bo
             return false;
         }
     };
+    // REQ: CLU-001, CLU-005 (ADR-1158, #335) — reject manifests from another cluster before
+    // touching trust, registry, or failover mode.
+    if m.cluster_id != cluster.identity.meta.cluster_id {
+        warn!("witness: ignoring a manifest from another cluster");
+        return false;
+    }
     // REQ: CLU-001, CLU-005 (ADR-1143) - in order, as the trust path takes manifests: one it
     // refuses (an older version, an epoch far ahead, not signed by the signing CA) rewrites
     // neither the registry nor the failover mode. `follow_trust` takes the same step for the
@@ -1995,6 +2001,81 @@ mod tests {
         ));
         assert!(!has("node-10"));
         assert_eq!(witness.identity.reload().meta.failover, "auto");
+    }
+
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — during the `[new, old]` switch window, an
+    /// empty-`ca_bundle` manifest signed by the retiring CA key, a wrong `cluster_id`, or a
+    /// forged high epoch must never rewrite the witness's registry or failover mode.
+    #[test]
+    fn clu_005_witness_refuses_empty_ca_bundle_from_retiring_ca_during_switch() {
+        use wrendns_cluster::node::NodeRecord;
+        use wrendns_cluster::sync::{ClusterManifest, Signed};
+        let dir = tempfile::tempdir().unwrap();
+        let id =
+            Identity::init(dir.path(), "home", vec!["https://127.0.0.1:1".into()], "w").unwrap();
+        let witness = Cluster::new(id, "0.1.0");
+        let cdir = dir.path().join("cluster");
+        let old_key = std::fs::read_to_string(cdir.join("ca.key")).unwrap();
+        let old_cert = witness.identity.reload().ca_pem;
+        let new = pki::new_ca_labeled("home", "next").unwrap();
+        let switched = format!("{}{old_cert}", new.cert_pem);
+        std::fs::write(cdir.join("ca.crt"), &switched).unwrap();
+
+        let make = |cluster_id: &str, epoch: u64, seq: u64, bundle: &str, failover: &str| {
+            ClusterManifest {
+                cluster_id: cluster_id.into(),
+                epoch,
+                seq,
+                primary: "p".into(),
+                ca_bundle: bundle.into(),
+                nodes: vec![NodeRecord {
+                    node_id: format!("node-{seq}"),
+                    site: "lab".into(),
+                    eligible: true,
+                    advertise: vec![],
+                    joined: 0,
+                    witness: false,
+                    ephemeral: false,
+                }],
+                failover: failover.into(),
+                ..ClusterManifest::default()
+            }
+        };
+        let cid = witness.identity.meta.cluster_id.clone();
+        // Establish initial registry & failover signed by the active signing CA (`new`).
+        assert!(witness_keep(
+            &witness,
+            &Signed::sign(&make(&cid, 1, 2, &switched, "auto"), &new.key_pem).unwrap()
+        ));
+        // Empty ca_bundle signed by the retiring CA (`old`) during `[new, old]` window: refused.
+        assert!(!witness_keep(
+            &witness,
+            &Signed::sign(&make(&cid, 1, 3, "", "manual"), &old_key).unwrap()
+        ));
+        // Wrong cluster_id: refused.
+        assert!(!witness_keep(
+            &witness,
+            &Signed::sign(&make("other-cluster", 1, 4, "", "manual"), &new.key_pem).unwrap()
+        ));
+        // Forged high epoch signed by active CA: refused.
+        assert!(!witness_keep(
+            &witness,
+            &Signed::sign(&make(&cid, 500, 5, "", "manual"), &new.key_pem).unwrap()
+        ));
+        let now = witness.identity.reload();
+        assert!(now.registry().iter().any(|n| n.node_id == "node-2"));
+        assert!(!now.registry().iter().any(|n| n.node_id == "node-3"));
+        assert!(!now.registry().iter().any(|n| n.node_id == "node-4"));
+        assert!(!now.registry().iter().any(|n| n.node_id == "node-5"));
+        assert_eq!(now.meta.failover, "auto");
+        // Legitimate empty-bundle manifest signed by active CA (`new`) at valid epoch/seq passes.
+        assert!(witness_keep(
+            &witness,
+            &Signed::sign(&make(&cid, 1, 6, "", "manual"), &new.key_pem).unwrap()
+        ));
+        let after = witness.identity.reload();
+        assert!(after.registry().iter().any(|n| n.node_id == "node-6"));
+        assert_eq!(after.meta.failover, "manual");
     }
 
     /// REQ: CLU-005 (T24.38, ADR-1018) — the `voter_links` check names a voter whose link comes

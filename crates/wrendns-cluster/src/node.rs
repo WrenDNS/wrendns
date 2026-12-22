@@ -204,6 +204,9 @@ impl TrustVersion {
 pub enum TrustStep {
     /// The bundle is this node's trust now (`ca.crt` was replaced).
     Changed,
+    /// The signing CA switched to a newly promoted CA (retiring the previous one); resets
+    /// same-epoch order pinning.
+    Switched,
     /// This node trusts that bundle already (or the bundle holds no certificate).
     Unchanged,
     /// The manifest is older than the one this node last took its CAs from: nothing changed.
@@ -494,24 +497,72 @@ impl Identity {
         at: &TrustVersion,
         floor: Option<(u64, u64)>,
     ) -> Result<TrustStep, String> {
+        self.adopt_trust_with_switch(bundle, at, floor, false)
+    }
+
+    /// REQ: CLU-001, CLU-005 (ADR-1158, #335) — like [`Self::adopt_trust`], but when `switch` is
+    /// `true` and the caller verified the manifest's signature against a newly promoted CA
+    /// (`mine[1..]`, not in `ca.retired`), allows same-epoch `at.seq < mark.seq` so a retiring CA
+    /// key cannot pin the trust mark within the current epoch, overwrites `ca.version`, and
+    /// returns [`TrustStep::Switched`].
+    #[allow(clippy::too_many_lines)] // one atomic key-file-lock trust step (order, switch, key rotation, retire, write)
+    pub(crate) fn adopt_trust_with_switch(
+        &self,
+        bundle: &str,
+        at: &TrustVersion,
+        floor: Option<(u64, u64)>,
+        switch: bool,
+    ) -> Result<TrustStep, String> {
         // REQ: CLU-001, CLU-005 — one change of the key files at a time (see `key_files_lock`).
         // The mark is read and written under the same lock.
         let lock = key_files_lock(&self.dir);
         let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
         // A mark another cluster left in this directory is no mark.
         let mark = self.trust_mark().filter(|m| m.cluster_id == at.cluster_id);
-        if mark.as_ref().is_some_and(|m| at.order() < m.order()) {
-            return Ok(TrustStep::Older);
-        }
-        // REQ: CLU-001, CLU-005 (ADR-1143) — with no mark (a fresh join, an upgrade, a file lost)
-        // the version this node already applied is the floor: nothing older than what it runs is
-        // taken. The mark starts from the first manifest taken.
-        if mark.is_none() && floor.is_some_and(|f| at.order() < f) {
-            return Ok(TrustStep::Older);
+        let me = self.reload();
+        let mine = pki::certs_of(&me.ca_pem);
+        let new = pki::certs_of(bundle);
+        // REQ: CLU-001 (ADR-1143) - a CA that signed here and was replaced never signs again, and
+        // is never trusted again once dropped, whatever manifest says so.
+        let hex_of = |c: &str| pki::fingerprint(c).ok().map(|f| pki::hex(&f));
+        let mut retired_opt = None;
+        let is_switch = if switch && !new.is_empty() {
+            // An unreadable list is not an empty one: trust doesn't move while it can't be read.
+            let retired = self.retired_cas()?;
+            let mine_fps: Vec<Option<String>> = mine.iter().map(|c| hex_of(c)).collect();
+            let first_new = hex_of(&new[0]);
+            let ok = first_new.as_ref().is_some_and(|h| {
+                mine_fps.first() != Some(&Some(h.clone()))
+                    && mine_fps
+                        .iter()
+                        .skip(1)
+                        .any(|f| f.as_deref() == Some(h.as_str()))
+                    && !retired.contains(h)
+            });
+            retired_opt = Some(retired);
+            ok
+        } else {
+            false
+        };
+        if is_switch {
+            if mark.as_ref().is_some_and(|m| at.epoch < m.epoch) {
+                return Ok(TrustStep::Older);
+            }
+            if mark.is_none() && floor.is_some_and(|f| at.epoch < f.0) {
+                return Ok(TrustStep::Older);
+            }
+        } else {
+            if mark.as_ref().is_some_and(|m| at.order() < m.order()) {
+                return Ok(TrustStep::Older);
+            }
+            // REQ: CLU-001, CLU-005 (ADR-1143) — with no mark (a fresh join, an upgrade, a file lost)
+            // the version this node already applied is the floor: nothing older than what it runs is
+            // taken. The mark starts from the first manifest taken.
+            if mark.is_none() && floor.is_some_and(|f| at.order() < f) {
+                return Ok(TrustStep::Older);
+            }
         }
         let moves_on = mark.as_ref().is_none_or(|m| at.order() > m.order());
-        let me = self.reload();
-        let new = pki::certs_of(bundle);
         if new.is_empty() {
             return Ok(TrustStep::Unchanged);
         }
@@ -521,15 +572,12 @@ impl Identity {
             }
             return Ok(TrustStep::Unchanged);
         }
-        // REQ: CLU-001 (ADR-1143) - a CA that signed here and was replaced never signs again, and
-        // is never trusted again once dropped, whatever manifest says so.
-        let hex_of = |c: &str| pki::fingerprint(c).ok().map(|f| pki::hex(&f));
         // An unreadable list is not an empty one: trust doesn't move while it can't be read.
-        let retired = self.retired_cas()?;
-        let trusted_now: Vec<Option<String>> = pki::certs_of(&me.ca_pem)
-            .iter()
-            .map(|c| hex_of(c))
-            .collect();
+        let retired = match retired_opt {
+            Some(r) => r,
+            None => self.retired_cas()?,
+        };
+        let trusted_now: Vec<Option<String>> = mine.iter().map(|c| hex_of(c)).collect();
         if new.iter().enumerate().any(|(i, c)| {
             hex_of(c).is_some_and(|h| {
                 retired.contains(&h) && (i == 0 || !trusted_now.contains(&Some(h.clone())))
@@ -537,7 +585,7 @@ impl Identity {
         }) {
             return Ok(TrustStep::Older);
         }
-        let old: Vec<[u8; 32]> = pki::certs_of(&me.ca_pem)
+        let old: Vec<[u8; 32]> = mine
             .iter()
             .filter_map(|c| pki::fingerprint(c).ok())
             .collect();
@@ -602,10 +650,14 @@ impl Identity {
         self.retire_replaced(&me.ca_pem, &new[0])?;
         write(&self.dir.join("ca.crt"), new.concat().as_bytes(), false)
             .map_err(|e| e.to_string())?;
-        if moves_on {
+        if is_switch || moves_on {
             self.save_trust_mark(at);
         }
-        Ok(TrustStep::Changed)
+        Ok(if is_switch {
+            TrustStep::Switched
+        } else {
+            TrustStep::Changed
+        })
     }
 
     /// REQ: CLU-001 (ADR-1143) - the CA that signed until now is retired by a step that makes
