@@ -112,6 +112,19 @@ pub const PATHS: &[Credential] = &[
         path: "telemetry.otlp.headers.*",
         part: Part::Whole,
     },
+    // REQ: API-014, OBS-902 (T26.11) - custom GeoIP URLs may carry credentials or token query params.
+    Credential {
+        path: "map.geoip.url.country",
+        part: Part::UrlPassword,
+    },
+    Credential {
+        path: "map.geoip.url.city",
+        part: Part::UrlPassword,
+    },
+    Credential {
+        path: "map.geoip.url.network_owner",
+        part: Part::UrlPassword,
+    },
 ];
 
 /// Fields the support package keeps out (class `secret`) that aren't credentials, and why: they
@@ -132,6 +145,10 @@ pub const NOT_CREDENTIALS: &[(&str, &str)] = &[
     (
         "auth.oidc.provider[].client_id",
         "an OAuth client's public identifier (it travels in every browser redirect)",
+    ),
+    (
+        "map.geoip.account_id",
+        "a MaxMind account ID: identifies the account for downloads, grants nothing without the licence key",
     ),
 ];
 
