@@ -139,6 +139,97 @@ impl LocalNames {
     }
 }
 
+/// REQ: DSC-925 (T44.8) — whether `ip` is a local address whose cached PTR may name a device:
+/// RFC 1918, RFC 3927 link-local, RFC 6598 CGNAT, IPv6 ULA (`fc00::/7`), or IPv6 link-local
+/// (`fe80::/10`). Loopback, unspecified, multicast, broadcast, and public addresses are excluded.
+pub(crate) fn is_local_ptr_addr(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private() || v4.is_link_local() || (a == 100 && (b & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// REQ: DSC-925 (T44.8) — the reverse DNS presentation name (`in-addr.arpa` / `ip6.arpa`) of `ip`.
+pub(crate) fn reverse_name(ip: IpAddr) -> String {
+    use std::fmt::Write as _;
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, c, d] = v4.octets();
+            format!("{d}.{c}.{b}.{a}.in-addr.arpa")
+        }
+        IpAddr::V6(v6) => {
+            let mut out = String::with_capacity(72);
+            for byte in v6.octets().iter().rev() {
+                let _ = write!(out, "{:x}.{:x}.", byte & 0x0f, byte >> 4);
+            }
+            out.push_str("ip6.arpa");
+            out
+        }
+    }
+}
+
+/// REQ: DSC-925 (T44.8) — the first PTR target alphabetically in `wire`'s answer section, without
+/// a trailing dot. Handles DNS name compression pointers.
+pub(crate) fn ptr_name_from_wire(wire: &[u8]) -> Option<String> {
+    use wrendns_proto::{NameBuf, Section, read_name, records, rtype};
+    let mut names = Vec::new();
+    for rec in records(wire).ok()? {
+        let Ok(rec) = rec else {
+            break;
+        };
+        if rec.section == Section::Answer && rec.rtype == rtype::PTR && rec.rclass == 1 {
+            let mut buf = NameBuf::default();
+            if read_name(wire, rec.rdata_off, &mut buf).is_ok() {
+                let label = plain(&buf.display().to_string());
+                if !label.is_empty() {
+                    names.push(label);
+                }
+            }
+        }
+    }
+    names.sort();
+    names.into_iter().next()
+}
+
+/// REQ: DSC-925 (T44.8) — reads fresh positive PTR answers already in `cache` for local addresses
+/// in `ips`, without mutating cache counters or sending any DNS query.
+pub(crate) fn cached_ptrs(
+    ips: &[IpAddr],
+    cache: &wrendns_cache::Cache,
+    now: std::time::Instant,
+) -> HashMap<IpAddr, String> {
+    let mut wire_to_ips: HashMap<Vec<u8>, Vec<IpAddr>> = HashMap::new();
+    let mut qnames: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
+    for &ip in ips {
+        if !is_local_ptr_addr(ip) {
+            continue;
+        }
+        if let Ok(nb) = wrendns_proto::NameBuf::from_presentation(&reverse_name(ip)) {
+            let wire = nb.as_wire().to_vec();
+            wire_to_ips.entry(wire.clone()).or_default().push(ip);
+            qnames.insert(wire);
+        }
+    }
+    if qnames.is_empty() {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    for (qname, resp) in cache.fresh_ptr_wires(&qnames, now) {
+        if let (Some(name), Some(addrs)) = (ptr_name_from_wire(&resp), wire_to_ips.get(&qname)) {
+            for &ip in addrs {
+                out.insert(ip, name.clone());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
