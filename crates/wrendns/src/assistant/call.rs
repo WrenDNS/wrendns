@@ -225,9 +225,10 @@ pub(crate) async fn call(
             }
             Err(e) => {
                 let charged = if e.maybe_billed() {
-                    let cost = e.partial().filter(|m| m.has_usage()).map(|m| {
-                        price::response_cost(&m.model, &m.usage, &m.iterations).nanos
-                    });
+                    let cost = e
+                        .partial()
+                        .filter(|m| m.has_usage())
+                        .map(|m| price::response_cost(&m.model, &m.usage, &m.iterations).nanos);
                     held.settle(cost)
                 } else {
                     held.release();

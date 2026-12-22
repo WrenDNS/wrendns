@@ -658,7 +658,10 @@ async fn agt_904_a_cut_stream_keeps_its_reservation() {
         panic!("{r:?}")
     };
     assert_eq!(partial.content[0]["text"], "partial");
-    assert_eq!(*charged, partial_cost, "settled from observed partial usage");
+    assert_eq!(
+        *charged, partial_cost,
+        "settled from observed partial usage"
+    );
     assert_eq!(spent(&books), (partial_cost, 0));
     assert_eq!(f.count(), 1, "a cut stream is not retried");
     // A cut before any usage event still keeps the full reservation.
