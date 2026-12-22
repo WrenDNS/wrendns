@@ -11,7 +11,10 @@ import { E2E_ROOT } from './ports';
 
 test.describe.configure({ mode: 'serial' });
 
-const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+const FIRST_ADMIN = { user: 'admin', pass: 'correct horse battery' };
+// Guarded requests are limited per admin and per minute (30/min); run this file as its own
+// admin so companion registrations never share `admin`'s budget with `7-guarded.spec.ts`.
+const ADMIN = { user: 'companions-ad', pass: 'companions admin long password' };
 
 let ctx: BrowserContext;
 let page: Page;
@@ -20,6 +23,36 @@ const problems: string[] = [];
 const h = () => ({ 'x-csrf-token': csrf });
 
 test.beforeAll(async ({ browser }) => {
+  const bootCtx = await browser.newContext();
+  const bootPage = await bootCtx.newPage();
+  try {
+    await bootPage.goto('/');
+    const welcome = bootPage.getByRole('heading', { name: 'Welcome to WrenDNS' });
+    const signInHeading = bootPage.getByRole('heading', { name: 'Sign in' });
+    await expect(welcome.or(signInHeading)).toBeVisible({ timeout: 30_000 });
+    if (await welcome.isVisible()) {
+      const token = readFileSync(resolve(E2E_ROOT, 'data/setup-token'), 'utf8').trim();
+      await bootPage.getByLabel('Setup token').fill(token);
+      await bootPage.getByLabel('Admin username').fill(FIRST_ADMIN.user);
+      await bootPage.getByLabel('Password (at least 10 characters)').fill(FIRST_ADMIN.pass);
+      await bootPage.getByLabel('Repeat password').fill(FIRST_ADMIN.pass);
+      await bootPage.getByRole('button', { name: 'Create admin and sign in' }).click();
+    } else {
+      await bootPage.getByLabel('Username', { exact: true }).fill(FIRST_ADMIN.user);
+      await bootPage.getByLabel('Password', { exact: true }).fill(FIRST_ADMIN.pass);
+      await bootPage.getByRole('button', { name: 'Sign in' }).click();
+    }
+    await expect(bootPage.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+    const bootCsrf = (await (await bootPage.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+    const made = await bootPage.request.post('/api/v1/users', {
+      headers: { 'x-csrf-token': bootCsrf },
+      data: { username: ADMIN.user, password: ADMIN.pass, role: 'admin' },
+    });
+    expect([200, 201, 409]).toContain(made.status());
+  } finally {
+    await bootCtx.close();
+  }
+
   ctx = await browser.newContext();
   page = await ctx.newPage();
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
@@ -29,21 +62,10 @@ test.beforeAll(async ({ browser }) => {
     }
   });
   await page.goto('/');
-  const welcome = page.getByRole('heading', { name: 'Welcome to WrenDNS' });
-  const signInHeading = page.getByRole('heading', { name: 'Sign in' });
-  await expect(welcome.or(signInHeading)).toBeVisible({ timeout: 30_000 });
-  if (await welcome.isVisible()) {
-    const token = readFileSync(resolve(E2E_ROOT, 'data/setup-token'), 'utf8').trim();
-    await page.getByLabel('Setup token').fill(token);
-    await page.getByLabel('Admin username').fill(ADMIN.user);
-    await page.getByLabel('Password (at least 10 characters)').fill(ADMIN.pass);
-    await page.getByLabel('Repeat password').fill(ADMIN.pass);
-    await page.getByRole('button', { name: 'Create admin and sign in' }).click();
-  } else {
-    await page.getByLabel('Username', { exact: true }).fill(ADMIN.user);
-    await page.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
-    await page.getByRole('button', { name: 'Sign in' }).click();
-  }
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel('Username', { exact: true }).fill(ADMIN.user);
+  await page.getByLabel('Password', { exact: true }).fill(ADMIN.pass);
+  await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
   csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
 });
@@ -570,7 +592,7 @@ test('api_906 t31_22 frame postMessage state machine, doc_id, route, step_up, an
   await page.getByTestId('step-up-password').fill('wrong');
   await page.getByTestId('step-up-confirm').click();
   await expect(page.getByTestId('companion-step-up-dialog')).toBeVisible();
-  await page.getByTestId('step-up-password').fill('correct horse battery');
+  await page.getByTestId('step-up-password').fill(ADMIN.pass);
   await page.getByTestId('step-up-confirm').click();
   await expect(page.getByTestId('companion-step-up-dialog')).toBeHidden();
   await expect
