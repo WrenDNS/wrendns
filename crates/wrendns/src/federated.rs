@@ -4600,6 +4600,41 @@ impl Backend for Federated {
     fn companion_delete_pass(&self, id: &str, session_id_hash: &[u8]) {
         self.local.companion_delete_pass(id, session_id_hash);
     }
+    fn companion_list_blocks(
+        &self,
+        companion_id: &str,
+        as_companion: bool,
+    ) -> Result<wrendns_api::companions_api::CompanionBlocksList, Problem> {
+        self.local.companion_list_blocks(companion_id, as_companion)
+    }
+    fn companion_put_block(
+        &self,
+        companion_id: String,
+        entry: String,
+        input: wrendns_api::companions_api::CompanionBlockInput,
+        as_companion: bool,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::companions_api::CompanionBlockEntry, Problem>>
+    {
+        self.local
+            .companion_put_block(companion_id, entry, input, as_companion)
+    }
+    fn companion_delete_block(
+        &self,
+        companion_id: String,
+        entry: String,
+        as_companion: bool,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::companions_api::CompanionBlockEntry, Problem>>
+    {
+        self.local
+            .companion_delete_block(companion_id, entry, as_companion)
+    }
+    fn companion_delete_all_blocks(
+        &self,
+        companion_id: String,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::companions_api::CompanionBlocksRemoved, Problem>>
+    {
+        self.local.companion_delete_all_blocks(companion_id)
+    }
     fn companion_shell_origins_for_csp(
         &self,
         host: &str,

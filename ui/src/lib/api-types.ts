@@ -2922,7 +2922,12 @@ export interface paths {
          */
         put: operations["put_companion_self_block"];
         post?: never;
-        /** REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by this companion. */
+        /**
+         * REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by this companion.
+         * @description Authenticated by a companion token holding the `block:write` scope. Enforces exact ownership
+         *     (`created_by = companion:<id>`) and the per-token write rate limit (60/min), forwarding to the
+         *     primary on a replica.
+         */
         delete: operations["delete_companion_self_block"];
         options?: never;
         head?: never;
@@ -3081,11 +3086,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** REQ: API-912 (T55.2, ADR-1139) — list active block entries owned by companion `{id}` (admin only). */
+        /**
+         * REQ: API-912 (T55.2, ADR-1139) — list active block entries owned by companion `{id}` (admin only).
+         * @description Requires a full administrator session or token (custom roles, agents, companions, and wall
+         *     displays are refused). Returns active non-expired entries matched strictly by `created_by`.
+         */
         get: operations["admin_list_companion_blocks"];
         put?: never;
         post?: never;
-        /** REQ: API-912 (T55.2, ADR-1139) — remove all block entries owned by companion `{id}` (admin only). */
+        /**
+         * REQ: API-912 (T55.2, ADR-1139) — remove all block entries owned by companion `{id}` (admin only).
+         * @description Requires a full administrator session or token. Deletes every quick rule owned by `companion:<id>`
+         *     on the primary (forwarding from a replica) and audits `companion.block.remove` with the count.
+         */
         delete: operations["admin_delete_all_companion_blocks"];
         options?: never;
         head?: never;
@@ -3102,7 +3115,11 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by companion `{id}` (admin only). */
+        /**
+         * REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by companion `{id}` (admin only).
+         * @description Requires a full administrator session or token. Deletes the matching quick rule on the primary
+         *     (forwarding from a replica) and records `companion.block.remove` in the audit log.
+         */
         delete: operations["admin_delete_companion_block"];
         options?: never;
         head?: never;

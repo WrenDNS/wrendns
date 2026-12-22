@@ -2002,6 +2002,10 @@ pub(crate) async fn put_companion_self_block(
 }
 
 /// REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by this companion.
+///
+/// Authenticated by a companion token holding the `block:write` scope. Enforces exact ownership
+/// (`created_by = companion:<id>`) and the per-token write rate limit (60/min), forwarding to the
+/// primary on a replica.
 #[utoipa::path(delete, path = "/api/v1/companions/self/blocks/{entry}", tag = "config",
     params(("entry" = String, Path, description = "Entry identifier to remove.")),
     responses(
@@ -2049,6 +2053,9 @@ pub(crate) async fn delete_companion_self_block(
 }
 
 /// REQ: API-912 (T55.2, ADR-1139) — list active block entries owned by companion `{id}` (admin only).
+///
+/// Requires a full administrator session or token (custom roles, agents, companions, and wall
+/// displays are refused). Returns active non-expired entries matched strictly by `created_by`.
 #[utoipa::path(get, path = "/api/v1/companions/{id}/blocks", tag = "config",
     params(("id" = String, Path, description = "Companion identifier.")),
     responses(
@@ -2073,6 +2080,9 @@ pub(crate) async fn admin_list_companion_blocks(
 }
 
 /// REQ: API-912 (T55.2, ADR-1139) — remove one block entry owned by companion `{id}` (admin only).
+///
+/// Requires a full administrator session or token. Deletes the matching quick rule on the primary
+/// (forwarding from a replica) and records `companion.block.remove` in the audit log.
 #[utoipa::path(delete, path = "/api/v1/companions/{id}/blocks/{entry}", tag = "config",
     params(
         ("id" = String, Path, description = "Companion identifier."),
@@ -2118,6 +2128,9 @@ pub(crate) async fn admin_delete_companion_block(
 }
 
 /// REQ: API-912 (T55.2, ADR-1139) — remove all block entries owned by companion `{id}` (admin only).
+///
+/// Requires a full administrator session or token. Deletes every quick rule owned by `companion:<id>`
+/// on the primary (forwarding from a replica) and audits `companion.block.remove` with the count.
 #[utoipa::path(delete, path = "/api/v1/companions/{id}/blocks", tag = "config",
     params(("id" = String, Path, description = "Companion identifier.")),
     responses(
