@@ -1300,6 +1300,7 @@ pub(crate) async fn companion_origins_status(
         }
     }
     let hosts = crate::companions::HostsIndex::read_blocking(&cfg).await;
+    let zones = crate::companions::ZoneIndex::read_blocking(&cfg).await;
     let mut console_origins = Vec::with_capacity(all_origins.len());
     for origin in all_origins {
         let host = origin_host(&origin);
@@ -1309,7 +1310,7 @@ pub(crate) async fn companion_origins_status(
             .trim_matches(['[', ']'])
             .parse::<std::net::IpAddr>()
             .is_ok()
-            || !crate::companions::local_addresses(host, &cfg, "", &hosts).is_empty()
+            || !crate::companions::local_addresses(host, &cfg, "", &hosts, &zones).is_empty()
         {
             true
         } else {
