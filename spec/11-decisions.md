@@ -7913,3 +7913,20 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 **Alternatives rejected.** Trimming existing UI to make room first (the savings measured in the bundle audit are a few KiB each and not certain); keeping 536 KiB and building the assistant without a page of its own (the owner asked for a chat).
 
 **Consequences.** T59.1 changes `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note. Every M59 task reports its UI delta against 560 KiB. The image gate (25 MiB per architecture, ADR-916) is unaffected: 24 KiB is under 0.1 % of it.
+
+## ADR-1152 — Guarded `companions` preview and apply on a replica forward to the primary (Proposed 2026-12-21; API-906, API-902, CLU-002; amends ADR-1121 point 3; GitHub issue #399)
+
+**Context.** ADR-1121 point 3 allowed the cluster-wide `companions` guarded row to be "previewed and confirmed on the admin's node and written through the primary". In practice (issue #399), previewing on a replica behind a shared VIP put the replica's node ID in the confirmation phrase, checked against the replica's local config/files, stored the preview only in the replica's memory, returned `200 applied` before replication updated the replica, and wrote the audit record only on the replica. Node-local guarded rows (`listen`, `api-*`, etc.) remain node-local under ADR-956 §5.
+
+**Decision (Proposed).** Guarded `companions` preview and apply requests arriving on a replica forward directly to the primary over a new order RPC (`companions.guarded`, in `ORDER_KINDS`). The primary runs validation, preview storage, confirmation phrase generation (naming the primary's node ID), `state.db` write, reload, and audit logging. After apply succeeds on the primary, the replica waits briefly (up to 5 s) until its local effective companion list matches the applied list before returning `200 applied` so an immediate UI reload sees the change. An older primary that does not implement `companions.guarded` causes the replica to answer `409 upgrade_required`. Node-local guarded rows are unchanged and still refuse replica forwarding with `421 not_primary`.
+
+**Consequences.** One guarded companion edit made from any node behind a shared address behaves identically to ordinary cluster writes (CLU-002). Replicas stay unaffected if the primary is unreachable (`503 primary_unreachable`, CLU-004).
+
+## ADR-1153 — Retire discontinued Mullvad public DNS presets (Proposed 2026-12-21; UPS-004; GitHub issue #82)
+
+**Context.** Mullvad discontinued its public encrypted DNS service on 2026-11-02 (directing users to alternatives such as Quad9). The `mullvad` and `mullvad-adblock` entries in `presets/upstreams.toml` cause the nightly `presets-online` smoke check to fail permanently (#82) and offer dead endpoints in the Upstreams picker.
+
+**Decision (Proposed).** Remove `mullvad` and `mullvad-adblock` from `presets/upstreams.toml` and remove the Mullvad guided-setup choice from `deploy/systemd/install.sh` (renumbering subsequent choices in `install.sh` and `deploy/systemd/guided-e2e.sh`). Update the preset unit tests, MCP tool description, docs, site guide, and specification references (`spec/01-requirements.md`, `spec/04-upstreams.md`). Keep the Upstreams picker's encrypted-only fallback test coverage using a synthetic encrypted-only preset in `ui/tests/e2e/1-ui.spec.ts`.
+
+**Consequences.** New users no longer see dead Mullvad preset choices, and nightly `presets-online` checks only live public resolvers. Existing user-configured upstreams pointing at custom URLs are unaffected.
+

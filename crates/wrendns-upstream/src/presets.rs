@@ -314,7 +314,6 @@ mod tests {
             "quad9-unfiltered",
             "opendns",
             "adguard",
-            "mullvad",
             "cleanbrowsing-family",
         ] {
             assert!(find(id).is_some_and(|p| p.simple), "{id} is offered");
@@ -350,7 +349,6 @@ mod tests {
             "quad9",
             "adguard",
             "nextdns",
-            "mullvad",
             "controld",
         ] {
             assert!(find(id).is_some(), "missing {id}");

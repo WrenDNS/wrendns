@@ -34,15 +34,15 @@ cmp -s "$f" deploy/compose/wrendns.toml || fail "Enter at the first question did
 # lists, listen [+ address], resolved, admin [+ user, password, again], days, detail, confirm.
 f=$(run guided-defaults '2\n\n\n\n\n\n\n\n\n\ny\n')
 grep -q 'url = "tls://1.1.1.1:853"' "$f" && grep -q 'name = "hagezi-pro"' "$f" || { cat "$f"; fail "guided defaults"; }
-for up in 1 2 3 4 5 6 7; do
+for up in 1 2 3 4 5 6; do
   run "up-$up" "2\n1\n$up\n\n\n\n\n\n\ny\n" >/dev/null
 done
-f=$(run custom-tls '2\n2\n8\ntls://192.0.2.53\ndns.example.net\n0\n2\n192.0.2.10\nn\n1\n30\n2\ny\n')
+f=$(run custom-tls '2\n2\n7\ntls://192.0.2.53\ndns.example.net\n0\n2\n192.0.2.10\nn\n1\n30\n2\ny\n')
 grep -q 'tls_server_name = "dns.example.net"' "$f" || { cat "$f"; fail "custom TLS upstream"; }
 grep -q 'addr = "192.0.2.10:53"' "$f" || { cat "$f"; fail "listen address"; }
 grep -q '\[\[list\]\]' "$f" && fail "lists were written for 'none'"
 grep -q 'privacy_level = 2' "$f" && grep -q 'retention_days = 30' "$f" || { cat "$f"; fail "query log"; }
-f=$(run custom-plain '2\n\n8\n192.168.1.1\n1 2 3 4 5 6\n\n\n\n\n\ny\n')
+f=$(run custom-plain '2\n\n7\n192.168.1.1\n1 2 3 4 5 6\n\n\n\n\n\ny\n')
 grep -q 'url = "udp://192.168.1.1"' "$f" || { cat "$f"; fail "plain custom upstream"; }
 [ "$(grep -c '^\[\[list\]\]' "$f")" = 6 ] || { cat "$f"; fail "six lists"; }
 f=$(run ipv6-listen '2\n\n\n\n2\n2001:db8::53\n\n\n\n3\ny\n')

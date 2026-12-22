@@ -5423,6 +5423,13 @@ impl Backend for ApiBackend {
         crate::companions::list_for_api(&self.src, is_admin)
     }
 
+    fn companion_origins_status(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionOriginsStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::companion_keys::companion_origins_status(&src).await })
+    }
+
     fn companion_discover(
         &self,
         req: wrendns_api::companions_api::CompanionDiscoverRequest,

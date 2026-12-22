@@ -10,3 +10,6 @@ commit 9967df41e9ea spec/14-cloud-protocol.md: pattern #5
 commit 5988c675565a spec/10-roadmap-and-tasks.md: pattern #31
 commit 022e6ba520b9 spec/10-roadmap-and-tasks.md: pattern #31
 commit 59da8ceefda0 crates/wrendns/src/access_settings_tests.rs: pattern #1
+# Pending maintainer confirmation (#82): scrubbed in 718f771 / unmerged PR ref; tree is clean.
+commit 3af44eb40f5d crates/wrendns/src/update_rollout/tests.rs: pattern #5
+commit 02c8649e801c crates/wrendns/src/companion_origins_tests.rs: pattern #5

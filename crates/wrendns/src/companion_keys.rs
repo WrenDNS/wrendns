@@ -8,7 +8,7 @@
 //! Nothing here runs on the DNS hot path (`CLU-004`). A locked secret store returns `503
 //! secrets_locked` and never affects DNS answering.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,8 +24,9 @@ use serde::{Deserialize, Serialize};
 use wrendns_api::auth::{Role, companion_sid};
 use wrendns_api::companions_api::{
     CompanionEntitlementAnswer, CompanionEntitlementStatement, CompanionJwk, CompanionJwks,
-    CompanionKeys, CompanionMemberInfo, CompanionPairingBundle, CompanionSelf,
-    CompanionShellOrigins, CompanionTicketAnswer, CompanionTicketSignInput, same_site,
+    CompanionKeys, CompanionMemberInfo, CompanionOriginCheck, CompanionOriginsStatus,
+    CompanionPairingBundle, CompanionSelf, CompanionShellOrigins, CompanionTicketAnswer,
+    CompanionTicketSignInput, same_site,
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::Config;
@@ -1112,21 +1113,10 @@ fn ordered_api_origins(
     out
 }
 
-/// Builds this node's own [`NodeKeySnapshot`] (public JWKs, API endpoints, TLS pins, and HTTPS
-/// shell origins).
+/// Computes this node's local HTTPS launch origins, API list, and TLS pins without accessing
+/// `SecretStore` (wildcard SANs remain excluded by design, #310 / #395).
 #[allow(clippy::too_many_lines)]
-pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnapshot, Problem> {
-    let state = src
-        .auth
-        .get()
-        .map(|a| a.state().clone())
-        .ok_or_else(|| Problem::unavailable("state store is not ready"))?;
-    let node = node_name_of(src);
-    let keys = src
-        .companions
-        .keys
-        .public_jwks(&state, &src.secrets, &node, now)?;
-    let cfg = src.config.load();
+fn local_launch_origins(cfg: &Config, node: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut launch_set: BTreeSet<String> = BTreeSet::new();
     let mut tls_pins: Vec<String> = Vec::new();
     // REQ: API-906 (issue 310) - API-call origins; none of them reaches `launch_set`.
@@ -1167,7 +1157,7 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
         }
         // A one-label wildcard SAN `*.<rest>` is expanded with this node's own name (not its
         // cluster ID, which has no record): `https://<name>.<rest>[:port]`.
-        if let Some(label) = effective_node_label(&cfg) {
+        if let Some(label) = effective_node_label(cfg) {
             for rest in &facts.wildcard_suffixes {
                 // A host name is at most 253 bytes.
                 if label.len() + 1 + rest.len() <= 253
@@ -1198,7 +1188,7 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
             }
             // The API list takes the name the node has a record under (its own name), not the
             // cluster ID; without a valid label the ID name stays in the last tier.
-            if let Some(label) = effective_node_label(&cfg) {
+            if let Some(label) = effective_node_label(cfg) {
                 id_named = id_origin;
                 if let Some(origin) =
                     format_https_origin(&format!("{label}.{}", dom.trim().trim_matches('.')), port)
@@ -1237,7 +1227,7 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
             "http"
         };
         let host = if cfg.api.listen.ip().is_unspecified() {
-            node.clone()
+            node.to_owned()
         } else {
             cfg.api.listen.ip().to_string()
         };
@@ -1245,12 +1235,107 @@ pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnap
     }
 
     let launch_origins: Vec<String> = launch_set.into_iter().take(MAX_LAUNCH_ORIGINS).collect();
+    (api_list, tls_pins, launch_origins)
+}
+
+/// Builds this node's own [`NodeKeySnapshot`] (public JWKs, API endpoints, TLS pins, and HTTPS
+/// shell origins).
+pub(crate) fn local_node_snapshot(src: &Sources, now: u64) -> Result<NodeKeySnapshot, Problem> {
+    let state = src
+        .auth
+        .get()
+        .map(|a| a.state().clone())
+        .ok_or_else(|| Problem::unavailable("state store is not ready"))?;
+    let node = node_name_of(src);
+    let keys = src
+        .companions
+        .keys
+        .public_jwks(&state, &src.secrets, &node, now)?;
+    let cfg = src.config.load();
+    let (api_list, tls_pins, launch_origins) = local_launch_origins(&cfg, &node);
     Ok(NodeKeySnapshot {
         node,
         keys,
         api: api_list,
         tls_pins,
         launch_origins,
+    })
+}
+
+/// REQ: API-906 (#395) — returns diagnostic info for Settings → Companions: whether `public_url`
+/// is set, each distinct console/shell origin with a bounded resolution check, and the computed
+/// `frame_origins` for each registered companion. Does not require `SecretStore`.
+pub(crate) async fn companion_origins_status(
+    src: &Sources,
+) -> Result<CompanionOriginsStatus, Problem> {
+    let cfg = src.config.load_full();
+    let node = node_name_of(src);
+    let (api_list, tls_pins, local_launch) = local_launch_origins(&cfg, &node);
+    let mut snapshots = vec![NodeKeySnapshot {
+        node,
+        keys: Vec::new(),
+        api: api_list,
+        tls_pins,
+        launch_origins: local_launch,
+    }];
+    if let Ok(cluster_snaps) = cluster_key_snapshots(src).await {
+        for snap in cluster_snaps {
+            if !snapshots.iter().any(|s| s.node == snap.node) {
+                snapshots.push(snap);
+            }
+        }
+    }
+    snapshots.sort_by(|a, b| a.node.cmp(&b.node));
+
+    let public_url_set = cfg
+        .api
+        .public_url
+        .as_deref()
+        .is_some_and(|u| !u.trim().is_empty());
+
+    let mut all_origins = BTreeSet::new();
+    for s in &snapshots {
+        for o in &s.launch_origins {
+            all_origins.insert(o.clone());
+        }
+    }
+    let hosts = crate::companions::HostsIndex::read_blocking(&cfg).await;
+    let zones = crate::companions::ZoneIndex::read_blocking(&cfg).await;
+    let mut console_origins = Vec::with_capacity(all_origins.len());
+    for origin in all_origins {
+        let host = origin_host(&origin);
+        let resolves = if host.is_empty() {
+            false
+        } else if host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok()
+            || !crate::companions::local_addresses(host, &cfg, "", &hosts, &zones).is_empty()
+        {
+            true
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                crate::node_resolver::resolve_unstripped(host),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .is_some_and(|addrs| !addrs.is_empty())
+        };
+        console_origins.push(CompanionOriginCheck { origin, resolves });
+    }
+
+    let mut frame_origins = BTreeMap::new();
+    for c in &cfg.companion {
+        let (frame, _, _) = assemble_origins_for_upstream(&snapshots, c.upstream.as_str());
+        frame_origins.insert(c.id.to_string(), frame);
+    }
+
+    Ok(CompanionOriginsStatus {
+        public_url_set,
+        console_origins,
+        frame_origins,
     })
 }
 
@@ -1689,7 +1774,8 @@ pub(crate) async fn issue_pairing_bundle(
     let registry_id = ensure_registry_id(src)?;
     let snapshots = cluster_key_snapshots(src).await?;
     let scopes: Vec<String> = entry.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-    let token = auth.issue_companion_token(companion_id, &scopes, now)?;
+    let token =
+        auth.issue_companion_token_with_enabled(companion_id, &scopes, entry.enabled, now)?;
     let (frame_origins, launch_origins, shells) =
         assemble_origins_for_upstream(&snapshots, entry.upstream.as_str());
     let keys_resp = build_keys_response(node_name_of(src), &snapshots, now);

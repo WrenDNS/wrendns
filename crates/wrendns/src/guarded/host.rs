@@ -306,6 +306,30 @@ pub(crate) trait Host: Send + Sync + 'static {
     ) -> BoxFuture<Result<(), Problem>> {
         Box::pin(std::future::ready(Ok(())))
     }
+    /// REQ: API-906, API-902, CLU-002 (#399) — forwards a guarded `companions` preview from a
+    /// replica to the primary so the confirmation phrase names the primary and checks run there.
+    fn forward_companions_preview(
+        &self,
+        _caller: &wrendns_api::guarded::GuardedCaller,
+        _req: wrendns_api::guarded::GuardedPreviewRequest,
+    ) -> BoxFuture<Result<wrendns_api::guarded::GuardedPreview, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::new(
+            wrendns_api::problem::Code::NotPrimary,
+            "this node is not the primary and cannot forward guarded companion previews",
+        ))))
+    }
+    /// REQ: API-906, API-902, CLU-002 (#399) — forwards a guarded `companions` apply from a
+    /// replica to the primary and waits until the replica reflects the updated companion list.
+    fn forward_companions_apply(
+        &self,
+        _caller: &wrendns_api::guarded::GuardedCaller,
+        _req: wrendns_api::guarded::GuardedApplyRequest,
+    ) -> BoxFuture<Result<wrendns_api::guarded::GuardedApplied, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::new(
+            wrendns_api::problem::Code::NotPrimary,
+            "this node is not the primary and cannot forward guarded companion changes",
+        ))))
+    }
 }
 
 /// What a test's node does on a reload, told the value of the entry now written.

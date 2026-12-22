@@ -56,6 +56,9 @@ struct Zone {
     /// upstream): the validator library then can't tell the zone is unsigned and calls its
     /// answers bogus, and only the unsigned-zone proof (`walk_zones`) can rescue them.
     ns_servfail: AtomicBool,
+    /// REQ: DNS-011 (#400) — signed CNAME chain + target NSEC records (kept separate from `sets`
+    /// so existing NSEC/NSEC3 tests see their exact original chains).
+    cname_sets: BTreeMap<(Name, RecordType), Vec<Record>>,
 }
 
 /// REQ: DNS-907 (T40.6) — the hash parameters of an NSEC3-signed test root.
@@ -513,6 +516,92 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
         let t = d.record_type();
         plain.insert((name.clone(), t), vec![Record::from_rdata(name, ttl, d)]);
     }
+    let mut cname_sets = BTreeMap::new();
+    if let (Some(cs), Some(gs)) = (&child_signer, &grandchild_signer) {
+        let mut add_signed = |name: &str, data: RData, sg: &DnssecSigner| {
+            let owner = n(name);
+            let rt = data.record_type();
+            let rec = Record::from_rdata(owner.clone(), ttl, data);
+            let mut rs = RecordSet::new(owner.clone(), rt, 0);
+            rs.insert(rec.clone(), 0);
+            let sig = RRSIG::from_rrset(&rs, DNSClass::IN, inception, sg).unwrap();
+            cname_sets.insert(
+                (owner.clone(), rt),
+                vec![
+                    rec,
+                    Record::from_rdata(owner, ttl, RData::DNSSEC(DNSSECRData::RRSIG(sig))),
+                ],
+            );
+        };
+        add_signed(
+            "s.z.",
+            RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(
+                n("www.s.z."),
+                [
+                    RecordType::NS,
+                    RecordType::SOA,
+                    RecordType::RRSIG,
+                    RecordType::NSEC,
+                    RecordType::DNSKEY,
+                ],
+            ))),
+            gs,
+        );
+        add_signed(
+            "www.s.z.",
+            RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(
+                n("s.z."),
+                [RecordType::A, RecordType::RRSIG, RecordType::NSEC],
+            ))),
+            gs,
+        );
+        add_signed(
+            "badbmp.s.z.",
+            RData::DNSSEC(DNSSECRData::NSEC(NSEC::new(
+                n("s.z."),
+                [
+                    RecordType::A,
+                    RecordType::AAAA,
+                    RecordType::RRSIG,
+                    RecordType::NSEC,
+                ],
+            ))),
+            gs,
+        );
+        add_signed(
+            "cn-same.s.z.",
+            RData::CNAME(CNAME(n("www.s.z."))),
+            gs,
+        );
+        add_signed("cn-cross.z.", RData::CNAME(CNAME(n("www.s.z."))), cs);
+        add_signed("cn-hop1.z.", RData::CNAME(CNAME(n("cn-hop2.z."))), cs);
+        add_signed("cn-hop2.z.", RData::CNAME(CNAME(n("www.s.z."))), cs);
+        add_signed("cn-nsec3.z.", RData::CNAME(CNAME(n("a.z."))), cs);
+        add_signed("cn-nsec3-nx.z.", RData::CNAME(CNAME(n("zz-nope.z."))), cs);
+        add_signed("cn-nx.z.", RData::CNAME(CNAME(n("zz-nope.s.z."))), cs);
+        add_signed("cn-bad-bmp.z.", RData::CNAME(CNAME(n("badbmp.s.z."))), cs);
+        add_signed("cn-wrong-soa.z.", RData::CNAME(CNAME(n("www.s.z."))), cs);
+        add_signed("cn-stripped.z.", RData::CNAME(CNAME(n("www.s.z."))), cs);
+        add_signed("cn-to-u.z.", RData::CNAME(CNAME(n("cdn.u."))), cs);
+        add_signed("cn-loop1.z.", RData::CNAME(CNAME(n("cn-loop2.z."))), cs);
+        add_signed("cn-loop2.z.", RData::CNAME(CNAME(n("cn-loop1.z."))), cs);
+    }
+    plain.insert(
+        (n("u-to-sz.u."), RecordType::CNAME),
+        vec![Record::from_rdata(
+            n("u-to-sz.u."),
+            ttl,
+            RData::CNAME(CNAME(n("www.s.z."))),
+        )],
+    );
+    plain.insert(
+        (n("u-to-bad.u."), RecordType::CNAME),
+        vec![Record::from_rdata(
+            n("u-to-bad.u."),
+            ttl,
+            RData::CNAME(CNAME(n("badbmp.s.z."))),
+        )],
+    );
     Zone {
         sets,
         plain,
@@ -523,6 +612,7 @@ fn zone_with(nsec3_cfg: Option<Nsec3Cfg>) -> Zone {
         forge_ds_denial: AtomicBool::new(false),
         forge_signed_child: AtomicBool::new(false),
         ns_servfail: AtomicBool::new(false),
+        cname_sets,
     }
 }
 
@@ -555,6 +645,124 @@ fn plain_answer(z: &Zone, m: &mut Message, apex: &Name, qn: &Name, qt: RecordTyp
     }
     if m.answers.is_empty() {
         m.add_authorities(z.plain[&(apex.clone(), RecordType::SOA)].clone());
+    }
+}
+
+/// REQ: DNS-011 (#400) — answers the signed/unsigned CNAME-chain test cases like a recursive
+/// resolver (CNAME chain in Answer, target zone's SOA + NSEC/NSEC3 proof in Authority).
+fn answer_cname_case(z: &Zone, m: &mut Message, qn: &Name, qt: RecordType) -> bool {
+    let q = qn.to_ascii();
+    let cname_rec = |name: &str| z.cname_sets.get(&(n(name), RecordType::CNAME)).cloned();
+    let sz_soa = || z.sets[&(n("s.z."), RecordType::SOA)].clone();
+    let sz_nsec = |name: &str| z.cname_sets[&(n(name), RecordType::NSEC)].clone();
+    let z_soa = || z.sets[&(n("z."), RecordType::SOA)].clone();
+    if qt == RecordType::CNAME {
+        if let Some(rs) = cname_rec(&q) {
+            m.add_answers(rs);
+            return true;
+        }
+        return false;
+    }
+    if qt == RecordType::A && matches!(q.as_str(), "cn-cross.z." | "cn-same.s.z." | "cn-hop1.z.") {
+        if q == "cn-hop1.z." {
+            m.add_answers(cname_rec("cn-hop1.z.").unwrap());
+            m.add_answers(cname_rec("cn-hop2.z.").unwrap());
+        } else {
+            m.add_answers(cname_rec(&q).unwrap());
+        }
+        m.add_answers(z.sets[&(n("www.s.z."), RecordType::A)].clone());
+        return true;
+    }
+    match q.as_str() {
+        "cn-cross.z." | "cn-same.s.z." => {
+            m.add_answers(cname_rec(&q).unwrap());
+            m.add_authorities(sz_soa());
+            m.add_authorities(sz_nsec("www.s.z."));
+            true
+        }
+        "cn-hop1.z." => {
+            m.add_answers(cname_rec("cn-hop1.z.").unwrap());
+            m.add_answers(cname_rec("cn-hop2.z.").unwrap());
+            m.add_authorities(sz_soa());
+            m.add_authorities(sz_nsec("www.s.z."));
+            true
+        }
+        "cn-bad-bmp.z." => {
+            m.add_answers(cname_rec(&q).unwrap());
+            m.add_authorities(sz_soa());
+            m.add_authorities(sz_nsec("badbmp.s.z."));
+            true
+        }
+        "cn-wrong-soa.z." => {
+            m.add_answers(cname_rec(&q).unwrap());
+            m.add_authorities(z_soa());
+            m.add_authorities(sz_nsec("www.s.z."));
+            true
+        }
+        "cn-stripped.z." => {
+            m.add_answers(cname_rec(&q).unwrap());
+            true
+        }
+        "cn-nx.z." => {
+            m.metadata.response_code = ResponseCode::NXDomain;
+            m.add_answers(cname_rec(&q).unwrap());
+            m.add_authorities(sz_soa());
+            m.add_authorities(sz_nsec("s.z."));
+            m.add_authorities(sz_nsec("www.s.z."));
+            true
+        }
+        "cn-nsec3.z." => {
+            let fix = z.nsec3.as_ref().unwrap();
+            m.add_answers(cname_rec(&q).unwrap());
+            m.add_authorities(z_soa());
+            let owner = fix.matching(&fix.hash(&n("a.z."))).unwrap().clone();
+            m.add_authorities(z.sets[&(owner, RecordType::NSEC3)].clone());
+            true
+        }
+        "cn-nsec3-nx.z." => {
+            let fix = z.nsec3.as_ref().unwrap();
+            m.metadata.response_code = ResponseCode::NXDomain;
+            m.add_answers(cname_rec(&q).unwrap());
+            m.add_authorities(z_soa());
+            let target = n("zz-nope.z.");
+            let enc = n("z.");
+            let mut owners = vec![
+                fix.matching(&fix.hash(&enc)).unwrap().clone(),
+                fix.covering(&fix.hash(&target)).clone(),
+                fix.covering(&fix.hash(&n("*.z."))).clone(),
+            ];
+            owners.sort();
+            owners.dedup();
+            for owner in owners {
+                m.add_authorities(z.sets[&(owner, RecordType::NSEC3)].clone());
+            }
+            true
+        }
+        "cn-to-u.z." => {
+            m.add_answers(cname_rec(&q).unwrap());
+            m.add_authorities(z.plain[&(n("u."), RecordType::SOA)].clone());
+            true
+        }
+        "cn-loop1.z." => {
+            m.add_answers(cname_rec("cn-loop1.z.").unwrap());
+            m.add_answers(cname_rec("cn-loop2.z.").unwrap());
+            m.add_authorities(sz_soa());
+            m.add_authorities(sz_nsec("www.s.z."));
+            true
+        }
+        "u-to-sz.u." => {
+            m.add_answers(z.plain[&(n("u-to-sz.u."), RecordType::CNAME)].clone());
+            m.add_authorities(sz_soa());
+            m.add_authorities(sz_nsec("www.s.z."));
+            true
+        }
+        "u-to-bad.u." => {
+            m.add_answers(z.plain[&(n("u-to-bad.u."), RecordType::CNAME)].clone());
+            m.add_authorities(sz_soa());
+            m.add_authorities(sz_nsec("badbmp.s.z."));
+            true
+        }
+        _ => false,
     }
 }
 
@@ -620,6 +828,8 @@ async fn serve(z: Arc<Zone>, asked: Arc<AtomicUsize>) -> std::net::SocketAddr {
                 && (n("-u.z.").zone_of(&qn) || n("s.z.").zone_of(&qn))
             {
                 m.metadata.response_code = ResponseCode::ServFail;
+            } else if answer_cname_case(&z, &mut m, &qn, qt) {
+                // Handled by the #400 CNAME-chain fixture cases.
             } else if let Some(apex) = plain_apex(&qn, qt) {
                 plain_answer(&z, &mut m, &apex, &qn, qt);
             } else if z.forge_signed_child.load(Ordering::Relaxed)

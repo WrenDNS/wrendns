@@ -36,8 +36,8 @@ libc = "0.2.190"
 # features): its option setter, to return freed memory at once. No new crate.
 libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["no_thp"] }
 # REQ: DNS-004/UPS-002 (T7.8) — DoH over HTTP/3; `02` §7 names h3 and h3-quinn.
-h3 = "0.0.8"
-h3-quinn = { version = "0.0.10", default-features = false }
+h3 = "0.0.9"
+h3-quinn = { version = "0.0.12", default-features = false }
 # REQ: DNS-004 (T7.7) — DoQ (RFC 9250); `02` §7 names quinn for QUIC.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }

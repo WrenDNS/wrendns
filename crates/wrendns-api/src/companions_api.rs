@@ -113,6 +113,8 @@ pub struct CompanionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert: Option<CompanionCertInfo>,
@@ -131,6 +133,23 @@ pub struct CompanionsList {
     /// proposed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home_domain: Option<String>,
+}
+
+/// One candidate console/shell origin and whether its host resolves locally or via DNS (#395).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionOriginCheck {
+    pub origin: String,
+    pub resolves: bool,
+}
+
+/// Answer of `GET /api/v1/companions/origins` (#395).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionOriginsStatus {
+    pub public_url_set: bool,
+    pub console_origins: Vec<CompanionOriginCheck>,
+    pub frame_origins: BTreeMap<String, Vec<String>>,
 }
 
 /// Request body of `POST /api/v1/companions/discover`.
@@ -805,6 +824,7 @@ pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
 /// Admin write/discovery/token/key-rotation routes.
 pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
+        .route("/api/v1/companions/origins", get(companion_origins_status))
         .route("/api/v1/companions/discover", post(discover_companion))
         .route(
             "/api/v1/companions/keys/rotate",
@@ -1022,6 +1042,24 @@ pub(crate) async fn delete_companion(
     let detail = serde_json::json!({ "id": id, "keepRecord": q.keep_record });
     st.auth.record(&actor, "companion.removed", &id, &detail);
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// REQ: API-906 (#395) — console/shell origin diagnostics and per-companion `frame_origins`.
+///
+/// Returns whether `[api] public_url` is set, each distinct console/shell origin with a bounded
+/// resolution check, and the computed `frame_origins` per companion. Wildcard SANs remain excluded.
+#[utoipa::path(get, path = "/api/v1/companions/origins", tag = "config",
+    responses(
+        (status = 200, body = CompanionOriginsStatus, description = "Console and frame origin diagnostics."),
+        (status = 403, body = Problem, description = "Admin session required; refused to agents and over the relay.")
+    ))]
+pub(crate) async fn companion_origins_status(
+    State(st): State<CompanionsState>,
+    ext: axum::http::Extensions,
+) -> Result<Json<CompanionOriginsStatus>, Problem> {
+    let _p = require_admin_session(&ext)?;
+    let status = st.backend.companion_origins_status().await?;
+    Ok(Json(status))
 }
 
 /// REQ: API-906 (T31.21, §7.14.2, §7.14.5) — issue or rotate a companion's pairing bundle.
@@ -1530,7 +1568,7 @@ pub(crate) async fn step_up_companion_pass(
 #[utoipa::path(get, path = "/api/v1/companions/self", tag = "config",
     responses(
         (status = 200, body = CompanionSelf, description = "Companion self view and shell origins."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required.")
     ))]
 pub(crate) async fn companion_self(
@@ -1550,7 +1588,7 @@ pub(crate) async fn companion_self(
 #[utoipa::path(get, path = "/api/v1/companions/self/keys", tag = "config",
     responses(
         (status = 200, body = CompanionKeys, description = "Cluster Ed25519 JWKS and member list."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required."),
         (status = 503, body = Problem, description = "Node secrets store is locked.")
     ))]
@@ -1572,7 +1610,7 @@ pub(crate) async fn companion_self_keys(
     params(CompanionEndedQuery),
     responses(
         (status = 200, body = CompanionEndedSessions, description = "Ended session entries and next cursor."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required."),
         (status = 410, body = Problem, description = "Cursor expired (older than 24 hours).")
     ))]
@@ -1617,7 +1655,7 @@ pub(crate) async fn companion_self_ended_sessions(
     request_body = CompanionIntrospectRequest,
     responses(
         (status = 200, body = CompanionIntrospectAnswer, description = "Introspection verdict."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required.")
     ))]
 pub(crate) async fn companion_self_introspect(
@@ -1708,7 +1746,7 @@ pub(crate) async fn companion_self_rotated_token(
 #[utoipa::path(get, path = "/api/v1/companions/self/entitlement", tag = "config",
     responses(
         (status = 200, body = CompanionEntitlementAnswer, description = "Verified cloud-signed entitlement bundle and key manifest for this licensed companion."),
-        (status = 401, body = Problem, description = "Invalid, rotated, or removed companion token."),
+        (status = 401, body = Problem, description = "Invalid, rotated, disabled, or removed companion token."),
         (status = 403, body = Problem, description = "Companion token required, cluster not linked (`companion_needs_cloud_link`), or no active entitlement (`companion_not_licensed`)."),
         (status = 404, body = Problem, description = "Unlicensed companion (no `product` declared).")
     ))]

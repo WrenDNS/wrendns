@@ -130,6 +130,8 @@ pub(crate) struct Runtime {
     /// REQ: DSC-925 (T44.0) - the configured local names, read again at every reload, so the running
     /// thread sees a changed record without a restart.
     local_names: Arc<ArcSwap<super::local_names::LocalNames>>,
+    /// REQ: DSC-925 (T44.8) - read-only handle to the node's DNS cache for filling `dns_ptr`.
+    cache: ArcSwap<Option<Arc<wrendns_cache::Cache>>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -155,6 +157,7 @@ impl Default for Runtime {
             local_names: Arc::new(ArcSwap::from_pointee(
                 super::local_names::LocalNames::default(),
             )),
+            cache: ArcSwap::from_pointee(None),
         }
     }
 }
@@ -168,6 +171,11 @@ impl Runtime {
     /// REQ: OPS-008, DSC-001 (T51.5) — tells the inventory where active own DHCPv4 leases live.
     pub(crate) fn set_dhcp_leases(&self, dhcp: Arc<ArcSwap<Leases>>) {
         self.dhcp.store(Arc::new(Some(dhcp)));
+    }
+
+    /// REQ: DSC-925 (T44.8) — tells the inventory where the node's DNS cache lives (read-only).
+    pub(crate) fn set_cache(&self, cache: Arc<wrendns_cache::Cache>) {
+        self.cache.store(Arc::new(Some(cache)));
     }
 
     /// The status the API shows: enabled, designated, and each worker.
@@ -316,6 +324,7 @@ impl Runtime {
             snmp,
             cmdb: (**self.cmdb.load()).clone(),
             local_names: Some(Arc::clone(&self.local_names)),
+            cache: (**self.cache.load()).clone(),
             reads: shared.map(|share| super::reads::ReadsInput {
                 cmdb: (**self.cmdb.load()).clone(),
                 share,

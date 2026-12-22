@@ -326,3 +326,59 @@ impl Group {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Endpoint;
+
+    fn member(id: u16, addr: &str) -> Arc<Upstream> {
+        let ep = Endpoint::parse(addr).expect("valid endpoint");
+        Arc::new(
+            Upstream::new(id, format!("u{id}"), ep, Duration::from_millis(400), 1)
+                .expect("valid upstream"),
+        )
+    }
+
+    /// REQ: UPS-005 (#209) — `Strategy::Failover` always orders healthy members in configured
+    /// order without hedging immediately, skips an open breaker, and restores the first member
+    /// once its half-open probe succeeds.
+    #[test]
+    fn ups_005_failover_attempt_order_prefers_first_healthy() {
+        let m1 = member(1, "udp://192.0.2.1:53");
+        let m2 = member(2, "udp://192.0.2.2:53");
+        let m3 = member(3, "udp://192.0.2.3:53");
+        let g = Group::new(
+            "fo",
+            vec![Arc::clone(&m1), Arc::clone(&m2), Arc::clone(&m3)],
+            Strategy::Failover,
+        );
+        let now = Instant::now();
+        let ids = |t: Instant| -> Vec<u16> {
+            g.attempt_order(t)
+                .into_iter()
+                .map(|(u, _, _)| u.id)
+                .collect()
+        };
+        for _ in 0..5 {
+            let order = g.attempt_order(now);
+            assert_eq!(
+                order.iter().map(|(u, _, _)| u.id).collect::<Vec<_>>(),
+                vec![1, 2, 3]
+            );
+            assert!(order.iter().all(|(_, must_hedge, _)| !must_hedge));
+        }
+
+        for _ in 0..3 {
+            m1.health.record(false, Duration::from_millis(50), now);
+        }
+        assert_eq!(m1.health.admit(now), Admission::No);
+        assert_eq!(ids(now), vec![2, 3, 1]);
+
+        let after_backoff = now + Duration::from_secs(11);
+        assert_eq!(m1.health.admit(after_backoff), Admission::Probe);
+        m1.health
+            .record(true, Duration::from_millis(1), after_backoff);
+        assert_eq!(ids(after_backoff), vec![1, 2, 3]);
+    }
+}
