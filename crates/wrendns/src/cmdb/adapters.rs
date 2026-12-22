@@ -47,7 +47,11 @@ fn secs(t: u64) -> i64 {
 fn is_hostname_kind(k: NameKind) -> bool {
     matches!(
         k,
-        NameKind::RouterAlias | NameKind::Mdns | NameKind::Import | NameKind::History
+        NameKind::RouterAlias
+            | NameKind::DhcpHostname
+            | NameKind::Mdns
+            | NameKind::Import
+            | NameKind::History
     )
 }
 

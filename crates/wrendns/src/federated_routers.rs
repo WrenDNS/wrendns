@@ -152,6 +152,7 @@ mod tests {
             reserved: false,
             node: None,
             state: None,
+            stale_router_name: None,
         }
     }
 

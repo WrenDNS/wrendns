@@ -10964,6 +10964,7 @@ export interface components {
              *     `[clients] mdns`; no MAC).
              */
             source: string;
+            staleRouterName?: components["schemas"]["StaleRouterName"] | null;
             /**
              * @description REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
              *     `abandoned`) for own DHCP leases (`source = "dhcp"`).
@@ -13693,6 +13694,7 @@ export interface components {
                  *     `[clients] mdns`; no MAC).
                  */
                 source: string;
+                staleRouterName?: components["schemas"]["StaleRouterName"] | null;
                 /**
                  * @description REQ: OPS-008 (T51.3 stage 2) — lease state (`active`, `expired`, `released`, `reset`,
                  *     `abandoned`) for own DHCP leases (`source = "dhcp"`).
@@ -17805,6 +17807,23 @@ export interface components {
             url: string;
             /** @description `light` or `heavy`. */
             weight: string;
+        };
+        /**
+         * @description REQ: DSC-925 (T44.7) — a router name (`router_alias`) contradicted by a newer DHCP hostname
+         *     or mDNS name for the same non-randomised MAC.
+         */
+        StaleRouterName: {
+            /**
+             * Format: int64
+             * @description When the router's name was last confirmed (Unix seconds), when known.
+             */
+            confirmedAt?: number | null;
+            /** @description The router's old name. */
+            name: string;
+            /** @description The `[[router]]` that reported the old name, when known. */
+            router?: string | null;
+            /** @description What supplied the newer name: `dhcp` or `mdns`. */
+            supersededBy: string;
         };
         /**
          * @description Time-bucket size for [`TimeseriesParams`].

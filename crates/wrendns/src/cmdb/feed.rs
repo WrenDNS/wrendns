@@ -913,7 +913,7 @@ pub(crate) fn name_kind(k: InvNameKind) -> NameKind {
         InvNameKind::HaUser => NameKind::HaUser,
         InvNameKind::LocalRecord => NameKind::LocalRecord,
         InvNameKind::DnsPtr => NameKind::DnsPtr,
-        InvNameKind::RouterAlias => NameKind::RouterAlias,
+        InvNameKind::RouterAlias | InvNameKind::DhcpHostname => NameKind::RouterAlias,
         InvNameKind::HaIntegration => NameKind::HaIntegration,
         InvNameKind::Mdns => NameKind::Mdns,
         InvNameKind::Snmp => NameKind::Snmp,

@@ -696,6 +696,7 @@ async fn ops_008_privacy_views_hash_at_level_1_and_hide_at_level_2() {
         reserved: false,
         node: Some("node-a".into()),
         state: Some("active".into()),
+        stale_router_name: None,
     };
 
     // Level 0: clear hostname.

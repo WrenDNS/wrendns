@@ -277,6 +277,52 @@ test('dsc_925 a name changed by a path that does not say who shows the time alon
   }
 });
 
+// REQ: DSC-925 (T44.7) — a router lease whose router_alias was contradicted by a newer DHCP
+// hostname shows the newer name with the router's old name marked stale and its help drawer.
+test('dsc_925 discovered tab shows newer name and marks contradicted router name stale', async () => {
+  const confirmedAt = Math.floor(Date.now() / 1000) - 3600;
+  await page.route('**/api/v1/dhcp/leases', async (route) => {
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            mac: '00:11:22:33:44:55',
+            ip: '192.0.2.81',
+            hostname: 'new-nas',
+            clientName: 'new-nas',
+            expiresUnixSeconds: 0,
+            source: 'router',
+            router: 'udm',
+            offline: false,
+            staleRouterName: {
+              name: 'old-nas',
+              router: 'udm',
+              confirmedAt,
+              supersededBy: 'dhcp',
+            },
+          },
+        ],
+      },
+    });
+  });
+  try {
+    await page.goto('/#/clients?tab=discovered');
+    await page.reload();
+    const row = page.getByRole('row').filter({ hasText: '192.0.2.81' });
+    await expect(row).toContainText('new-nas');
+    const stale = row.getByTestId('stale-router-name');
+    await expect(stale).toBeVisible();
+    await expect(stale.getByTestId('stale-router-badge')).toHaveText('stale');
+    await expect(stale).toContainText('old-nas');
+    await expect(stale).toContainText('udm');
+    await expect(stale).toContainText(/last confirmed .* ago/);
+    await stale.getByRole('button', { name: /help/i }).click();
+    await expect(page.getByRole('heading', { name: 'Stale router name' })).toBeVisible();
+  } finally {
+    await page.unroute('**/api/v1/dhcp/leases');
+  }
+});
+
 // REQ: DSC-919, API-909 (T42.1) — a device's registry ID is on the Devices tab with a copy button and
 // its help topic; renaming it in the UI says beforehand that the ID stays, and after the rename the same
 // ID names the renamed device (GET /api/v1/clients/{id} by ID and by name). A file device without `id`

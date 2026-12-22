@@ -2143,6 +2143,16 @@
       "docs": "naming-devices-in-the-ui"
     },
     {
+      "id": "stale-router-name",
+      "title": "Stale router name",
+      "term": "Stale router name",
+      "summary": "When a device's only name source is the router and a newer DHCP hostname or mDNS name arrives for the same MAC address, WrenDNS shows the newer name and keeps the router's old name beside it marked stale, with the time it was last confirmed.",
+      "when": "A device was renamed on itself while the router still reports its old name.",
+      "example": "A NAS renamed to new-nas keeps reporting new-nas over DHCP or mDNS while the router still says old-nas; the Discovered tab shows new-nas with stale Router (udm): old-nas · last confirmed 2 hours ago.",
+      "caution": "A name you configured in WrenDNS or set in Home Assistant is never displaced by this rule. Randomised (locally administered) MAC addresses never match for this rule. Once the router confirms or updates the name after the newer evidence, the stale mark clears.",
+      "docs": "network-inventory-devices-that-never-ask-dns"
+    },
+    {
       "id": "router-certificate",
       "title": "Trust a console's certificate",
       "term": "Certificate (PEM)",

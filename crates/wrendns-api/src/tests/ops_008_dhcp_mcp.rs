@@ -188,6 +188,7 @@ async fn ops_008_t51_9_ac2_dhcp_mcp_tools_privacy_levels_0_1_2() {
             reserved: true,
             node: Some("node-a".into()),
             state: Some("active".into()),
+            stale_router_name: None,
         },
         DhcpLease {
             mac: "02:00:00:00:00:22".into(),
@@ -203,6 +204,7 @@ async fn ops_008_t51_9_ac2_dhcp_mcp_tools_privacy_levels_0_1_2() {
             reserved: false,
             node: None,
             state: None,
+            stale_router_name: None,
         },
     ]);
     let set_level = |level: u8| {

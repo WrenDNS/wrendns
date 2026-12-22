@@ -275,6 +275,74 @@ pub(crate) fn device_name(src: &Sources, ip: [u8; 16]) -> Option<String> {
     }
 }
 
+/// REQ: DSC-925 (T44.7) — resolves `(hostname, client_name, stale_router_name)` for a live
+/// router lease, substituting a newer DHCP hostname or mDNS name from the inventory when a
+/// non-randomised router-only name is contradicted.
+fn router_lease_names(
+    src: &Sources,
+    l: &crate::devices::Lease,
+    clients: &wrendns_policy::ClientTable,
+    routers: &[wrendns_config::RouterConfig],
+    inv: Option<&crate::discovery::inventory::Inventory>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<wrendns_api::model::StaleRouterName>,
+) {
+    let mut hostname = l.hostname.clone();
+    let mut client_name = device_name(src, l.ip.to_ipv6_mapped().octets());
+    let mut stale_router_name = None;
+    if !l.offline
+        && let Some(inv) = inv
+        && let Some(mac) = crate::discovery::sources::parse_mac(&l.mac)
+        && let Some(entry) = inv.get(&crate::discovery::inventory::Key::Mac(mac))
+        && let Some(stale) = entry.stale_router_name()
+        && l.hostname
+            .as_deref()
+            .is_some_and(|h| crate::discovery::inventory::same_name(h, &stale.router.label))
+    {
+        let from_ha = l.router.as_deref().is_some_and(|name| {
+            routers.iter().any(|r| {
+                r.kind == wrendns_config::RouterKind::HomeAssistant && r.name.as_str() == name
+            })
+        });
+        let configured = from_ha
+            || clients.by_exact_mac(mac).is_some()
+            || clients
+                .client(clients.identify(
+                    IpAddr::V4(l.ip),
+                    None,
+                    None,
+                    &src.pipeline.neighbors,
+                    &src.pipeline.workloads,
+                ))
+                .is_some();
+        if !configured {
+            let superseded_by = match stale.shown.kind {
+                crate::discovery::inventory::NameKind::DhcpHostname => "dhcp",
+                _ => "mdns",
+            };
+            hostname = Some(stale.shown.label.clone());
+            if client_name
+                .as_deref()
+                .is_some_and(|cn| crate::discovery::inventory::same_name(cn, &stale.router.label))
+            {
+                // Keep raw here so `dhcp_api::shape_leases` shapes uniformly (including
+                // federated reads from a level-0 primary to a level-1 replica).
+                client_name = Some(stale.shown.label.clone());
+            }
+            stale_router_name = Some(wrendns_api::model::StaleRouterName {
+                name: stale.router.label.clone(),
+                router: stale.router.origin.clone().or_else(|| l.router.clone()),
+                confirmed_at: (stale.router.confirmed_at() > 0)
+                    .then_some(stale.router.confirmed_at()),
+                superseded_by: superseded_by.to_owned(),
+            });
+        }
+    }
+    (hostname, client_name, stale_router_name)
+}
+
 /// The API backend over the server's shared state.
 #[derive(Debug)]
 pub(crate) struct ApiBackend {
@@ -3717,7 +3785,12 @@ impl Backend for ApiBackend {
                 dns.by_ip.get(ip).cloned()
             }
         };
-        // REQ: T8.2 — the routers' DHCP clients.
+        let inv = self.src.discovery.inventory();
+        let state = self.src.pipeline.current();
+        let clients = &state.policy.clients;
+        // REQ: T8.2, DSC-925 (T44.7) — the routers' DHCP clients. When the inventory reports a
+        // newer DHCP hostname or mDNS name contradicting a non-randomised router-only name, show
+        // the newer name and keep the router's beside it marked stale.
         let mut v: Vec<wrendns_api::model::DhcpLease> = self
             .src
             .pipeline
@@ -3726,22 +3799,27 @@ impl Backend for ApiBackend {
             .values()
             // REQ: T8.2 (ADR-166, ADR-942) — an offline client is listed, marked `offline`; it
             // names no DNS name here (device_dns), gives no binding (discovery) and isn't a device.
-            .map(|l| wrendns_api::model::DhcpLease {
-                mac: l.mac.clone(),
-                ip: l.ip.to_string(),
-                hostname: l.hostname.clone(),
-                client_name: device_name(&self.src, l.ip.to_ipv6_mapped().octets()),
-                expires_unix_seconds: l.expires,
-                source: "router".to_owned(),
-                router: l.router.clone(),
-                dns_name: if l.offline { None } else { dns_name(&l.ip) },
-                offline: l.offline,
-                // REQ: DNS-023 (T24.8) — the addresses the router reports; an offline client
-                // has none (it isn't on the network now).
-                ipv6: l.ipv6.iter().map(ToString::to_string).collect(),
-                reserved: false,
-                node: None,
-                state: None,
+            .map(|l| {
+                let (hostname, client_name, stale_router_name) =
+                    router_lease_names(&self.src, l, clients, &cfg.router, inv.as_deref());
+                wrendns_api::model::DhcpLease {
+                    mac: l.mac.clone(),
+                    ip: l.ip.to_string(),
+                    hostname,
+                    client_name,
+                    expires_unix_seconds: l.expires,
+                    source: "router".to_owned(),
+                    router: l.router.clone(),
+                    dns_name: if l.offline { None } else { dns_name(&l.ip) },
+                    offline: l.offline,
+                    // REQ: DNS-023 (T24.8) — the addresses the router reports; an offline client
+                    // has none (it isn't on the network now).
+                    ipv6: l.ipv6.iter().map(ToString::to_string).collect(),
+                    reserved: false,
+                    node: None,
+                    state: None,
+                    stale_router_name,
+                }
             })
             .collect();
         // REQ: T8.3, T8.6 — and the names devices announce over mDNS (routers win). An offline
@@ -3769,6 +3847,7 @@ impl Backend for ApiBackend {
                 reserved: false,
                 node: None,
                 state: None,
+                stale_router_name: None,
             });
         }
         // REQ: OPS-008, DNS-023 (T51.3, T51.5) — merge own DHCP leases (`source = "dhcp"`),
@@ -11879,6 +11958,107 @@ mod dhcp_lease_tests {
                 .any(|l| l.source == "router" && l.offline && l.dns_name.is_none())
         );
         assert!(at.iter().any(|l| l.source == "mdns" && !l.offline));
+    }
+
+    /// REQ: DSC-925 (T44.7) — `dhcp_leases` shows a newer DHCP hostname and marks a contradicted
+    /// non-randomised router name stale, but never displaces a configured `[[client]]` name.
+    #[test]
+    fn dsc_925_dhcp_leases_marks_stale_router_name() {
+        use crate::discovery::inventory::{Inventory, NameKind, Observation, Source};
+
+        let src = Arc::new(crate::http::tests::sources());
+        let ip = std::net::Ipv4Addr::new(192, 168, 1, 61);
+        let mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x61];
+        let mut inv = Inventory::new(0);
+        let mut r = Observation::new(Source::Router, 100);
+        r.mac = Some(mac);
+        r.ip = Some(std::net::IpAddr::V4(ip));
+        r.name = Some((NameKind::RouterAlias, "old-nas".into()));
+        r.name_origin = Some("udm".into());
+        let mut d = Observation::new(Source::Dhcp, 200);
+        d.mac = Some(mac);
+        d.ip = Some(std::net::IpAddr::V4(ip));
+        d.name = Some((NameKind::DhcpHostname, "new-nas".into()));
+        inv.apply(&[r], 100);
+        inv.apply(&[d], 200);
+        src.discovery.set_inventory_for_tests(inv);
+        src.pipeline.router_leases.store(Arc::new(
+            [(
+                ip,
+                crate::devices::Lease {
+                    mac: "00:11:22:33:44:61".into(),
+                    ip,
+                    hostname: Some("old-nas".into()),
+                    expires: 0,
+                    router: Some("udm".into()),
+                    offline: false,
+                    ipv6: Vec::new(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        ));
+        let api = ApiBackend {
+            src: Arc::clone(&src),
+        };
+        let rows = api.dhcp_leases();
+        let row = rows.iter().find(|l| l.ip == "192.168.1.61").unwrap();
+        assert_eq!(row.hostname.as_deref(), Some("new-nas"));
+        assert_eq!(row.client_name.as_deref(), Some("new-nas"));
+        let stale = row.stale_router_name.as_ref().expect("stale marker");
+        assert_eq!(stale.name, "old-nas");
+        assert_eq!(stale.router.as_deref(), Some("udm"));
+        assert_eq!(stale.confirmed_at, Some(100));
+        assert_eq!(stale.superseded_by, "dhcp");
+
+        // A configured client matched by MAC alone prevents displacement.
+        let cfg = wrendns_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                r#"
+[[client]]
+name = "My NAS"
+match = ["00:11:22:33:44:61"]
+"#,
+            )
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .unwrap()
+            .config;
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        api.src.pipeline.reload(
+            Arc::new(wrendns_upstream::Router::from_config(&cfg).unwrap()),
+            crate::pipeline::Policy::from_config(&cfg, local),
+        );
+        let rows = api.dhcp_leases();
+        let row = rows.iter().find(|l| l.ip == "192.168.1.61").unwrap();
+        assert_eq!(row.hostname.as_deref(), Some("old-nas"));
+        assert!(row.stale_router_name.is_none());
+
+        // Matched by IP as well, client_name shows the configured name.
+        let cfg = wrendns_config::Loader::new()
+            .toml_str(
+                "t.toml",
+                r#"
+[[client]]
+name = "My NAS"
+match = ["192.168.1.61"]
+"#,
+            )
+            .env(Vec::<(String, String)>::new())
+            .load()
+            .unwrap()
+            .config;
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        api.src.pipeline.reload(
+            Arc::new(wrendns_upstream::Router::from_config(&cfg).unwrap()),
+            crate::pipeline::Policy::from_config(&cfg, local),
+        );
+        let rows = api.dhcp_leases();
+        let row = rows.iter().find(|l| l.ip == "192.168.1.61").unwrap();
+        assert_eq!(row.hostname.as_deref(), Some("old-nas"));
+        assert_eq!(row.client_name.as_deref(), Some("My NAS"));
+        assert!(row.stale_router_name.is_none());
     }
 }
 
