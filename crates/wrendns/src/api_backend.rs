@@ -2569,13 +2569,13 @@ impl Backend for ApiBackend {
         // configuration has no pins; the devices are read from the unheld one, so an edit that
         // copies the entry back (the UI form, MCP) keeps the pin it has stored.
         let cfg = unheld_config(&self.src);
-        // REQ: DSC-925 (T44.0) - when each name last changed and what changed it.
-        let name_meta = self
-            .src
-            .auth
-            .get()
-            .map(|a| crate::client_names::all(a.state()))
-            .unwrap_or_default();
+        // REQ: DSC-925 (T44.0, T44.9) - when each name last changed and what changed it
+        // (from this node's store on a primary/standalone node, else from the applied blob).
+        let name_meta = crate::client_names::display(
+            self.src.auth.get().map(|a| a.state().as_ref()),
+            &cfg,
+            takes_writes(&self.src),
+        );
         // REQ: DSC-919 (T42.1) - the file's devices whose ID is the node's map entry.
         let id_map: std::collections::BTreeMap<String, String> = self
             .src

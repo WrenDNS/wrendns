@@ -46,6 +46,8 @@ pub(crate) const KINDS: &[&str] = &[
     crate::client_ids::KIND,
     // REQ: DSC-919 (T31.10a) - the CMDB companion's display hints, one per registry device.
     crate::cmdb_hint::KIND,
+    // REQ: DSC-925 (T44.9) - when each configured device's name changed and what changed it.
+    crate::client_names::KIND,
 ];
 /// REQ: CLU-015 (T24.37, ADR-1016) — the kinds of the shared configuration that the API stores:
 /// the blob also carries their rows, whole, so a replica that is promoted adopts exactly what the
@@ -190,11 +192,15 @@ pub(crate) fn encode(rows: &[(String, String, String)]) -> Vec<u8> {
 fn rows_of(state: &State) -> Vec<(String, String, String)> {
     let mut rows = Vec::new();
     for kind in KINDS.iter().chain(SHARED_KINDS) {
+        if *kind == crate::client_names::KIND {
+            continue;
+        }
         match state.managed(kind) {
             Ok(r) => rows.extend(r.into_iter().map(|m| (m.kind, m.name, m.body))),
             Err(e) => warn!(kind, "node-managed entries can't be read to publish: {e}"),
         }
     }
+    rows.extend(crate::client_names::export_rows(state));
     rows
 }
 
@@ -751,6 +757,7 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
     };
     let have: Vec<(String, String)> = KINDS
         .iter()
+        .filter(|k| **k != crate::client_names::KIND)
         .flat_map(|k| state.managed(k).unwrap_or_default())
         .map(|m| (m.kind, m.name))
         .collect();
@@ -759,6 +766,7 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
     let (valid_otlp, ..) = otlp(&entries);
     let rows: Vec<(String, String, String)> = entries
         .iter()
+        .filter(|e| e.kind != crate::client_names::KIND)
         .filter(|e| !have.iter().any(|(k, n)| *k == e.kind && *n == e.name))
         .filter(|e| match e.kind.as_str() {
             OIDC_PROVIDER => valid.iter().any(|p| p.id.as_str() == e.name),
@@ -788,6 +796,10 @@ pub(crate) fn seed_once(state_path: &Path, cluster_dir: &Path, hash: &str, bytes
             "this node was promoted: its node-managed entries are seeded from the last cluster version"
         );
     }
+    if let Err(e) = crate::client_names::seed_entries(&state, &entries) {
+        warn!("can't seed the inherited client name records: {e}");
+        return false;
+    }
     if let Err(e) = std::fs::write(&marker, hash) {
         warn!("can't record the node-managed seeding: {e}");
         return false;
@@ -804,12 +816,16 @@ pub(crate) fn clear_stale(state_path: &Path, cluster_dir: &Path) {
         && let Ok(state) = State::open(state_path)
     {
         for kind in KINDS {
+            if *kind == crate::client_names::KIND {
+                continue;
+            }
             for m in state.managed(kind).unwrap_or_default() {
                 if let Err(e) = state.delete_managed(&m.kind, &m.name, None) {
                     warn!(kind = %m.kind, name = %m.name, "can't clear a stale node-managed row on a replica: {e}");
                 }
             }
         }
+        crate::client_names::clear_stale(&state);
     }
     let _ = std::fs::remove_file(cluster_dir.join(SEEDED));
 }

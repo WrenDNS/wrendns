@@ -871,6 +871,9 @@ async fn export_identities(sources: &Arc<Sources>) -> Option<Vec<u8>> {
 /// The acknowledged anomalies as last exported: the set's change counter, the document, and its
 /// hash.
 type AcksCache = Option<(u64, Vec<u8>, String)>;
+/// The node-managed export as last read: `(config_version, client_names::version)`, the document,
+/// and its hash.
+type NodeManagedCache = Option<((u64, u64), Vec<u8>, String)>;
 
 /// REQ: OBS-014 (ADR-103) — refreshes `cache` with the acknowledged anomalies to publish and
 /// returns their hash, or `None` before the API opened `state.db`. Read again only when the set
@@ -902,16 +905,22 @@ async fn export_acks(sources: &Arc<Sources>, cache: &mut AcksCache) -> Option<St
     cache.as_ref().map(|(_, _, h)| h.clone())
 }
 
-/// REQ: CLU-015 (T23.10) — refreshes `cache` with the node-managed entries to publish and returns
-/// their hash, or `None` before the API opened `state.db`. Read again only when the stored
-/// configuration changed (the loop runs twice a second; every write to `managed` bumps the config
-/// version). An empty document is published too, so taking the last entry back reaches every node.
-async fn export_node_managed(sources: &Arc<Sources>, cache: &mut AcksCache) -> Option<String> {
+/// REQ: CLU-015 (T23.10), DSC-925 (T44.9) — refreshes `cache` with the node-managed entries to
+/// publish and returns their hash, or `None` before the API opened `state.db`. Read again only
+/// when the stored configuration or client-name metadata changed (the loop runs twice a second).
+/// An empty document is published too, so taking the last entry back reaches every node.
+async fn export_node_managed(
+    sources: &Arc<Sources>,
+    cache: &mut NodeManagedCache,
+) -> Option<String> {
     let auth = Arc::clone(sources.auth.get()?);
     let known = cache.as_ref().map(|(v, _, _)| *v);
     let fresh = tokio::task::spawn_blocking(move || {
         let state = auth.state();
-        let version = state.config_version().ok()?;
+        let version = (
+            state.config_version().ok()?,
+            crate::client_names::version(state),
+        );
         if known == Some(version) {
             return Some(None);
         }
@@ -1285,9 +1294,9 @@ struct Primary {
     key: String,
     store: Option<BlobStore>,
     acks_cache: AcksCache,
-    /// REQ: CLU-015 (T23.10) — the node-managed export as last read: the config version it was
-    /// read at, the document, and its hash.
-    nm_cache: AcksCache,
+    /// REQ: CLU-015 (T23.10), DSC-925 (T44.9) — the node-managed export as last read:
+    /// `(config_version, client_names::version)`, the document, and its hash.
+    nm_cache: NodeManagedCache,
     first: bool,
     /// Publish the content as new even if it's what was published last (a rollout that a
     /// restart interrupted, an unpin).
