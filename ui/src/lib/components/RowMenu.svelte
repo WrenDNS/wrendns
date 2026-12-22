@@ -113,13 +113,15 @@
   }
   async function run(f: () => Promise<Done>) {
     busy = true;
+    let ok = false;
     try {
       ondone(await f(), kb, opener);
+      ok = true;
     } catch (e) {
       onerror(e);
     } finally {
       busy = false;
-      close();
+      close(!(ok && kb));
     }
   }
 </script>

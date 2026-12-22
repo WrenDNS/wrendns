@@ -2650,6 +2650,8 @@ fn reconcile_discovery(sources: &http::Sources, pipeline: &Pipeline, cfg: &Confi
     );
     // REQ: DSC-009 - the sessions the router poll shares with the inventory thread.
     let shared = sources.routers.share();
+    // REQ: DSC-925 (T44.8) - give the inventory read-only access to the node's DNS cache for PTR names.
+    rt.set_cache(Arc::clone(&pipeline.cache));
     // REQ: DSC-001 — the generation is taken here, in reload order; the blocking task applies it.
     let generation = rt.next_generation();
     // A stopping inventory saves and joins its thread: that happens off the runtime's workers.
