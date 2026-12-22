@@ -7941,4 +7941,20 @@ The other answers as recommended: the local allowance of 10 % when the primary i
 
 **Consequences.** Existing `inventory.json` files deserialize cleanly. No hot-path crate is touched. Person-set names (`ClientName`, `HaUser`), `LocalRecord`, `DnsPtr`, and randomised (locally administered) MACs are never displaced by this rule.
 
+## ADR-1155 — Stable query-log row IDs, forward polling cursor, and port-443 API reachability note (Proposed 2026-12-22; OBS-003, CLU-002, CLU-010, AGT-001, DOC-006; GitHub issue #202)
+
+**Context.** Issue #202 raised three gaps for external consumers polling `GET /api/v1/queries`:
+1. Backward `cursor` paging tracks a per-node microsecond upper bound, so polling forward for new entries can drop rows sharing a microsecond or miss late-arriving rows from a cluster peer that was temporarily unreachable, and rows lacked a stable identifier for deduplication.
+2. Answer records and GeoIP placement (already delivered in T26.7 and T26.12).
+3. Documentation and site examples showed `:8053` without mentioning that nodes published behind HTTPS on port 443 serve the same API and MCP endpoints without `:8053`.
+
+**Decision (Proposed).**
+1. Add optional `id` (`<node>:<segment>.<block>.<row>`, or `<node>:self:...` / `<node>:shipped:<src>:...` when shipped logs are present) on `QueryRow`. `QueryRow.id` is emitted on query-log searches and omitted (`None`) on live-tail rows where no segment position exists.
+2. Add `order=desc|asc`, `after`, and optional `hasMore` on `GET /api/v1/queries` (and `order`/`after` on MCP `search_queries`). Default backward (`order=desc` / omitted) requests keep existing JSON shape (`hasMore` omitted). Forward (`order=asc` or `after`) requests return rows oldest first with an opaque `fwd:<base64url>` `nextCursor` encoding `ForwardBounds { start_us, nodes }`, where `nodes` maps each node key to its last examined `qlog::Cursor` (or a nested `fwd:` cursor for a peer holding shipped logs). Unreachable nodes absent from a page keep their prior watermark untouched so late-arriving rows are returned on recovery; truncation never advances a node's watermark past untaken rows. Callers polling continuously omit a sliding `from` when passing `after`; bounded exports pass fixed `from` and `to`. Invalid combinations (`after`+`cursor`, `after`+`order=desc`, `order=asc`+`cursor`, `trace`+forward, malformed `after`) return HTTP 400 before asking any node.
+3. Add `Feature::QlogForward` (`"qlog_forward"`) and `Read::QueriesForward` (handled via `Backend::queries_local_forward`) so forward cluster searches skip peers that do not announce `qlog_forward` (and `qlog_answers` when filtering by `answer`) and list them in `missingNodes`.
+4. Note in OpenAPI, `docs/running.md`, `site/agents.html`, and `site/guide-users.html` that `:8053` is only the default `[api] listen` and nodes published on HTTPS port 443 are reached without `:8053`.
+
+**Consequences.** Zero hot-path crates are touched and no new runtime dependencies are added. Mixed-version clusters remain N−1 safe during rolling upgrades. External pollers can consume query logs incrementally with stable deduplication keys and recover cleanly from peer outages.
+
+
 

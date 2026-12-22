@@ -1308,6 +1308,139 @@ fn obs_003_answer_search_skips_peers_that_do_not_announce_the_feature() {
     assert_eq!(asked, 1);
 }
 
+// REQ: CLU-010, OBS-003 (#202) — forward (`order=asc`) queries skip peers that do not announce
+// `qlog_forward`, naming them in `missingNodes`; peers announcing current features are asked.
+#[test]
+fn clu_010_obs_003_forward_queries_skips_n_minus_1_peer() {
+    let asked_by = |features: Option<Vec<String>>| {
+        finish_within(move || {
+            let rt = multi_thread_runtime(2);
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of_announcing(
+                counting_handler("queries_forward", Arc::clone(&count), true),
+                features,
+            ));
+            let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&h.src),
+            });
+            let shared: Shared = Arc::new(crate::federated::Federated::new(
+                local,
+                Arc::clone(&replica),
+                Arc::clone(&h.src.cmdb),
+            ));
+            let (rows, missing) = rt.block_on(async {
+                let b = wrendns_api::request_backend(&shared);
+                tokio::spawn(async move {
+                    let p = wrendns_api::model::QueryParams {
+                        order: Some(wrendns_api::model::QueryOrder::Asc),
+                        ..Default::default()
+                    };
+                    let page = b.queries(&p, 0, 0, 100);
+                    let rows = page.map_or(0, |p| p.items.len());
+                    (rows, b.missing_nodes())
+                })
+                .await
+                .unwrap()
+            });
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((h, replica, primary, dirs));
+            (
+                count.load(std::sync::atomic::Ordering::SeqCst),
+                rows,
+                missing,
+            )
+        })
+    };
+    let (asked, rows, missing) = asked_by(Some(Vec::new()));
+    assert_eq!(asked, 0, "an older peer is not sent queries_forward");
+    assert_eq!(rows, 0);
+    assert_eq!(missing.len(), 1, "the older peer is named: {missing:?}");
+    let (asked, _, _) = asked_by(None);
+    assert_eq!(asked, 1, "a current peer is asked queries_forward");
+}
+
+// REQ: CLU-002, OBS-003 (#202) — a peer returning a garbage or oversized `nextCursor` on a
+// forward query is marked missing and ignored so it cannot wedge polling with HTTP 400.
+#[test]
+fn clu_002_obs_003_forward_queries_ignores_peer_with_invalid_cursor() {
+    for bad_tip in ["not-a-valid-cursor".to_owned(), "9.".repeat(3000)] {
+        let bad_tip_for_handler = bad_tip.clone();
+        let (next_cursor, missing) = finish_within(move || {
+            let rt = multi_thread_runtime(2);
+            let handler: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+                let is_fwd = String::from_utf8_lossy(&body).contains("queries_forward");
+                let tip = bad_tip_for_handler.clone();
+                Box::pin(async move {
+                    if !is_fwd {
+                        return Err("unknown read".to_owned());
+                    }
+                    let page = wrendns_api::model::QueryPage {
+                        items: Vec::new(),
+                        next_cursor: Some(tip),
+                        has_more: Some(false),
+                        scanned: wrendns_api::model::ScanStats::default(),
+                        missing_nodes: Vec::new(),
+                        client_truncated: false,
+                        location_unavailable: None,
+                    };
+                    serde_json::to_vec(&page).map_err(|e| e.to_string())
+                })
+            });
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of_announcing(handler, None));
+            let qlog_dir = tempfile::tempdir().unwrap();
+            let mut cfg = wrendns_config::Config::default();
+            cfg.node.data_dir =
+                wrendns_config::SafeString::new(qlog_dir.path().to_str().unwrap()).unwrap();
+            cfg.telemetry.qlog.enabled = true;
+            let mut src = crate::http::tests::sources();
+            src.config.store(Arc::new(cfg.clone()));
+            let (qlog_sink, qlog_stats) = crate::server::query_log(&cfg);
+            src.qlog = qlog_stats;
+            src.cluster = Some(Arc::clone(&replica));
+            let src = Arc::new(src);
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&src),
+            });
+            let shared: Shared = Arc::new(crate::federated::Federated::new(
+                local,
+                Arc::clone(&replica),
+                Arc::clone(&src.cmdb),
+            ));
+            let res = rt.block_on(async {
+                let b = wrendns_api::request_backend(&shared);
+                tokio::spawn(async move {
+                    let p = wrendns_api::model::QueryParams {
+                        order: Some(wrendns_api::model::QueryOrder::Asc),
+                        ..Default::default()
+                    };
+                    let page = b.queries(&p, 0, 0, 100).expect("must not fail");
+                    (page.next_cursor, b.missing_nodes())
+                })
+                .await
+                .unwrap()
+            });
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((src, qlog_sink, replica, primary, dirs, qlog_dir));
+            res
+        });
+        assert_eq!(
+            missing.len(),
+            1,
+            "bad peer is named in missingNodes: {missing:?}"
+        );
+        let encoded = next_cursor.expect("returns decodable forward cursor");
+        let decoded = wrendns_api::federation::decode_forward_cursor(&encoded)
+            .expect("returned cursor must stay decodable");
+        assert!(
+            decoded.nodes.values().all(|v| v != &bad_tip),
+            "bad tip leaked into cursor: {decoded:?}"
+        );
+    }
+}
+
 /// REQ: DSC-918 (T31.9b) - what the producer (here the primary) answers the feed's reads: a page
 /// and a status from this build, or, from an older build, the error its handler gives a read it
 /// can't decode.
