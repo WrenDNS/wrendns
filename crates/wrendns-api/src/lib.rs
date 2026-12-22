@@ -1453,6 +1453,15 @@ pub trait Backend: Send + Sync + 'static {
     fn companion_origins(&self) -> Vec<String> {
         Vec::new()
     }
+    /// REQ: API-906 (#395) — diagnostic view of console/shell origins, resolution checks, and
+    /// per-companion `frame_origins` (admin-only).
+    fn companion_origins_status(
+        &self,
+    ) -> BoxFuture<Result<companions_api::CompanionOriginsStatus, Problem>> {
+        Box::pin(std::future::ready(Ok(
+            companions_api::CompanionOriginsStatus::default(),
+        )))
+    }
     /// REQ: API-906 (T31.20) — probe a candidate companion on the `wrendns-companion` thread.
     fn companion_discover(
         &self,
@@ -2684,7 +2693,8 @@ async fn fallback(
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,
         config_api::delete_alert_destination, config_api::put_alert_rule, config_api::delete_alert_rule, config_api::test_alert_destination, config_api::check_upstream, config_api::check_list, config_api::put_schedule, config_api::delete_schedule, config_api::put_anomaly_mute, config_api::delete_anomaly_mute, config_api::put_ratelimit, config_api::delete_ratelimit, config_api::put_exclusions, config_api::delete_exclusions, config_api::put_simulate_settings, config_api::delete_simulate_settings, config_api::put_map_settings, config_api::delete_map_settings, config_api::put_special, config_api::delete_special, config_api::put_local, config_api::delete_local, config_api::put_clients_settings, config_api::delete_clients_settings, config_api::put_discovery_settings, config_api::delete_discovery_settings, config_api::put_cmdb_settings, config_api::delete_cmdb_settings, config_api::put_cmdb_feed_settings, config_api::delete_cmdb_feed_settings, cmdb_api::cmdb_status, cmdb_api::cmdb_cis, cmdb_api::cmdb_ci, cmdb_api::cmdb_proposals, cmdb_api::cmdb_link, cmdb_api::cmdb_unlink, cmdb_api::cmdb_merge, cmdb_api::cmdb_split, cmdb_api::cmdb_export, observations_api::observations, observations_api::observations_snapshot, observations_api::observations_status, discovery_status, discovery_api::snmp_test, config_api::put_rollout_settings, config_api::delete_rollout_settings, rollout_api::rollout_status, rollout_api::cluster_versions, rollout_api::rollout_promote, rollout_api::rollout_abort, rollout_api::pin_version, rollout_api::unpin_cluster, cluster_nodes_api::remove_node, simulate_api::simulate, identify_api::identities, identify_api::identity, kubernetes_api::workloads, kubernetes_api::status, config_api::put_kubernetes_map, config_api::delete_kubernetes_map, forwards, rules, anomalies, annotations_api::list_annotations, annotations_api::add_note, anomaly_api::acknowledge, anomaly_api::unacknowledge, new_domains, vqlog_query, dhcp_leases, networks, cache_api::stats, recursor_api::trace, recursor_api::anchors, cache_api::lookup, cache_api::entries, cache_api::flush, lists_api::refresh_lists, blocking_api::state, blocking_api::pause, blocking_api::resume, config_entries, upstream_presets, pihole_import_api::preview, pihole_import_api::apply, pihole_import_api::discard, config_api::put_upstream, config_api::delete_upstream, config_api::put_upstream_group, config_api::delete_upstream_group, config_api::put_list, config_api::delete_list, config_api::put_group, config_api::delete_group, config_api::put_records, config_api::delete_records, config_api::put_rule, config_api::delete_rule, config_api::put_router, config_api::delete_router, routers_api::list_routers, routers_api::check_router, routers_api::check_router_certificate, oidc_providers_api::list_oidc_providers, config_api::put_oidc_provider, config_api::delete_oidc_provider, guarded_api::guarded_status, guarded_api::guarded_node_api, guarded_api::guarded_preview, guarded_api::guarded_apply, guarded_api::guarded_confirm, guarded_api::guarded_pending, guarded_api::guarded_cancel, guarded_api::guarded_confirm_relay, sinks_api::list_sinks, sinks_api::get_otlp, node_settings_api::get_node_settings, node_settings_api::get_this_node_settings, config_api::put_cache_settings, config_api::delete_cache_settings, config_api::put_support_settings, config_api::delete_support_settings, config_api::put_updates_settings, config_api::delete_updates_settings, config_api::put_dnssec_settings, config_api::delete_dnssec_settings, config_api::put_filter_settings, config_api::delete_filter_settings, config_api::put_drill_settings, config_api::delete_drill_settings, config_api::put_access_settings, config_api::delete_access_settings, config_api::put_sink, config_api::delete_sink, config_api::put_otlp, config_api::delete_otlp, lists_overlap::overlap, lists_overlap::prune_plan, lists_overlap::prune,
         config_api::put_forward, config_api::delete_forward,
-        companions_api::list_companions, companions_api::discover_companion,
+        companions_api::list_companions, companions_api::companion_origins_status,
+        companions_api::discover_companion,
         companions_api::patch_companion, companions_api::delete_companion,
         companions_api::issue_companion_token, companions_api::rotate_companion_keys,
         companions_api::issue_companion_ticket, companions_api::issue_companion_pass,
@@ -2729,6 +2739,7 @@ async fn fallback(
         auth::hosted::CtAlertAckRequest,
         companions_api::CompanionPageInfo, companions_api::CompanionCertInfo,
         companions_api::CompanionNodeHealth, companions_api::CompanionEntry,
+        companions_api::CompanionOriginCheck, companions_api::CompanionOriginsStatus,
         companions_api::CompanionsList, companions_api::CompanionDiscoverRequest,
         companions_api::CompanionDiscoverTls, companions_api::CompanionNameHolder,
         companions_api::CompanionDiscoverManifest, companions_api::CompanionDiscovery,

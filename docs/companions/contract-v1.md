@@ -425,6 +425,7 @@ Every call to a node carries `Authorization: Bearer <token>`:
 | `401 token_rotated` | Call `POST /api/v1/companions/self/token/rotated` once with the old token on a member of the current/new list, persist the returned `token` as a secret, and retry. Also do this after accepting a member list that dropped a member. |
 | `409 token_already_pulled` | Old token was raced by a removed node. Stop calling the node; enter `pairing_needed`. |
 | `401 token_invalid` | Token was manually rotated or invalid. Stop calling the node; enter `pairing_needed`. |
+| `401 companion_disabled` | Companion is disabled in WrenDNS (pairing token is kept so re-enabling restores access without re-pairing). Do not enter `pairing_needed` or stop polling permanently. |
 | `401 companion_removed` | When a majority of reachable members answer `companion_removed`: set `frame-ancestors 'none'`, end all ticket-made sessions, drop pending records, refuse `handoff` with `403 not_registered`, stop polling, and keep companion data. |
 
 In **`pairing_needed`**: keep last good `frame-ancestors` and keys, immediately refuse new tickets/confirms with `503 poll_failing` (because no ended-sessions poll can run), report health `{"status": "degraded", "reason": "pairing_needed"}`, and wait for a companion admin to import a new pairing bundle.
@@ -700,7 +701,7 @@ Every message is a JSON object `{"wrendns": 1, "type": "<type>", ...}` of at mos
 While `Self.enabled === true`, companion application pages and `embed` send `Content-Security-Policy: ...; frame-ancestors <space-separated frame_origins>` (taken ONLY from pairing bundle / `Self`, NEVER from a request header) and drop `X-Frame-Options`. Local sign-in, `launch`, and `callback` ALWAYS send `frame-ancestors 'none'`.
 
 - **First start:** Use `frame_origins` and `launch_origins` from the pairing bundle.
-- **Disabled (`enabled: false`):** Immediately switch to `frame-ancestors 'none'`, end all ticket-made sessions, drop pending replacements and pending step-up records, and refuse `handoff` / `pre-session` / `callback` with `403 not_registered`.
+- **Disabled (`enabled: false`):** Node token calls answer `401 companion_disabled` (keeping the token for re-enable without re-pairing). Immediately switch to `frame-ancestors 'none'`, end all ticket-made sessions, drop pending replacements and pending step-up records, and refuse `handoff` / `pre-session` / `callback` with `403 not_registered`.
 - **Removed (`401 companion_removed` majority):** Same as disabled, plus stop polling while keeping companion data. (Nodes maintain a 30-day removal tombstone.)
 - **Unreachable (no member answers):** Keep last good `Self`, keys, and member list indefinitely while retrying; ticket-made sessions end after 15 minutes under the poll-failing rule.
 - **Origin list changed:** Node sends `POST revoke`; companion refreshes within 1 minute (or within 1 hour if the hint is missed).

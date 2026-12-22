@@ -7484,6 +7484,38 @@
         }
       }
     },
+    "/api/v1/companions/origins": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "REQ: API-906 (#395) — console/shell origin diagnostics and per-companion `frame_origins`.",
+        "description": "Returns whether `[api] public_url` is set, each distinct console/shell origin with a bounded\nresolution check, and the computed `frame_origins` per companion. Wildcard SANs remain excluded.",
+        "operationId": "companion_origins_status",
+        "responses": {
+          "200": {
+            "description": "Console and frame origin diagnostics.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompanionOriginsStatus"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Admin session required; refused to agents and over the relay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/companions/self": {
       "get": {
         "tags": [
@@ -7504,7 +7536,7 @@
             }
           },
           "401": {
-            "description": "Invalid, rotated, or removed companion token.",
+            "description": "Invalid, rotated, disabled, or removed companion token.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7557,7 +7589,7 @@
             }
           },
           "401": {
-            "description": "Invalid, rotated, or removed companion token.",
+            "description": "Invalid, rotated, disabled, or removed companion token.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7609,7 +7641,7 @@
             }
           },
           "401": {
-            "description": "Invalid, rotated, or removed companion token.",
+            "description": "Invalid, rotated, disabled, or removed companion token.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7671,7 +7703,7 @@
             }
           },
           "401": {
-            "description": "Invalid, rotated, or removed companion token.",
+            "description": "Invalid, rotated, disabled, or removed companion token.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7713,7 +7745,7 @@
             }
           },
           "401": {
-            "description": "Invalid, rotated, or removed companion token.",
+            "description": "Invalid, rotated, disabled, or removed companion token.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28326,6 +28358,7 @@
           "token_invalid",
           "token_rotated",
           "companion_removed",
+          "companion_disabled",
           "token_already_pulled",
           "cursor_expired",
           "not_in_version_1",
@@ -28873,6 +28906,12 @@
               "$ref": "#/components/schemas/CompanionPageInfo"
             }
           },
+          "paired": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "product": {
             "type": [
               "string",
@@ -29167,6 +29206,54 @@
           },
           "state": {
             "type": "string"
+          }
+        }
+      },
+      "CompanionOriginCheck": {
+        "type": "object",
+        "description": "One candidate console/shell origin and whether its host resolves locally or via DNS (#395).",
+        "required": [
+          "origin",
+          "resolves"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string"
+          },
+          "resolves": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompanionOriginsStatus": {
+        "type": "object",
+        "description": "Answer of `GET /api/v1/companions/origins` (#395).",
+        "required": [
+          "publicUrlSet",
+          "consoleOrigins",
+          "frameOrigins"
+        ],
+        "properties": {
+          "consoleOrigins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompanionOriginCheck"
+            }
+          },
+          "frameOrigins": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "publicUrlSet": {
+            "type": "boolean"
           }
         }
       },

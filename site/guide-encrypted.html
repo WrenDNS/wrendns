@@ -34,7 +34,7 @@
 <section id="choose">
   <h2>Choose your upstreams</h2>
   <p>Start from a preset instead of looking up addresses. The catalog covers every Pi-hole preset plus the common encrypted resolvers, and a nightly job checks that every entry still answers.</p>
-<pre><code>wrendns presets list                                   # Cloudflare, Google, Quad9, AdGuard, Mullvad, Control D, NextDNS, ...
+<pre><code>wrendns presets list                                   # Cloudflare, Google, Quad9, AdGuard, Control D, NextDNS, ...
 wrendns presets show quad9 --proto tls,https --group default &gt;&gt; wrendns.toml
 wrendns presets show nextdns --param profile=abc123    # templated presets need your account ID</code></pre>
   <p><code>show</code> prints explicit <code>[[upstream]]</code> entries plus a <code>fastest</code> group. Your config always lists exactly what's used and never depends on the catalog.</p>
@@ -48,7 +48,7 @@ wrendns presets show nextdns --param profile=abc123    # templated presets need 
     <div class="panel" id="choose-ui"><h3>Web UI</h3>
       <ol class="guide">
         <li>Open the <b>Upstreams</b> page. It holds both servers and upstream groups.</li>
-        <li>The Simple view opens on a list of public resolvers (Cloudflare, Google, Quad9, AdGuard, Mullvad and others), each with a note on what it filters and what it does with your queries. Tick the ones you want, choose <b>Encrypted</b> or <b>Plain</b>, and choose IPv4, IPv6 or both. Saving makes one upstream per address and sets the <code>default</code> group to the <code>fastest</code> strategy over them. Switch to Advanced to add or edit an entry yourself, with timeouts and TLS names.</li>
+        <li>The Simple view opens on a list of public resolvers (Cloudflare, Google, Quad9, AdGuard and others), each with a note on what it filters and what it does with your queries. Tick the ones you want, choose <b>Encrypted</b> or <b>Plain</b>, and choose IPv4, IPv6 or both. Saving makes one upstream per address and sets the <code>default</code> group to the <code>fastest</code> strategy over them. Switch to Advanced to add or edit an entry yourself, with timeouts and TLS names.</li>
         <li><b>Test it</b> asks the draft upstream for the root's NS records from this node, and shows the answer and the time, or the error (a bad URL, a TLS name that doesn't match, a timeout).</li>
         <li><b>Check</b> shows what the change will do and any warnings, such as a group that would lose its last member. Nothing is saved until <b>Apply</b>.</li>
       </ol>

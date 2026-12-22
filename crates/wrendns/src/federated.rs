@@ -651,6 +651,14 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::companions::handle_cluster_write(src, cluster, peer, body).await;
             }
+            if kind == crate::companions::KIND_GUARDED {
+                // REQ: API-906, API-902, CLU-002 (#399) — guarded companion preview/apply forwarded
+                // from a replica to the primary.
+                if ephemeral {
+                    return Err("an ephemeral member can't write companions".into());
+                }
+                return crate::companions::handle_cluster_guarded(src, cluster, peer, body).await;
+            }
             if kind == crate::companion_keys::KIND_KEYS {
                 // REQ: API-906 (T31.21; ADR-1121 point 6) — each full member answers with its own
                 // Ed25519 public JWKS, API addresses, TLS pins, and HTTPS shell origins.
@@ -4306,6 +4314,11 @@ impl Backend for Federated {
     fn companions(&self, is_admin: bool) -> wrendns_api::companions_api::CompanionsList {
         self.local.companions(is_admin)
     }
+    fn companion_origins_status(
+        &self,
+    ) -> BoxFuture<Result<wrendns_api::companions_api::CompanionOriginsStatus, Problem>> {
+        self.local.companion_origins_status()
+    }
     fn companion_discover(
         &self,
         req: wrendns_api::companions_api::CompanionDiscoverRequest,
@@ -4957,6 +4970,7 @@ mod bounded_tests {
             crate::guarded::prod::KIND_FORWARD,
             crate::guarded::prod::KIND_ENTRY,
             crate::companions::KIND_WRITE,
+            crate::companions::KIND_GUARDED,
             crate::secrets::sync::KIND_ADOPT,
             crate::secrets_api::KIND_PUT,
             crate::secrets_api::KIND_DELETE,

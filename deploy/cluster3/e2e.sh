@@ -31,6 +31,8 @@
 #   c2. (FLT-901, T24.29) a content category chosen on a replica's API is stored by the primary, which
 #       downloads its list from the fake source once; every node blocks the list's names from the
 #       compiled snapshot, and the fake source saw no request from a replica.
+#   c3. (DSC-925, T44.9) a client created and renamed on the primary reports the same nameOrigin
+#       and nameChangedAt on both replicas.
 #   j. (T24.40, ADR-1019) a cluster upgraded from an older version keeps its API entries: nodes on an
 #      older image (OLD_IMAGE, default wrendns:lapse-base, a build before ADR-1016) take entries
 #      through the API and fail over once, every node is then upgraded, and after two more failovers
@@ -350,6 +352,37 @@ for r in replica-a replica-b; do
   grep -F 'url:' <<<"$FS" | grep -F "[::ffff:$rip]" >/dev/null && bad "$r ($rip) downloaded a category list: $FS"
 done
 pass "$asked request(s), all from the primary"
+
+step "c3. a renamed client reports the same nameOrigin and nameChangedAt on both replicas (T44.9)"
+put_json c3-client-a.json '{"match":["203.0.113.77"]}'
+put_json c3-client-b.json '{"name":"c3-origin-b","match":["203.0.113.77"]}'
+call primary PUT /api/v1/clients/c3-origin-a "$E/c3-client-a.json"
+[ "$RS" = 200 ] || bad "creating c3-origin-a on the primary answered $RS: $RB"
+call primary PUT /api/v1/clients/c3-origin-a "$E/c3-client-b.json"
+[ "$RS" = 200 ] || bad "renaming c3-origin-a to c3-origin-b on the primary answered $RS: $RB"
+call primary GET /api/v1/clients
+[ "$RS" = 200 ] || bad "reading primary /api/v1/clients answered $RS: $RB"
+p_origin=$(jget 'next((i.get("nameOrigin","") for i in d["items"] if i["name"]=="c3-origin-b"),"")')
+p_at=$(jget 'next((i.get("nameChangedAt") for i in d["items"] if i["name"]=="c3-origin-b"),"")')
+[ "$p_origin" = "admin_session" ] || bad "expected primary nameOrigin=admin_session for c3-origin-b, got '$p_origin': $RB"
+case "$p_at" in ''|*[!0-9]*|0) bad "expected positive integer nameChangedAt on primary for c3-origin-b, got '$p_at': $RB" ;; esac
+for n in replica-a replica-b; do
+  ok=
+  for _ in $(seq 30); do
+    call "$n" GET /api/v1/clients
+    r_origin=$(jget 'next((i.get("nameOrigin","") for i in d["items"] if i["name"]=="c3-origin-b"),"")' || true)
+    r_at=$(jget 'next((i.get("nameChangedAt") for i in d["items"] if i["name"]=="c3-origin-b"),"")' || true)
+    if [ "$r_origin" = "$p_origin" ] && [ "$r_at" = "$p_at" ]; then
+      ok=1
+      break
+    fi
+    sleep 0.5
+  done
+  [ -n "$ok" ] || bad "$n did not replicate c3-origin-b nameOrigin=$p_origin nameChangedAt=$p_at (last: '$r_origin', '$r_at')"
+done
+call primary DELETE /api/v1/clients/c3-origin-b
+[ "$RS" = 200 ] || [ "$RS" = 204 ] || bad "deleting c3-origin-b answered $RS: $RB"
+pass "origin=$p_origin at=$p_at on all three nodes"
 
 step "d. a secret set on the primary resolves on both replicas and is shown nowhere"
 call primary PUT /api/v1/secrets/cluster3-router-key "$E/secret.json"

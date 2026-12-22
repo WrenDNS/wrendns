@@ -1375,6 +1375,10 @@ async fn dsc_918_token_already_pulled_reads_the_token_again() {
     }
     r.signin.refresh_keys(now).await;
     assert!(r.signin.pairing_needed());
+    let (st, _, h) = call(r.addr, "GET", crate::api::HEALTH_PATH, &[], "").await;
+    assert_eq!(st, 200);
+    assert_eq!(h["status"], "degraded");
+    assert_eq!(h["reason"], crate::api::REASON_PAIRING_NEEDED);
 }
 
 /// REQ: DSC-918 (section 7.14.5) - the key refresh waits at most 2 s for a member in all (not

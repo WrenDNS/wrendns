@@ -75,12 +75,33 @@ struct StoredTokens {
     tombstones: Vec<StoredTombstone>,
 }
 
+/// Live per-companion token policy pushed from the active configuration (including file-defined
+/// companions) so disabling a companion refuses calls immediately on every node (#389).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompanionTokenPolicy {
+    pub enabled: bool,
+    pub scopes: Vec<String>,
+}
+
+/// Pairing lifecycle state of a companion's active token (#397).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompanionTokenState {
+    Paired,
+    AwaitingPair,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredTokenEntry {
     token_id: String,
     secret_hash: Vec<u8>,
     scopes: Vec<String>,
     created_at: u64,
+    #[serde(default)]
+    disabled: bool,
+    /// True after a pairing bundle is issued until the companion authenticates once with the
+    /// active token (#397). Preserved across member-removal rotation.
+    #[serde(default)]
+    awaiting_pair: bool,
     /// When rotated by a member removal: old token credentials valid only for one pull within 24h.
     #[serde(default)]
     rotated_old_id: Option<String>,
@@ -256,6 +277,7 @@ pub(crate) struct CompanionAuthStore {
     /// [`SESSION_IP_WINDOW_SECS`] (§8.3 pass address binding).
     session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
+    live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
 }
 
 /// REQ: API-906 (T31.27, §8.3) — normalizes a client IP for pass address binding: canonicalizes
@@ -334,11 +356,12 @@ fn prune_ended(stored: &mut StoredEnded, now: u64) {
 impl CompanionAuthStore {
     /// Generates and stores a new companion token (`wdt_<id>_<secret>`), invalidating any prior
     /// token immediately (admin registration or `POST /api/v1/companions/{id}/token`).
-    pub(crate) fn issue_token(
+    pub(crate) fn issue_token_with_enabled(
         &self,
         state: &State,
         companion_id: &str,
         scopes: &[String],
+        enabled: bool,
         now: u64,
     ) -> Result<String, Problem> {
         let _g = self
@@ -355,6 +378,8 @@ impl CompanionAuthStore {
             secret_hash: crypto::secret_hash(&secret),
             scopes: normalize_scopes(scopes),
             created_at: now,
+            disabled: !enabled,
+            awaiting_pair: true,
             rotated_old_id: None,
             rotated_old_hash: None,
             rotated_expires: 0,
@@ -364,6 +389,61 @@ impl CompanionAuthStore {
         stored.entries.insert(companion_id.to_owned(), entry);
         save_tokens(state, &stored)?;
         Ok(raw)
+    }
+
+    /// REQ: API-906 (#397) — returns the pairing lifecycle state of every stored companion token.
+    pub(crate) fn token_states(&self, state: &State) -> BTreeMap<String, CompanionTokenState> {
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Ok(stored) = load_tokens(state) else {
+            return BTreeMap::new();
+        };
+        stored
+            .entries
+            .into_iter()
+            .map(|(id, e)| {
+                let st = if e.awaiting_pair {
+                    CompanionTokenState::AwaitingPair
+                } else {
+                    CompanionTokenState::Paired
+                };
+                (id, st)
+            })
+            .collect()
+    }
+
+    /// REQ: API-906 (#389) — updates the live in-memory policy map (covering file-defined
+    /// companions and replicas) and persists changed `enabled`/`scopes` fields to `state.db`.
+    pub(crate) fn sync_companions(
+        &self,
+        state: &State,
+        policies: BTreeMap<String, CompanionTokenPolicy>,
+    ) -> Result<(), Problem> {
+        self.live_policies
+            .store(std::sync::Arc::new(policies.clone()));
+        let _g = self
+            .tokens_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut stored = load_tokens(state)?;
+        let mut changed = false;
+        for (comp_id, policy) in policies {
+            if let Some(entry) = stored.entries.get_mut(&comp_id) {
+                let norm = normalize_scopes(&policy.scopes);
+                let disabled = !policy.enabled;
+                if entry.scopes != norm || entry.disabled != disabled {
+                    entry.scopes = norm;
+                    entry.disabled = disabled;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            save_tokens(state, &stored)?;
+        }
+        Ok(())
     }
 
     /// Updates a companion's granted scopes without rotating its token (guarded non-rotation edit).
@@ -411,6 +491,8 @@ impl CompanionAuthStore {
             secret_hash: crypto::secret_hash(&secret),
             scopes: normalize_scopes(scopes),
             created_at: now,
+            disabled: prev.disabled,
+            awaiting_pair: prev.awaiting_pair,
             rotated_old_id: Some(prev.token_id),
             rotated_old_hash: Some(prev.secret_hash),
             rotated_expires: now.saturating_add(ROTATED_PULL_WINDOW_SECS),
@@ -511,6 +593,34 @@ impl CompanionAuthStore {
         Ok(())
     }
 
+    fn companion_principal(
+        comp_id: String,
+        token_id: &str,
+        scopes: BTreeSet<String>,
+        rotated_pull_only: bool,
+    ) -> Principal {
+        Principal {
+            user_id: 0,
+            username: format!("companion:{comp_id}"),
+            role: Role::Operator,
+            role_name: Role::Operator.as_str().to_owned(),
+            permissions: super::PermissionSet::preset(Role::Operator),
+            is_custom_role: false,
+            via: Via::Token {
+                id: token_id.to_owned(),
+            },
+            agent: None,
+            display: None,
+            relay: None,
+            session: None,
+            companion: Some(CompanionGrant {
+                companion_id: comp_id,
+                scopes,
+                rotated_pull_only,
+            }),
+        }
+    }
+
     /// Authenticates a `wdt_<id>_<secret>` bearer token (§7.14.5).
     pub(crate) fn authenticate_token(
         &self,
@@ -533,28 +643,30 @@ impl CompanionAuthStore {
             .tokens_lock
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let stored = load_tokens(state)?;
+        let mut stored = load_tokens(state)?;
+        let live = self.live_policies.load();
+        let disabled = |comp_id: &str, entry: &StoredTokenEntry| {
+            entry.disabled || live.get(comp_id).is_some_and(|p| !p.enabled)
+        };
+        let refused_disabled = || {
+            Problem::new(
+                Code::CompanionDisabled,
+                "this companion is disabled in WrenDNS",
+            )
+            .hint("Re-enable the companion in Settings -> Companions.")
+        };
+        let mut matched_active: Option<(String, BTreeSet<String>, bool)> = None;
         for (comp_id, entry) in &stored.entries {
             if entry.token_id == id && crypto::ct_eq(&hash, &entry.secret_hash) {
-                let scopes: BTreeSet<String> = entry.scopes.iter().cloned().collect();
-                return Ok(Principal {
-                    user_id: 0,
-                    username: format!("companion:{comp_id}"),
-                    role: Role::Operator,
-                    role_name: Role::Operator.as_str().to_owned(),
-                    permissions: super::PermissionSet::preset(Role::Operator),
-                    is_custom_role: false,
-                    via: Via::Token { id: id.to_owned() },
-                    agent: None,
-                    display: None,
-                    relay: None,
-                    session: None,
-                    companion: Some(CompanionGrant {
-                        companion_id: comp_id.clone(),
-                        scopes,
-                        rotated_pull_only: false,
-                    }),
-                });
+                if disabled(comp_id, entry) {
+                    return Err(refused_disabled());
+                }
+                matched_active = Some((
+                    comp_id.clone(),
+                    entry.scopes.iter().cloned().collect(),
+                    entry.awaiting_pair,
+                ));
+                break;
             }
             if entry.rotated_old_id.as_deref() == Some(id)
                 && entry
@@ -562,28 +674,19 @@ impl CompanionAuthStore {
                     .as_deref()
                     .is_some_and(|h| crypto::ct_eq(&hash, h))
             {
+                if disabled(comp_id, entry) {
+                    return Err(refused_disabled());
+                }
                 if entry.rotated_expires > now {
                     // Within 24h window: allow reaching `POST /self/token/rotated` (which handles
                     // first pull -> 200 or second pull -> 409 token_already_pulled + revoke both).
                     // Every other route rejects `rotated_pull_only` with `401 token_rotated`.
-                    return Ok(Principal {
-                        user_id: 0,
-                        username: format!("companion:{comp_id}"),
-                        role: Role::Operator,
-                        role_name: Role::Operator.as_str().to_owned(),
-                        permissions: super::PermissionSet::preset(Role::Operator),
-                        is_custom_role: false,
-                        via: Via::Token { id: id.to_owned() },
-                        agent: None,
-                        display: None,
-                        relay: None,
-                        session: None,
-                        companion: Some(CompanionGrant {
-                            companion_id: comp_id.clone(),
-                            scopes: BTreeSet::new(),
-                            rotated_pull_only: true,
-                        }),
-                    });
+                    return Ok(Self::companion_principal(
+                        comp_id.clone(),
+                        id,
+                        BTreeSet::new(),
+                        true,
+                    ));
                 }
                 return Err(Problem::new(
                     Code::TokenRotated,
@@ -591,6 +694,13 @@ impl CompanionAuthStore {
                 )
                 .hint("Generate a new pairing bundle in Settings -> Companions."));
             }
+        }
+        if let Some((comp_id, scopes, awaiting)) = matched_active {
+            if awaiting && let Some(entry) = stored.entries.get_mut(&comp_id) {
+                entry.awaiting_pair = false;
+                save_tokens(state, &stored)?;
+            }
+            return Ok(Self::companion_principal(comp_id, id, scopes, false));
         }
         for tomb in &stored.tombstones {
             if tomb.expires_at > now

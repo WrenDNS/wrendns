@@ -1308,6 +1308,20 @@ async fn start_http(
             .set(cfg.agents.enabled, cfg.agents.rate_per_minute);
         auth.agents()
             .set_require_approval(cfg.agents.require_approval);
+        let _ = auth.sync_companion_tokens(
+            cfg.companion
+                .iter()
+                .map(|c| {
+                    (
+                        c.id.to_string(),
+                        wrendns_api::auth::CompanionTokenPolicy {
+                            enabled: c.enabled,
+                            scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                        },
+                    )
+                })
+                .collect(),
+        );
         let _ = sources.auth.set(Arc::clone(&auth));
         // REQ: DSC-919 (second review of T42.1) - the devices' registry IDs were given before this
         // (`with_ids_at_start`, once the server held the data directory, a first start's
@@ -2377,6 +2391,22 @@ async fn reload(
                 .map(|c| (c.addr, c.prefix))
                 .collect(),
         );
+        // REQ: API-906 (#389) — keep companion enabled/scope state synced across reloads
+        // (including file-defined companions and replicated configs on replicas).
+        let _ = a.sync_companion_tokens(
+            new.companion
+                .iter()
+                .map(|c| {
+                    (
+                        c.id.to_string(),
+                        wrendns_api::auth::CompanionTokenPolicy {
+                            enabled: c.enabled,
+                            scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                        },
+                    )
+                })
+                .collect(),
+        );
     }
     sources
         .pipeline
@@ -2650,6 +2680,8 @@ fn reconcile_discovery(sources: &http::Sources, pipeline: &Pipeline, cfg: &Confi
     );
     // REQ: DSC-009 - the sessions the router poll shares with the inventory thread.
     let shared = sources.routers.share();
+    // REQ: DSC-925 (T44.8) - give the inventory read-only access to the node's DNS cache for PTR names.
+    rt.set_cache(Arc::clone(&pipeline.cache));
     // REQ: DSC-001 — the generation is taken here, in reload order; the blocking task applies it.
     let generation = rt.next_generation();
     // A stopping inventory saves and joins its thread: that happens off the runtime's workers.

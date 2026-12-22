@@ -735,6 +735,28 @@ impl Host for ProdHost {
             .await
         })
     }
+
+    fn forward_companions_preview(
+        &self,
+        caller: &wrendns_api::guarded::GuardedCaller,
+        req: wrendns_api::guarded::GuardedPreviewRequest,
+    ) -> BoxFuture<Result<wrendns_api::guarded::GuardedPreview, Problem>> {
+        let src = Arc::clone(&self.src);
+        let caller = caller.clone();
+        Box::pin(
+            async move { crate::companions::forward_guarded_preview(&src, &caller, req).await },
+        )
+    }
+
+    fn forward_companions_apply(
+        &self,
+        caller: &wrendns_api::guarded::GuardedCaller,
+        req: wrendns_api::guarded::GuardedApplyRequest,
+    ) -> BoxFuture<Result<wrendns_api::guarded::GuardedApplied, Problem>> {
+        let src = Arc::clone(&self.src);
+        let caller = caller.clone();
+        Box::pin(async move { crate::companions::forward_guarded_apply(&src, &caller, req).await })
+    }
 }
 
 /// The primary's side of [`KIND_ENTRY`]: a replica writes its own entry through here.
