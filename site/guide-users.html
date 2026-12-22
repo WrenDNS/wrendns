@@ -250,7 +250,7 @@ role = "viewer"</code></pre></li>
 wrendns ctl status                          # version, uptime, the last day's numbers
 wrendns ctl top blocked --limit 20
 wrendns ctl queries --status blocked --from -1h</code></pre>
-  <p class="muted">It talks to the node in <code>[api] listen</code> from your config, or the one you give with <code>--url http://dns.example.com:8053</code>. <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#from-the-shell-wrendns-ctl">Every <code>ctl</code> command in the docs</a>.</p>
+  <p class="muted">It talks to the node in <code>[api] listen</code> from your config, or the one you give with <code>--url http://dns.example.com:8053</code> (nodes published on HTTPS port 443 use <code>https://&lt;host&gt;</code> without <code>:8053</code>). <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#from-the-shell-wrendns-ctl">Every <code>ctl</code> command in the docs</a>.</p>
 
   <h3 id="agents">Agent tokens for AI assistants</h3>
   <p>Give an AI assistant an <b>agent token</b> instead of your own account: <b>Settings → API tokens</b>, pick <b>for an AI agent</b>, and tick what it may do. The default is read-only, without the query log. Agents can't touch users, tokens, passwords, backups, or the audit log, must give a reason for every change, and all stop at once with <code>[agents] enabled = false</code>. See <a href="agents.html">AI agents</a>.</p>

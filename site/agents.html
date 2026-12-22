@@ -88,7 +88,7 @@
 {"name": "assistant", "kind": "agent",
  "scopes": ["analytics:read", "config:read", "querylog:read"]}</code></pre></li>
     <li class="step"><h3>Add WrenDNS to your MCP client</h3>
-      <p>Over HTTP, use <code>http://&lt;node&gt;:8053/mcp</code> with <code>Authorization: Bearer tt_…</code>. For clients that start a subprocess:</p>
+      <p>Over HTTP, use <code>http://&lt;node&gt;:8053/mcp</code> with <code>Authorization: Bearer tt_…</code> (nodes published on HTTPS port 443 use <code>https://&lt;host&gt;/mcp</code> without <code>:8053</code>). For clients that start a subprocess:</p>
 <pre><code>{"mcpServers": {"wrendns": {
   "command": "wrendns",
   "args": ["mcp", "--stdio", "--url", "http://192.168.1.2:8053"],

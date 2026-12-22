@@ -416,6 +416,20 @@ pub trait Backend: Send + Sync + 'static {
         to_us: u64,
         limit: usize,
     ) -> Result<QueryPage, Problem>;
+    /// REQ: OBS-003, CLU-002 (#202) — one forward (`order=asc`) page of this node's own query log
+    /// strictly after a per-node cursor `after` (a raw `qlog::Cursor` or, with shipped logs, a
+    /// nested `fwd:` cursor).
+    fn queries_local_forward(
+        &self,
+        q: &QueryParams,
+        from_us: u64,
+        to_us: u64,
+        limit: usize,
+        after: Option<&str>,
+    ) -> Result<QueryPage, Problem> {
+        let _ = after;
+        self.queries(q, from_us, to_us, limit)
+    }
     /// REQ: OBS-907 (#352) — resolves one `client` value (comma-separated IPs,
     /// `hostname:<label>` router names, or `namespace/kind/name` Kubernetes workloads)
     /// to its canonical IP addresses in `[from_us, to_us]`, for `/queries/compare`
@@ -2670,8 +2684,11 @@ async fn fallback(
         description = "Read and control a WrenDNS resolver. JSON is camelCase; field names \
             carry units (`totalMs`, `ttlSeconds`). Errors are RFC 9457 problem+json with a stable \
             `code` and a `hint`. Time parameters take RFC 3339 or a relative offset (`-24h`). \
-            Collections page with `cursor`/`limit`. Analytics calls take `scope` (`cluster` or \
-            `node:local`; both mean this node until clustering is available).",
+            Collections page with `cursor`/`limit` (and `order=asc`/`after` for forward polling \
+            of `/api/v1/queries`). Port 8053 is only the default (`[api] listen`); nodes published \
+            on HTTPS port 443 (directly or behind a reverse proxy or Ingress) are reached on 443 \
+            without `:8053`. Analytics calls take `scope` (`cluster` or `node:local`; both mean \
+            this node until clustering is available).",
         license(name = "AGPL-3.0-or-later", identifier = "AGPL-3.0-or-later")
     ),
     paths(
@@ -2712,7 +2729,7 @@ async fn fallback(
         cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
         map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
         dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
-        Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, match_preview::MatchPreview, match_preview::MatchedName, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation,
+        Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, match_preview::MatchPreview, match_preview::MatchedName, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation, model::QueryOrder,
         TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob, updates_api::Secret, updates_api::UpdateStartRequest, updates_api::UpdateProofRequest, updates_api::UpdateTargetInfo, updates_api::UpdateNodeInfo, updates_api::UpdateStepInfo, updates_api::UpdateRolloutInfo, updates_api::UpdateOverview, updates_api::UpdatePlanStep, updates_api::UpdatePlanSkip, updates_api::UpdatePlan, updates_api::UpdateOidcBeginRequest, updates_api::UpdateOidcBegun, updates_api::UpdateCodeRequest,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,
         ExplainLine, ExplainRoute, ListInfo, GroupInfo, ClientInfo, ClientInput, ClientChange, LocalName, RecordInput, RecordsInput, ForwardInfo, ForwardInput, ZoneInput, ZoneRecordInput, ConfigChange, AnomalyFinding, model::AnomalyAckInfo, model::AnomalyAckRequest, model::AnomalyAckResult, model::Annotation, model::AnnotationPage, model::NoteRequest, model::Health, model::HealthReason, model::NodeMaintenance, model::MaintenanceRequest, model::MaintenanceResult, model::DrillAll, model::DrillTargets, model::DrillRequest, model::DrillMode, model::DrillCheck, model::DrillTargetDevice, model::DrillStart, model::ActiveDrill, model::DrillDevice, model::DrillNodeCount, model::DrillSummary, model::DrillReport, model::DrillPage, model::AffinityNode, model::AffinityRow, model::AffinityPage, model::GuardReadings, model::ClusterPin, model::ClusterRollout, model::RolloutFailure, model::RolloutNode, model::RolloutStatus, model::ClusterVersion, model::ClusterVersions, model::PinRequest, model::RolloutAction, model::NodeRemoval, model::SupportPackageRequest, secrets_api::SecretPut, assistant_api::AssistantSettingsView, assistant_api::AssistantStatus, assistant_api::AssistantUsage, assistant_api::AssistantPersonDay, assistant_api::AssistantPrice, pihole_api::PiholeApiStatus, pihole_api::PiholeApiSettings, pihole_api::PiholeApiToken, pihole_api::LoginBody, pihole_api::BlockingBody, secrets_api::SecretStamp, secrets_api::SecretsHead, secrets_api::SecretUse, secrets_api::SecretNode, secrets_api::SecretMeta, secrets_api::CredentialField, secrets_api::SecretsStore, secrets_api::SecretsStatus, secrets_api::SecretChange, model::DeviceIdentity, model::IdentityEvidence, model::WorkloadEvidence, model::ExplainWorkload, model::WorkloadInfo, model::WorkloadPod, model::WorkloadPage, model::KubernetesStatus, model::MatchedDomain, model::IdentityRunnerUp, model::Simulation, model::SimulatedClass, model::SimulatedName, model::SimulatedDevice, model::SimulatedGroup, model::SimulateRequest, model::SloStatus, attribution::SloAttribution, attribution::AttributionBudget, attribution::AttributionPoint, attribution::AttributionRow, attribution::AttributionCoverage, heatmap::Heatmap, flow::QueryFlow, flow::FlowNode, flow::FlowLink, compare::NodeCompare, queries_compare::DeviceCompare, queries_compare::CompareDevice, queries_compare::CompareName, queries_compare::CompareBlock, compare::NodeNumbers, compare::NodeSeries, compare::NodeFinding, rhythm_api::ClientRhythm, rhythm_api::RhythmDomain, categories_api::CategoryEnv, categories_api::GroupContentInfo, categories_api::ContentInput, categories_api::TierView, categories_api::CategoryView, categories_api::CategoryGroupView, categories_api::SourceState, categories_api::SourceView, categories_api::PresetView, categories_api::NotOfferedView, categories_api::GroupSelection, categories_api::CategoriesView, categories_api::BudgetView, categories_api::GroupContentView, categories_api::ProfileSource, categories_api::ProfileKey, categories_api::ProfileDevices, model::ListOwner, policy_api::ClientPolicy, policy_api::PolicySection, policy_api::PolicyItem, policy_api::PolicyLink, policy_api::PolicyRung, timeline::DeviceTimeline, timeline::TimelineLane, timeline::TimelineEvent, latency_heatmap::LatencyHeatmap, latency_heatmap::LatencyExemplar, latency_heatmap::LatencyExemplars, model::SloObjective, model::SloBurn, model::ProbeResult, model::UpstreamChecks, model::UpstreamQuality, model::EdeCount, model::UpstreamDisagreement, model::ShadowListStats, model::NameCount, model::OverblockSuspect, NewDomain, VqlogResult, VqlogCost, ZoneInfo, model::RewriteInfo, model::AlertsStatus, cmdb_api::CmdbStatus, cmdb_api::CmdbCount, cmdb_api::CmdbSourceStatus, cmdb_api::CmdbDropped, cmdb_api::CmdbCaps, cmdb_api::CmdbCi, cmdb_api::CmdbCiPage, cmdb_api::CmdbRecord, cmdb_api::CmdbProposal, cmdb_api::CmdbPin, cmdb_api::CmdbAlias, cmdb_api::CmdbCiDetail, cmdb_api::CmdbRecordRef, cmdb_api::CmdbLinkRequest, cmdb_api::CmdbUnlinkRequest, cmdb_api::CmdbMergeRequest, cmdb_api::CmdbSplitRequest, cmdb_api::CmdbMove, cmdb_api::CmdbChange, observations_api::ObservationPage, observations_api::ObservationSnapshot, observations_api::ObservationStatus, observations_api::Puller, model::DiscoveryStatus, model::DiscoveryWorker, model::DiscoveryRead, model::DiscoveryAgent, model::DiscoveryAgentTable, model::AgentCapability, model::AgentCapabilityPart, model::DiscoveryAgentCounts, model::SnmpTestRequest, model::SnmpTestOid, model::SnmpTestResult, model::FiringAlert, model::AlertDelivery, model::AlertTest, model::CheckResult, ListShare, DhcpLease, model::StaleRouterName, model::NetworkInfo, model::UpstreamPresets, model::UpstreamPreset, model::UpstreamPresetEndpoint, UpstreamInfo, Step, TopKind,
@@ -3493,14 +3510,18 @@ fn listed(v: Option<&String>) -> bool {
 
 /// Search the query log.
 ///
-/// Newest first. Filters combine with AND: name (substring by default; `match=exact|suffix|
-/// glob|regex`), client, the address an answer pointed at (`answer`), status, query type,
-/// response code, upstream, minimum latency, and time range. Pass `nextCursor` back as `cursor` for older rows. Example:
-/// `GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep what a
-/// filter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`
+/// Newest first by default (`order=desc`, page backward with `cursor` ← `nextCursor`), or oldest
+/// first (`order=asc`, page forward with `after` ← `nextCursor`, surviving late-arriving rows from
+/// peers that were unreachable earlier). Each row carries a stable `id`. Filters combine with AND:
+/// name (substring by default; `match=exact|suffix|glob|regex`), client, the address an answer
+/// pointed at (`answer`), status, query type, response code, upstream, minimum latency, and time
+/// range. Example: `GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep
+/// what a filter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`
 /// (`=true`): `?name=doubleclick&nameNot=true&from=-1h` is every query in the last hour whose
 /// name does not contain `doubleclick`. A negated search reads every block the time range and
-/// the other filters leave, so give a time range or another filter on a long log.
+/// the other filters leave, so give a time range or another filter on a long log. Port 8053 is
+/// only the default (`[api] listen`); nodes published on HTTPS port 443 are reached there without
+/// `:8053`.
 #[utoipa::path(get, path = "/api/v1/queries", tag = "queries", params(QueryParams),
     responses((status = 200, body = QueryPage, description = "The result."), (status = 400, body = Problem, description = "Invalid request: problem+json says which parameter and how to fix it."),
         (status = 503, body = Problem, description = "The query log is off.")))]
@@ -3515,6 +3536,38 @@ async fn queries(
     let limit = p.limit.unwrap_or(100).clamp(1, 1000);
     if p.name_match.is_some_and(|m| m != NameMatch::Substring) && p.name.is_none() {
         return Err(Problem::invalid("`match` needs `name`"));
+    }
+    // REQ: OBS-003 (#202) — validate forward/backward cursor combinations before asking any node.
+    if p.after.is_some() && p.cursor.is_some() {
+        return Err(Problem::invalid("`after` cannot be combined with `cursor`")
+            .hint("Use `cursor` for backward paging (order=desc) or `after` for forward polling (order=asc)."));
+    }
+    if p.after.is_some() && p.order == Some(model::QueryOrder::Desc) {
+        return Err(
+            Problem::invalid("`after` cannot be combined with `order=desc`")
+                .hint("Use `order=asc` (or omit `order`) when passing `after`."),
+        );
+    }
+    if p.order == Some(model::QueryOrder::Asc) && p.cursor.is_some() {
+        return Err(
+            Problem::invalid("`order=asc` cannot be combined with `cursor`")
+                .hint("Pass `after` from a previous `order=asc` page's `nextCursor`."),
+        );
+    }
+    if p.trace.is_some() && p.is_forward() {
+        return Err(
+            Problem::invalid("`trace` cannot be combined with `order=asc` or `after`")
+                .hint("Pass `trace` without pagination parameters."),
+        );
+    }
+    if let Some(a) = p.after.as_deref()
+        && federation::decode_forward_cursor(a).is_none()
+    {
+        return Err(
+            Problem::invalid("`after`: not a cursor from this API").hint(
+                "Pass the nextCursor value from a previous forward (order=asc) page unchanged.",
+            ),
+        );
     }
     // REQ: OBS-003 (T26.7) - a bad `answer` is a 400 naming it, before any node is asked.
     parse_answer_filter(p.answer.as_deref())?;

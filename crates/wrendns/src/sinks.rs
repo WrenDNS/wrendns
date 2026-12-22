@@ -571,6 +571,7 @@ impl EventSinks {
         let (list, rule) =
             crate::api_backend::rule_labels(ev.rule, &self.lists, &policy.quick, &schedules.names);
         QueryRow {
+            id: None,
             time: wrendns_api::time::format_us(ev.ts_us),
             ts_unix_micros: ev.ts_us,
             client: wrendns_telemetry::agg::client_text(ev.client_ip),

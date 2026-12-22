@@ -1308,6 +1308,59 @@ fn obs_003_answer_search_skips_peers_that_do_not_announce_the_feature() {
     assert_eq!(asked, 1);
 }
 
+// REQ: CLU-010, OBS-003 (#202) — forward (`order=asc`) queries skip peers that do not announce
+// `qlog_forward`, naming them in `missingNodes`; peers announcing current features are asked.
+#[test]
+fn clu_010_obs_003_forward_queries_skips_n_minus_1_peer() {
+    let asked_by = |features: Option<Vec<String>>| {
+        finish_within(move || {
+            let rt = multi_thread_runtime(2);
+            let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of_announcing(
+                counting_handler("queries_forward", Arc::clone(&count), true),
+                features,
+            ));
+            let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&h.src),
+            });
+            let shared: Shared = Arc::new(crate::federated::Federated::new(
+                local,
+                Arc::clone(&replica),
+                Arc::clone(&h.src.cmdb),
+            ));
+            let (rows, missing) = rt.block_on(async {
+                let b = wrendns_api::request_backend(&shared);
+                tokio::spawn(async move {
+                    let p = wrendns_api::model::QueryParams {
+                        order: Some(wrendns_api::model::QueryOrder::Asc),
+                        ..Default::default()
+                    };
+                    let page = b.queries(&p, 0, 0, 100);
+                    let rows = page.map_or(0, |p| p.items.len());
+                    (rows, b.missing_nodes())
+                })
+                .await
+                .unwrap()
+            });
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((h, replica, primary, dirs));
+            (
+                count.load(std::sync::atomic::Ordering::SeqCst),
+                rows,
+                missing,
+            )
+        })
+    };
+    let (asked, rows, missing) = asked_by(Some(Vec::new()));
+    assert_eq!(asked, 0, "an older peer is not sent queries_forward");
+    assert_eq!(rows, 0);
+    assert_eq!(missing.len(), 1, "the older peer is named: {missing:?}");
+    let (asked, _, _) = asked_by(None);
+    assert_eq!(asked, 1, "a current peer is asked queries_forward");
+}
+
 /// REQ: DSC-918 (T31.9b) - what the producer (here the primary) answers the feed's reads: a page
 /// and a status from this build, or, from an older build, the error its handler gives a read it
 /// can't decode.

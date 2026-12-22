@@ -862,6 +862,7 @@ impl Backend for Fake {
         // REQ: OBS-902 (T26.12) - rows with answer addresses for the located-rows tests.
         if q.name.as_deref() == Some("located") {
             let row = |i: u64, answer: Option<&str>| QueryRow {
+                id: None,
                 time: "2026-10-04T12:00:00.000Z".into(),
                 ts_unix_micros: from_us + i,
                 client: "198.51.100.20".into(),
@@ -891,6 +892,7 @@ impl Backend for Fake {
                     row(4, None),
                 ],
                 next_cursor: None,
+                has_more: None,
                 scanned: ScanStats::default(),
                 missing_nodes: Vec::new(),
                 client_truncated: false,
@@ -899,6 +901,7 @@ impl Backend for Fake {
         }
         // OBS-017 — two queries logged in the microsecond a trace ID names.
         let row = |name: &str| QueryRow {
+            id: None,
             time: "2026-10-04T12:00:00.000Z".into(),
             ts_unix_micros: from_us,
             client: "192.168.1.20".into(),
@@ -940,6 +943,7 @@ impl Backend for Fake {
         };
         Ok(QueryPage {
             next_cursor: q.trace.is_some().then(|| "more".into()),
+            has_more: None,
             items,
             scanned: ScanStats::default(),
             missing_nodes: Vec::new(),
@@ -962,6 +966,7 @@ impl Backend for Fake {
                 .enumerate()
             {
                 tx.try_send(crate::model::TailItem::Query(Box::new(QueryRow {
+                    id: None,
                     time: "2026-10-04T12:00:00.000Z".into(),
                     ts_unix_micros: 1_791_072_000_000_000 + i as u64,
                     client: "198.51.100.20".into(),
@@ -988,6 +993,7 @@ impl Backend for Fake {
             return Ok(rx);
         }
         tx.try_send(crate::model::TailItem::Query(Box::new(QueryRow {
+            id: None,
             time: "2026-10-04T12:00:00.000Z".into(),
             ts_unix_micros: 1_791_072_000_000_000,
             client: "192.168.1.20".into(),
@@ -7264,6 +7270,7 @@ async fn obs_902_located_page_places_rows_when_asked() {
 fn obs_902_locate_page_reports_privacy_and_budget_and_caps_addresses() {
     let fake = Fake::default();
     let row = |i: u32, answer: String| QueryRow {
+        id: None,
         time: String::new(),
         ts_unix_micros: u64::from(i),
         client: "198.51.100.20".into(),
@@ -7292,6 +7299,7 @@ fn obs_902_locate_page_reports_privacy_and_budget_and_caps_addresses() {
             .map(|(i, a)| row(u32::try_from(i).unwrap(), a))
             .collect(),
         next_cursor: None,
+        has_more: None,
         scanned: ScanStats::default(),
         missing_nodes: Vec::new(),
         client_truncated: false,
@@ -7371,6 +7379,7 @@ async fn obs_902_located_stream_places_rows() {
 
 fn stream_row(answer: Option<&str>) -> QueryRow {
     QueryRow {
+        id: None,
         time: String::new(),
         ts_unix_micros: 1,
         client: "198.51.100.20".into(),
@@ -7645,4 +7654,28 @@ fn flt_005_a_plain_rule_body_has_no_match_key() {
     )
     .unwrap();
     assert_eq!(serde_json::to_value(&regex).unwrap()["match"], "regex");
+}
+
+// REQ: OBS-003 (#202) — validates forward cursor parameter combinations before querying any node.
+#[tokio::test]
+async fn obs_003_queries_forward_validation() {
+    let (app, _) = app();
+    let valid = crate::federation::encode_forward_cursor(&crate::federation::ForwardBounds {
+        start_us: 100,
+        nodes: std::collections::BTreeMap::new(),
+    });
+    for bad in [
+        format!("/api/v1/queries?after={valid}&cursor=x"),
+        format!("/api/v1/queries?after={valid}&order=desc"),
+        "/api/v1/queries?order=asc&cursor=x".to_owned(),
+        "/api/v1/queries?order=asc&trace=00000000000000000000000000000000".to_owned(),
+        "/api/v1/queries?after=not-a-cursor".to_owned(),
+    ] {
+        let (s, _, v) = get(&app, &bad).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    let (s, _, v) = get(&app, "/api/v1/queries?order=asc").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _, v) = get(&app, &format!("/api/v1/queries?order=asc&after={valid}")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }

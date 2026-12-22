@@ -230,6 +230,15 @@ enum Read {
         to_us: u64,
         limit: usize,
     },
+    /// REQ: OBS-003, CLU-002, CLU-010 (#202) — forward (`order=asc`) query-log search strictly
+    /// after `after` (gated by `Feature::QlogForward`).
+    QueriesForward {
+        params: Box<QueryParams>,
+        from_us: u64,
+        to_us: u64,
+        limit: usize,
+        after: Option<String>,
+    },
     /// The configuration version (a replica's `If-Match` and `ETag` use the primary's; T5.7).
     ConfigVersion,
     /// REQ: API-002, CLU-002 — the primary's configuration entries (what the settings
@@ -515,6 +524,16 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
             to_us,
             limit,
         } => serde_json::to_vec(&b.queries(&params, from_us, to_us, limit).map_err(text)?),
+        Read::QueriesForward {
+            params,
+            from_us,
+            to_us,
+            limit,
+            after,
+        } => serde_json::to_vec(
+            &b.queries_local_forward(&params, from_us, to_us, limit, after.as_deref())
+                .map_err(text)?,
+        ),
         Read::ConfigVersion => serde_json::to_vec(&b.config_version()),
         Read::ConfigEntries { kind } => serde_json::to_vec(&b.config_entries(kind.as_deref())),
         Read::Rules => serde_json::to_vec(&b.rules()),
@@ -1737,6 +1756,133 @@ impl Federated {
             })
             .collect()
     }
+
+    // REQ: OBS-003, CLU-002, CLU-010 (#202) — forward (`order=asc`) query-log search across
+    // cluster nodes announcing `qlog_forward` (and `qlog_answers` when filtering by `answer`).
+    // Older peers are skipped and named in `missingNodes`; unreachable nodes retain their prior
+    // watermark in `nextCursor` so late-arriving rows are returned on subsequent polls.
+    #[allow(clippy::too_many_lines)] // feature gating, fan-out, local fallback, and merge
+    fn queries_forward(
+        &self,
+        q: &QueryParams,
+        from_us: u64,
+        to_us: u64,
+        limit: usize,
+    ) -> Result<QueryPage, Problem> {
+        let prev: federation::ForwardBounds = match q.after.as_deref() {
+            None => federation::ForwardBounds {
+                start_us: from_us,
+                nodes: std::collections::BTreeMap::new(),
+            },
+            Some(c) => federation::decode_forward_cursor(c).ok_or_else(|| {
+                Problem::invalid("`after`: not a cursor from this API").hint(
+                    "Pass the nextCursor value from a previous forward (order=asc) page unchanged.",
+                )
+            })?,
+        };
+        let mut peer_params = q.clone();
+        peer_params.cursor = None;
+        peer_params.after = None;
+        peer_params.order = Some(wrendns_api::model::QueryOrder::Asc);
+        let need_answers = peer_params.answer.is_some();
+        let members = self.cluster.members();
+        let (knowing, old): (Vec<String>, Vec<String>) = self.peers().into_iter().partition(|p| {
+            members.iter().any(|m| {
+                &m.node_id == p
+                    && wrendns_cluster::gate::knows(
+                        &m.features,
+                        wrendns_cluster::gate::Feature::QlogForward,
+                    )
+                    && (!need_answers
+                        || wrendns_cluster::gate::knows(
+                            &m.features,
+                            wrendns_cluster::gate::Feature::QlogAnswers,
+                        ))
+            })
+        });
+        let unfit: Vec<String> = old.iter().map(|p| self.label_of(p)).collect();
+        let reads: Vec<(String, Read)> = knowing
+            .into_iter()
+            .map(|p| {
+                let peer_after = prev.nodes.get(&p).cloned();
+                let peer_from_us = if peer_after.is_some() {
+                    from_us
+                } else {
+                    from_us.max(prev.start_us)
+                };
+                (
+                    p,
+                    Read::QueriesForward {
+                        params: Box::new(peer_params.clone()),
+                        from_us: peer_from_us,
+                        to_us,
+                        limit,
+                        after: peer_after,
+                    },
+                )
+            })
+            .collect();
+        let answered = self.gather(reads);
+        if !unfit.is_empty() {
+            let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+            missing.extend(unfit);
+            missing.sort();
+            missing.dedup();
+        }
+        let mut pages = Vec::new();
+        for (peer, body) in answered {
+            if let Ok(page) = serde_json::from_slice::<QueryPage>(&body) {
+                pages.push(NodePage {
+                    label: self.label_of(&peer),
+                    node: peer,
+                    page,
+                    asked: limit,
+                });
+            }
+        }
+        let me = self.cluster.identity.meta.node_id.clone();
+        let mut local_error = None;
+        if self.with_me() {
+            let local_after = prev.nodes.get(&me).map(String::as_str);
+            let local_from_us = if local_after.is_some() {
+                from_us
+            } else {
+                from_us.max(prev.start_us)
+            };
+            match self.local.queries_local_forward(
+                &peer_params,
+                local_from_us,
+                to_us,
+                limit,
+                local_after,
+            ) {
+                Ok(page) => pages.push(NodePage {
+                    node: me,
+                    label: self.own_label(),
+                    page,
+                    asked: limit,
+                }),
+                Err(e) => local_error = Some(e),
+            }
+        }
+        let mut page = match local_error {
+            Some(e)
+                if pages.is_empty() || e.code == wrendns_api::problem::Code::InvalidParameter =>
+            {
+                return Err(e);
+            }
+            Some(_) => {
+                self.missing
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(self.own_label());
+                federation::merge_queries_forward(pages, limit, &prev)
+            }
+            None => federation::merge_queries_forward(pages, limit, &prev),
+        };
+        name_rows(&mut page.items, |ip| self.local.client_name(ip));
+        Ok(page)
+    }
 }
 
 impl Backend for Federated {
@@ -2281,8 +2427,8 @@ impl Backend for Federated {
         rows
     }
 
-    // REQ: CLU-002 — one query log across nodes, newest first, paged with a cursor that
-    // remembers where each node stopped.
+    // REQ: CLU-002 — one query log across nodes, newest first (or oldest first with order=asc /
+    // after), paged with a cursor that remembers where each node stopped.
     fn queries(
         &self,
         q: &QueryParams,
@@ -2290,6 +2436,9 @@ impl Backend for Federated {
         to_us: u64,
         limit: usize,
     ) -> Result<QueryPage, Problem> {
+        if q.is_forward() {
+            return self.queries_forward(q, from_us, to_us, limit);
+        }
         let prev: Bounds = match q.cursor.as_deref() {
             None => Bounds::new(),
             Some(c) => federation::decode_cursor(Some(c)).ok_or_else(|| {
@@ -4793,7 +4942,11 @@ mod ephemeral_tests {
             "impl Backend for ApiBackend",
         );
         let fed = methods(include_str!("federated.rs"), "impl Backend for Federated");
-        let peer_only = ["latency_hists", "shipped_timeseries"];
+        let peer_only = [
+            "latency_hists",
+            "shipped_timeseries",
+            "queries_local_forward",
+        ];
         let missing: Vec<&String> = api
             .iter()
             .filter(|m| !fed.contains(*m) && !peer_only.contains(&m.as_str()))
@@ -4813,6 +4966,7 @@ mod name_tests {
 
     fn row(client: &str, name: Option<&str>) -> QueryRow {
         QueryRow {
+            id: None,
             time: String::new(),
             ts_unix_micros: 1,
             client: client.into(),

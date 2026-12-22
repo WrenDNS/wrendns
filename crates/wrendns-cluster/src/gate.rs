@@ -116,11 +116,15 @@ pub enum Feature {
     /// an older primary does not know the `release` action of the forwarded provider op, and would
     /// refuse it. The first release waits until every member announces this.
     DnsProviderRelease,
+    /// REQ: OBS-003, CLU-002, CLU-010 (#202) — forward query-log cursor and stable row IDs
+    /// (`order=asc`, `after`): an older peer does not know `Read::QueriesForward`, so forward
+    /// searches skip peers that do not announce this and list them in `missingNodes`.
+    QlogForward,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 26] = [
+    pub const ALL: [Feature; 27] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -147,6 +151,7 @@ impl Feature {
         Self::CustomRoles,
         Self::MatchKinds,
         Self::DnsProviderRelease,
+        Self::QlogForward,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -178,6 +183,7 @@ impl Feature {
             Self::CustomRoles => "custom_roles",
             Self::MatchKinds => "match_kinds",
             Self::DnsProviderRelease => "dns_provider_release",
+            Self::QlogForward => "qlog_forward",
         }
     }
 
@@ -214,6 +220,7 @@ impl Feature {
                 "exact and regular-expression matches in quick rules and log exclusions"
             }
             Self::DnsProviderRelease => "releasing DNS-provider records from the ownership ledger",
+            Self::QlogForward => "forward query-log cursor and stable row IDs (order=asc, after)",
         }
     }
 }
@@ -228,7 +235,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 26] = [
+const ANNOUNCED: [Feature; 27] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -255,6 +262,7 @@ const ANNOUNCED: [Feature; 26] = [
     Feature::CustomRoles,
     Feature::MatchKinds,
     Feature::DnsProviderRelease,
+    Feature::QlogForward,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -407,7 +415,8 @@ mod tests {
                 "companions".to_owned(),
                 "custom_roles".to_owned(),
                 "match_kinds".to_owned(),
-                "dns_provider_release".to_owned()
+                "dns_provider_release".to_owned(),
+                "qlog_forward".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

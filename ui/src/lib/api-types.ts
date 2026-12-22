@@ -5545,14 +5545,18 @@ export interface paths {
         };
         /**
          * Search the query log.
-         * @description Newest first. Filters combine with AND: name (substring by default; `match=exact|suffix|
-         *     glob|regex`), client, the address an answer pointed at (`answer`), status, query type,
-         *     response code, upstream, minimum latency, and time range. Pass `nextCursor` back as `cursor` for older rows. Example:
-         *     `GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep what a
-         *     filter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`
+         * @description Newest first by default (`order=desc`, page backward with `cursor` ← `nextCursor`), or oldest
+         *     first (`order=asc`, page forward with `after` ← `nextCursor`, surviving late-arriving rows from
+         *     peers that were unreachable earlier). Each row carries a stable `id`. Filters combine with AND:
+         *     name (substring by default; `match=exact|suffix|glob|regex`), client, the address an answer
+         *     pointed at (`answer`), status, query type, response code, upstream, minimum latency, and time
+         *     range. Example: `GET /api/v1/queries?name=doubleclick&status=blocked&from=-1h&limit=50`. To keep
+         *     what a filter does NOT match, add `nameNot`, `clientNot`, `statusNot`, `qtypeNot`, or `rcodeNot`
          *     (`=true`): `?name=doubleclick&nameNot=true&from=-1h` is every query in the last hour whose
          *     name does not contain `doubleclick`. A negated search reads every block the time range and
-         *     the other filters leave, so give a time range or another filter on a long log.
+         *     the other filters leave, so give a time range or another filter on a long log. Port 8053 is
+         *     only the default (`[api] listen`); nodes published on HTTPS port 443 are reached there without
+         *     `:8053`.
          */
         get: operations["queries"];
         put?: never;
@@ -16681,13 +16685,26 @@ export interface components {
             networkOwner?: string | null;
             region?: string | null;
         };
-        /** @description A page of query-log rows, newest first. */
+        /**
+         * @description Sort order for `GET /queries`.
+         *
+         *     REQ: OBS-003 (#202) — `desc` (default, newest first) pages backward with `cursor`; `asc`
+         *     (oldest first) pages forward with `after` and survives late-arriving rows from other nodes.
+         * @enum {string}
+         */
+        QueryOrder: "desc" | "asc";
+        /** @description A page of query-log rows, newest first (or oldest first with `order=asc` / `after`). */
         QueryPage: {
             /**
              * @description REQ: FLT-017 — `client` named a Kubernetes workload that held more than 64 pod
              *     addresses in the window: only the newest 64 were searched.
              */
             clientTruncated?: boolean;
+            /**
+             * @description REQ: OBS-003 (#202) — on forward (`order=asc` / `after`) pages, whether more matching rows
+             *     are already waiting past `nextCursor`. Omitted on default backward pages.
+             */
+            hasMore?: boolean | null;
             items: components["schemas"]["QueryRow"][];
             /**
              * @description REQ: OBS-902 (T26.12) — with `locate=true`, why rows have no `location`: `geoip_off` (the
@@ -16699,7 +16716,10 @@ export interface components {
             locationUnavailable?: string | null;
             /** @description Cluster nodes that couldn't be read (CLU-002: partial results, never a hang). */
             missingNodes?: string[];
-            /** @description Pass as `cursor` to get older rows; absent when there are none. */
+            /**
+             * @description Pass as `cursor` to get older rows (default), or as `after` on the next poll when
+             *     `order=asc`. Absent when there are no older rows on a backward search.
+             */
             nextCursor?: string | null;
             /** @description How much of the log this page looked at. */
             scanned: components["schemas"]["ScanStats"];
@@ -16724,6 +16744,8 @@ export interface components {
             clientName?: string | null;
             /** @description The client's primary group. */
             group?: string | null;
+            /** @description REQ: OBS-003 (#202) — stable identifier of this logged row (`<node>:<segment>.<block>.<row>`). */
+            id?: string | null;
             /** @description The list whose rule blocked or allowed the query. */
             list?: string | null;
             location?: components["schemas"]["QueryLocation"] | null;
@@ -31421,6 +31443,17 @@ export interface operations {
                 limit?: number;
                 /** @description Continue after a previous page (`nextCursor` from it). */
                 cursor?: string;
+                /**
+                 * @description REQ: OBS-003 (#202) — `desc` (default, newest first) or `asc` (oldest first, forward
+                 *     cursor via `after` and `nextCursor`).
+                 */
+                order?: components["schemas"]["QueryOrder"];
+                /**
+                 * @description REQ: OBS-003 (#202) — forward cursor (`fwd:...`) from a previous `order=asc` page's
+                 *     `nextCursor`. Tracks a per-node watermark so late-arriving rows from peers that were
+                 *     unreachable earlier are returned on later polls without duplicating rows already seen.
+                 */
+                after?: string;
                 /**
                  * @description `cluster` (default, every node), `site:<name>`, `node:<name or ID>`, or `node:local`
                  *     (this node). Federated reads list nodes that didn't answer in `missingNodes`.

@@ -1261,3 +1261,86 @@ fn obs_003_qlog_privacy_raised_while_running() {
         "the name is hidden after the level is raised"
     );
 }
+
+// REQ: OBS-003 (#202) — forward search pages through rows sharing the exact same microsecond with
+// zero drops and zero duplicates, transitioning has_more from true to false.
+#[test]
+fn obs_003_forward_search_same_microsecond_no_drops_no_dups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut b = Builder::spawn(settings(tmp.path(), 0)).unwrap();
+    let ts = base_hour() * HOUR_US + 42;
+    let expected: Vec<String> = (0..7).map(|i| format!("host{i}.example")).collect();
+    for name in &expected {
+        b.push(&ev(ts, 1, Status::Forwarded, 10), &wire(name));
+    }
+    drop(b);
+
+    let mut got = Vec::new();
+    let mut positions = Vec::new();
+    let mut after = None;
+    let mut saw_has_more_true = false;
+    for _ in 0..10 {
+        let page = search_forward(tmp.path(), &Filter::default(), 2, after).unwrap();
+        for r in &page.rows {
+            got.push(r.name.clone());
+            positions.push(r.pos.expect("forward row carries stable pos"));
+        }
+        after = page.high_water;
+        assert_eq!(page.next, page.high_water);
+        if page.has_more {
+            saw_has_more_true = true;
+        } else {
+            break;
+        }
+    }
+    assert!(saw_has_more_true);
+    assert_eq!(got, expected);
+    // Strict ascending positions across the same microsecond.
+    assert!(positions.windows(2).all(|w| w[0] < w[1]));
+
+    // Polling again after catching up returns nothing and preserves high_water.
+    let empty = search_forward(tmp.path(), &Filter::default(), 2, after).unwrap();
+    assert_eq!(empty.rows, []);
+    assert!(!empty.has_more);
+    assert_eq!(empty.high_water, after);
+}
+
+// REQ: OBS-003 (#202) — filtered forward search advances high_water past non-matching blocks so
+// subsequent polls skip them while still returning newly appended matching rows.
+#[test]
+fn obs_003_forward_search_advances_high_water_past_non_matching_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut b = Builder::spawn(settings(tmp.path(), 0)).unwrap();
+    let base = base_hour() * HOUR_US;
+    // Write a full non-matching block (all Forwarded).
+    for i in 0..8_192u64 {
+        b.push(&ev(base + i, 1, Status::Forwarded, 10), &wire("ok.example"));
+    }
+    drop(b);
+
+    let blocked = Filter {
+        status: vec![Status::Blocked],
+        ..Filter::default()
+    };
+    let p1 = search_forward(tmp.path(), &blocked, 10, None).unwrap();
+    assert_eq!(p1.rows, []);
+    assert!(!p1.has_more);
+    let hw1 = p1
+        .high_water
+        .expect("high_water advances past non-matching block");
+
+    // Append a new segment containing blocked rows.
+    let mut b2 = Builder::spawn(settings(tmp.path(), 0)).unwrap();
+    b2.push(
+        &ev(base + 10_000, 1, Status::Blocked, 10),
+        &wire("ad.example"),
+    );
+    drop(b2);
+
+    let p2 = search_forward(tmp.path(), &blocked, 10, Some(hw1)).unwrap();
+    assert_eq!(p2.rows.len(), 1);
+    assert_eq!(p2.rows[0].name, "ad.example");
+    assert!(!p2.has_more);
+    assert_eq!(p2.stats.blocks_read, 1, "only the new block is read");
+    assert!(p2.high_water > Some(hw1));
+}

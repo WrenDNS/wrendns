@@ -733,6 +733,17 @@ pub enum NameMatch {
     Regex,
 }
 
+/// Sort order for `GET /queries`.
+///
+/// REQ: OBS-003 (#202) — `desc` (default, newest first) pages backward with `cursor`; `asc`
+/// (oldest first) pages forward with `after` and survives late-arriving rows from other nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum QueryOrder {
+    Desc,
+    Asc,
+}
+
 /// Query parameters for `GET /queries`. Filters combine with AND.
 #[derive(Debug, Clone, Default, Deserialize, IntoParams, Serialize)]
 #[into_params(parameter_in = Query)]
@@ -792,6 +803,15 @@ pub struct QueryParams {
     pub limit: Option<usize>,
     /// Continue after a previous page (`nextCursor` from it).
     pub cursor: Option<String>,
+    /// REQ: OBS-003 (#202) — `desc` (default, newest first) or `asc` (oldest first, forward
+    /// cursor via `after` and `nextCursor`).
+    #[serde(default)]
+    pub order: Option<QueryOrder>,
+    /// REQ: OBS-003 (#202) — forward cursor (`fwd:...`) from a previous `order=asc` page's
+    /// `nextCursor`. Tracks a per-node watermark so late-arriving rows from peers that were
+    /// unreachable earlier are returned on later polls without duplicating rows already seen.
+    #[serde(default)]
+    pub after: Option<String>,
     /// `cluster` (default, every node), `site:<name>`, `node:<name or ID>`, or `node:local`
     /// (this node). Federated reads list nodes that didn't answer in `missingNodes`.
     pub scope: Option<String>,
@@ -822,12 +842,20 @@ impl QueryParams {
         ]
         .contains(&Some(true))
     }
+
+    /// REQ: OBS-003 (#202) — whether this request pages forward (`order=asc` or `after`).
+    pub fn is_forward(&self) -> bool {
+        self.order == Some(QueryOrder::Asc) || self.after.is_some()
+    }
 }
 
 /// One logged query.
 #[derive(Debug, Clone, Serialize, ToSchema, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryRow {
+    /// REQ: OBS-003 (#202) — stable identifier of this logged row (`<node>:<segment>.<block>.<row>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// When the query arrived (RFC 3339, milliseconds).
     pub time: String,
     pub ts_unix_micros: u64,
@@ -913,14 +941,19 @@ pub struct QueryLocation {
     pub db: String,
 }
 
-/// A page of query-log rows, newest first.
+/// A page of query-log rows, newest first (or oldest first with `order=asc` / `after`).
 #[derive(Debug, Clone, Serialize, ToSchema, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryPage {
     pub items: Vec<QueryRow>,
-    /// Pass as `cursor` to get older rows; absent when there are none.
+    /// Pass as `cursor` to get older rows (default), or as `after` on the next poll when
+    /// `order=asc`. Absent when there are no older rows on a backward search.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// REQ: OBS-003 (#202) — on forward (`order=asc` / `after`) pages, whether more matching rows
+    /// are already waiting past `nextCursor`. Omitted on default backward pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_more: Option<bool>,
     /// How much of the log this page looked at.
     pub scanned: ScanStats,
     /// Cluster nodes that couldn't be read (CLU-002: partial results, never a hang).

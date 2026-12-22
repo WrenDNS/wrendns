@@ -20,6 +20,7 @@ const C6: &str = "2001:db8::c";
 
 fn row(client: &str, name: &str, ts: u64, list: &str) -> QueryRow {
     QueryRow {
+        id: None,
         time: "2026-10-04T12:00:00.000Z".into(),
         ts_unix_micros: ts,
         client: client.into(),
@@ -94,6 +95,7 @@ impl Backend for Log {
             return Ok(QueryPage {
                 items: Vec::new(),
                 next_cursor: Some("0".into()),
+                has_more: None,
                 scanned: ScanStats::default(),
                 missing_nodes: Vec::new(),
                 client_truncated: false,
@@ -127,6 +129,7 @@ impl Backend for Log {
         Ok(QueryPage {
             items,
             next_cursor: next,
+            has_more: None,
             scanned: ScanStats {
                 segments: 1,
                 blocks_read: 2,

@@ -918,7 +918,57 @@ fn qlog_filter(q: &QueryParams, from_us: u64, to_us: u64) -> Result<qlog::Filter
     })
 }
 
+type PreparedQueryFilter = (qlog::Filter, bool, Vec<Box<str>>, Vec<[u8; 16]>);
+
 impl ApiBackend {
+    fn own_node_key(&self) -> String {
+        self.src
+            .cluster
+            .as_ref()
+            .map_or_else(|| "local".to_owned(), |c| c.identity.meta.node_id.clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_query_row(
+        &self,
+        r: &qlog::Row,
+        lists: &[String],
+        groups: &[wrendns_policy::Group],
+        quick: &wrendns_policy::QuickRules,
+        schedules: &[(u16, String)],
+        node: Option<&str>,
+        id_prefix: &str,
+    ) -> QueryRow {
+        let (list, rule) = rule_labels(r.rule, lists, quick, schedules);
+        QueryRow {
+            // REQ: OBS-003 (#202) — stable identifier within the cluster/node log.
+            id: r.pos.map(|c| format!("{id_prefix}:{}", c.encode())),
+            time: format_us(r.ts_us),
+            ts_unix_micros: r.ts_us,
+            client: wrendns_telemetry::agg::client_text(r.client_ip),
+            // REQ: API-010 — names are resolved now, from the address, so naming or
+            // renaming a device relabels its history without rewriting the log.
+            client_name: device_name_at(&self.src, r.client_ip, r.ts_us / 1_000_000),
+            node: node.map(str::to_owned),
+            group: groups.get(usize::from(r.group)).map(|g| g.name.to_string()),
+            name: r.name.clone(),
+            qtype: qtype_name(r.qtype),
+            status: r.status.label().to_owned(),
+            rcode: r.rcode.map(rcode_name),
+            proto: r.proto.label().to_owned(),
+            list,
+            rule,
+            total_ms: ms(u64::from(r.t_total_us)),
+            upstream_ms: ms(u64::from(r.t_upstream_us)),
+            response_bytes: r.resp_size,
+            answers: r.answers,
+            // REQ: OBS-902 (T26.7) - the one text form of `client`.
+            answer: r.answer.map(wrendns_telemetry::agg::client_text),
+            location: None,
+            location_unavailable: None,
+        }
+    }
+
     /// One query-log directory, as an API page. `node` labels its rows (shipped logs).
     fn search_dir(
         &self,
@@ -927,6 +977,7 @@ impl ApiBackend {
         limit: usize,
         cursor: Option<qlog::Cursor>,
         node: Option<&str>,
+        id_prefix: &str,
     ) -> Result<QueryPage, Problem> {
         let opts = qlog::Options {
             threads: std::thread::available_parallelism().map_or(1, |n| n.get().min(4)),
@@ -942,38 +993,54 @@ impl ApiBackend {
         let items = page
             .rows
             .iter()
-            .map(|r| {
-                let (list, rule) = rule_labels(r.rule, &lists, &quick, &schedules);
-                QueryRow {
-                    time: format_us(r.ts_us),
-                    ts_unix_micros: r.ts_us,
-                    client: wrendns_telemetry::agg::client_text(r.client_ip),
-                    // REQ: API-010 — names are resolved now, from the address, so naming or
-                    // renaming a device relabels its history without rewriting the log.
-                    client_name: device_name_at(&self.src, r.client_ip, r.ts_us / 1_000_000),
-                    node: node.map(str::to_owned),
-                    group: groups.get(usize::from(r.group)).map(|g| g.name.to_string()),
-                    name: r.name.clone(),
-                    qtype: qtype_name(r.qtype),
-                    status: r.status.label().to_owned(),
-                    rcode: r.rcode.map(rcode_name),
-                    proto: r.proto.label().to_owned(),
-                    list,
-                    rule,
-                    total_ms: ms(u64::from(r.t_total_us)),
-                    upstream_ms: ms(u64::from(r.t_upstream_us)),
-                    response_bytes: r.resp_size,
-                    answers: r.answers,
-                    // REQ: OBS-902 (T26.7) - the one text form of `client`.
-                    answer: r.answer.map(wrendns_telemetry::agg::client_text),
-                    location: None,
-                    location_unavailable: None,
-                }
-            })
+            .map(|r| self.build_query_row(r, &lists, groups, &quick, &schedules, node, id_prefix))
             .collect();
         Ok(QueryPage {
             items,
             next_cursor: page.next.map(|c| c.encode()),
+            has_more: None,
+            scanned: ScanStats {
+                segments: page.stats.segments,
+                blocks_read: page.stats.blocks_read,
+                blocks_total: page.stats.blocks_total,
+                rows_scanned: page.stats.rows_scanned,
+            },
+            missing_nodes: Vec::new(),
+            client_truncated: false,
+            location_unavailable: None,
+        })
+    }
+
+    /// REQ: OBS-003 (#202) — searches one query-log directory oldest first strictly after `after`.
+    fn search_dir_forward(
+        &self,
+        dir: &Path,
+        filter: &qlog::Filter,
+        limit: usize,
+        after: Option<qlog::Cursor>,
+        node: Option<&str>,
+        id_prefix: &str,
+    ) -> Result<QueryPage, Problem> {
+        let opts = qlog::Options {
+            threads: 1,
+            on_thread_start: Some(wrendns_net::background_thread),
+        };
+        let page = qlog::search_forward_with(dir, filter, limit, after, &opts)
+            .map_err(|e| Problem::internal(format!("query log: {e}")))?;
+        let lists = self.list_names();
+        let policy = &self.src.pipeline.current().policy;
+        let groups = policy.clients.groups();
+        let quick = Arc::clone(&policy.quick);
+        let schedules = self.src.pipeline.schedules.load().names.clone();
+        let items = page
+            .rows
+            .iter()
+            .map(|r| self.build_query_row(r, &lists, groups, &quick, &schedules, node, id_prefix))
+            .collect();
+        Ok(QueryPage {
+            items,
+            next_cursor: page.high_water.map(|c| c.encode()),
+            has_more: Some(page.has_more),
             scanned: ScanStats {
                 segments: page.stats.segments,
                 blocks_read: page.stats.blocks_read,
@@ -1001,6 +1068,7 @@ impl ApiBackend {
             None => Bounds::new(),
             Some(c) => federation::decode_cursor(Some(c)).ok_or_else(bad_cursor)?,
         };
+        let own_key = self.own_node_key();
         let mut sources = vec![("self".to_owned(), own, None)];
         for (id, dir) in shipped {
             let label = self.site_of(&id);
@@ -1013,7 +1081,8 @@ impl ApiBackend {
             };
             let mut f = filter.clone();
             f.to_us = to;
-            let page = self.search_dir(&dir, &f, limit, None, label.as_deref())?;
+            let id_prefix = format!("{own_key}:{key}");
+            let page = self.search_dir(&dir, &f, limit, None, label.as_deref(), &id_prefix)?;
             pages.push(NodePage {
                 node: key,
                 label: self.own_site(),
@@ -1022,6 +1091,127 @@ impl ApiBackend {
             });
         }
         Ok(federation::merge_queries(pages, limit, &prev))
+    }
+
+    /// REQ: OBS-003, CLU-007 (#202) — forward search over this node's query log plus shipped logs.
+    fn search_with_shipped_forward(
+        &self,
+        filter: &qlog::Filter,
+        limit: usize,
+        after: Option<&str>,
+        own: std::path::PathBuf,
+        shipped: Vec<(String, std::path::PathBuf)>,
+    ) -> Result<QueryPage, Problem> {
+        use wrendns_api::federation::{self, ForwardBounds, NodePage};
+        let prev: ForwardBounds = match after {
+            None => ForwardBounds {
+                start_us: filter.from_us,
+                nodes: std::collections::BTreeMap::new(),
+            },
+            Some(c) => federation::decode_forward_cursor(c).ok_or_else(bad_cursor)?,
+        };
+        let own_key = self.own_node_key();
+        let mut sources = vec![("self".to_owned(), own, None)];
+        for (id, dir) in shipped {
+            let label = self.site_of(&id);
+            sources.push((format!("shipped:{id}"), dir, Some(label)));
+        }
+        let mut pages = Vec::new();
+        for (key, dir, label) in sources {
+            let saved = if key == "self" {
+                prev.nodes.get("self").or_else(|| prev.nodes.get(&own_key))
+            } else {
+                prev.nodes.get(&key)
+            };
+            let src_after = match saved {
+                None => None,
+                Some(raw) => Some(qlog::Cursor::decode(raw).ok_or_else(bad_cursor)?),
+            };
+            let mut f = filter.clone();
+            if src_after.is_none() {
+                f.from_us = filter.from_us.max(prev.start_us);
+            }
+            let id_prefix = format!("{own_key}:{key}");
+            let page =
+                self.search_dir_forward(&dir, &f, limit, src_after, label.as_deref(), &id_prefix)?;
+            pages.push(NodePage {
+                node: key,
+                label: self.own_site(),
+                page,
+                asked: limit,
+            });
+        }
+        Ok(federation::merge_queries_forward(pages, limit, &prev))
+    }
+
+    fn prepare_query_filter(
+        &self,
+        q: &QueryParams,
+        from_us: u64,
+        to_us: u64,
+    ) -> Result<PreparedQueryFilter, Problem> {
+        if self.src.qlog.is_none() {
+            return Err(
+                Problem::unavailable("the query log is off on this node").hint(
+                    "Enable it with [telemetry.qlog] enabled = true (and privacy_level below 3).",
+                ),
+            );
+        }
+        // REQ: FLT-017 — `client` may name a Kubernetes workload (its text form or analytics
+        // key): the search covers the addresses it held in the window.
+        // REQ: FLT-006 (T24.9, ADR-973) — `client` may be `hostname:<label>`: the addresses a router
+        // gave that name now (the query log's router-name filter).
+        // REQ: OBS-003 (T24.34, ADR-1013) — `client` may list several, comma-separated (the
+        // device picker): each is an address, a router name or a workload, resolved here to
+        // addresses off the DNS path; `clientNot` keeps every other client.
+        let tokens: Vec<&str> = q
+            .client
+            .as_deref()
+            .map(|c| {
+                c.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let single_plain = tokens.len() == 1
+            && tokens[0].parse::<IpAddr>().is_ok()
+            && crate::kubernetes::workload_ref(tokens[0], &self.src.pipeline.workloads.load())
+                .is_none();
+        let resolve = !tokens.is_empty() && !single_plain;
+        let mut filter = if resolve {
+            let mut plain = q.clone();
+            plain.client = None;
+            qlog_filter(&plain, from_us, to_us)?
+        } else {
+            let mut one = q.clone();
+            if let Some(t) = tokens.first() {
+                one.client = Some((*t).to_owned());
+            }
+            qlog_filter(&one, from_us, to_us)?
+        };
+        let mut client_truncated = false;
+        let mut workloads: Vec<Box<str>> = Vec::new();
+        let mut direct: Vec<[u8; 16]> = Vec::new();
+        if resolve {
+            let snap = self.src.pipeline.current();
+            let table = self.src.pipeline.workloads.load();
+            let r = resolve_client_tokens(&snap.policy.clients, &table, &tokens, from_us, to_us)?;
+            client_truncated = r.truncated;
+            workloads = r.workloads;
+            direct = r.direct;
+            filter.client_any = r.any;
+            if filter.client_any.is_empty() {
+                filter.client_ip = Some(wrendns_telemetry::workload::key(&format!(
+                    "client:{}",
+                    tokens.join(",")
+                )));
+            }
+        }
+        if let Some(g) = &q.group {
+            filter.group = Some(self.group_index(g)?);
+        }
+        Ok((filter, client_truncated, workloads, direct))
     }
 
     /// A cluster node's site (else its ID), for labelling shipped rows.
@@ -1055,6 +1245,34 @@ impl ApiBackend {
                 m.site.clone()
             }
         })
+    }
+}
+
+/// REQ: FLT-017 — an address another workload held at the row's time isn't this one's.
+/// Only for a plain match: a negated search already left out every address of the set.
+fn filter_query_workloads(
+    src: &Sources,
+    items: &mut Vec<QueryRow>,
+    workloads: &[Box<str>],
+    direct: &[[u8; 16]],
+    q: &QueryParams,
+) {
+    if !workloads.is_empty() && !q.client_not.unwrap_or(false) {
+        let spans: Vec<_> = workloads
+            .iter()
+            .filter_map(|w| workload_spans(src, w))
+            .flatten()
+            .collect();
+        items.retain(|r| {
+            let Ok(ip) = r.client.parse::<IpAddr>() else {
+                return false;
+            };
+            let (ip, ts) = (mapped(ip), r.ts_unix_micros / 1_000_000);
+            direct.contains(&ip)
+                || spans
+                    .iter()
+                    .any(|(a, f, t)| *a == ip && *f <= ts && ts < *t)
+        });
     }
 }
 
@@ -2054,6 +2272,7 @@ impl Backend for ApiBackend {
                     &src.pipeline.schedules.load().names,
                 );
                 QueryRow {
+                    id: None,
                     time: format_us(e.ts_us),
                     ts_unix_micros: e.ts_us,
                     client: wrendns_telemetry::agg::client_text(e.client_ip),
@@ -2096,71 +2315,38 @@ impl Backend for ApiBackend {
         to_us: u64,
         limit: usize,
     ) -> Result<QueryPage, Problem> {
-        if self.src.qlog.is_none() {
-            return Err(
-                Problem::unavailable("the query log is off on this node").hint(
-                    "Enable it with [telemetry.qlog] enabled = true (and privacy_level below 3).",
-                ),
-            );
-        }
-        // REQ: FLT-017 — `client` may name a Kubernetes workload (its text form or analytics
-        // key): the search covers the addresses it held in the window.
-        // REQ: FLT-006 (T24.9, ADR-973) — `client` may be `hostname:<label>`: the addresses a router
-        // gave that name now (the query log's router-name filter).
-        // REQ: OBS-003 (T24.34, ADR-1013) — `client` may list several, comma-separated (the
-        // device picker): each is an address, a router name or a workload, resolved here to
-        // addresses off the DNS path; `clientNot` keeps every other client.
-        let tokens: Vec<&str> = q
-            .client
-            .as_deref()
-            .map(|c| {
-                c.split(',')
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let single_plain = tokens.len() == 1
-            && tokens[0].parse::<IpAddr>().is_ok()
-            && crate::kubernetes::workload_ref(tokens[0], &self.src.pipeline.workloads.load())
-                .is_none();
-        let resolve = !tokens.is_empty() && !single_plain;
-        let mut filter = if resolve {
-            let mut plain = q.clone();
-            plain.client = None;
-            qlog_filter(&plain, from_us, to_us)?
-        } else {
-            // One plain address: the trimmed token (`1.2.3.4,` is that address too).
-            let mut one = q.clone();
-            if let Some(t) = tokens.first() {
-                one.client = Some((*t).to_owned());
+        if q.is_forward() {
+            let prev = match q.after.as_deref() {
+                None => wrendns_api::federation::ForwardBounds {
+                    start_us: from_us,
+                    nodes: std::collections::BTreeMap::new(),
+                },
+                Some(c) => {
+                    wrendns_api::federation::decode_forward_cursor(c).ok_or_else(bad_cursor)?
+                }
+            };
+            let data_dir = self.src.config.load().node.data_dir.to_string();
+            let shipped = crate::ship::shipped_dirs(&data_dir);
+            if !shipped.is_empty() {
+                return self.queries_local_forward(q, from_us, to_us, limit, q.after.as_deref());
             }
-            qlog_filter(&one, from_us, to_us)?
-        };
-        let mut client_truncated = false;
-        let mut workloads: Vec<Box<str>> = Vec::new();
-        // Addresses named outright or through a router name (not through a workload).
-        let mut direct: Vec<[u8; 16]> = Vec::new();
-        if resolve {
-            let snap = self.src.pipeline.current();
-            let table = self.src.pipeline.workloads.load();
-            let r = resolve_client_tokens(&snap.policy.clients, &table, &tokens, from_us, to_us)?;
-            client_truncated = r.truncated;
-            workloads = r.workloads;
-            direct = r.direct;
-            filter.client_any = r.any;
-            if filter.client_any.is_empty() {
-                // No address carries any of the names: a sentinel key no row has (a workload key
-                // never has a colon). Plain, it matches no row; with clientNot it matches every row.
-                filter.client_ip = Some(wrendns_telemetry::workload::key(&format!(
-                    "client:{}",
-                    tokens.join(",")
-                )));
+            let key = self.own_node_key();
+            let local_after = prev.nodes.get(&key).map(String::as_str);
+            let eff_from = if local_after.is_some() {
+                from_us
+            } else {
+                from_us.max(prev.start_us)
+            };
+            let mut page = self.queries_local_forward(q, eff_from, to_us, limit, local_after)?;
+            let mut bounds = prev;
+            if let Some(tip) = page.next_cursor.take() {
+                bounds.nodes.insert(key, tip);
             }
+            page.next_cursor = Some(wrendns_api::federation::encode_forward_cursor(&bounds));
+            return Ok(page);
         }
-        if let Some(g) = &q.group {
-            filter.group = Some(self.group_index(g)?);
-        }
+        let (filter, client_truncated, workloads, direct) =
+            self.prepare_query_filter(q, from_us, to_us)?;
         let data_dir = self.src.config.load().node.data_dir.to_string();
         let dir = Path::new(&data_dir).join("qlog");
         // REQ: CLU-007 — query logs other nodes shipped here are searched too (ADR-055).
@@ -2170,30 +2356,43 @@ impl Backend for ApiBackend {
                 None => None,
                 Some(c) => Some(qlog::Cursor::decode(c).ok_or_else(bad_cursor)?),
             };
-            self.search_dir(&dir, &filter, limit, cursor, None)?
+            let key = self.own_node_key();
+            self.search_dir(&dir, &filter, limit, cursor, None, &key)?
         } else {
             self.search_with_shipped(&filter, limit, q.cursor.as_deref(), dir, shipped)?
         };
         page.client_truncated = client_truncated;
-        // REQ: FLT-017 — an address another workload held at the row's time isn't this one's.
-        // Only for a plain match: a negated search already left out every address of the set.
-        if !workloads.is_empty() && !q.client_not.unwrap_or(false) {
-            let spans: Vec<_> = workloads
-                .iter()
-                .filter_map(|w| workload_spans(&self.src, w))
-                .flatten()
-                .collect();
-            page.items.retain(|r| {
-                let Ok(ip) = r.client.parse::<IpAddr>() else {
-                    return false;
-                };
-                let (ip, ts) = (mapped(ip), r.ts_unix_micros / 1_000_000);
-                direct.contains(&ip)
-                    || spans
-                        .iter()
-                        .any(|(a, f, t)| *a == ip && *f <= ts && ts < *t)
-            });
-        }
+        filter_query_workloads(&self.src, &mut page.items, &workloads, &direct, q);
+        Ok(page)
+    }
+
+    // REQ: OBS-003, CLU-002 (#202) — serves a forward (`order=asc`) query-log page on this node
+    // strictly after `after`.
+    fn queries_local_forward(
+        &self,
+        q: &QueryParams,
+        from_us: u64,
+        to_us: u64,
+        limit: usize,
+        after: Option<&str>,
+    ) -> Result<QueryPage, Problem> {
+        let (filter, client_truncated, workloads, direct) =
+            self.prepare_query_filter(q, from_us, to_us)?;
+        let data_dir = self.src.config.load().node.data_dir.to_string();
+        let dir = Path::new(&data_dir).join("qlog");
+        let shipped = crate::ship::shipped_dirs(&data_dir);
+        let mut page = if shipped.is_empty() {
+            let cursor = match after {
+                None => None,
+                Some(c) => Some(qlog::Cursor::decode(c).ok_or_else(bad_cursor)?),
+            };
+            let key = self.own_node_key();
+            self.search_dir_forward(&dir, &filter, limit, cursor, None, &key)?
+        } else {
+            self.search_with_shipped_forward(&filter, limit, after, dir, shipped)?
+        };
+        page.client_truncated = client_truncated;
+        filter_query_workloads(&self.src, &mut page.items, &workloads, &direct, q);
         Ok(page)
     }
 
@@ -12252,6 +12451,149 @@ mod picker_clients_tests {
             .collect();
         assert!(run(&lots.join(","), false).is_err());
         assert!(run("192.168.1.10,nope", false).is_err());
+    }
+
+    // REQ: OBS-003, CLU-002 (#202) — forward polling via order=asc + after returns stable unique
+    // IDs, handles same-microsecond rows with zero drops/duplicates, preserves nextCursor when
+    // caught up, and picks up newly written segments on the next poll.
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::too_many_lines)] // end-to-end multi-poll verification across two segments
+    async fn obs_003_queries_forward_cursor_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = wrendns_config::Config::default();
+        cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+        cfg.telemetry.qlog.enabled = true;
+        let mut src = crate::http::tests::sources();
+        src.config.store(Arc::new(cfg.clone()));
+        let (qlog, stats) = crate::server::query_log(&cfg);
+        src.qlog = stats;
+        let src = Arc::new(src);
+        let t0 = crate::pipeline::unix_now() - 600;
+        let emit_batch = |hub: &Arc<wrendns_telemetry::Hub>,
+                          sink: Option<Box<dyn wrendns_telemetry::ring::Sink>>,
+                          names: &[&str],
+                          ts_s: u64| {
+            let agg = hub
+                .spawn_aggregator(std::time::Duration::from_millis(25), sink)
+                .unwrap();
+            for (i, n) in names.iter().enumerate() {
+                let mut wire = Vec::new();
+                for label in n.split('.') {
+                    wire.push(u8::try_from(label.len()).unwrap());
+                    wire.extend_from_slice(label.as_bytes());
+                }
+                wire.push(0);
+                hub.emit_query(&event("192.168.1.10", ts_s, i as u64), &wire);
+            }
+            drop(agg);
+        };
+        let sink1 = crate::tail::combine(qlog, None, None);
+        emit_batch(
+            &src.pipeline.telemetry,
+            sink1,
+            &[
+                "a0.example",
+                "a1.example",
+                "a2.example",
+                "a3.example",
+                "a4.example",
+            ],
+            t0,
+        );
+
+        let api = ApiBackend {
+            src: Arc::clone(&src),
+        };
+        let mut after: Option<String> = None;
+        let mut got_names = Vec::new();
+        let mut got_ids = std::collections::BTreeSet::new();
+        let mut saw_has_more = false;
+        for _ in 0..10 {
+            let page = api
+                .queries(
+                    &wrendns_api::model::QueryParams {
+                        order: Some(wrendns_api::model::QueryOrder::Asc),
+                        after: after.clone(),
+                        ..Default::default()
+                    },
+                    t0 * 1_000_000,
+                    0,
+                    2,
+                )
+                .unwrap();
+            for row in &page.items {
+                let id = row.id.clone().expect("forward row carries stable id");
+                assert!(got_ids.insert(id.clone()), "duplicate id {id}");
+                got_names.push(row.name.clone());
+            }
+            let next = page.next_cursor.expect("forward page returns next_cursor");
+            assert!(next.starts_with(wrendns_api::federation::FORWARD_CURSOR_PREFIX));
+            after = Some(next);
+            if page.has_more == Some(true) {
+                saw_has_more = true;
+            } else {
+                assert_eq!(page.has_more, Some(false));
+                break;
+            }
+        }
+        assert!(saw_has_more);
+        assert_eq!(
+            got_names,
+            [
+                "a0.example",
+                "a1.example",
+                "a2.example",
+                "a3.example",
+                "a4.example"
+            ]
+        );
+
+        // Caught up: empty page, has_more == Some(false), cursor preserved.
+        let empty = api
+            .queries(
+                &wrendns_api::model::QueryParams {
+                    order: Some(wrendns_api::model::QueryOrder::Asc),
+                    after: after.clone(),
+                    ..Default::default()
+                },
+                t0 * 1_000_000,
+                0,
+                2,
+            )
+            .unwrap();
+        assert!(empty.items.is_empty());
+        assert_eq!(empty.has_more, Some(false));
+        assert_eq!(empty.next_cursor, after);
+
+        // New rows arrive in a new segment: next poll returns only the new rows.
+        // Each Hub owns a single ring Drainer, so a fresh Hub writes the new segment part.
+        let src2 = crate::http::tests::sources();
+        let (qlog2, _stats2) = crate::server::query_log(&cfg);
+        let sink2 = crate::tail::combine(qlog2, None, None);
+        emit_batch(
+            &src2.pipeline.telemetry,
+            sink2,
+            &["b0.example", "b1.example"],
+            t0 + 1,
+        );
+        let next_page = api
+            .queries(
+                &wrendns_api::model::QueryParams {
+                    order: Some(wrendns_api::model::QueryOrder::Asc),
+                    after,
+                    ..Default::default()
+                },
+                t0 * 1_000_000,
+                0,
+                10,
+            )
+            .unwrap();
+        let next_names: Vec<_> = next_page.items.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(next_names, ["b0.example", "b1.example"]);
+        assert_eq!(next_page.has_more, Some(false));
+        for row in &next_page.items {
+            assert!(got_ids.insert(row.id.clone().unwrap()));
+        }
     }
 
     #[test]
