@@ -581,7 +581,7 @@ esac
 # An installed companion is upgraded with the node on a re-run, without the flag.
 CMDB_ASSET="wrendns-cmdb-${ASSET#wrendns-}"
 if [ "$WITH_CMDB" = no ] && [ -x "$PREFIX/bin/wrendns-cmdb" ]; then
-  WITH_CMDB=yes
+  WITH_CMDB=auto
 fi
 
 if [ -n "${WRENDNS_RELEASE_URL:-}" ]; then
@@ -628,18 +628,28 @@ got="$(sha256sum "$TMP/$ASSET" | cut -d' ' -f1)"
 chmod 755 "$TMP/$ASSET"
 "$TMP/$ASSET" --version >/dev/null || die "the downloaded binary doesn't run on this machine"
 say "Verified $("$TMP/$ASSET" --version) (signature and SHA-256)"
-# REQ: DSC-918 (T31.11c) - the companion comes from the same signed SHA256SUMS, checked before
-# anything is installed: a release without it stops here, with nothing changed.
-if [ "$WITH_CMDB" = yes ]; then
-  fetch "$BASE/$CMDB_ASSET" "$TMP/$CMDB_ASSET" \
-    || die "cannot download $BASE/$CMDB_ASSET (this release may have no CMDB companion): nothing was installed"
+# REQ: DSC-918 (T31.11c, #367) - the companion comes from the same signed SHA256SUMS, checked
+# before downloading: --with-cmdb stops with nothing changed if the release lacks it; an auto
+# re-run for an already-installed companion warns and leaves the installed binary untouched.
+if [ "$WITH_CMDB" = yes ] || [ "$WITH_CMDB" = auto ]; then
   want="$(awk -v a="$CMDB_ASSET" '$2 == a || $2 == "*" a { print $1 }' "$TMP/SHA256SUMS")"
-  [ -n "$want" ] || die "SHA256SUMS has no entry for $CMDB_ASSET: nothing was installed"
-  got="$(sha256sum "$TMP/$CMDB_ASSET" | cut -d' ' -f1)"
-  [ "$want" = "$got" ] || die "checksum mismatch for $CMDB_ASSET: not installing"
-  chmod 755 "$TMP/$CMDB_ASSET"
-  "$TMP/$CMDB_ASSET" --version >/dev/null || die "the downloaded companion doesn't run on this machine"
-  say "Verified $("$TMP/$CMDB_ASSET" --version) (signature and SHA-256)"
+  if [ -z "$want" ]; then
+    if [ "$WITH_CMDB" = auto ]; then
+      say "warning: this release has no $CMDB_ASSET: keeping the installed CMDB companion"
+      WITH_CMDB=no
+    else
+      die "SHA256SUMS has no entry for $CMDB_ASSET (this release may have no CMDB companion): nothing was installed"
+    fi
+  else
+    fetch "$BASE/$CMDB_ASSET" "$TMP/$CMDB_ASSET" \
+      || die "cannot download $BASE/$CMDB_ASSET (this release may have no CMDB companion): nothing was installed"
+    got="$(sha256sum "$TMP/$CMDB_ASSET" | cut -d' ' -f1)"
+    [ "$want" = "$got" ] || die "checksum mismatch for $CMDB_ASSET: not installing"
+    chmod 755 "$TMP/$CMDB_ASSET"
+    "$TMP/$CMDB_ASSET" --version >/dev/null || die "the downloaded companion doesn't run on this machine"
+    say "Verified $("$TMP/$CMDB_ASSET" --version) (signature and SHA-256)"
+    WITH_CMDB=yes
+  fi
 fi
 
 install -d -m 0755 "$PREFIX/bin"

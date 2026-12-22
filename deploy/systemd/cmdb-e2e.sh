@@ -150,6 +150,13 @@ grep -q "Verified wrendns-cmdb" <<<"$out" || fail "the re-run did not take the c
 grep -q "^# kept$" /etc/wrendns-cmdb/wrendns-cmdb.env || fail "the settings file was overwritten"
 systemctl is-active --quiet wrendns-cmdb || fail "the companion is not running after the re-run"
 
+echo "== a re-run without the flag and a release without the companion keeps the installed one"
+publish "$BIN"
+out="$(sh "$HERE/install.sh" --yes --no-update-helper 2>&1)" || fail "the re-run without companion asset failed: $(tail -n 8 <<<"$out" | tr '\n' ' ')"
+grep -q "keeping the installed CMDB companion" <<<"$out" || fail "no warning about keeping companion: $out"
+cmp -s /usr/local/bin/wrendns-cmdb "$CMDB" || fail "the installed companion changed"
+systemctl is-active --quiet wrendns-cmdb || fail "the companion is not running after node-only upgrade"
+
 echo "== uninstall --purge"
 sh "$HERE/install.sh" --uninstall --purge --yes >/dev/null
 systemctl is-active --quiet wrendns-cmdb && fail "the companion still runs"

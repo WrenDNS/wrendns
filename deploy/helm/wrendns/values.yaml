@@ -307,6 +307,7 @@ grafanaDashboard:
 networkPolicy:
   enabled: false
   # CIDRs allowed to query DNS / reach the UI+API / scrape metrics. Empty: anyone.
+  # When cmdb.enabled is true, this release's CMDB companion pod is also allowed on apiFrom.
   dnsFrom: []
   apiFrom: []
   metricsFrom: []

@@ -139,7 +139,9 @@ pub struct AssistantConfig {
     /// The default effort of a new conversation.
     pub effort: AssistantEffort,
     /// The cluster's monthly spending cap in US dollars (no default: an admin sets one to switch
-    /// the assistant on, Q10). Warning at 80 %, new calls refused at 100 %.
+    /// the assistant on, Q10). Warning at 80 %, new calls refused at 100 %. Until the persisted
+    /// cluster-wide ledger lands, caps are enforced per node in memory (each node may spend up to
+    /// the cap and restarts reset its count).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monthly_cap_usd: Option<f64>,
     /// One person's spending per day in US dollars. Unset: 20 % of the monthly cap (Q7).

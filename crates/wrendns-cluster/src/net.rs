@@ -1244,6 +1244,8 @@ pub struct Cluster {
     events: Mutex<VecDeque<Event>>,
     /// Since when this node's own applied version has been behind the newest known.
     behind_since: Mutex<Option<u64>>,
+    /// REQ: CLU-001 (#367) — when `record_primary_urls` last logged a write failure.
+    primary_urls_warned: Mutex<Option<std::time::Instant>>,
     /// This node's role and the epoch it holds it in (ADR-051); persisted on change.
     role: watch::Sender<(Role, u64)>,
     /// ADR-051 — held while the role changes and while a manifest is published, so a primary
@@ -1548,6 +1550,7 @@ impl Cluster {
             events: Mutex::new(VecDeque::new()),
             host_history: Mutex::new(HashMap::new()),
             behind_since: Mutex::new(None),
+            primary_urls_warned: Mutex::new(None),
             role: watch::Sender::new((identity_role, identity_epoch)),
             fence: Mutex::new(()),
             config_source: Mutex::new("file".into()),
@@ -2737,16 +2740,25 @@ impl Cluster {
         out
     }
 
-    /// REQ: CLU-001 (#356) — writes where the primary is believed to be into `cluster.json` (empty
-    /// on the primary), so the offline `cluster status` shows what this node uses. Called from the
-    /// periodic sweep; a failed write is logged and tried again at the next sweep.
+    /// REQ: CLU-001 (#356, #367) — writes where the primary is believed to be into `cluster.json`
+    /// (empty on the primary), so the offline `cluster status` shows what this node uses. Called
+    /// from the periodic sweep; a failed write is logged at most once per
+    /// `PRIMARY_URLS_WARN_INTERVAL` until a write succeeds, and tried again at the next sweep.
     pub fn record_primary_urls(&self) {
         let urls = if self.is_primary() {
             Vec::new()
         } else {
             self.primary_urls()
         };
-        if let Err(e) = self.identity.save_primary_urls(&urls) {
+        let res = self.identity.save_primary_urls(&urls);
+        let mut last = self
+            .primary_urls_warned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let should = should_warn_primary_urls(&mut last, std::time::Instant::now(), res.is_ok());
+        if let Err(e) = res
+            && should
+        {
             warn!("cluster: can't record the primary in cluster.json: {e}");
         }
     }
@@ -5173,6 +5185,29 @@ impl Drop for EndTasks {
     }
 }
 
+/// REQ: CLU-001 (#367) — minimum interval between repeated `record_primary_urls` failure warnings.
+const PRIMARY_URLS_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// REQ: CLU-001 (#367) — returns whether to log a `record_primary_urls` failure now, resetting on
+/// success so the next failure logs immediately.
+fn should_warn_primary_urls(
+    last: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    ok: bool,
+) -> bool {
+    if ok {
+        *last = None;
+        return false;
+    }
+    match *last {
+        Some(prev) if now.saturating_duration_since(prev) < PRIMARY_URLS_WARN_INTERVAL => false,
+        _ => {
+            *last = Some(now);
+            true
+        }
+    }
+}
+
 /// Test hook: resolves when the test cuts this node's main link.
 #[cfg(test)]
 async fn test_sever(cluster: &Cluster, main: bool) {
@@ -5522,6 +5557,35 @@ mod latest_tests {
             assert_eq!(bounded_latest(with(bad)).notes_url, "", "{bad}");
         }
         assert_eq!(bounded_latest(with("")).version.len(), 64);
+    }
+
+    #[test]
+    fn clu_001_primary_urls_warning_is_rate_limited() {
+        use super::{PRIMARY_URLS_WARN_INTERVAL, should_warn_primary_urls};
+        let mut last = None;
+        let t0 = std::time::Instant::now();
+        // First failure logs immediately.
+        assert!(should_warn_primary_urls(&mut last, t0, false));
+        // Repeated failure within 5 minutes is suppressed.
+        assert!(!should_warn_primary_urls(
+            &mut last,
+            t0 + std::time::Duration::from_secs(299),
+            false
+        ));
+        // At or past 5 minutes it logs again.
+        let t1 = t0 + PRIMARY_URLS_WARN_INTERVAL;
+        assert!(should_warn_primary_urls(&mut last, t1, false));
+        // A successful write resets the window so the next failure logs immediately.
+        assert!(!should_warn_primary_urls(
+            &mut last,
+            t1 + std::time::Duration::from_secs(10),
+            true
+        ));
+        assert!(should_warn_primary_urls(
+            &mut last,
+            t1 + std::time::Duration::from_secs(20),
+            false
+        ));
     }
 }
 
