@@ -780,6 +780,7 @@ export const api = {
   hostedAckCtAlert: (note?: string) => post<S['HostedAuthState']>('/cloud/hosted/ct-alert/ack', note ? { note } : {}),
   // REQ: API-906 (T31.20, T31.21, ADR-1121) — companion pages registry, pairing bundles, key rotation, and tickets.
   companions: () => get<S['CompanionsList']>('/companions'),
+  companionOrigins: () => get<S['CompanionOriginsStatus']>('/companions/origins'),
   discoverCompanion: (body: S['CompanionDiscoverRequest']) => post<S['CompanionDiscovery']>('/companions/discover', body),
   patchCompanion: (id: string, body: S['CompanionPatch']) => call<S['CompanionEntry']>('PATCH', `/companions/${enc(id)}`, { body }),
   deleteCompanion: (id: string, keepRecord = false) =>

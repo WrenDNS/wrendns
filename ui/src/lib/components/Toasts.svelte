@@ -2,6 +2,7 @@
 <script lang="ts">
   // REQ: FLT-005, OBS-903 (T58.2) — what a query log action did, with Undo for 10 seconds and a link.
   // The newest message is read out by a live region of its own; the buttons stay outside it.
+  import { tick } from 'svelte';
   import { toasts, dismiss, hold, release, type Toast } from '../toast.svelte';
   import { ActionError } from '../log-actions';
   import ErrorNote from './ErrorNote.svelte';
@@ -47,10 +48,10 @@
     const t = toasts.items.find((x) => x.focus);
     if (!t) return;
     t.focus = false;
-    setTimeout(() => {
+    void tick().then(() => {
       const el = document.getElementById(`toast-${t.id}`);
       (el?.querySelector<HTMLElement>('[data-testid="toast-undo"]') ?? el?.querySelector<HTMLElement>('[data-testid="toast-link"]'))?.focus();
-    }, 50);
+    });
   });
 </script>
 

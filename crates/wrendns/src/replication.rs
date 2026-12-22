@@ -119,7 +119,17 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }
+    if shared_uses_companions(&v) {
+        out.push(Feature::Companions);
+    }
     out
+}
+
+/// Whether a shared configuration (as JSON) has a non-empty `[[companion]]` list.
+fn shared_uses_companions(v: &serde_json::Value) -> bool {
+    v.get("companion")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
 }
 
 /// Whether a shared configuration (as JSON) has a non-empty `[cloud] lan_networks` list.
@@ -405,7 +415,26 @@ fn adopt_shared(file: &Config, m: &ClusterManifest, cfg: &mut Config) -> bool {
                     .ok()
                     .and_then(|store| store.read(b).ok())
             }) {
-                Outcome::Entries(e) => Some(e),
+                Outcome::Entries(mut e) => {
+                    // REQ: API-906, CLU-015 (#399) — an already-promoted primary (or one promoted
+                    // from an older primary whose `node-managed.json` set `managed: true` before
+                    // `COMPANION` was in `SHARED_KINDS`) still has its pre-promotion companions in
+                    // the inherited manifest and none in `e`; adopt and strip them once without
+                    // overwriting edits already saved in `state.db`.
+                    let has_companion_rows = e.iter().any(|r| r.kind == crate::managed::COMPANION);
+                    if !has_companion_rows
+                        && let Some(extra) = crate::managed_adopt::adopt_missing_companions(
+                            &crate::managed::state_path(file),
+                            &b.hash,
+                            m.seq,
+                            cfg,
+                            file,
+                        )
+                    {
+                        e.extend(extra);
+                    }
+                    Some(e)
+                }
                 Outcome::NoRows => adopt_served(file, &b.hash, m, cfg),
                 Outcome::Failed => None,
             }
@@ -871,6 +900,9 @@ async fn export_identities(sources: &Arc<Sources>) -> Option<Vec<u8>> {
 /// The acknowledged anomalies as last exported: the set's change counter, the document, and its
 /// hash.
 type AcksCache = Option<(u64, Vec<u8>, String)>;
+/// The node-managed export as last read: `(config_version, client_names::version)`, the document,
+/// and its hash.
+type NodeManagedCache = Option<((u64, u64), Vec<u8>, String)>;
 
 /// REQ: OBS-014 (ADR-103) — refreshes `cache` with the acknowledged anomalies to publish and
 /// returns their hash, or `None` before the API opened `state.db`. Read again only when the set
@@ -902,16 +934,22 @@ async fn export_acks(sources: &Arc<Sources>, cache: &mut AcksCache) -> Option<St
     cache.as_ref().map(|(_, _, h)| h.clone())
 }
 
-/// REQ: CLU-015 (T23.10) — refreshes `cache` with the node-managed entries to publish and returns
-/// their hash, or `None` before the API opened `state.db`. Read again only when the stored
-/// configuration changed (the loop runs twice a second; every write to `managed` bumps the config
-/// version). An empty document is published too, so taking the last entry back reaches every node.
-async fn export_node_managed(sources: &Arc<Sources>, cache: &mut AcksCache) -> Option<String> {
+/// REQ: CLU-015 (T23.10), DSC-925 (T44.9) — refreshes `cache` with the node-managed entries to
+/// publish and returns their hash, or `None` before the API opened `state.db`. Read again only
+/// when the stored configuration or client-name metadata changed (the loop runs twice a second).
+/// An empty document is published too, so taking the last entry back reaches every node.
+async fn export_node_managed(
+    sources: &Arc<Sources>,
+    cache: &mut NodeManagedCache,
+) -> Option<String> {
     let auth = Arc::clone(sources.auth.get()?);
     let known = cache.as_ref().map(|(v, _, _)| *v);
     let fresh = tokio::task::spawn_blocking(move || {
         let state = auth.state();
-        let version = state.config_version().ok()?;
+        let version = (
+            state.config_version().ok()?,
+            crate::client_names::version(state),
+        );
         if known == Some(version) {
             return Some(None);
         }
@@ -1285,9 +1323,9 @@ struct Primary {
     key: String,
     store: Option<BlobStore>,
     acks_cache: AcksCache,
-    /// REQ: CLU-015 (T23.10) — the node-managed export as last read: the config version it was
-    /// read at, the document, and its hash.
-    nm_cache: AcksCache,
+    /// REQ: CLU-015 (T23.10), DSC-925 (T44.9) — the node-managed export as last read:
+    /// `(config_version, client_names::version)`, the document, and its hash.
+    nm_cache: NodeManagedCache,
     first: bool,
     /// Publish the content as new even if it's what was published last (a rollout that a
     /// restart interrupted, an unpin).
@@ -2403,6 +2441,21 @@ impl Primary {
             .as_ref()
             .and_then(|f| self.store_paths(f).map(|p| (f.clone(), p)));
         g.filter_version = entry.filter.as_ref().map(|f| f.version);
+        // REQ: CLU-013 (fork #200) — take the target version's node-managed rows, not the current
+        // store's (or the previous pin's), so a promoted primary adopts the pinned version's rows.
+        if let Some(b) = &entry.node_managed {
+            let Ok(bytes) = store.read(b) else {
+                return Err((
+                    Code::VersionBlobsMissing,
+                    "the version's node-managed rows are missing".into(),
+                ));
+            };
+            g.node_managed_hash = hash(&bytes);
+            g.node_managed = Some(bytes);
+        } else {
+            g.node_managed = None;
+            g.node_managed_hash.clear();
+        }
         let pin = PinInfo {
             to,
             since_ms: now_ms(),
@@ -3244,5 +3297,95 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
             follows_primary(&cfg),
             "a synced replica takes lists from the primary"
         );
+    }
+
+    async fn pin_to(p: &mut Primary, epoch: u64, seq: u64) {
+        let out = rollout::outcome::PINNED_TO;
+        p.pin(epoch, (epoch, seq), "admin", "test", out, None)
+            .await
+            .unwrap();
+    }
+
+    /// REQ: CLU-013 (fork #200) — pinning copies the target version's `node_managed` rows (or
+    /// `None` when the target entry had none), never the current store's or the previous pin's.
+    #[tokio::test]
+    async fn clu_013_pin_uses_target_versions_node_managed_rows() {
+        let _turn = crate::secrets_api_tests::GATE.lock().await;
+        let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
+        let h = crate::credential_tests::harness_in(
+            "[local]\ndevice_domain = \"home.arpa\"\n",
+            Some(Arc::clone(&new.primary)),
+        );
+        let state = Arc::clone(h.auth.state());
+        let put_loc = |name: &str, net: &str, ts: u64| {
+            let body = format!(r#"{{"networks":["{net}"]}}"#);
+            state
+                .put_managed(crate::managed::LOCATION, name, &body, None, None, ts, "t")
+                .unwrap();
+        };
+        put_loc("lab-a", "198.51.100.0/24", 1);
+        let mut p = Primary::open(Arc::clone(&new.primary), Arc::clone(&h.src), false).unwrap();
+        let (_, epoch) = new.primary.role();
+        assert!(p.pass(epoch).await);
+        let (v1, v1_nm_hash) = (p.last.seq, p.last.node_managed.clone());
+        assert_ne!(v1_nm_hash, "");
+
+        put_loc("lab-b", "203.0.113.0/24", 2);
+        assert!(p.pass(epoch).await);
+        let (v2, v2_nm_hash) = (p.last.seq, p.last.node_managed.clone());
+        assert_ne!(v1_nm_hash, v2_nm_hash);
+
+        let store = p.store.clone().unwrap();
+        let names_in = |m: &ClusterManifest| -> Vec<String> {
+            let Some(b) = &m.node_managed else {
+                return Vec::new();
+            };
+            let bytes = store.read(b).unwrap();
+            crate::node_managed::parse_shared(&bytes)
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.kind == crate::managed::LOCATION)
+                .map(|e| e.name)
+                .collect()
+        };
+        let pinned = |cdir: &std::path::Path| -> ClusterManifest {
+            serde_json::from_slice(&std::fs::read(cdir.join(rollout::PINNED)).unwrap()).unwrap()
+        };
+        let published = || -> ClusterManifest {
+            serde_json::from_slice(&new.primary.published().unwrap().json).unwrap()
+        };
+
+        // Pin back to v1: current store has lab-a + lab-b, so pin must copy only v1's lab-a.
+        pin_to(&mut p, epoch, v1).await;
+        let m = published();
+        assert_eq!(names_in(&m), vec!["lab-a".to_owned()]);
+        assert_eq!(m.node_managed.as_ref().unwrap().hash, v1_nm_hash);
+        assert_eq!(p.last.node_managed, v1_nm_hash);
+        assert_eq!(names_in(&pinned(&p.cdir)), vec!["lab-a".to_owned()]);
+
+        // Subsequent gather() while pinned must keep v1's node_managed blob, not the store's.
+        let Gather::Ready(g) = p.gather().await else {
+            panic!("expected Gather::Ready while pinned");
+        };
+        assert_eq!(g.node_managed_hash, v1_nm_hash);
+
+        // Re-pin while already pinned to v2: must switch to v2's rows, not keep the old pin's.
+        pin_to(&mut p, epoch, v2).await;
+        let both = vec!["lab-a".to_owned(), "lab-b".to_owned()];
+        assert_eq!(names_in(&published()), both);
+        assert_eq!(p.last.node_managed, v2_nm_hash);
+        assert_eq!(names_in(&pinned(&p.cdir)), both);
+
+        // Re-pin to a target entry with node_managed: None: must clear node_managed.
+        let mut legacy = p.versions.find((epoch, v1)).cloned().unwrap();
+        (legacy.epoch, legacy.seq, legacy.node_managed) = (epoch, 0, None);
+        p.versions.record(legacy, usize::MAX);
+        pin_to(&mut p, epoch, 0).await;
+        assert!(published().node_managed.is_none());
+        assert!(pinned(&p.cdir).node_managed.is_none());
+        assert_eq!(p.last.node_managed, "");
+
+        let _ = new.stop.send(true);
     }
 }

@@ -955,6 +955,7 @@ pub const ORDER_KINDS: &[&str] = &[
     "guarded.forward",
     "guarded.entry",
     "companions.write",
+    "companions.guarded",
     "secrets.adopt",
     "secret.put",
     "secret.delete",

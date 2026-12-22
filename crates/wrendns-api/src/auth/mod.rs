@@ -16,8 +16,8 @@ pub mod roles_api;
 pub mod routes;
 
 pub use companion::{
-    CompanionEndedEntry, CompanionGrant, companion_allows, companion_sid, normalize_pass_ip,
-    valid_nonce,
+    CompanionEndedEntry, CompanionGrant, CompanionTokenPolicy, CompanionTokenState,
+    companion_allows, companion_sid, normalize_pass_ip, valid_nonce,
 };
 pub use hosted::{
     HOSTED_PROVIDER_ID, HostClass, HostedProviderConfig, ListenerMeta, RelayedSni, SessionAuthKind,
@@ -1851,7 +1851,37 @@ impl Auth {
         now: u64,
     ) -> Result<String, Problem> {
         self.companions
-            .issue_token(&self.state, companion_id, scopes, now)
+            .issue_token_with_enabled(&self.state, companion_id, scopes, true, now)
+    }
+
+    /// REQ: API-906 (#389) — issues or admin-rotates a companion token recording whether the
+    /// companion is currently enabled.
+    pub fn issue_companion_token_with_enabled(
+        &self,
+        companion_id: &str,
+        scopes: &[String],
+        enabled: bool,
+        now: u64,
+    ) -> Result<String, Problem> {
+        self.companions
+            .issue_token_with_enabled(&self.state, companion_id, scopes, enabled, now)
+    }
+
+    /// REQ: API-906 (#389) — synchronizes live enabled/scope state for every configured companion
+    /// (including file-defined companions) and persists changes to stored token entries.
+    pub fn sync_companion_tokens(
+        &self,
+        policies: std::collections::BTreeMap<String, CompanionTokenPolicy>,
+    ) -> Result<(), Problem> {
+        self.companions.sync_companions(&self.state, policies)
+    }
+
+    /// REQ: API-906 (#397) — pairing state of every stored companion token.
+    #[must_use]
+    pub fn companion_token_states(
+        &self,
+    ) -> std::collections::BTreeMap<String, CompanionTokenState> {
+        self.companions.token_states(&self.state)
     }
 
     /// REQ: API-906 (T31.21) — updates a companion's granted scopes without rotating its token.

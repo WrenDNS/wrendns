@@ -346,10 +346,9 @@ upstream_label() {
     2) echo "Cloudflare, encrypted" ;;
     3) echo "Quad9, encrypted (also blocks known malware domains)" ;;
     4) echo "Google, encrypted" ;;
-    5) echo "Mullvad, encrypted" ;;
-    6) echo "AdGuard, encrypted (also blocks ads)" ;;
-    7) echo "Cloudflare and Quad9, plain DNS (for networks that block port 853)" ;;
-    8) echo "your own: $CUSTOM_URL" ;;
+    5) echo "AdGuard, encrypted (also blocks ads)" ;;
+    6) echo "Cloudflare and Quad9, plain DNS (for networks that block port 853)" ;;
+    7) echo "your own: $CUSTOM_URL" ;;
   esac
 }
 
@@ -386,11 +385,11 @@ guided() {
 
   echo
   echo "2. Where answers come from (upstream DNS servers)"
-  for i in 1 2 3 4 5 6 7; do echo "   $i) $(upstream_label "$i")"; done
-  echo "   8) Your own server (an address like 192.168.1.1, tls://..., or https://...)"
-  choose "   Which" "$UPSTREAMS" 8
+  for i in 1 2 3 4 5 6; do echo "   $i) $(upstream_label "$i")"; done
+  echo "   7) Your own server (an address like 192.168.1.1, tls://..., or https://...)"
+  choose "   Which" "$UPSTREAMS" 7
   UPSTREAMS=$REPLY
-  if [ "$UPSTREAMS" = 8 ]; then
+  if [ "$UPSTREAMS" = 7 ]; then
     ask "   Address" "udp://192.168.1.1"
     CUSTOM_URL=$REPLY
     case "$CUSTOM_URL" in *://*) ;; *) CUSTOM_URL="udp://$CUSTOM_URL" ;; esac
@@ -517,10 +516,9 @@ write_config() { # file
       2) up cloudflare "tls://1.1.1.1:853" cloudflare-dns.com; up cloudflare-2 "tls://1.0.0.1:853" cloudflare-dns.com; M='"cloudflare", "cloudflare-2"' ;;
       3) up quad9 "tls://9.9.9.9:853" dns.quad9.net; up quad9-2 "tls://149.112.112.112:853" dns.quad9.net; M='"quad9", "quad9-2"' ;;
       4) up google "tls://8.8.8.8:853" dns.google; up google-2 "tls://8.8.4.4:853" dns.google; M='"google", "google-2"' ;;
-      5) up mullvad "tls://194.242.2.2:853" dns.mullvad.net; M='"mullvad"' ;;
-      6) up adguard "tls://94.140.14.14:853" dns.adguard-dns.com; up adguard-2 "tls://94.140.15.15:853" dns.adguard-dns.com; M='"adguard", "adguard-2"' ;;
-      7) up cloudflare "udp://1.1.1.1"; up quad9 "udp://9.9.9.9"; M='"cloudflare", "quad9"' ;;
-      8) up mine "$CUSTOM_URL" "$CUSTOM_SNI"; M='"mine"' ;;
+      5) up adguard "tls://94.140.14.14:853" dns.adguard-dns.com; up adguard-2 "tls://94.140.15.15:853" dns.adguard-dns.com; M='"adguard", "adguard-2"' ;;
+      6) up cloudflare "udp://1.1.1.1"; up quad9 "udp://9.9.9.9"; M='"cloudflare", "quad9"' ;;
+      7) up mine "$CUSTOM_URL" "$CUSTOM_SNI"; M='"mine"' ;;
     esac
     case "$M" in *,*) S=fastest ;; *) S=failover ;; esac
     printf '[[upstream_group]]\nname = "default"\nmembers = [%s]\nstrategy = "%s"\n' "$M" "$S"

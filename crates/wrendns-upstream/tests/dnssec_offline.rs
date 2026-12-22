@@ -829,3 +829,122 @@ async fn dns_906_offline_validator_follows_the_rollover_set() {
     assert!(e.contains("no trusted key"), "{e}");
     assert!(other.status().last_error.is_some());
 }
+
+/// REQ: DNS-011 (#400) — signed CNAME chains ending in authenticated NSEC/NSEC3 NODATA or
+/// NXDOMAIN validate as Secure with AD=1 (cross-zone `PayPal` case, same-zone, and multi-hop).
+#[tokio::test]
+async fn dns_011_offline_signed_cname_authenticated_nodata_and_nxdomain() {
+    let (v, g, _, _, _dir, _fix) = nsec3_setup(nsec3_cfg(0, false)).await;
+    let budget = Duration::from_secs(5);
+
+    // Cross-zone signed CNAME (z. -> s.z.) ending in signed NSEC NODATA for AAAA (PayPal shape).
+    for qname in ["cn-cross.z", "cn-same.s.z", "cn-hop1.z"] {
+        let r = v
+            .resolve(&g, question(qname, rtype::AAAA), budget, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            (r.verdict, rcode(&r.bytes), r.ede),
+            (Verdict::Secure, wrendns_proto::rcode::NOERROR, 0),
+            "{qname} AAAA"
+        );
+        assert!(
+            wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad(),
+            "{qname} AAAA sets AD"
+        );
+        // The positive A lookup across the same chain still validates as Secure.
+        let r_a = v
+            .resolve(&g, question(qname, rtype::A), budget, true, false)
+            .await
+            .unwrap();
+        assert_eq!(r_a.verdict, Verdict::Secure, "{qname} A");
+    }
+
+    // Signed CNAME ending in signed NSEC3 NODATA.
+    let r = v
+        .resolve(&g, question("cn-nsec3.z", rtype::AAAA), budget, true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.verdict, rcode(&r.bytes), r.ede),
+        (Verdict::Secure, wrendns_proto::rcode::NOERROR, 0),
+        "cn-nsec3.z AAAA"
+    );
+    assert!(wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad());
+
+    // Signed CNAME ending in signed NSEC NXDOMAIN.
+    let r = v
+        .resolve(&g, question("cn-nx.z", rtype::AAAA), budget, true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.verdict, rcode(&r.bytes), r.ede),
+        (Verdict::Secure, wrendns_proto::rcode::NXDOMAIN, 0),
+        "cn-nx.z AAAA"
+    );
+    assert!(wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad());
+
+    // Signed CNAME ending in signed NSEC3 NXDOMAIN.
+    let r = v
+        .resolve(
+            &g,
+            question("cn-nsec3-nx.z", rtype::AAAA),
+            budget,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.verdict, rcode(&r.bytes), r.ede),
+        (Verdict::Secure, wrendns_proto::rcode::NXDOMAIN, 0),
+        "cn-nsec3-nx.z AAAA"
+    );
+    assert!(wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad());
+}
+
+/// REQ: DNS-011 (#400) — fail-closed checks on CNAME chains: bogus bitmap, wrong-zone SOA,
+/// stripped authority, CNAME loop, and unsigned CNAME/target boundaries.
+#[tokio::test]
+async fn dns_011_offline_cname_denial_fails_closed_and_tracks_unsigned() {
+    let (v, g, _, _, _dir, _fix) = nsec3_setup(nsec3_cfg(0, false)).await;
+    let budget = Duration::from_secs(5);
+
+    for qname in [
+        "cn-bad-bmp.z",
+        "cn-wrong-soa.z",
+        "cn-stripped.z",
+        "cn-loop1.z",
+    ] {
+        let r = v
+            .resolve(&g, question(qname, rtype::AAAA), budget, true, false)
+            .await
+            .unwrap();
+        assert_eq!(r.verdict, Verdict::Bogus, "{qname} AAAA must be Bogus");
+        assert_eq!(r.ede, wrendns_proto::ede::DNSSEC_BOGUS, "{qname} EDE 6");
+    }
+
+    // Signed CNAME pointing into unsigned zone u. -> Insecure (never Secure / AD=1).
+    let r = v
+        .resolve(&g, question("cn-to-u.z", rtype::AAAA), budget, true, false)
+        .await
+        .unwrap();
+    assert_eq!(r.verdict, Verdict::Insecure, "cn-to-u.z AAAA");
+    assert!(!wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad());
+
+    // Unsigned CNAME pointing to signed target with valid NSEC NODATA -> Insecure (AD=0).
+    let r = v
+        .resolve(&g, question("u-to-sz.u", rtype::AAAA), budget, true, false)
+        .await
+        .unwrap();
+    assert_eq!(r.verdict, Verdict::Insecure, "u-to-sz.u AAAA");
+    assert!(!wrendns_proto::Header::parse(&r.bytes).unwrap().flags.ad());
+
+    // Unsigned CNAME pointing to signed target whose NSEC bitmap contains AAAA -> Bogus (must not
+    // be rescued to Insecure via the CNAME owner's unsigned zone alone).
+    let r = v
+        .resolve(&g, question("u-to-bad.u", rtype::AAAA), budget, true, false)
+        .await
+        .unwrap();
+    assert_eq!(r.verdict, Verdict::Bogus, "u-to-bad.u AAAA");
+}

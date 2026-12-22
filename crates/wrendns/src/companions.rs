@@ -45,6 +45,8 @@ use crate::http::Sources;
 
 /// Cluster RPC kind for forwarding a `[[companion]]` write from a replica to the primary.
 pub(crate) const KIND_WRITE: &str = "companions.write";
+/// Cluster RPC kind for forwarding guarded `companions` preview/apply from a replica to primary.
+pub(crate) const KIND_GUARDED: &str = "companions.guarded";
 
 const PROBE_INTERVAL: Duration = Duration::from_secs(30);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1749,7 +1751,12 @@ const NAME_LOOKUP_BUDGET: Duration = Duration::from_secs(5);
 
 /// Every address this node itself would answer for `host`: configured and zone records, hosts-file
 /// lines, the managed names of the other companions.
-fn local_addresses(host: &str, cfg: &Config, ignore_id: &str, hosts: &HostsIndex) -> Vec<IpAddr> {
+pub(crate) fn local_addresses(
+    host: &str,
+    cfg: &Config,
+    ignore_id: &str,
+    hosts: &HostsIndex,
+) -> Vec<IpAddr> {
     let same = |n: &str| n.trim_end_matches('.').eq_ignore_ascii_case(host);
     let mut out = Vec::new();
     let records = cfg
@@ -1857,6 +1864,11 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     let snaps = src.companions.snapshots();
     let node = crate::http::node_name(&cfg);
     let now = crate::companion_keys::now_secs();
+    let token_states = src
+        .auth
+        .get()
+        .map(|a| a.companion_token_states())
+        .unwrap_or_default();
     let companions = cfg
         .companion
         .iter()
@@ -1872,6 +1884,12 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
                     entry.reason = status.error_code().map(str::to_owned);
                 }
             }
+            apply_pairing_state(
+                &mut entry,
+                c.enabled,
+                token_states.get(c.id.as_str()).copied(),
+                is_admin,
+            );
             entry
         })
         .collect();
@@ -1884,6 +1902,36 @@ pub(crate) fn list_for_api(src: &Sources, is_admin: bool) -> CompanionsList {
     CompanionsList {
         companions,
         home_domain,
+    }
+}
+
+/// REQ: API-906 (#397) — surfaces admin-only `paired` status and marks an enabled companion whose
+/// issued bundle has not yet authenticated once as `degraded` / `pairing_needed`.
+fn apply_pairing_state(
+    entry: &mut CompanionEntry,
+    enabled: bool,
+    tok_state: Option<wrendns_api::auth::CompanionTokenState>,
+    is_admin: bool,
+) {
+    use wrendns_api::auth::CompanionTokenState;
+    if is_admin {
+        entry.paired = Some(matches!(tok_state, Some(CompanionTokenState::Paired)));
+    }
+    if enabled
+        && entry.state != "licence_ended"
+        && matches!(tok_state, Some(CompanionTokenState::AwaitingPair))
+        && (entry.state == "available"
+            || entry.state == "degraded"
+            || entry.reason.as_deref() == Some("pending"))
+    {
+        "degraded".clone_into(&mut entry.state);
+        entry.reason = Some("pairing_needed".to_owned());
+        if let Some(nodes) = entry.nodes.as_mut() {
+            for n in nodes {
+                "degraded".clone_into(&mut n.state);
+                n.reason = Some("pairing_needed".to_owned());
+            }
+        }
     }
 }
 
@@ -1968,6 +2016,7 @@ pub(crate) fn entry_from_config(
         cert_warn_days: is_admin.then(|| c.cert_warn_days.map(u16::from)).flatten(),
         header_timeout_s: is_admin.then(|| u16::try_from(c.header_timeout_s).unwrap_or(30)),
         enabled: is_admin.then_some(c.enabled),
+        paired: None,
         product: is_admin
             .then(|| c.product.as_ref().map(ToString::to_string))
             .flatten(),
@@ -2198,6 +2247,365 @@ pub(crate) async fn run_cluster_write_for_test(
     run_cluster_write(src, body).await
 }
 
+/// Serializable relay metadata for forwarding a [`wrendns_api::guarded::GuardedCaller`] to the
+/// primary (`KIND_GUARDED`).
+#[derive(Debug, Serialize, Deserialize)]
+struct WireRelay {
+    reported_ip: IpAddr,
+    correlation_id: Option<[u8; 16]>,
+    from_tunnel_address: bool,
+}
+
+/// Serializable caller context for forwarding guarded `companions` preview/apply to the primary.
+#[derive(Debug, Serialize, Deserialize)]
+struct WireCaller {
+    actor_name: String,
+    actor_kind: String,
+    actor_remote: Option<String>,
+    actor_reason: Option<String>,
+    relay: Option<WireRelay>,
+    username: String,
+    session: Option<String>,
+    signed_in_at: Option<u64>,
+    remote: Option<IpAddr>,
+    peer: Option<IpAddr>,
+    tls: bool,
+}
+
+impl From<&wrendns_api::guarded::GuardedCaller> for WireCaller {
+    fn from(c: &wrendns_api::guarded::GuardedCaller) -> Self {
+        Self {
+            actor_name: c.actor.name.clone(),
+            actor_kind: c.actor.kind.to_owned(),
+            actor_remote: c.actor.remote.clone(),
+            actor_reason: c.actor.reason.clone(),
+            relay: c.actor.relay.as_ref().map(|r| WireRelay {
+                reported_ip: r.reported_ip,
+                correlation_id: r.correlation_id,
+                from_tunnel_address: r.from_tunnel_address,
+            }),
+            username: c.username.clone(),
+            session: c.session.clone(),
+            signed_in_at: c.signed_in_at,
+            remote: c.remote,
+            peer: c.peer,
+            tls: c.tls,
+        }
+    }
+}
+
+impl From<WireCaller> for wrendns_api::guarded::GuardedCaller {
+    fn from(w: WireCaller) -> Self {
+        let kind: &'static str = match w.actor_kind.as_str() {
+            "session" => "session",
+            "token" => "token",
+            "basic" => "basic",
+            _ => "system",
+        };
+        Self {
+            actor: wrendns_api::auth::Actor {
+                name: w.actor_name,
+                kind,
+                remote: w.actor_remote,
+                reason: w.actor_reason,
+                relay: w.relay.map(|r| wrendns_api::auth::RelayContext {
+                    reported_ip: r.reported_ip,
+                    correlation_id: r.correlation_id,
+                    from_tunnel_address: r.from_tunnel_address,
+                }),
+            },
+            username: w.username,
+            session: w.session,
+            signed_in_at: w.signed_in_at,
+            arrived_on: None,
+            remote: w.remote,
+            remote_under_pending: None,
+            peer: w.peer,
+            tls: w.tls,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum ClusterGuardedRequest {
+    Preview {
+        caller: WireCaller,
+        req: wrendns_api::guarded::GuardedPreviewRequest,
+    },
+    Apply {
+        caller: WireCaller,
+        req: wrendns_api::guarded::GuardedApplyRequest,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+enum ClusterGuardedReply {
+    Preview {
+        preview: wrendns_api::guarded::GuardedPreview,
+    },
+    Applied {
+        applied: wrendns_api::guarded::GuardedApplied,
+        #[serde(default)]
+        companions: Option<Vec<CompanionConfig>>,
+    },
+    Refused {
+        code: Code,
+        detail: String,
+        #[serde(default)]
+        hint: Option<String>,
+        #[serde(default)]
+        reason: Option<String>,
+        #[serde(default)]
+        field: Option<String>,
+        #[serde(default)]
+        retry_after: Option<u64>,
+    },
+}
+
+impl ClusterGuardedReply {
+    fn refused(p: Problem) -> Self {
+        let (reason, field) = p.extra.map_or((None, None), |e| (e.reason, e.field));
+        Self::Refused {
+            code: p.code,
+            detail: p.detail,
+            hint: p.hint,
+            reason,
+            field,
+            retry_after: p.retry_after,
+        }
+    }
+
+    fn into_problem(
+        code: Code,
+        detail: String,
+        hint: Option<String>,
+        reason: Option<String>,
+        field: Option<String>,
+        retry_after: Option<u64>,
+    ) -> Problem {
+        let mut p = Problem::new(code, detail);
+        if let Some(h) = hint {
+            p = p.hint(h);
+        }
+        if let Some(r) = reason {
+            p = p.reason(r);
+        }
+        if let Some(f) = field {
+            p = p.field(f);
+        }
+        p.retry_after = retry_after;
+        p
+    }
+}
+
+/// REQ: API-906, API-902, CLU-002 (#399) — forwards a guarded `companions` preview from a replica
+/// to the primary so validation, preview state, and the confirmation phrase target the primary.
+pub(crate) async fn forward_guarded_preview(
+    src: &Arc<Sources>,
+    caller: &wrendns_api::guarded::GuardedCaller,
+    mut req: wrendns_api::guarded::GuardedPreviewRequest,
+) -> Result<wrendns_api::guarded::GuardedPreview, Problem> {
+    req.node = None;
+    let reply = call_guarded_primary(
+        src,
+        ClusterGuardedRequest::Preview {
+            caller: WireCaller::from(caller),
+            req,
+        },
+    )
+    .await?;
+    match reply {
+        ClusterGuardedReply::Preview { preview } => Ok(preview),
+        ClusterGuardedReply::Refused {
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        } => Err(ClusterGuardedReply::into_problem(
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        )),
+        ClusterGuardedReply::Applied { .. } => {
+            Err(Problem::internal("unexpected reply to companion preview"))
+        }
+    }
+}
+
+/// REQ: API-906, API-902, CLU-002 (#399) — forwards a guarded `companions` apply from a replica
+/// to the primary and waits briefly until the replica's effective config reflects the new list.
+pub(crate) async fn forward_guarded_apply(
+    src: &Arc<Sources>,
+    caller: &wrendns_api::guarded::GuardedCaller,
+    mut req: wrendns_api::guarded::GuardedApplyRequest,
+) -> Result<wrendns_api::guarded::GuardedApplied, Problem> {
+    req.node = None;
+    let reply = call_guarded_primary(
+        src,
+        ClusterGuardedRequest::Apply {
+            caller: WireCaller::from(caller),
+            req,
+        },
+    )
+    .await?;
+    match reply {
+        ClusterGuardedReply::Applied {
+            applied,
+            companions,
+        } => {
+            if let Some(expected) = companions {
+                wait_companions_synced(src, &expected, Duration::from_secs(5)).await;
+            }
+            Ok(applied)
+        }
+        ClusterGuardedReply::Refused {
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        } => Err(ClusterGuardedReply::into_problem(
+            code,
+            detail,
+            hint,
+            reason,
+            field,
+            retry_after,
+        )),
+        ClusterGuardedReply::Preview { .. } => {
+            Err(Problem::internal("unexpected reply to companion apply"))
+        }
+    }
+}
+
+async fn call_guarded_primary(
+    src: &Arc<Sources>,
+    req: ClusterGuardedRequest,
+) -> Result<ClusterGuardedReply, Problem> {
+    let Some(c) = src.cluster.as_deref() else {
+        return Err(Problem::new(
+            Code::NotPrimary,
+            "this node is not the primary and has no cluster link",
+        ));
+    };
+    let Some(primary) = c.reachable_primary() else {
+        return Err(Problem::new(
+            Code::PrimaryUnreachable,
+            "this node cannot reach the primary to save companions",
+        ));
+    };
+    let body = serde_json::to_vec(&req).map_err(|e| Problem::internal(e.to_string()))?;
+    let reply_bytes = c
+        .call(&primary, KIND_GUARDED, body, Duration::from_secs(20))
+        .await
+        .map_err(|e| {
+            if e.starts_with("unknown call `") {
+                Problem::new(
+                    Code::UpgradeRequired,
+                    "the primary node does not support forwarded guarded companion edits yet",
+                )
+                .hint("Upgrade the primary node, or open the UI on the primary to edit companions.")
+            } else {
+                Problem::new(
+                    Code::PrimaryUnreachable,
+                    format!("the primary did not accept the guarded companion request: {e}"),
+                )
+            }
+        })?;
+    serde_json::from_slice(&reply_bytes)
+        .map_err(|e| Problem::internal(format!("bad guarded companion reply: {e}")))
+}
+
+async fn wait_companions_synced(
+    src: &Arc<Sources>,
+    expected: &[CompanionConfig],
+    timeout: Duration,
+) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if src.config.load().companion.as_slice() == expected {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Primary RPC handler for `KIND_GUARDED`.
+pub(crate) async fn handle_cluster_guarded(
+    src: Arc<Sources>,
+    cluster: Arc<wrendns_cluster::net::Cluster>,
+    peer: String,
+    body: Vec<u8>,
+) -> Result<Vec<u8>, String> {
+    if !cluster.is_primary() {
+        return Err("only the primary handles guarded companion edits".to_owned());
+    }
+    if cluster
+        .identity
+        .registry()
+        .iter()
+        .find(|n| n.node_id == peer)
+        .is_none_or(|n| n.ephemeral)
+    {
+        return Err("an unknown or ephemeral member cannot edit companions".to_owned());
+    }
+    run_cluster_guarded(&src, &body).await
+}
+
+async fn run_cluster_guarded(src: &Arc<Sources>, body: &[u8]) -> Result<Vec<u8>, String> {
+    let req: ClusterGuardedRequest =
+        serde_json::from_slice(body).map_err(|e| format!("bad guarded companion body: {e}"))?;
+    let Some(engine) = src.guarded.get() else {
+        let reply = ClusterGuardedReply::refused(Problem::unavailable(
+            "the guarded settings engine is not ready yet",
+        ));
+        return serde_json::to_vec(&reply).map_err(|e| e.to_string());
+    };
+    let reply = match req {
+        ClusterGuardedRequest::Preview { caller, req } => {
+            let caller = wrendns_api::guarded::GuardedCaller::from(caller);
+            match engine.preview_local(&caller, wrendns_config::guarded::COMPANIONS, &req) {
+                Ok(preview) => ClusterGuardedReply::Preview { preview },
+                Err(p) => ClusterGuardedReply::refused(p),
+            }
+        }
+        ClusterGuardedRequest::Apply { caller, req } => {
+            let caller = wrendns_api::guarded::GuardedCaller::from(caller);
+            match engine
+                .apply_local(&caller, wrendns_config::guarded::COMPANIONS, req)
+                .await
+            {
+                Ok(applied) => ClusterGuardedReply::Applied {
+                    applied,
+                    companions: Some(src.config.load().companion.clone()),
+                },
+                Err(p) => ClusterGuardedReply::refused(p),
+            }
+        }
+    };
+    serde_json::to_vec(&reply).map_err(|e| e.to_string())
+}
+
+/// The primary's side of `KIND_GUARDED` without the cluster handshake, for the tests.
+#[cfg(test)]
+pub(crate) async fn run_cluster_guarded_for_test(
+    src: &Arc<Sources>,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    run_cluster_guarded(src, body).await
+}
+
 #[cfg(test)]
 pub(crate) fn code_from_wire_for_test(code: Option<&str>) -> Code {
     code_from_wire(code)
@@ -2349,11 +2757,13 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         records_to_put.push((lower, recs));
     }
 
+    crate::api_backend::refuse_unadopted(src, &state)?;
+    let plan_cfg = crate::api_backend::plan_files(src);
     let previous_ids: BTreeSet<String> =
         entries.companions.iter().map(|(k, _)| k.clone()).collect();
     entries.companions = api_companions.clone();
 
-    let merged = crate::managed::merge_on(&file_cfg, &file_cfg, &entries)
+    let merged = crate::managed::merge_on(&plan_cfg, &file_cfg, &entries)
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
 
     // Check managed name collisions against zones, records, and node hosts.
@@ -2387,6 +2797,34 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     let now = u64::try_from(unix_now_i64()).unwrap_or(0);
     let next_ids: BTreeSet<String> = api_companions.iter().map(|(k, _)| k.clone()).collect();
     let to_delete_companions: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
+
+    // Snapshot rows we are about to overwrite/delete so a failed reload rolls state.db back cleanly.
+    let touched_records: BTreeSet<String> = records_to_delete
+        .iter()
+        .chain(records_to_put.iter().map(|(n, _)| n))
+        .cloned()
+        .collect();
+    let prev_records: Vec<(String, Option<String>)> = touched_records
+        .iter()
+        .map(|n| {
+            let body = state
+                .managed(crate::managed::RECORD)
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.name == *n).map(|r| r.body));
+            (n.clone(), body)
+        })
+        .collect();
+    let prev_companions: Vec<(String, Option<String>)> = to_delete_companions
+        .iter()
+        .chain(api_companions.iter().map(|(id, _)| id))
+        .map(|id| {
+            let body = state
+                .managed(crate::managed::COMPANION)
+                .ok()
+                .and_then(|rows| rows.into_iter().find(|r| r.name == *id).map(|r| r.body));
+            (id.clone(), body)
+        })
+        .collect();
 
     let state_write = Arc::clone(&state);
     let by_write = by.clone();
@@ -2432,6 +2870,60 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
     .await
     .map_err(|e| Problem::internal(format!("companion write worker failed: {e}")))??;
 
+    // Trigger live reload so policy, device_dns, and companion probe thread update immediately.
+    let (tx, rx) = oneshot::channel();
+    let reloaded = if src.reload.send(tx).await.is_ok() {
+        rx.await.unwrap_or(false)
+    } else {
+        false
+    };
+    if !reloaded {
+        let state_rb = Arc::clone(&state);
+        let by_rb = by.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for (rec_name, body) in prev_records {
+                match body {
+                    Some(json) => {
+                        let _ = state_rb.put_managed(
+                            crate::managed::RECORD,
+                            &rec_name,
+                            &json,
+                            None,
+                            None,
+                            now,
+                            &by_rb,
+                        );
+                    }
+                    None => {
+                        let _ = state_rb.delete_managed(crate::managed::RECORD, &rec_name, None);
+                    }
+                }
+            }
+            for (id, body) in prev_companions {
+                match body {
+                    Some(json) => {
+                        let _ = state_rb.put_managed(
+                            crate::managed::COMPANION,
+                            &id,
+                            &json,
+                            None,
+                            None,
+                            now,
+                            &by_rb,
+                        );
+                    }
+                    None => {
+                        let _ = state_rb.delete_managed(crate::managed::COMPANION, &id, None);
+                    }
+                }
+            }
+        })
+        .await;
+        return Err(Problem::internal(
+            "configuration reload failed; companion change rolled back",
+        ));
+    }
+
     // REQ: API-906 (T31.21) — ensure cluster `registry_id` exists on first companion registration,
     // keep companion token scopes in sync, tombstone removed companions (30d `companion_removed`),
     // and send empty `revoke` hints when `Self` changes.
@@ -2442,19 +2934,25 @@ async fn apply_local_write(src: &Arc<Sources>, write: Write, by: String) -> Resu
         for id in &to_delete_companions {
             let _ = auth.tombstone_companion_token(id, now);
         }
-        for (id, comp) in &api_companions {
-            let scopes: Vec<String> = comp.scopes.iter().map(|s| s.as_str().to_owned()).collect();
-            let _ = auth.update_companion_token_scopes(id, &scopes);
-        }
+        let policies = merged
+            .companion
+            .iter()
+            .map(|c| {
+                (
+                    c.id.to_string(),
+                    wrendns_api::auth::CompanionTokenPolicy {
+                        enabled: c.enabled,
+                        scopes: c.scopes.iter().map(|s| s.as_str().to_owned()).collect(),
+                    },
+                )
+            })
+            .collect();
+        let _ = auth.sync_companion_tokens(policies);
     }
 
-    // Trigger live reload so policy, device_dns, and companion probe thread update immediately.
-    let (tx, rx) = oneshot::channel();
-    if src.reload.send(tx).await.is_ok() {
-        let _ = rx.await;
-    }
     let member_ips = member_ips_of(src);
-    src.companions.send_revoke_hints(&merged, &member_ips);
+    let after_cfg = src.config.load_full();
+    src.companions.send_revoke_hints(&after_cfg, &member_ips);
     Ok(())
 }
 
@@ -2491,12 +2989,13 @@ pub(crate) async fn patch_companion(
     .await?;
     let snaps = src.companions.snapshots();
     let node = crate::http::node_name(&src.config.load());
-    Ok(entry_from_config(
-        &updated,
-        snaps.get(updated.id.as_str()),
-        &node,
-        true,
-    ))
+    let mut entry = entry_from_config(&updated, snaps.get(updated.id.as_str()), &node, true);
+    let tok_state = src
+        .auth
+        .get()
+        .and_then(|a| a.companion_token_states().get(updated.id.as_str()).copied());
+    apply_pairing_state(&mut entry, updated.enabled, tok_state, true);
+    Ok(entry)
 }
 
 /// Applies `DELETE /api/v1/companions/{id}?keepRecord=<bool>` to the cluster configuration (P3).

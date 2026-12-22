@@ -337,6 +337,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::SLO,
     managed::PROBE,
     managed::UPSTREAM_CHECK,
+    managed::COMPANION,
 ];
 
 /// REQ: CLU-015 (T24.40, ADR-1019) — the shared kinds that need no adoption from a served version,
@@ -783,6 +784,15 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DHCP_RESERVATION, &r.name(), b);
         }
     }
+    // REQ: API-906, CLU-015 (#399) — companions absent from the node's own files.
+    for c in &served.companion {
+        if own.companion.iter().any(|o| o.id == c.id) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(c) {
+            push(&mut out, managed::COMPANION, c.id.as_str(), b);
+        }
+    }
     // Sections the API replaces whole.
     macro_rules! whole {
         ($kind:expr, $a:expr, $b:expr) => {
@@ -943,7 +953,99 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
                 cfg.local = own.local.clone();
                 cfg.local.hosts_files = hosts_files;
             }
+            managed::COMPANION => {
+                cfg.companion.retain(|c| c.id.as_str() != e.name);
+                if let Some(o) = own.companion.iter().find(|c| c.id.as_str() == e.name) {
+                    cfg.companion.push(o.clone());
+                }
+            }
             _ => {}
         }
     }
+}
+
+/// REQ: API-906, CLU-015 (#399) — adopts `[[companion]]` entries missing from an already-promoted
+/// primary's `node-managed.json` blob (written before `COMPANION` joined `SHARED_KINDS`) into
+/// `state.db` once per blob without overwriting edits already saved in `state.db`. Returns every
+/// adopted companion entry (plus any companion IDs already held in `state.db`) so [`strip`]
+/// removes them from the inherited config and `state.db` becomes the sole source of truth.
+pub(crate) fn adopt_missing_companions(
+    state_path: &Path,
+    hash: &str,
+    seq: u64,
+    served: &Config,
+    own: &Config,
+) -> Option<Vec<Entry>> {
+    let derived: Vec<Entry> = served
+        .companion
+        .iter()
+        .filter(|c| !own.companion.iter().any(|o| o.id == c.id))
+        .filter_map(|c| {
+            let body = serde_json::to_value(c).ok()?;
+            Some(Entry {
+                kind: managed::COMPANION.to_owned(),
+                name: c.id.to_string(),
+                body,
+            })
+        })
+        .collect();
+    let state = State::open(state_path).ok()?;
+    let marker = format!("companions-seeded:{hash}");
+    let record = format!("adopted-companions:{hash}");
+    let done = state.meta_get(&marker).ok().flatten().as_deref() == Some("1");
+    let mut adopted: Vec<Entry> = if done {
+        state
+            .meta_get(&record)
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or(derived)
+    } else if derived.is_empty() {
+        Vec::new()
+    } else {
+        let now = now_secs();
+        let by = format!("adopted:{seq}");
+        for e in &derived {
+            if !held(&state, managed::COMPANION, &e.name)
+                && let Ok(json) = serde_json::to_string(&e.body)
+                && let Err(err) =
+                    state.put_managed(managed::COMPANION, &e.name, &json, None, None, now, &by)
+            {
+                warn!("cannot adopt companion `{}`: {err}", e.name);
+                return None;
+            }
+        }
+        let Ok(json) = serde_json::to_string(&derived) else {
+            return None;
+        };
+        if let Err(err) = state.meta_set(&record, Some(&json)) {
+            warn!("cannot record adopted companions: {err}");
+            return None;
+        }
+        if let Err(err) = state.meta_set(&marker, Some("1")) {
+            warn!("cannot mark adopted companions: {err}");
+            return None;
+        }
+        info!(
+            companions = derived.len(),
+            "adopted pre-promotion companions into state.db"
+        );
+        derived
+    };
+    // Also strip any companion row already held in `state.db` (for example an edit written before
+    // this upgrade, which previously lost to the inherited manifest in `merge_on`).
+    if let Ok(rows) = state.managed(managed::COMPANION) {
+        for r in rows {
+            if !adopted.iter().any(|e| e.name == r.name)
+                && !own.companion.iter().any(|o| o.id.as_str() == r.name)
+            {
+                adopted.push(Entry {
+                    kind: managed::COMPANION.to_owned(),
+                    name: r.name,
+                    body: serde_json::Value::Null,
+                });
+            }
+        }
+    }
+    Some(adopted)
 }

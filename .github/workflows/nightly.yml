@@ -292,6 +292,7 @@ jobs:
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body-file catalog-report.md
           else
+            gh label create catalog --description "Content-category catalog maintenance" --color fbca04 --force >/dev/null 2>&1 || true
             gh issue create --title "Content-category catalog: a source needs attention" --label catalog --body-file catalog-report.md
           fi
 

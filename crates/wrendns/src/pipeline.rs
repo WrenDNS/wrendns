@@ -614,7 +614,7 @@ pub(crate) struct Dynamic {
 #[derive(Debug)]
 pub(crate) struct Pipeline {
     settings: Settings,
-    cache: Arc<Cache>,
+    pub(crate) cache: Arc<Cache>,
     /// Routing and policy, swapped atomically on reload (OPS-009); readers never lock.
     state: ArcSwap<Dynamic>,
     /// The filter, swapped atomically whenever a snapshot is compiled or indexed (FLT-004).
