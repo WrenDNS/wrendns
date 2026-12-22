@@ -68,16 +68,15 @@ test('agt_904 an admin turns the assistant on with a monthly cap', async () => {
   expect(v.settings.monthly_cap_usd).toBe(12);
   expect(v.dailyBudgetEffectiveUsd).toBeCloseTo(2.4);
   await expect(card().getByTestId('assistant-daily')).toHaveAttribute('placeholder', /2\.40/);
-  await expect(card().getByTestId('assistant-usage')).toContainText('spent on this node since it started, of $12.00');
-  // Until the cluster-wide count lands, the card says the caps are counted per node.
-  await expect(card().getByTestId('assistant-per-node')).toContainText('on each node separately');
+  await expect(card().getByTestId('assistant-usage')).toContainText('spent this month, of $12.00');
+  await expect(card().getByTestId('assistant-per-node')).toHaveCount(0);
 });
 
 test('agt_904 the card has its help topic', async () => {
   await page.goto('/#/settings?tab=assistant');
   await card().getByRole('button', { name: 'Help: Set up the troubleshooting assistant' }).click();
   await expect(page.getByTestId('help-panel')).toContainText('assistant.anthropic_key');
-  await expect(page.getByTestId('help-panel')).toContainText('counted on each node separately');
+  await expect(page.getByTestId('help-panel')).toContainText('survives a restart and a promotion');
   await page.keyboard.press('Escape');
 });
 
@@ -228,7 +227,7 @@ test('agt_904 the usage view shows each person, the allowance and a stale table'
   await mockView(v);
   await page.goto('/#/');
   await page.goto('/#/settings?tab=assistant');
-  await expect(card().getByTestId('assistant-usage')).toContainText('$3.50 spent on this node since it started, of $10.00');
+  await expect(card().getByTestId('assistant-usage')).toContainText('$3.50 spent this month, of $10.00');
   await expect(card().getByTestId('assistant-usage')).toContainText('$0.4000 reserved by running calls');
   await expect(card().getByTestId('assistant-allowance')).toContainText('local allowance');
   await expect(card().getByTestId('assistant-today')).toContainText('0.7500');

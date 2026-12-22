@@ -977,6 +977,7 @@ pub const ORDER_KINDS: &[&str] = &[
     "cloud.binding.slug_moved",
     "cloud.cert.relay",
     "cloud.needs_new_key",
+    "assistant.ledger",
 ];
 
 /// Whether `kind` is one of the [`ORDER_KINDS`].

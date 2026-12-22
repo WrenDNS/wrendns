@@ -1706,6 +1706,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         cloud: Arc::default(),
         platform: Arc::default(),
         companions: Arc::default(),
+        assistant_books: std::sync::OnceLock::new(),
     });
     // REQ: OBS-902, OPS-014 (T26.11) - licensed GeoIP providers read keys from the secret store.
     sources.geoip.set_secrets(Arc::clone(&sources.secrets));

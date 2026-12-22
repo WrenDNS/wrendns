@@ -255,13 +255,8 @@
     </div>
 
     <h4>Usage</h4>
-    <div class="notice warn small" role="note" data-testid="assistant-per-node">
-      For now the monthly cap and each person's daily budget are counted on each node separately, in memory: every node
-      may spend up to the cap, and a restart (an upgrade too) starts its count again. Until the cluster-wide count lands,
-      set a spend limit in the Anthropic Console as the cap that holds.
-    </div>
     <p class="small" data-testid="assistant-usage">
-      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent on this node since it started, of
+      {view.status.usage.month}: {usd(view.status.usage.monthSpentUsd)} spent this month, of
       {txt(draft.monthly_cap_usd) ? usd(Number(draft.monthly_cap_usd)) : 'no cap'}{#if view.status.usage.monthReservedUsd > 0},
         {usd(view.status.usage.monthReservedUsd)} reserved by running calls{/if}.
       {#if view.status.usage.allowanceInUse}

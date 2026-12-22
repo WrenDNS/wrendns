@@ -686,6 +686,23 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::companion_keys::handle_keys_rpc(&src);
             }
+            if kind == crate::assistant::cluster_ledger::KIND_LEDGER {
+                // REQ: AGT-904, CLU-004 (T59.2(b)) — primary ledger mutations (`reserve`,
+                // `settle`, `release`, allowance report). Full members only.
+                if ephemeral || cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("witness and ephemeral nodes hold no assistant ledger".into());
+                }
+                return crate::assistant::cluster_ledger::handle_ledger(src, cluster, peer, body)
+                    .await;
+            }
+            if kind == crate::assistant::cluster_ledger::KIND_USAGE {
+                // REQ: AGT-904, CLU-004 (T59.2(b)) — live primary ledger snapshot read.
+                if ephemeral || cluster.is_ephemeral() || cluster.identity.meta.witness {
+                    return Err("witness and ephemeral nodes hold no assistant ledger".into());
+                }
+                return crate::assistant::cluster_ledger::handle_usage(src, cluster, peer, body)
+                    .await;
+            }
             if kind == crate::secrets::sync::KIND_FETCH {
                 // REQ: CLU-015 (ADR-903 §6) — a full member reads this node's stored secrets (the
                 // primary's rows, or a replica's for the primary's reverse heal). Over mTLS only.
@@ -4413,10 +4430,17 @@ impl Backend for Federated {
     fn secrets_over_http_allowed(&self) -> bool {
         self.local.secrets_over_http_allowed()
     }
-    // REQ: AGT-904 (T59.2) — the price table and this node's books (its view of the primary's
-    // ledgers and its own local allowance).
-    fn assistant_status(&self) -> wrendns_api::assistant_api::AssistantStatus {
-        self.local.assistant_status()
+    // REQ: AGT-904 (T59.2(b)) — the price table and live cluster usage from the primary (falling
+    // back to the last replicated ledger snapshot when the primary is unreachable).
+    fn assistant_status(&self) -> BoxFuture<wrendns_api::assistant_api::AssistantStatus> {
+        let Some(src) = self.sources.as_ref().map(Arc::clone) else {
+            return self.local.assistant_status();
+        };
+        let cluster = Arc::clone(&self.cluster);
+        let now = i64::try_from(self.local.now_unix_seconds()).unwrap_or(i64::MAX);
+        Box::pin(crate::assistant::cluster_ledger::federated_status(
+            src, cluster, now,
+        ))
     }
     // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded actions run on this
     // node's local cloud runtime (which enforces primary/member authority itself).
@@ -5172,6 +5196,7 @@ mod bounded_tests {
             wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED,
             wrendns_cluster::wire::CLOUD_CERT_RELAY,
             wrendns_cluster::wire::CLOUD_NEEDS_NEW_KEY,
+            crate::assistant::cluster_ledger::KIND_LEDGER,
         ];
         for k in orders {
             assert!(is_order_kind(k), "{k} is not in ORDER_KINDS");
@@ -5187,6 +5212,7 @@ mod bounded_tests {
             crate::companion_keys::KIND_KEYS,
             crate::secrets::sync::KIND_FETCH,
             crate::cmdb::replication::KIND_FETCH,
+            crate::assistant::cluster_ledger::KIND_USAGE,
             wrendns_cluster::wire::CLOUD_BINDING_FETCH,
             wrendns_cluster::wire::CLOUD_KEY_QUERY,
         ] {

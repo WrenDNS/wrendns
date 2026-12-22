@@ -55,8 +55,12 @@ pub(crate) const fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// How long an open reservation may sit before it is reaped as spent (twice the 5-minute turn
+/// deadline, design sections 9 and 10.4).
+pub(crate) const RESERVATION_TTL_SECS: i64 = 600;
+
 /// The caps a reservation is checked against, in nano-dollars.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Caps {
     pub month: u64,
     pub day: u64,
@@ -89,7 +93,7 @@ pub(crate) fn usd_to_nanos(usd: f64) -> u64 {
 }
 
 /// Which cap refused a call, how much was spent of it, and when it resets (Unix seconds).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "which")]
 pub(crate) enum Refusal {
     Month {
@@ -127,6 +131,31 @@ struct Open {
     amount: u64,
     month: String,
     day: String,
+    #[serde(default)]
+    created_at: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    node: String,
+}
+
+/// Cumulative local-allowance spending a replica reports back to the primary once reachable again
+/// (design section 6.6). High-water marks on the primary make repeated reports idempotent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AllowanceReport {
+    pub month: String,
+    pub month_spent: u64,
+    pub day: String,
+    #[serde(default)]
+    pub day_spent: BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ReportedAllowance {
+    month: String,
+    month_spent: u64,
+    day: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    day_spent: BTreeMap<String, u64>,
 }
 
 /// The month's ledger and each person's day. Kept by the primary (design section 6.6).
@@ -138,10 +167,12 @@ pub(crate) struct Ledger {
     days: BTreeMap<String, Day>,
     open: BTreeMap<u64, Open>,
     next_id: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reported_allowance: BTreeMap<String, ReportedAllowance>,
 }
 
 /// What the usage view shows of a ledger, in nano-dollars.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Snapshot {
     pub month: String,
@@ -159,7 +190,13 @@ impl Ledger {
         if self.month != cal.month {
             self.month.clone_from(&cal.month);
             self.month_spent = 0;
+            self.reported_allowance.retain(|_, r| r.month == cal.month);
         }
+    }
+
+    fn prune(&mut self, cal: &Calendar) {
+        self.days.retain(|_, d| d.date == cal.day || d.reserved > 0);
+        self.reported_allowance.retain(|_, r| r.month == cal.month);
     }
 
     /// A new day starts the person's spending at zero. `reserved` is kept, as the month's is: a
@@ -174,16 +211,143 @@ impl Ledger {
         d
     }
 
-    /// Reserves `amount` for `person`; refused (nothing reserved) when the month's or the
-    /// person's day cap would be passed.
-    pub(crate) fn reserve(
+    /// Settles every open reservation older than [`RESERVATION_TTL_SECS`] at its full amount,
+    /// returning whether any reservation was reaped.
+    pub(crate) fn reap_stale(&mut self, now: i64) -> bool {
+        let expired: Vec<u64> = self
+            .open
+            .iter()
+            .filter(|(_, o)| {
+                o.created_at > 0 && now.saturating_sub(o.created_at) >= RESERVATION_TTL_SECS
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let cal = Calendar::at(now);
+        if expired.is_empty() {
+            self.prune(&cal);
+            return false;
+        }
+        self.roll(&cal);
+        for id in expired {
+            if let Some(o) = self.open.remove(&id) {
+                self.unreserve(&o);
+                if o.month == cal.month {
+                    self.month_spent = self.month_spent.saturating_add(o.amount);
+                }
+                if o.day == cal.day {
+                    let d = self.day_of(&o.person, &cal);
+                    d.spent = d.spent.saturating_add(o.amount);
+                }
+            }
+        }
+        self.prune(&cal);
+        true
+    }
+
+    /// Settles all open reservations at their full amount (used on startup reload and promotion
+    /// seeding, where no in-flight call can still settle them). Guarantees zero open reservations
+    /// and zero reserved balances afterwards.
+    pub(crate) fn settle_orphans(&mut self, now: i64) -> bool {
+        let cal = Calendar::at(now);
+        self.roll(&cal);
+        let open = std::mem::take(&mut self.open);
+        let changed = !open.is_empty()
+            || self.month_reserved > 0
+            || self.days.values().any(|d| d.reserved > 0);
+        for (_, o) in open {
+            if o.month == cal.month {
+                self.month_spent = self.month_spent.saturating_add(o.amount);
+            }
+            if o.day == cal.day {
+                let d = self.day_of(&o.person, &cal);
+                d.spent = d.spent.saturating_add(o.amount);
+            }
+        }
+        self.month_reserved = 0;
+        for d in self.days.values_mut() {
+            d.reserved = 0;
+        }
+        self.prune(&cal);
+        changed
+    }
+
+    /// Records a replica's cumulative local-allowance spending idempotently using per-node
+    /// high-water marks for the current UTC month and day. Returns whether any new spending was
+    /// added.
+    pub(crate) fn record_allowance_report(
+        &mut self,
+        now: i64,
+        node: &str,
+        report: &AllowanceReport,
+    ) -> bool {
+        let cal = Calendar::at(now);
+        self.roll(&cal);
+        if report.month != cal.month {
+            self.prune(&cal);
+            return false;
+        }
+        let prev = self.reported_allowance.get(node).cloned();
+        let prev_m = prev
+            .as_ref()
+            .filter(|p| p.month == cal.month)
+            .map_or(0, |p| p.month_spent);
+        let delta_m = report.month_spent.saturating_sub(prev_m);
+        let mut changed = delta_m > 0;
+        self.month_spent = self.month_spent.saturating_add(delta_m);
+
+        let mut next_day_map = if report.day == cal.day {
+            let prev_day_map = prev
+                .as_ref()
+                .filter(|p| p.month == cal.month && p.day == report.day)
+                .map(|p| &p.day_spent);
+            let mut merged = prev_day_map.cloned().unwrap_or_default();
+            for (person, &spent) in &report.day_spent {
+                let prev_d = prev_day_map
+                    .and_then(|m| m.get(person))
+                    .copied()
+                    .unwrap_or(0);
+                let delta_d = spent.saturating_sub(prev_d);
+                if delta_d > 0 {
+                    let d = self.day_of(person, &cal);
+                    d.spent = d.spent.saturating_add(delta_d);
+                    changed = true;
+                }
+                let entry = merged.entry(person.clone()).or_insert(0);
+                *entry = (*entry).max(spent);
+            }
+            Some(merged)
+        } else {
+            None
+        };
+
+        let entry = self.reported_allowance.entry(node.to_owned()).or_default();
+        if entry.month != cal.month {
+            entry.month.clone_from(&cal.month);
+            entry.month_spent = 0;
+            entry.day.clear();
+            entry.day_spent.clear();
+        }
+        entry.month_spent = entry.month_spent.max(report.month_spent);
+        if let Some(day_map) = next_day_map.take() {
+            entry.day.clone_from(&report.day);
+            entry.day_spent = day_map;
+        }
+        self.prune(&cal);
+        changed
+    }
+
+    /// Reserves `amount` for `person` on behalf of `node`; refused (nothing reserved) when the
+    /// month's or the person's day cap would be passed.
+    pub(crate) fn reserve_for(
         &mut self,
         now: i64,
         person: &str,
         amount: u64,
         caps: Caps,
+        node: &str,
     ) -> Result<u64, Refusal> {
         let cal = Calendar::at(now);
+        self.reap_stale(now);
         self.roll(&cal);
         let month_used = self.month_spent.saturating_add(self.month_reserved);
         if month_used.saturating_add(amount) > caps.month {
@@ -213,15 +377,31 @@ impl Ledger {
                 amount,
                 month: cal.month,
                 day: cal.day,
+                created_at: now,
+                node: node.to_owned(),
             },
         );
         Ok(id)
+    }
+
+    /// Reserves `amount` for `person`; refused (nothing reserved) when the month's or the
+    /// person's day cap would be passed.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn reserve(
+        &mut self,
+        now: i64,
+        person: &str,
+        amount: u64,
+        caps: Caps,
+    ) -> Result<u64, Refusal> {
+        self.reserve_for(now, person, amount, caps, "")
     }
 
     /// Closes a reservation: `Some(cost)` for a complete response (charged its real cost),
     /// `None` for a cut stream (charged the whole reservation). Returns what was charged; an
     /// unknown ID charges nothing.
     pub(crate) fn settle(&mut self, now: i64, id: u64, cost: Option<u64>) -> u64 {
+        self.reap_stale(now);
         let Some(o) = self.open.remove(&id) else {
             return 0;
         };
@@ -232,6 +412,7 @@ impl Ledger {
         self.month_spent = self.month_spent.saturating_add(charge);
         let d = self.day_of(&o.person, &cal);
         d.spent = d.spent.saturating_add(charge);
+        self.prune(&cal);
         charge
     }
 
@@ -318,6 +499,34 @@ impl Allowance {
 
     pub(crate) fn release(&mut self, id: u64) {
         self.ledger.release(id);
+    }
+
+    pub(crate) fn reap_stale(&mut self, now: i64) -> bool {
+        self.ledger.reap_stale(now)
+    }
+
+    pub(crate) fn settle_orphans(&mut self, now: i64) -> bool {
+        self.ledger.settle_orphans(now)
+    }
+
+    pub(crate) fn report(&self, now: i64) -> Option<AllowanceReport> {
+        let cal = Calendar::at(now);
+        if self.ledger.month != cal.month || self.ledger.month_spent == 0 {
+            return None;
+        }
+        let day_spent = self
+            .ledger
+            .days
+            .iter()
+            .filter(|(_, d)| d.date == cal.day && d.spent > 0)
+            .map(|(p, d)| (p.clone(), d.spent))
+            .collect();
+        Some(AllowanceReport {
+            month: cal.month,
+            month_spent: self.ledger.month_spent,
+            day: cal.day,
+            day_spent,
+        })
     }
 
     pub(crate) fn snapshot(&self, now: i64) -> Snapshot {
@@ -493,5 +702,88 @@ mod tests {
             ),
             "{r:?}"
         );
+    }
+
+    #[test]
+    fn agt_904_stale_reservations_reap_as_spent() {
+        let mut l = Ledger::default();
+        let a = l.reserve_for(NOW, "ann", DOLLAR, caps(), "node-a").unwrap();
+        let b = l
+            .reserve_for(
+                NOW + RESERVATION_TTL_SECS - 1,
+                "bob",
+                DOLLAR / 2,
+                caps(),
+                "node-b",
+            )
+            .unwrap();
+        assert!(!l.reap_stale(NOW + RESERVATION_TTL_SECS - 1));
+        assert!(l.reap_stale(NOW + RESERVATION_TTL_SECS));
+        let s = l.snapshot(NOW + RESERVATION_TTL_SECS);
+        assert_eq!(s.month_spent, DOLLAR, "expired reservation charged in full");
+        assert_eq!(s.month_reserved, DOLLAR / 2, "fresh reservation stays open");
+        assert_eq!(s.open_reservations, 1);
+        assert_eq!(s.today["ann"], DOLLAR);
+        // Late settle of reaped reservation charges nothing extra.
+        assert_eq!(l.settle(NOW + RESERVATION_TTL_SECS + 1, a, Some(1)), 0);
+        // Settling the fresh one works normally.
+        assert_eq!(
+            l.settle(NOW + RESERVATION_TTL_SECS + 1, b, Some(DOLLAR / 4)),
+            DOLLAR / 4
+        );
+        assert_eq!(l.snapshot(NOW + RESERVATION_TTL_SECS + 1).month_reserved, 0);
+    }
+
+    #[test]
+    fn agt_904_settle_orphans_charges_open_and_clears_reserved() {
+        let mut l = Ledger::default();
+        let _a = l.reserve_for(NOW, "ann", DOLLAR, caps(), "node-a").unwrap();
+        let _b = l
+            .reserve_for(NOW, "bob", DOLLAR / 2, caps(), "node-b")
+            .unwrap();
+        assert!(l.settle_orphans(NOW + 5));
+        assert!(!l.settle_orphans(NOW + 6), "second call is a no-op");
+        let s = l.snapshot(NOW + 6);
+        assert_eq!(s.month_spent, DOLLAR + DOLLAR / 2);
+        assert_eq!(s.month_reserved, 0);
+        assert_eq!(s.open_reservations, 0);
+        assert_eq!(s.today["ann"], DOLLAR);
+        assert_eq!(s.today["bob"], DOLLAR / 2);
+    }
+
+    #[test]
+    fn agt_904_allowance_report_is_idempotent_and_tracks_deltas() {
+        let mut al = Allowance::default();
+        let id1 = al.reserve(NOW, "ann", DOLLAR / 2, caps()).unwrap();
+        al.settle(NOW, id1, Some(DOLLAR / 2));
+        let r1 = al.report(NOW).unwrap();
+
+        let mut primary = Ledger::default();
+        assert!(primary.record_allowance_report(NOW, "node-b", &r1));
+        assert!(
+            !primary.record_allowance_report(NOW, "node-b", &r1),
+            "replayed report adds nothing"
+        );
+        let s = primary.snapshot(NOW);
+        assert_eq!(s.month_spent, DOLLAR / 2);
+        assert_eq!(s.today["ann"], DOLLAR / 2);
+
+        // Additional spend on the same node adds only the delta.
+        let id2 = al.reserve(NOW, "bob", DOLLAR / 4, caps()).unwrap();
+        al.settle(NOW, id2, Some(DOLLAR / 4));
+        let r2 = al.report(NOW).unwrap();
+        assert!(primary.record_allowance_report(NOW, "node-b", &r2));
+        let s2 = primary.snapshot(NOW);
+        assert_eq!(s2.month_spent, DOLLAR / 2 + DOLLAR / 4);
+        assert_eq!(s2.today["ann"], DOLLAR / 2);
+        assert_eq!(s2.today["bob"], DOLLAR / 4);
+
+        // Replay of the older report never lowers high-water marks.
+        assert!(!primary.record_allowance_report(NOW, "node-b", &r1));
+        assert_eq!(primary.snapshot(NOW).month_spent, DOLLAR / 2 + DOLLAR / 4);
+
+        // Different month report is ignored.
+        let next_month = Calendar::at(NOW).month_ends + 10;
+        assert!(!primary.record_allowance_report(next_month, "node-b", &r2));
     }
 }

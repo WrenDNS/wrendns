@@ -1331,9 +1331,10 @@ pub trait Backend: Send + Sync + 'static {
     /// credential fields; on a replica, the primary's list when it answers. Called on a blocking
     /// thread.
     /// REQ: AGT-904 (T59.2, design section 9) — the assistant's price table and ledgers, for the
-    /// settings card and the usage view. Called on a blocking thread.
-    fn assistant_status(&self) -> assistant_api::AssistantStatus {
-        assistant_api::AssistantStatus::default()
+    /// settings card and the usage view. On a replica, queries the primary live and falls back
+    /// to the last replicated snapshot when unreachable.
+    fn assistant_status(&self) -> BoxFuture<assistant_api::AssistantStatus> {
+        Box::pin(async { assistant_api::AssistantStatus::default() })
     }
     fn secrets_status(&self) -> Result<secrets_api::SecretsStatus, Problem> {
         Err(Problem::unavailable(
