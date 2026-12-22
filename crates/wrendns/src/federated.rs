@@ -1830,15 +1830,36 @@ impl Federated {
             missing.dedup();
         }
         let mut pages = Vec::new();
+        let mut bad_peers = Vec::new();
         for (peer, body) in answered {
-            if let Ok(page) = serde_json::from_slice::<QueryPage>(&body) {
-                pages.push(NodePage {
-                    label: self.label_of(&peer),
-                    node: peer,
-                    page,
-                    asked: limit,
-                });
+            match serde_json::from_slice::<QueryPage>(&body) {
+                Ok(page)
+                    if page
+                        .next_cursor
+                        .as_deref()
+                        .is_none_or(federation::is_valid_forward_node_cursor) =>
+                {
+                    pages.push(NodePage {
+                        label: self.label_of(&peer),
+                        node: peer,
+                        page,
+                        asked: limit,
+                    });
+                }
+                _ => {
+                    tracing::warn!(
+                        peer,
+                        "ignoring peer forward page with invalid response or nextCursor"
+                    );
+                    bad_peers.push(self.label_of(&peer));
+                }
             }
+        }
+        if !bad_peers.is_empty() {
+            let mut missing = self.missing.lock().unwrap_or_else(PoisonError::into_inner);
+            missing.extend(bad_peers);
+            missing.sort();
+            missing.dedup();
         }
         let me = self.cluster.identity.meta.node_id.clone();
         let mut local_error = None;

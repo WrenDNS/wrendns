@@ -373,24 +373,58 @@ pub struct ForwardBounds {
     pub nodes: BTreeMap<String, String>,
 }
 
-/// Decodes and validates a forward cursor (`fwd:<base64url>`).
-#[must_use]
-pub fn decode_forward_cursor(c: &str) -> Option<ForwardBounds> {
+fn is_valid_qlog_cursor(s: &str) -> bool {
+    if s.is_empty() || s.len() > MAX_FORWARD_NODE_CURSOR_BYTES {
+        return false;
+    }
+    let mut it = s.split('.');
+    let valid = it.next().and_then(|v| v.parse::<u64>().ok()).is_some()
+        && it.next().and_then(|v| v.parse::<u16>().ok()).is_some()
+        && it.next().and_then(|v| v.parse::<u32>().ok()).is_some()
+        && it.next().and_then(|v| v.parse::<u32>().ok()).is_some()
+        && it.next().and_then(|v| v.parse::<u32>().ok()).is_some();
+    valid && it.next().is_none()
+}
+
+fn decode_forward_cursor_depth(c: &str, max_nest: u8) -> Option<ForwardBounds> {
     let body = c.strip_prefix(FORWARD_CURSOR_PREFIX)?;
     let bytes = data_encoding_base64url(body)?;
     if bytes.len() > MAX_FORWARD_CURSOR_BYTES {
         return None;
     }
     let bounds: ForwardBounds = serde_json::from_slice(&bytes).ok()?;
-    if bounds.nodes.len() > MAX_FORWARD_CURSOR_NODES
-        || bounds
-            .nodes
-            .values()
-            .any(|v| v.is_empty() || v.len() > MAX_FORWARD_NODE_CURSOR_BYTES)
-    {
+    if bounds.nodes.len() > MAX_FORWARD_CURSOR_NODES {
         return None;
     }
+    for v in bounds.nodes.values() {
+        if v.is_empty() || v.len() > MAX_FORWARD_NODE_CURSOR_BYTES {
+            return None;
+        }
+        let ok = if max_nest > 0 && v.starts_with(FORWARD_CURSOR_PREFIX) {
+            decode_forward_cursor_depth(v, max_nest - 1).is_some()
+        } else {
+            is_valid_qlog_cursor(v)
+        };
+        if !ok {
+            return None;
+        }
+    }
     Some(bounds)
+}
+
+/// Validates a single peer's forward watermark (either a raw `qlog::Cursor` or a bounded nested
+/// `fwd:` cursor for a peer holding shipped logs).
+#[must_use]
+pub fn is_valid_forward_node_cursor(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_FORWARD_NODE_CURSOR_BYTES
+        && (is_valid_qlog_cursor(s) || decode_forward_cursor_depth(s, 0).is_some())
+}
+
+/// Decodes and validates a forward cursor (`fwd:<base64url>`).
+#[must_use]
+pub fn decode_forward_cursor(c: &str) -> Option<ForwardBounds> {
+    decode_forward_cursor_depth(c, 1)
 }
 
 /// Encodes forward bounds as an opaque `fwd:<base64url>` cursor string.
@@ -400,75 +434,99 @@ pub fn encode_forward_cursor(b: &ForwardBounds) -> String {
     format!("{FORWARD_CURSOR_PREFIX}{}", base64url(&json))
 }
 
-/// REQ: OBS-003, CLU-002 (#202) — merges forward (`order=asc`) pages oldest first and advances
-/// each answering node's watermark only across rows actually returned in this page. Unreachable
-/// nodes absent from `pages` keep their previous watermark untouched in `prev`.
+struct NodeStream {
+    had_more: bool,
+    tip: Option<String>,
+    queue: std::collections::VecDeque<QueryRow>,
+}
+
+/// REQ: OBS-003, CLU-002 (#202) — merges forward (`order=asc`) pages via a position-preserving
+/// k-way merge so each node's rows are always consumed as a strict prefix of its returned
+/// position order (even when blocks overlap in time from late events). Unreachable nodes absent
+/// from `pages` keep their previous watermark untouched in `prev`.
+#[allow(clippy::too_many_lines)] // k-way merge plus nested/plain watermark advancement
 pub fn merge_queries_forward(
     pages: Vec<NodePage>,
     limit: usize,
     prev: &ForwardBounds,
 ) -> QueryPage {
     let mut bounds = prev.clone();
-    let mut rows: Vec<(String, QueryRow)> = Vec::new();
     let mut scanned = ScanStats::default();
-    let mut meta: BTreeMap<String, (usize, bool, Option<String>)> = BTreeMap::new();
+    let mut streams: BTreeMap<String, NodeStream> = BTreeMap::new();
     let client_truncated = pages.iter().any(|p| p.page.client_truncated);
     for p in pages {
         scanned.segments += p.page.scanned.segments;
         scanned.blocks_read += p.page.scanned.blocks_read;
         scanned.blocks_total += p.page.scanned.blocks_total;
         scanned.rows_scanned += p.page.scanned.rows_scanned;
-        meta.insert(
-            p.node.clone(),
-            (
-                p.page.items.len(),
-                p.page.has_more.unwrap_or(false),
-                p.page.next_cursor,
-            ),
+        let label = p.label;
+        let queue = p
+            .page
+            .items
+            .into_iter()
+            .map(|mut r| {
+                if r.node.is_none() && !label.is_empty() {
+                    r.node = Some(label.clone());
+                }
+                r
+            })
+            .collect();
+        streams.insert(
+            p.node,
+            NodeStream {
+                had_more: p.page.has_more.unwrap_or(false),
+                tip: p.page.next_cursor,
+                queue,
+            },
         );
-        for mut r in p.page.items {
-            if r.node.is_none() && !p.label.is_empty() {
-                r.node = Some(p.label.clone());
-            }
-            rows.push((p.node.clone(), r));
+    }
+    let mut picked: Vec<(String, QueryRow)> = Vec::new();
+    while picked.len() < limit {
+        let next_key = streams
+            .iter()
+            .filter_map(|(k, s)| s.queue.front().map(|r| (k, r)))
+            .min_by(|(ka, ra), (kb, rb)| {
+                ra.ts_unix_micros
+                    .cmp(&rb.ts_unix_micros)
+                    .then_with(|| ka.cmp(kb))
+                    .then_with(|| ra.id.cmp(&rb.id))
+            })
+            .map(|(k, _)| k.clone());
+        let Some(key) = next_key else {
+            break;
+        };
+        if let Some(row) = streams.get_mut(&key).and_then(|s| s.queue.pop_front()) {
+            picked.push((key, row));
         }
     }
-    rows.sort_by(|a, b| {
-        a.1.ts_unix_micros
-            .cmp(&b.1.ts_unix_micros)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.1.id.cmp(&b.1.id))
-    });
-    let truncated = rows.len() > limit;
-    rows.truncate(limit);
-    let mut merged_has_more = truncated || meta.values().any(|(_, hm, _)| *hm);
-    for (node_key, (returned_k, _had_more, node_tip)) in &meta {
-        let taken: Vec<&QueryRow> = rows
+    let mut merged_has_more = streams.values().any(|s| !s.queue.is_empty() || s.had_more);
+    for (node_key, stream) in &streams {
+        let taken: Vec<&QueryRow> = picked
             .iter()
             .filter(|(k, _)| k == node_key)
             .map(|(_, r)| r)
             .collect();
-        if taken.len() < *returned_k {
+        if !stream.queue.is_empty() {
             merged_has_more = true;
             if !taken.is_empty() {
                 let is_nested = prev
                     .nodes
                     .get(node_key)
                     .is_some_and(|t| t.starts_with(FORWARD_CURSOR_PREFIX))
-                    || node_tip
+                    || stream
+                        .tip
                         .as_deref()
-                        .is_some_and(|t| t.starts_with(FORWARD_CURSOR_PREFIX));
+                        .is_some_and(|t| decode_forward_cursor_depth(t, 0).is_some());
                 if is_nested {
                     let mut inner = prev
                         .nodes
                         .get(node_key)
-                        .filter(|t| t.starts_with(FORWARD_CURSOR_PREFIX))
-                        .and_then(|t| decode_forward_cursor(t))
+                        .and_then(|t| decode_forward_cursor_depth(t, 0))
                         .or_else(|| {
-                            node_tip
+                            stream
+                                .tip
                                 .as_deref()
-                                .filter(|t| t.starts_with(FORWARD_CURSOR_PREFIX))
-                                .and_then(decode_forward_cursor)
+                                .and_then(|t| decode_forward_cursor_depth(t, 0))
                                 .map(|b| ForwardBounds {
                                     start_us: b.start_us,
                                     nodes: BTreeMap::new(),
@@ -480,27 +538,32 @@ pub fn merge_queries_forward(
                             r.id.as_deref()
                                 .and_then(|id| id.strip_prefix(node_key)?.strip_prefix(':'))
                                 .and_then(|s| s.rsplit_once(':'))
+                            && is_valid_qlog_cursor(local_pos)
                         {
                             inner.nodes.insert(src_key.to_owned(), local_pos.to_owned());
                         }
                     }
-                    bounds
-                        .nodes
-                        .insert(node_key.clone(), encode_forward_cursor(&inner));
+                    let encoded = encode_forward_cursor(&inner);
+                    if encoded.len() <= MAX_FORWARD_NODE_CURSOR_BYTES {
+                        bounds.nodes.insert(node_key.clone(), encoded);
+                    }
                 } else if let Some(last_pos) = taken
                     .last()
                     .and_then(|r| r.id.as_deref())
                     .and_then(|id| id.rsplit_once(':').map(|(_, pos)| pos).or(Some(id)))
+                    .filter(|pos| is_valid_qlog_cursor(pos))
                 {
                     bounds.nodes.insert(node_key.clone(), last_pos.to_owned());
                 }
             }
-        } else if let Some(tip) = node_tip {
-            bounds.nodes.insert(node_key.clone(), tip.clone());
+        } else if let Some(tip) = stream.tip.as_deref()
+            && is_valid_forward_node_cursor(tip)
+        {
+            bounds.nodes.insert(node_key.clone(), tip.to_owned());
         }
     }
     QueryPage {
-        items: rows.into_iter().map(|(_, r)| r).collect(),
+        items: picked.into_iter().map(|(_, r)| r).collect(),
         next_cursor: Some(encode_forward_cursor(&bounds)),
         has_more: Some(merged_has_more),
         scanned,
@@ -1154,5 +1217,167 @@ mod tests {
             outer.nodes.get("node-b").map(String::as_str),
             Some("10.2.0.0.0")
         );
+    }
+
+    // REQ: OBS-003, CLU-002 (#202) — when a node's blocks overlap in time (late events), the
+    // k-way merge consumes each node strictly in its returned position order so truncation never
+    // drops or duplicates rows.
+    #[test]
+    fn clu_002_forward_cursor_overlapping_blocks_no_drops_no_dups() {
+        let frow = |node: &str, pos: &str, ts: u64, name: &str| {
+            let mut r = row(ts, name);
+            r.id = Some(format!("{node}:{pos}"));
+            r
+        };
+        let fpage = |rows: Vec<QueryRow>, tip: Option<&str>, has_more: bool| QueryPage {
+            items: rows,
+            next_cursor: tip.map(str::to_owned),
+            has_more: Some(has_more),
+            scanned: ScanStats::default(),
+            missing_nodes: Vec::new(),
+            client_truncated: false,
+            location_unavailable: None,
+        };
+        // Node a has a late event in block 1 (ts=200) after block 0 row 5 (ts=300).
+        let a_rows = vec![
+            frow("a", "10.0.0.0.5", 300, "a-b0r5"),
+            frow("a", "10.0.0.1.0", 200, "a-b1r0"),
+        ];
+        let b_rows = vec![frow("b", "10.1.0.0.0", 250, "b-b0r0")];
+        let prev = ForwardBounds {
+            start_us: 100,
+            nodes: BTreeMap::new(),
+        };
+
+        // Two-node merge at limit=2 takes b (250) and a's head (300), leaving a's block 1 row (200).
+        let p1 = merge_queries_forward(
+            vec![
+                NodePage {
+                    node: "a".into(),
+                    label: "a".into(),
+                    page: fpage(a_rows.clone(), Some("10.0.0.1.0"), false),
+                    asked: 2,
+                },
+                NodePage {
+                    node: "b".into(),
+                    label: "b".into(),
+                    page: fpage(b_rows, Some("10.1.0.0.0"), false),
+                    asked: 2,
+                },
+            ],
+            2,
+            &prev,
+        );
+        assert_eq!(
+            p1.items.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["b-b0r0", "a-b0r5"]
+        );
+        assert_eq!(p1.has_more, Some(true));
+        let b1 = decode_forward_cursor(p1.next_cursor.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            b1.nodes.get("a").map(String::as_str),
+            Some("10.0.0.0.5"),
+            "watermark stops at block 0 row 5, preserving block 1 row 0"
+        );
+        assert_eq!(b1.nodes.get("b").map(String::as_str), Some("10.1.0.0.0"));
+
+        // Follow-up poll delivers the remaining block 1 row with no drops or duplicates.
+        let p2 = merge_queries_forward(
+            vec![NodePage {
+                node: "a".into(),
+                label: "a".into(),
+                page: fpage(vec![a_rows[1].clone()], Some("10.0.0.1.0"), false),
+                asked: 2,
+            }],
+            2,
+            &b1,
+        );
+        assert_eq!(
+            p2.items.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["a-b1r0"]
+        );
+        assert_eq!(p2.has_more, Some(false));
+
+        // Single-node limit=1 also consumes strictly in position order.
+        let single = merge_queries_forward(
+            vec![NodePage {
+                node: "a".into(),
+                label: "a".into(),
+                page: fpage(a_rows, Some("10.0.0.1.0"), false),
+                asked: 2,
+            }],
+            1,
+            &prev,
+        );
+        assert_eq!(single.items[0].name, "a-b0r5");
+        let bs = decode_forward_cursor(single.next_cursor.as_deref().unwrap()).unwrap();
+        assert_eq!(bs.nodes.get("a").map(String::as_str), Some("10.0.0.0.5"));
+    }
+
+    // REQ: OBS-003, CLU-002 (#202) — invalid, double-nested, or oversized peer forward tips are
+    // rejected and never wedge subsequent client polls.
+    #[test]
+    fn clu_002_forward_cursor_rejects_invalid_and_oversized_peer_tip() {
+        let mut inner = ForwardBounds {
+            start_us: 10,
+            nodes: BTreeMap::new(),
+        };
+        inner.nodes.insert("self".into(), "10.0.0.0.1".into());
+        let nested = encode_forward_cursor(&inner);
+        let mut double_inner = ForwardBounds {
+            start_us: 10,
+            nodes: BTreeMap::new(),
+        };
+        double_inner.nodes.insert("x".into(), nested.clone());
+        let double_nested = encode_forward_cursor(&double_inner);
+        let oversized = "1.".repeat(MAX_FORWARD_NODE_CURSOR_BYTES);
+
+        assert!(is_valid_forward_node_cursor("10.0.0.0.1"));
+        assert!(is_valid_forward_node_cursor(&nested));
+        assert!(!is_valid_forward_node_cursor("garbage"));
+        assert!(!is_valid_forward_node_cursor("10.0.0.0"));
+        assert!(!is_valid_forward_node_cursor("10.0.0.0.1.2"));
+        assert!(!is_valid_forward_node_cursor(&double_nested));
+        assert!(!is_valid_forward_node_cursor(&oversized));
+        assert!(decode_forward_cursor(&double_nested).is_some());
+        let mut triple = ForwardBounds {
+            start_us: 10,
+            nodes: BTreeMap::new(),
+        };
+        triple.nodes.insert("outer".into(), double_nested);
+        assert!(decode_forward_cursor(&encode_forward_cursor(&triple)).is_none());
+
+        let mut prev = ForwardBounds {
+            start_us: 10,
+            nodes: BTreeMap::new(),
+        };
+        prev.nodes.insert("a".into(), "10.0.0.0.0".into());
+        for bad_tip in ["garbage", oversized.as_str()] {
+            let p = merge_queries_forward(
+                vec![NodePage {
+                    node: "a".into(),
+                    label: "a".into(),
+                    page: QueryPage {
+                        items: Vec::new(),
+                        next_cursor: Some(bad_tip.to_owned()),
+                        has_more: Some(false),
+                        scanned: ScanStats::default(),
+                        missing_nodes: Vec::new(),
+                        client_truncated: false,
+                        location_unavailable: None,
+                    },
+                    asked: 10,
+                }],
+                10,
+                &prev,
+            );
+            let encoded = p.next_cursor.expect("cursor emitted");
+            let decoded = decode_forward_cursor(&encoded).expect("cursor stays decodable");
+            assert_eq!(
+                decoded.nodes.get("a").map(String::as_str),
+                Some("10.0.0.0.0"),
+                "invalid tip must leave prior watermark untouched"
+            );
+        }
     }
 }
