@@ -13008,7 +13008,7 @@
           "system"
         ],
         "summary": "Git push webhook.",
-        "description": "Point the repository's push webhook here (content type JSON, with the secret from\n`[cluster.git] webhook_secret_file`): the primary checks the ref at once instead of at\nthe next poll. Authenticated by the `X-Hub-Signature-256` HMAC, not a session.",
+        "description": "Point the repository's push webhook here (content type JSON, with the secret from\n`[cluster.git] webhook_secret_file` or `webhook_secret_ref`): the primary checks the ref at once instead of at\nthe next poll. Authenticated by the `X-Hub-Signature-256` HMAC, not a session.",
         "operationId": "git_hook",
         "responses": {
           "202": {
@@ -28216,6 +28216,36 @@
           }
         }
       },
+      "ClusterGitCredential": {
+        "type": "object",
+        "description": "REQ: API-016, CLU-003 (T23.12, ADR-903) — metadata for a Git source credential (never a value).",
+        "required": [
+          "source",
+          "at",
+          "readable"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "The file path or the stored secret's name."
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Whether this node can read it (files opened without reading; stored secrets checked by row)."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this node cannot read it."
+          },
+          "source": {
+            "type": "string",
+            "description": "`file` (set by the configuration file) or `stored` (a stored secret referenced by name)."
+          }
+        }
+      },
       "ClusterInfo": {
         "type": "object",
         "description": "This node's cluster membership and the peers it holds a stream with.",
@@ -28800,6 +28830,17 @@
             ],
             "description": "Commit time (RFC 3339)."
           },
+          "credentials": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClusterGitCredential",
+                "description": "REQ: API-016, CLU-003 (T23.12) — repository credentials configured on this node, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "error": {
             "type": [
               "string",
@@ -28831,6 +28872,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "webhookSecret": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClusterGitCredential",
+                "description": "REQ: API-016, CLU-003 (T23.12) — push webhook secret configured on this node, if any."
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         }

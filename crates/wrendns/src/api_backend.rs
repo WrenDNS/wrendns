@@ -1537,8 +1537,12 @@ impl Backend for ApiBackend {
                 let mut v = crate::cluster::view(c, &self.src.host);
                 // REQ: CLU-013 — the rollout and the pin, in brief.
                 v.rollout = crate::rollout::surface::summary(&self.src);
-                // ADR-049 — where the configuration comes from, when it's Git.
-                v.source = crate::gitsource::view(&self.src.config.load(), c.is_primary());
+                // ADR-049, API-016 (T23.12) — where the configuration comes from, when it's Git.
+                v.source = crate::gitsource::view(
+                    &self.src.config.load(),
+                    c.is_primary(),
+                    Some(&self.src.secrets),
+                );
                 let cfg = self.src.config.load_full();
                 // REQ: CLU-006 — settings in this node's file that the primary's replace.
                 if crate::replication::follows_primary(&cfg) {
@@ -6351,7 +6355,7 @@ impl Backend for ApiBackend {
             .map_err(|e| {
             tracing::warn!("Git webhook refused: {e}");
             Problem::new(Code::Unauthorized, "the webhook's signature wasn't accepted").hint(
-                "Set the webhook's secret to the contents of [cluster.git] webhook_secret_file; the server log says why it was refused.",
+                "Set the webhook's secret to [cluster.git] webhook_secret_file or webhook_secret_ref; the server log says why it was refused.",
             )
         })?;
         self.src.git_poke.notify_one();

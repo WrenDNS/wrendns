@@ -387,7 +387,7 @@
         {#if replacing}
           <button type="button" class="link small" onclick={() => { replacing = false; value = ''; }}>Cancel</button>
         {/if}
-        {#if !onreference && meta?.set}
+        {#if !reference && !onreference && meta?.set}
           <button type="button" class="link small danger" disabled={busy} onclick={() => remove(false)}>Delete</button>
         {/if}
       </div>

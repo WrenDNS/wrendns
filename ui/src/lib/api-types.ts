@@ -4502,7 +4502,7 @@ export interface paths {
         /**
          * Git push webhook.
          * @description Point the repository's push webhook here (content type JSON, with the secret from
-         *     `[cluster.git] webhook_secret_file`): the primary checks the ref at once instead of at
+         *     `[cluster.git] webhook_secret_file` or `webhook_secret_ref`): the primary checks the ref at once instead of at
          *     the next poll. Authenticated by the `X-Hub-Signature-256` HMAC, not a session.
          */
         post: operations["git_hook"];
@@ -9564,6 +9564,17 @@ export interface components {
              */
             voters: number;
         };
+        /** @description REQ: API-016, CLU-003 (T23.12, ADR-903) — metadata for a Git source credential (never a value). */
+        ClusterGitCredential: {
+            /** @description The file path or the stored secret's name. */
+            at: string;
+            /** @description Whether this node can read it (files opened without reading; stored secrets checked by row). */
+            readable: boolean;
+            /** @description Why this node cannot read it. */
+            reason?: string | null;
+            /** @description `file` (set by the configuration file) or `stored` (a stored secret referenced by name). */
+            source: string;
+        };
         /** @description This node's cluster membership and the peers it holds a stream with. */
         ClusterInfo: {
             /** @description When this node's cluster certificate expires (RFC 3339). */
@@ -9820,6 +9831,7 @@ export interface components {
             commit?: string | null;
             /** @description Commit time (RFC 3339). */
             committedAt?: string | null;
+            credentials?: components["schemas"]["ClusterGitCredential"] | null;
             /** @description Why the last check failed, or why the newest commit was refused. */
             error?: string | null;
             gitRef: string;
@@ -9833,6 +9845,7 @@ export interface components {
             /** @description The allowed signer who signed it (with `require_signed`). */
             signedBy?: string | null;
             subject?: string | null;
+            webhookSecret?: components["schemas"]["ClusterGitCredential"] | null;
         };
         /** @description REQ: CLU-013 — one kept version. */
         ClusterVersion: {
