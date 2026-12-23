@@ -278,6 +278,33 @@ impl Runtime {
         (**self.db.load()).clone()
     }
 
+    /// Opens a test CMDB database at `path`, seeds one CI row, and attaches it without spawning
+    /// the full CMDB thread. Kept inside `cmdb/` so no file outside `cmdb/` touches the store.
+    #[cfg(test)]
+    pub(crate) fn seed_test_ci(
+        &self,
+        path: &std::path::Path,
+        id: &str,
+        ty: &str,
+        kind: Option<&str>,
+        name: Option<&str>,
+    ) {
+        let db = CmdbDb::open(path).expect("open test cmdb");
+        db.write(|ops| {
+            ops.ci_put(&wrendns_store::cmdb::CiRow {
+                id: id.to_owned(),
+                ty: ty.to_owned(),
+                kind: kind.map(ToOwned::to_owned),
+                name: name.map(ToOwned::to_owned),
+                parent: None,
+                flags: 0,
+                first_seen: 1,
+            })
+        })
+        .expect("seed test ci");
+        self.db.store(Arc::new(Some(Arc::new(db))));
+    }
+
     /// REQ: DSC-918 (T31.9b) - the observation feed on this node.
     pub(crate) fn feed(&self) -> Arc<Feed> {
         Arc::clone(&self.feed)

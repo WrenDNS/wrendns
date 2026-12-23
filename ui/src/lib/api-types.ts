@@ -7903,10 +7903,13 @@ export interface components {
             /** @enum {string} */
             kind: "notice";
             level: string;
+            link_label?: string | null;
+            link_page?: string | null;
             text: string;
         };
         /** @description `GET /api/v1/assistant/conversations/{id}`. */
         AssistantConversationDetail: {
+            allowanceInUse?: boolean;
             canContinue: boolean;
             /** Format: double */
             dailyBudgetUsd?: number | null;
@@ -7923,6 +7926,7 @@ export interface components {
         };
         /** @description `GET /api/v1/assistant/conversations`. */
         AssistantConversationList: {
+            allowanceInUse?: boolean;
             canUse: boolean;
             canViewAll: boolean;
             /** Format: double */

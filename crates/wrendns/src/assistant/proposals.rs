@@ -2793,6 +2793,17 @@ impl ProposalStore {
         }
         count
     }
+
+    /// Clears all in-memory proposals to simulate a node restart while persisted conversations stay.
+    #[cfg(test)]
+    pub(crate) fn clear_for_test(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.items.clear();
+        guard.inflight.clear();
+    }
 }
 
 /// Generates a random opaque proposal ID (`prop_<32 hex chars>`).
