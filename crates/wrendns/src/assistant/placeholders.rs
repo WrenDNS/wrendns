@@ -228,8 +228,8 @@ impl PlaceholderMap {
     pub(crate) fn scrub_value(&mut self, v: &Value) -> Value {
         let mut cleaned = v.clone();
         Self::strip_hardware_ids(&mut cleaned);
-        self.discover_structured(&cleaned, None);
-        self.scrub_node(&cleaned, None)
+        self.discover_structured(&cleaned, None, None);
+        self.scrub_node(&cleaned, None, None)
     }
 
     /// Replaces tokens in a single text string according to `kind` and enforces the growth bound.
@@ -309,16 +309,16 @@ impl PlaceholderMap {
         Ok(out)
     }
 
-    fn discover_structured(&mut self, v: &Value, key: Option<&str>) {
+    fn discover_structured(&mut self, v: &Value, parent: Option<&str>, key: Option<&str>) {
         match v {
             Value::Object(map) => {
                 for (k, val) in map {
-                    self.discover_structured(val, Some(k));
+                    self.discover_structured(val, key, Some(k));
                 }
             }
             Value::Array(items) => {
                 for item in items {
-                    self.discover_structured(item, key);
+                    self.discover_structured(item, parent, key);
                 }
             }
             Value::String(s) => {
@@ -326,7 +326,7 @@ impl PlaceholderMap {
                 if trimmed.is_empty() {
                     return;
                 }
-                match key.map(classify_key) {
+                match key.map(|k| classify_field(parent, k)) {
                     Some(FieldKind::DeviceName) => self.register_device(trimmed),
                     Some(FieldKind::UserName) => self.register_user(trimmed),
                     Some(FieldKind::IpOrMac) => {
@@ -346,22 +346,25 @@ impl PlaceholderMap {
         }
     }
 
-    fn scrub_node(&mut self, v: &Value, key: Option<&str>) -> Value {
+    fn scrub_node(&mut self, v: &Value, parent: Option<&str>, key: Option<&str>) -> Value {
         match v {
             Value::Object(map) => {
                 let mut out = serde_json::Map::with_capacity(map.len());
                 for (k, val) in map {
                     // Scrub object keys too when they represent client/domain keys.
-                    let scrubbed_val = self.scrub_node(val, Some(k));
+                    let scrubbed_val = self.scrub_node(val, key, Some(k));
                     out.insert(k.clone(), scrubbed_val);
                 }
                 Value::Object(out)
             }
-            Value::Array(items) => {
-                Value::Array(items.iter().map(|it| self.scrub_node(it, key)).collect())
-            }
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|it| self.scrub_node(it, parent, key))
+                    .collect(),
+            ),
             Value::String(s) => {
-                let kind = key.map_or(FieldKind::FreeText, classify_key);
+                let kind = key.map_or(FieldKind::FreeText, |k| classify_field(parent, k));
                 Value::String(self.scrub_text(s, kind))
             }
             other => other.clone(),
@@ -484,6 +487,7 @@ impl PlaceholderMap {
         format!("{}{suffix}", out_labels.join("."))
     }
 
+    #[allow(clippy::too_many_lines)]
     fn scrub_free_text(&mut self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let bytes = text.as_bytes();
@@ -533,7 +537,34 @@ impl PlaceholderMap {
                     }
                 }
             }
-            // 3. Word tokens (`[A-Za-z0-9_-]+`): literal placeholder shapes, known devices/users >= 3 chars.
+            // 3. Multi-word / punctuated known device and user names (longest match, device wins ties).
+            if let Some((end, is_user)) = self.match_known_phrase_at(text, i) {
+                if is_user {
+                    out.push_str(&self.assign_user(&text[i..end]));
+                } else {
+                    out.push_str(&self.assign_device(&text[i..end]));
+                }
+                i = end;
+                continue;
+            }
+            // 4. `hostname:<label>` tokens (including short labels like `hostname:a`).
+            if (i == 0 || !is_word_byte(bytes[i - 1])) && text[i..].starts_with("hostname:") {
+                let label_start = i + "hostname:".len();
+                let mut end = label_start;
+                while end < bytes.len() && (is_word_byte(bytes[end]) || bytes[end] == b'.') {
+                    end += 1;
+                }
+                while end > label_start && bytes[end - 1] == b'.' {
+                    end -= 1;
+                }
+                if end > label_start {
+                    out.push_str("hostname:");
+                    out.push_str(&self.assign_device(&text[label_start..end]));
+                    i = end;
+                    continue;
+                }
+            }
+            // 5. Word tokens (`[A-Za-z0-9_-]+`): literal placeholder shapes, known devices/users >= 3 chars.
             if is_word_byte(bytes[i]) {
                 let mut end = i;
                 while end < bytes.len() && is_word_byte(bytes[end]) {
@@ -565,6 +596,49 @@ impl PlaceholderMap {
             }
         }
         out
+    }
+
+    /// Matches the longest known multi-word or punctuated device/user name starting at `start`.
+    /// Returns `(end_byte_offset, is_user)` with device preferred over user on ties.
+    fn match_known_phrase_at(&self, text: &str, start: usize) -> Option<(usize, bool)> {
+        let bytes = text.as_bytes();
+        let mut best: Option<(usize, bool)> = None;
+        for (set, is_user) in [(&self.known_devices, false), (&self.known_users, true)] {
+            for cand in set {
+                if cand.len() < 3 || cand.bytes().all(is_word_byte) {
+                    continue;
+                }
+                if best.is_some_and(|(best_end, _)| cand.len() <= best_end - start) {
+                    continue;
+                }
+                let end = start.saturating_add(cand.len());
+                if end > text.len() || !text.is_char_boundary(end) {
+                    continue;
+                }
+                if !text[start..end].eq_ignore_ascii_case(cand) {
+                    continue;
+                }
+                let cb = cand.as_bytes();
+                if start > 0 && bytes[start - 1] == b'.' {
+                    continue;
+                }
+                if is_word_byte(cb[0]) && start > 0 && is_word_byte(bytes[start - 1]) {
+                    continue;
+                }
+                if is_word_byte(cb[cb.len() - 1]) && end < bytes.len() && is_word_byte(bytes[end]) {
+                    continue;
+                }
+                if end < bytes.len()
+                    && bytes[end] == b'.'
+                    && end + 1 < bytes.len()
+                    && is_word_byte(bytes[end + 1])
+                {
+                    continue;
+                }
+                best = Some((end, is_user));
+            }
+        }
+        best
     }
 
     fn is_private_or_client_ip(&self, ip: IpAddr) -> bool {
@@ -869,6 +943,20 @@ fn model_carries_serial(s: &str) -> bool {
             && tok.bytes().any(|b| b.is_ascii_uppercase())
             && tok.bytes().any(|b| b.is_ascii_digit())
     })
+}
+
+fn classify_field(parent: Option<&str>, key: &str) -> FieldKind {
+    if key.eq_ignore_ascii_case("name")
+        && let Some(p) = parent
+    {
+        match p.to_ascii_lowercase().as_str() {
+            "clients" | "client" | "devices" | "device" | "workloads" | "leases" | "nodes"
+            | "peers" | "inventory" | "hosts" | "reservations" => return FieldKind::DeviceName,
+            "users" | "user" | "tokens" | "token" => return FieldKind::UserName,
+            _ => {}
+        }
+    }
+    classify_key(key)
 }
 
 fn classify_key(key: &str) -> FieldKind {
@@ -1288,5 +1376,64 @@ mod tests {
 
         let m5 = mask_user_input("Phone Link stopped working for microsoft.com");
         assert_eq!(m5, "Phone Link stopped working for microsoft.com");
+    }
+
+    #[test]
+    fn agt_903_multi_word_device_names_and_client_name_fields_scrub_cleanly() {
+        let mut map = PlaceholderMap::new();
+        map.register_device("Living Room");
+        map.register_device("Living Room TV");
+        map.register_device("a");
+        map.register_device("com");
+
+        // Mixed case and sentence-ending period match; longest phrase wins over prefix.
+        let s1 = map.scrub_text(
+            "Check living room tv. Also check Living Room and myLiving Room TVs.",
+            FieldKind::FreeText,
+        );
+        assert!(!s1.to_ascii_lowercase().contains("living room tv."));
+        assert!(
+            s1.contains("DEVICE_2."),
+            "expected Living Room TV placeholder before period: {s1}"
+        );
+        assert!(
+            s1.contains("DEVICE_1 and"),
+            "expected Living Room placeholder: {s1}"
+        );
+        assert!(
+            s1.contains("myLiving Room TVs"),
+            "word boundary must prevent partial match: {s1}"
+        );
+
+        // `hostname:<label>` scrubs even short labels.
+        let s2 = map.scrub_text(
+            "matched hostname:a and hostname:box.local",
+            FieldKind::FreeText,
+        );
+        assert!(!s2.contains("hostname:a "));
+        assert!(s2.contains("hostname:DEVICE_"));
+
+        // Context-aware `name` fields under `clients` scrub all names, while `items[].name`
+        // keeps public domains and free text leaves short words like `a` untouched.
+        let val = json!({
+            "clients": [
+                { "name": "a" },
+                { "name": "com" },
+                { "name": "Living Room TV" }
+            ],
+            "items": [
+                { "name": "connectivity.microsoft.com" }
+            ],
+            "note": "a cat walked past Living Room TV"
+        });
+        let scrubbed = map.scrub_value(&val);
+        let clients = scrubbed["clients"].as_array().unwrap();
+        assert!(clients[0]["name"].as_str().unwrap().starts_with("DEVICE_"));
+        assert!(clients[1]["name"].as_str().unwrap().starts_with("DEVICE_"));
+        assert!(clients[2]["name"].as_str().unwrap().starts_with("DEVICE_"));
+        assert_eq!(scrubbed["items"][0]["name"], "connectivity.microsoft.com");
+        let note = scrubbed["note"].as_str().unwrap();
+        assert!(note.starts_with("a cat walked past DEVICE_"), "{note}");
+        assert!(!note.contains("Living Room TV"));
     }
 }

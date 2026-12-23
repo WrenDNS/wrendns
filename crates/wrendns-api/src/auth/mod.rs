@@ -2431,7 +2431,19 @@ impl Auth {
         Ok(user)
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// REQ: AGT-901 (T59.3; design §7.2) — re-resolves an interactive session by its hash
+    /// before each assistant read tool call so sign-out, expiry, disablement, or a role change
+    /// ends the turn immediately. Blocking.
+    pub fn verify_active_session(
+        &self,
+        id_hash: &[u8],
+        relayed: bool,
+        remote: Option<IpAddr>,
+        now: u64,
+    ) -> Result<Option<Principal>, Problem> {
+        self.by_session_hash(id_hash, now, remote, relayed)
+    }
+
     fn by_session(
         &self,
         cookie: &str,
@@ -2440,22 +2452,33 @@ impl Auth {
         relayed: bool,
     ) -> Result<Option<Principal>, Problem> {
         let id_hash = crypto::secret_hash(cookie);
-        let Some(s) = self.state.session(&id_hash).map_err(db)? else {
+        self.by_session_hash(&id_hash, now, remote, relayed)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn by_session_hash(
+        &self,
+        id_hash: &[u8],
+        now: u64,
+        remote: Option<IpAddr>,
+        relayed: bool,
+    ) -> Result<Option<Principal>, Problem> {
+        let Some(s) = self.state.session(id_hash).map_err(db)? else {
             return Ok(None); // a stale cookie is just "not signed in"
         };
         // REQ: OBS-035 (T14.13) — a display session has no idle limit (a wall is unattended).
         let idle = s.display_token.is_none()
             && now.saturating_sub(s.last_seen) > self.settings.session_idle_secs;
         if s.expires <= now || idle {
-            let _ = self.state.delete_session(&id_hash);
+            let _ = self.state.delete_session(id_hash);
             if s.display_token.is_none() {
                 self.companions
-                    .record_ended(&self.state, &[id_hash], now, "expired");
+                    .record_ended(&self.state, &[id_hash.to_vec()], now, "expired");
             }
             return Ok(None);
         }
         if let Some(tid) = &s.display_token {
-            return self.by_display_session(&s, tid, id_hash, now, remote, relayed);
+            return self.by_display_session(&s, tid, id_hash.to_vec(), now, remote, relayed);
         }
         let origin = SessionOrigin::parse(&s.session_origin);
         let auth_kind = SessionAuthKind::parse(&s.auth_kind);
@@ -2494,25 +2517,25 @@ impl Auth {
         // factor presence. Custom roles are intersected with `PermissionSet::preset(max_role)`.
         if auth_kind == SessionAuthKind::HostedOidc {
             let Some(sub) = s.hosted_subject.as_deref() else {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Ok(None);
             };
             let Some(hs) = self.state.hosted_subject(sub).map_err(db)? else {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Err(Problem::new(
                     Code::PendingApproval,
                     "this hosted account is no longer approved on this node",
                 ));
             };
             if hs.disabled {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Err(Problem::new(
                     Code::Forbidden,
                     "this hosted account is disabled on this node",
                 ));
             }
             if relayed && !self.state.hosted_subject_has_factor(sub).map_err(db)? {
-                let _ = self.state.delete_session(&id_hash);
+                let _ = self.state.delete_session(id_hash);
                 return Err(Problem::new(
                     Code::NodeFactorRequired,
                     "this hosted account no longer has an enrolled node-held second factor",
@@ -2540,11 +2563,11 @@ impl Auth {
         }
         // Record this client address (normalized: IPv6 /64) for Stage 2 pass binding (§8.3).
         if let Some(ip) = remote {
-            self.companions.record_session_ip(&id_hash, ip, now);
+            self.companions.record_session_ip(id_hash, ip, now);
         }
         // Touch at most once a minute: reads stay reads.
         if now.saturating_sub(s.last_seen) >= 60 {
-            let _ = self.state.touch_session(&id_hash, now);
+            let _ = self.state.touch_session(id_hash, now);
         }
         let is_custom_role = resolved.is_custom();
         Ok(Some(Principal {
@@ -2555,7 +2578,7 @@ impl Auth {
             is_custom_role,
             username: user.username,
             via: Via::Session {
-                id_hash,
+                id_hash: id_hash.to_vec(),
                 csrf: s.csrf,
             },
             agent: None,

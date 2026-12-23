@@ -151,9 +151,12 @@ pub(crate) fn harness_toml(
     let mut cfg = config(toml);
     cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
     let (reload, mut reloads) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<bool>>(4);
+    let qlog = (cfg.telemetry.qlog.enabled && cfg.telemetry.qlog.privacy_level < 3)
+        .then(|| Arc::new(wrendns_store::qlog::Stats::default()));
     let src = Arc::new(Sources {
         allowed: arc_swap::ArcSwap::from_pointee(allowed),
         cluster,
+        qlog,
         reload,
         ..crate::http::tests::sources_in(dir.path())
     });

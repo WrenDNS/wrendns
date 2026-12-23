@@ -16,6 +16,8 @@ mod archive;
 // REQ: AGT-904 (T59.2, ADR-1149) - the troubleshooting assistant's model client and ledgers.
 mod assistant;
 #[cfg(test)]
+mod assistant_conversations_tests;
+#[cfg(test)]
 mod assistant_settings_tests;
 mod auth_setup;
 mod authoritative;

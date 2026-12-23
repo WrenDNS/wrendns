@@ -1677,6 +1677,421 @@
         }
       }
     },
+    "/api/v1/assistant/conversations": {
+      "get": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "List assistant conversations and current availability for the signed-in person.",
+        "description": "REQ: AGT-901, API-913 (T59.3; design §11.1). Signed-in sessions only (`403 session_required`\notherwise). Admins may pass `all=true` to view every user's conversations read-only.",
+        "operationId": "list_assistant_conversations",
+        "parameters": [
+          {
+            "name": "all",
+            "in": "path",
+            "description": "Admins only: return every user's conversations (other users' are read-only).",
+            "required": true,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "path",
+            "description": "Maximum conversations to return (1..=500; default 100).",
+            "required": true,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conversations and assistant availability.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantConversationList"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session (`session_required`), or viewers are off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Start a new troubleshooting assistant conversation on this node.",
+        "description": "REQ: AGT-901, AGT-903, API-913 (T59.3; design §§6, 7.4, 11.1). Signed-in sessions only.\nPlaceholder replacement can only be turned off when the conversation starts.",
+        "operationId": "create_assistant_conversation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConversationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The newly created conversation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantConversationSummary"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session, viewers are off, or remote chat is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid model or effort.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Assistant is off, missing a key, or on a witness/resolver node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/conversations/{id}": {
+      "get": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Read one assistant conversation's timeline, pending question, and placeholder map.",
+        "description": "REQ: AGT-901, API-913 (T59.3; design §§6.4, 11.1). Signed-in sessions only; starter or admin\n(read-only for admins viewing another person's conversation).",
+        "operationId": "get_assistant_conversation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conversation timeline and metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantConversationDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session, or not the starter or an admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Delete an assistant conversation from this node's local database.",
+        "description": "REQ: AGT-901, API-913 (T59.3; design §11.1). Signed-in sessions only; starter or admin.",
+        "operationId": "delete_assistant_conversation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Conversation deleted."
+          },
+          "403": {
+            "description": "Not a signed-in session, remote chat off, or not allowed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/conversations/{id}/answers": {
+      "post": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Answer an open `ask_user` question card and stream the resumed assistant turn as SSE.",
+        "description": "REQ: AGT-901, AGT-903, API-913 (T59.3; design §§8.2, 11.1). Signed-in sessions only,\nstarter only; streams `text/event-stream` and cancels the model call if disconnected.",
+        "operationId": "send_assistant_answer",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "SSE stream of resumed assistant turn events.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session, not the starter, or remote chat is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No matching open question or a turn is already running.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Already running 2 conversations on this node or over rate limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/conversations/{id}/messages": {
+      "post": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Send a message (or continue a cut-off turn) and stream assistant events as SSE.",
+        "description": "REQ: AGT-901, AGT-903, API-913 (T59.3; design §§7, 8, 10.4, 11.1). Signed-in sessions only,\nstarter only; streams `text/event-stream` and cancels the model call if disconnected.",
+        "operationId": "send_assistant_message",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "SSE stream of assistant turn events.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session, not the starter, or remote chat is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A turn is already running or a question is open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Already running 2 conversations on this node or over rate limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/conversations/{id}/sent": {
+      "get": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Inspect \"What was sent\": each model call's exact messages, response, tokens, and cost.",
+        "description": "REQ: AGT-903, API-913 (T59.3; design §§6.3, 7.5, 11.1). Signed-in sessions only; starter or\nadmin. Rebuilt from per-call offsets into the single stored transcript.",
+        "operationId": "get_assistant_sent",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Conversation ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Per-call request, response, tokens, and cost.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantSentView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session, or not the starter or an admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Conversation not found on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assistant/settings": {
       "get": {
         "tags": [
@@ -23283,6 +23698,464 @@
         },
         "additionalProperties": false
       },
+      "AssistantChatItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "user"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "model",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cut_off": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "fallback_from": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "assistantText"
+                ]
+              },
+              "model": {
+                "type": "string"
+              },
+              "refusal": {},
+              "text": {
+                "type": "string"
+              },
+              "thinking": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "read",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "read"
+                ]
+              },
+              "read": {
+                "$ref": "#/components/schemas/AssistantReadEntry"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "question",
+              "answered",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "answer_summary": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "answered": {
+                "type": "boolean"
+              },
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "question"
+                ]
+              },
+              "question": {
+                "$ref": "#/components/schemas/AssistantQuestionView"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "finding",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "finding": {
+                "$ref": "#/components/schemas/AssistantFindingView"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "finding"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "level",
+              "text",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "notice"
+                ]
+              },
+              "level": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        ],
+        "description": "One rendered item in a conversation timeline."
+      },
+      "AssistantConversationDetail": {
+        "type": "object",
+        "description": "`GET /api/v1/assistant/conversations/{id}`.",
+        "required": [
+          "summary",
+          "items",
+          "placeholders",
+          "canContinue",
+          "standingNoPasswordLine",
+          "todaySpentUsd"
+        ],
+        "properties": {
+          "canContinue": {
+            "type": "boolean"
+          },
+          "dailyBudgetUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantChatItem"
+            }
+          },
+          "pendingQuestion": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AssistantQuestionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "placeholders": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "standingNoPasswordLine": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/AssistantConversationSummary"
+          },
+          "todaySpentUsd": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "AssistantConversationList": {
+        "type": "object",
+        "description": "`GET /api/v1/assistant/conversations`.",
+        "required": [
+          "items",
+          "enabled",
+          "keyStored",
+          "canUse",
+          "canViewAll",
+          "isAdmin",
+          "defaultModel",
+          "defaultEffort",
+          "defaultPseudonymize",
+          "remoteChat",
+          "relayed",
+          "conversationBudgetUsd",
+          "todaySpentUsd",
+          "standingNoPasswordLine"
+        ],
+        "properties": {
+          "canUse": {
+            "type": "boolean"
+          },
+          "canViewAll": {
+            "type": "boolean"
+          },
+          "conversationBudgetUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "dailyBudgetUsd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "defaultEffort": {
+            "type": "string"
+          },
+          "defaultModel": {
+            "type": "string"
+          },
+          "defaultPseudonymize": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "isAdmin": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantConversationSummary"
+            }
+          },
+          "keyStored": {
+            "type": "boolean"
+          },
+          "relayed": {
+            "type": "boolean"
+          },
+          "remoteChat": {
+            "type": "boolean"
+          },
+          "standingNoPasswordLine": {
+            "type": "string"
+          },
+          "todaySpentUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "unavailableReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AssistantConversationSummary": {
+        "type": "object",
+        "description": "Summary metadata for one conversation.",
+        "required": [
+          "id",
+          "userId",
+          "username",
+          "title",
+          "model",
+          "effort",
+          "pseudonymize",
+          "privacyLevel",
+          "createdAt",
+          "updatedAt",
+          "spentUsd",
+          "budgetUsd",
+          "traceCalls",
+          "readOnly",
+          "hasPendingQuestion"
+        ],
+        "properties": {
+          "budgetUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "hasPendingQuestion": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "privacyLevel": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "pseudonymize": {
+            "type": "boolean"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "spentUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "title": {
+            "type": "string"
+          },
+          "traceCalls": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "AssistantEvidenceView": {
+        "type": "object",
+        "description": "One verified evidence item drawn from a stored tool result.",
+        "required": [
+          "toolUseId",
+          "tool",
+          "item",
+          "data"
+        ],
+        "properties": {
+          "data": {},
+          "item": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "toolUseId": {
+            "type": "string"
+          }
+        }
+      },
+      "AssistantFindingView": {
+        "type": "object",
+        "description": "A `report_finding` card with evidence checked against stored reads.",
+        "required": [
+          "summary",
+          "rootCause",
+          "confidence",
+          "evidence",
+          "droppedEvidence",
+          "proposals"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "string"
+          },
+          "droppedEvidence": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantEvidenceView"
+            }
+          },
+          "proposals": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rootCause": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        }
+      },
       "AssistantPersonDay": {
         "type": "object",
         "description": "One person's spending today.",
@@ -23328,6 +24201,193 @@
             "type": "string"
           },
           "output": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "AssistantQuestionOption": {
+        "type": "object",
+        "description": "One multiple-choice option in an `ask_user` card.",
+        "required": [
+          "label",
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "AssistantQuestionView": {
+        "type": "object",
+        "description": "An `ask_user` question card.",
+        "required": [
+          "toolUseId",
+          "question",
+          "options",
+          "multiple"
+        ],
+        "properties": {
+          "multiple": {
+            "type": "boolean"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantQuestionOption"
+            }
+          },
+          "question": {
+            "type": "string"
+          },
+          "toolUseId": {
+            "type": "string"
+          }
+        }
+      },
+      "AssistantReadEntry": {
+        "type": "object",
+        "description": "One read tool call displayed as an expandable line in the chat.",
+        "required": [
+          "toolUseId",
+          "tool",
+          "summary",
+          "input",
+          "result",
+          "isError",
+          "truncated"
+        ],
+        "properties": {
+          "input": {},
+          "isError": {
+            "type": "boolean"
+          },
+          "result": {},
+          "summary": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "toolUseId": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AssistantSentCall": {
+        "type": "object",
+        "description": "One model API call shown in \"What was sent\".",
+        "required": [
+          "callIndex",
+          "at",
+          "model",
+          "requestedModel",
+          "effort",
+          "prefixHash",
+          "messages",
+          "response",
+          "inputTokens",
+          "outputTokens",
+          "cacheCreationInputTokens",
+          "cacheReadInputTokens",
+          "costUsd",
+          "unknownModelPriced"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "cacheCreationInputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cacheReadInputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "callIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "costUsd": {
+            "type": "number",
+            "format": "double"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "inputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "array",
+            "items": {}
+          },
+          "model": {
+            "type": "string"
+          },
+          "outputTokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "prefixHash": {
+            "type": "string"
+          },
+          "requestedModel": {
+            "type": "string"
+          },
+          "response": {},
+          "stopReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unknownModelPriced": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AssistantSentView": {
+        "type": "object",
+        "description": "`GET /api/v1/assistant/conversations/{id}/sent`.",
+        "required": [
+          "conversationId",
+          "prefixHash",
+          "pseudonymize",
+          "totalCostUsd",
+          "calls"
+        ],
+        "properties": {
+          "calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantSentCall"
+            }
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "prefixHash": {
+            "type": "string"
+          },
+          "pseudonymize": {
+            "type": "boolean"
+          },
+          "totalCostUsd": {
             "type": "number",
             "format": "double"
           }
@@ -30160,6 +31220,47 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreateConversationRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/assistant/conversations`.",
+        "properties": {
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional effort override (`low`, `medium`, or `high`)."
+          },
+          "fromFinding": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional conversation ID whose last verified finding is attached as untrusted context data."
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional model override (`claude-sonnet-5-5` or `claude-opus-5-5`)."
+          },
+          "pseudonymize": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Replace device names, addresses, MACs, and local domains with placeholders. Set once at start."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional short title shown in the sidebar."
+          }
+        }
       },
       "CreateDisplay": {
         "type": "object",
@@ -46372,6 +47473,53 @@
           "state": {
             "type": "string",
             "description": "`starting`, `ready`, `locked`, or `ephemeral` (a resolver pod: it holds none)."
+          }
+        }
+      },
+      "SendAnswerRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/assistant/conversations/{id}/answers`.",
+        "required": [
+          "toolUseId"
+        ],
+        "properties": {
+          "selected": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Selected option labels."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional free-text answer (masked for credentials before storing or sending)."
+          },
+          "toolUseId": {
+            "type": "string",
+            "description": "The `tool_use_id` of the open question card."
+          }
+        }
+      },
+      "SendMessageRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/assistant/conversations/{id}/messages`.",
+        "properties": {
+          "continueCut": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Continue after a cut-off or `max_tokens` turn (never uses assistant prefill)."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Message text (masked for credentials before storing or sending)."
           }
         }
       },

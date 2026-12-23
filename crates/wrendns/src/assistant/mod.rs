@@ -16,6 +16,7 @@ pub(crate) mod call;
 pub(crate) mod client;
 pub(crate) mod cluster_ledger;
 pub(crate) mod cred_guard;
+pub(crate) mod engine;
 pub(crate) mod ledger;
 pub(crate) mod mask;
 pub(crate) mod placeholders;

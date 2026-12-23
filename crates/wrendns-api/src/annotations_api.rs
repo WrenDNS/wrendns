@@ -65,6 +65,15 @@ pub(crate) fn routes(backend: Shared, auth: Arc<Auth>) -> Router {
         .with_state((backend, auth))
 }
 
+/// Read-only annotations route (`GET /api/v1/annotations`) for in-process assistant reads.
+pub(crate) fn read_routes(backend: Shared, auth: Arc<Auth>) -> Router {
+    use crate::auth::routes::require_viewer;
+    Router::new()
+        .route("/api/v1/annotations", get(list_annotations))
+        .route_layer(from_fn(require_viewer))
+        .with_state((backend, auth))
+}
+
 /// Where a configuration change came from, by who made it: `agent`, `api` (a token), or
 /// `ui` (a signed-in user).
 pub fn source_of(actor: &str) -> &'static str {

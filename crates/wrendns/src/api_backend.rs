@@ -5616,6 +5616,10 @@ impl Backend for ApiBackend {
         let now = i64::try_from(self.now_unix_seconds()).unwrap_or(i64::MAX);
         Box::pin(crate::assistant::cluster_ledger::local_status(src, now))
     }
+    /// REQ: AGT-901, AGT-903, API-913 (T59.3) — the conversation engine on this node.
+    fn assistant_backend(&self) -> Option<&dyn wrendns_api::assistant_api::AssistantBackend> {
+        Some(self)
+    }
     fn secrets_status(&self) -> Result<wrendns_api::secrets_api::SecretsStatus, Problem> {
         Ok(crate::secrets_api::status(&self.src))
     }
@@ -13255,4 +13259,84 @@ async fn blocking_cmdb<T: Send + 'static>(
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| Problem::internal(format!("the CMDB read stopped: {e}")))?
+}
+
+impl wrendns_api::assistant_api::AssistantBackend for ApiBackend {
+    fn list_conversations(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        all: bool,
+        limit: usize,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantConversationList, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::list_conversations(
+            src, principal, relayed, all, limit,
+        ))
+    }
+
+    fn create_conversation(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        req: wrendns_api::assistant_api::CreateConversationRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantConversationSummary, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::create_conversation(
+            src, principal, relayed, req,
+        ))
+    }
+
+    fn get_conversation(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantConversationDetail, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::get_conversation(
+            src, principal, relayed, id,
+        ))
+    }
+
+    fn delete_conversation(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        id: String,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::delete_conversation(
+            src, principal, relayed, id,
+        ))
+    }
+
+    fn get_sent(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        id: String,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantSentView, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::get_sent(src, principal, id))
+    }
+
+    fn send_message(
+        &self,
+        ctx: wrendns_api::assistant_api::AssistantReadContext,
+        id: String,
+        req: wrendns_api::assistant_api::SendMessageRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantTurnStream, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::send_message(src, ctx, id, req))
+    }
+
+    fn send_answer(
+        &self,
+        ctx: wrendns_api::assistant_api::AssistantReadContext,
+        id: String,
+        req: wrendns_api::assistant_api::SendAnswerRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantTurnStream, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::send_answer(src, ctx, id, req))
+    }
 }
