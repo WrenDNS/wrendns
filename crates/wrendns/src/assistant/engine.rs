@@ -184,7 +184,11 @@ pub(crate) fn engine_of(src: &Sources) -> Arc<Engine> {
 
 /// Applies kill-switch cancellation and privacy/retention purges during config reload.
 pub(crate) fn on_reload(src: &Sources, old_cfg: &Config, new_cfg: &Config, now_unix: i64) {
-    if !new_cfg.assistant.enabled
+    let old_privacy = old_cfg.telemetry.qlog.privacy_level;
+    let new_privacy = new_cfg.telemetry.qlog.privacy_level;
+    let old_ret = effective_retention_days(old_cfg);
+    let new_ret = effective_retention_days(new_cfg);
+    if (!new_cfg.assistant.enabled || new_privacy > old_privacy || new_ret == 0)
         && let Some(eng) = src.assistant_engine.get()
     {
         eng.cancel_all();
@@ -192,10 +196,6 @@ pub(crate) fn on_reload(src: &Sources, old_cfg: &Config, new_cfg: &Config, now_u
     let Some(auth) = src.auth.get() else {
         return;
     };
-    let old_privacy = old_cfg.telemetry.qlog.privacy_level;
-    let new_privacy = new_cfg.telemetry.qlog.privacy_level;
-    let old_ret = effective_retention_days(old_cfg);
-    let new_ret = effective_retention_days(new_cfg);
     if new_privacy > old_privacy || new_ret < old_ret || new_ret == 0 {
         let state = Arc::clone(auth.state());
         drop(tokio::task::spawn_blocking(move || {
@@ -464,6 +464,21 @@ fn save_conv(
         .map_err(|e| Problem::internal(format!("conversation state could not be saved: {e}")))?;
     state
         .assistant_conv_put(&AssistantConvRow {
+            summary: summary.clone(),
+            state_json,
+        })
+        .map_err(|e| Problem::internal(format!("conversation save failed: {e}")))
+}
+
+fn update_conv(
+    state: &State,
+    summary: &AssistantConvSummary,
+    doc: &ConversationDoc,
+) -> Result<bool, Problem> {
+    let state_json = serde_json::to_string(doc)
+        .map_err(|e| Problem::internal(format!("conversation state could not be saved: {e}")))?;
+    state
+        .assistant_conv_update(&AssistantConvRow {
             summary: summary.clone(),
             state_json,
         })
@@ -1361,6 +1376,13 @@ async fn start_turn(
         .map_err(|e| Problem::unavailable(format!("invalid assistant endpoint: {e}")))?;
     let client = Client::new(endpoint, crate::node_resolver::shared())
         .map_err(|e| Problem::unavailable(format!("assistant HTTP client failed: {e}")))?;
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    engine.try_acquire(&id, cancel_tx.clone())?;
+    let guard = SlotGuard {
+        engine: Arc::clone(&engine),
+        id: id.clone(),
+    };
+
     let state = auth_state(&src)?;
     let id_load = id.clone();
     let row = tokio::task::spawn_blocking(move || state.assistant_conv_get(&id_load))
@@ -1377,13 +1399,6 @@ async fn start_turn(
     let mut doc = decode_doc(&row)?;
     let mut summary = row.summary;
     let now = now_unix(&src);
-
-    let (cancel_tx, cancel_rx) = watch::channel(false);
-    engine.try_acquire(&id, cancel_tx.clone())?;
-    let guard = SlotGuard {
-        engine: Arc::clone(&engine),
-        id: id.clone(),
-    };
 
     // Re-seed placeholder map before scrubbing incoming user text so newly added clients/users
     // are replaced in the first message of this turn too.
@@ -1413,9 +1428,8 @@ async fn start_turn(
     let (tx, rx) = mpsc::channel(SSE_BUFFER);
     let task_src = Arc::clone(&src);
     tokio::spawn(async move {
-        let _guard = guard;
         drive_turn(
-            task_src, engine, client, key, ctx, summary, doc, tx, cancel_rx,
+            task_src, engine, client, key, ctx, summary, doc, tx, cancel_rx, guard,
         )
         .await;
     });
@@ -1574,13 +1588,21 @@ fn prepare_answer(
     Ok(())
 }
 
-async fn persist_async(src: &Sources, summary: &AssistantConvSummary, doc: &ConversationDoc) {
+async fn persist_async(
+    src: &Sources,
+    summary: &AssistantConvSummary,
+    doc: &ConversationDoc,
+) -> bool {
     let Ok(state) = auth_state(src) else {
-        return;
+        return false;
     };
     let s = summary.clone();
     let d = doc.clone();
-    let _ = tokio::task::spawn_blocking(move || save_conv(&state, &s, &d)).await;
+    tokio::task::spawn_blocking(move || update_conv(&state, &s, &d))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(false)
 }
 
 async fn send_usage(
@@ -1612,6 +1634,7 @@ async fn drive_turn(
     mut doc: ConversationDoc,
     tx: mpsc::Sender<AssistantSseEvent>,
     mut cancel_rx: watch::Receiver<bool>,
+    guard: SlotGuard,
 ) {
     let deadline = Instant::now() + TURN_DEADLINE;
     let person_id = ctx.principal().user_id.to_string();
@@ -1624,7 +1647,10 @@ async fn drive_turn(
     let mut tool_calls_this_turn = 0usize;
     let mut can_continue = false;
 
-    persist_async(&src, &summary, &doc).await;
+    if !persist_async(&src, &summary, &doc).await {
+        drop(guard);
+        return;
+    }
 
     loop {
         let cfg = src.config.load_full();
@@ -2174,11 +2200,14 @@ async fn drive_turn(
         let blocks: Vec<Value> = results_by_pos.into_values().collect();
         doc.transcript
             .push(json!({"role": "user", "content": blocks}));
-        persist_async(&src, &summary, &doc).await;
+        if !persist_async(&src, &summary, &doc).await {
+            break;
+        }
     }
 
     summary.updated_at = now_unix(&src);
-    persist_async(&src, &summary, &doc).await;
+    let _ = persist_async(&src, &summary, &doc).await;
+    drop(guard);
     send_ev(
         &tx,
         "done",

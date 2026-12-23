@@ -527,7 +527,7 @@ async fn agt_901_conversation_reads_qlog_asks_question_takes_answer_and_verifies
     write_qlog(
         &h,
         &[(
-            ip4_mapped(192, 168, 10, 20),
+            ip4_mapped(192, 0, 2, 20),
             "events.data.microsoft.com",
             Status::Blocked,
             1,

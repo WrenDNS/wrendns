@@ -1688,26 +1688,20 @@
         "parameters": [
           {
             "name": "all",
-            "in": "path",
+            "in": "query",
             "description": "Admins only: return every user's conversations (other users' are read-only).",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": [
-                "boolean",
-                "null"
-              ]
+              "type": "boolean"
             }
           },
           {
             "name": "limit",
-            "in": "path",
+            "in": "query",
             "description": "Maximum conversations to return (1..=500; default 100).",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "minimum": 0
             }
           }

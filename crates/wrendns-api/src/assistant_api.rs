@@ -374,6 +374,7 @@ pub(crate) async fn get_usage(
 
 /// Query parameters for `GET /api/v1/assistant/conversations`.
 #[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct ListConversationsQuery {
     /// Admins only: return every user's conversations (other users' are read-only).
     pub all: Option<bool>,

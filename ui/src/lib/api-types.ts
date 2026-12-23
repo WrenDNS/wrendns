@@ -20767,14 +20767,14 @@ export interface operations {
     };
     list_assistant_conversations: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
+            query?: {
                 /** @description Admins only: return every user's conversations (other users' are read-only). */
-                all: boolean | null;
+                all?: boolean;
                 /** @description Maximum conversations to return (1..=500; default 100). */
-                limit: number | null;
+                limit?: number;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;

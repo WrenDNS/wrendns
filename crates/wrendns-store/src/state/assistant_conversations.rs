@@ -87,6 +87,28 @@ impl State {
         })
     }
 
+    /// Updates an existing conversation row in place without resurrecting a deleted or purged row.
+    /// Returns `true` if a row was updated, `false` if no row with `row.summary.id` exists.
+    pub fn assistant_conv_update(&self, row: &AssistantConvRow) -> Result<bool> {
+        let s = &row.summary;
+        self.with(|c| {
+            let n = c.execute(
+                "UPDATE assistant_conversations
+                 SET title = ?2, updated_at = ?3, spent_nanos = ?4, trace_calls = ?5, state_json = ?6
+                 WHERE id = ?1",
+                params![
+                    s.id,
+                    s.title,
+                    s.updated_at,
+                    i(s.spent_nanos),
+                    i64::from(s.trace_calls),
+                    row.state_json,
+                ],
+            )?;
+            Ok(n > 0)
+        })
+    }
+
     /// Reads one conversation (metadata + `state_json`), if present.
     pub fn assistant_conv_get(&self, id: &str) -> Result<Option<AssistantConvRow>> {
         self.with(|c| {
@@ -245,5 +267,42 @@ mod tests {
         assert!(st.assistant_conv_delete("c3").unwrap());
         assert!(!st.assistant_conv_delete("c3").unwrap());
         assert_eq!(st.assistant_conv_list(None, 10).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn agt_901_conversation_update_does_not_resurrect_deleted_or_purged() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = State::open(&dir.path().join("state.db")).unwrap();
+
+        let mut c1 = row("c1", "u1", 1, 1_000);
+        st.assistant_conv_put(&c1).unwrap();
+
+        // In-place update persists changed mutable fields.
+        c1.summary.title = "Updated title".to_owned();
+        c1.summary.updated_at = 2_000;
+        c1.summary.spent_nanos = 999_000;
+        c1.summary.trace_calls = 3;
+        c1.state_json = r#"{"id":"c1","turn":2}"#.to_owned();
+        assert!(st.assistant_conv_update(&c1).unwrap());
+        assert_eq!(st.assistant_conv_get("c1").unwrap(), Some(c1.clone()));
+
+        // Deleting prevents resurrection.
+        assert!(st.assistant_conv_delete("c1").unwrap());
+        assert!(!st.assistant_conv_update(&c1).unwrap());
+        assert!(st.assistant_conv_get("c1").unwrap().is_none());
+
+        // Privacy purge prevents resurrection.
+        let c2 = row("c2", "u1", 0, 2_000);
+        st.assistant_conv_put(&c2).unwrap();
+        assert_eq!(st.assistant_conv_purge_looser_privacy(1).unwrap(), 1);
+        assert!(!st.assistant_conv_update(&c2).unwrap());
+        assert!(st.assistant_conv_get("c2").unwrap().is_none());
+
+        // Retention purge prevents resurrection.
+        let c3 = row("c3", "u1", 2, 1_000);
+        st.assistant_conv_put(&c3).unwrap();
+        assert_eq!(st.assistant_conv_purge_expired(1_500).unwrap(), 1);
+        assert!(!st.assistant_conv_update(&c3).unwrap());
+        assert!(st.assistant_conv_get("c3").unwrap().is_none());
     }
 }
