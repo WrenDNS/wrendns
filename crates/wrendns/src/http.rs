@@ -158,6 +158,8 @@ pub(crate) struct Sources {
     /// initialized lazily on first use.
     pub(crate) assistant_books:
         std::sync::OnceLock<Arc<crate::assistant::cluster_ledger::NodeBooks>>,
+    /// REQ: AGT-901, AGT-903 (T59.3) - assistant conversation engine, initialized lazily when used.
+    pub(crate) assistant_engine: std::sync::OnceLock<Arc<crate::assistant::engine::Engine>>,
 }
 
 impl Sources {

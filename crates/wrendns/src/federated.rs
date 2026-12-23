@@ -4442,6 +4442,10 @@ impl Backend for Federated {
             src, cluster, now,
         ))
     }
+    // REQ: AGT-901, AGT-903, API-913 (T59.3) — conversations run on the node serving the session.
+    fn assistant_backend(&self) -> Option<&dyn wrendns_api::assistant_api::AssistantBackend> {
+        self.local.assistant_backend()
+    }
     // REQ: CLD-901, CLD-902 (T36.4, T36.5) — WrenDNS Cloud status and guarded actions run on this
     // node's local cloud runtime (which enforces primary/member authority itself).
     fn cloud_backend(&self) -> Option<&dyn wrendns_api::cloud_api::CloudBackend> {

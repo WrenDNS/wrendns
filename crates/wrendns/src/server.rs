@@ -1707,6 +1707,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         platform: Arc::default(),
         companions: Arc::default(),
         assistant_books: std::sync::OnceLock::new(),
+        assistant_engine: std::sync::OnceLock::new(),
     });
     // REQ: OBS-902, OPS-014 (T26.11) - licensed GeoIP providers read keys from the secret store.
     sources.geoip.set_secrets(Arc::clone(&sources.secrets));
@@ -2445,6 +2446,13 @@ async fn reload(
             std::sync::atomic::Ordering::Relaxed,
         );
     }
+    // REQ: AGT-901 (T59.3; design §§6.3, 10.4) — kill switch and privacy/retention purge.
+    crate::assistant::engine::on_reload(
+        sources,
+        current,
+        &new,
+        i64::try_from(crate::pipeline::unix_now()).unwrap_or(i64::MAX),
+    );
     config_marker(sources, current, &new);
     sources.config.store(Arc::new(new.clone()));
     follow_allowed(sources, &new);

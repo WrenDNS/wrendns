@@ -106,6 +106,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         platform: Arc::default(),
         companions: Arc::default(),
         assistant_books: std::sync::OnceLock::new(),
+        assistant_engine: std::sync::OnceLock::new(),
         secrets: Arc::new(crate::secrets::SecretStore::with_env(
             &cfg,
             Arc::new(|_: &str| None),

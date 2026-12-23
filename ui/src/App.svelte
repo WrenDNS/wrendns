@@ -57,6 +57,8 @@
   // REQ: OBS-902 (T26.5, ADR-958) — the world view, a lazy chunk with its map data.
   import WorldRoute from './pages/WorldRoute.svelte';
   import Anomalies from './pages/Anomalies.svelte';
+  // REQ: AGT-901, API-913 (T59.3; ADR-1149; design §11) — troubleshooting assistant, a lazy chunk.
+  import AssistantRoute from './pages/AssistantRoute.svelte';
   import Cluster from './pages/Cluster.svelte';
   import Cache from './pages/Cache.svelte';
   import Groups from './pages/Groups.svelte';
@@ -79,6 +81,7 @@
     { path: '/analyze', label: 'Analyze', page: Analyze, icon: 'analyze', section: 'Monitor' },
     { path: '/explain', label: 'Explain', page: Explain, icon: 'explain', section: 'Monitor' },
     { path: '/anomalies', label: 'Anomalies', page: Anomalies, icon: 'anomalies', section: 'Monitor' },
+    { path: '/assistant', label: 'Assistant', page: AssistantRoute, icon: 'assistant', section: 'Monitor' },
     { path: '/clients', label: 'Clients', page: Clients, icon: 'clients', section: 'Devices' },
     // REQ: API-013 (T24.15) — the networks the routers report, beside Clients.
     { path: '/networks', label: 'Networks', page: Networks, icon: 'networks', section: 'Devices' },
