@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: AGT-901, AGT-903, API-913 (T59.3 AC1, AC2, AC5, AC7; ADR-1149; design §§7.3, 10.2, 10.4, 11)
+// REQ: AGT-901, AGT-902, AGT-903, API-913 (T59.3 AC1, AC2, AC5, AC7; T59.4 AC9; ADR-1149; design §§7.3, 10.2, 10.4, 11)
 // — Playwright E2E coverage for the lazy `#/assistant` page: unavailable state & help topics against
 // the real server, mocked conversation flow (reads, question card + standing no-password line,
 // finding with dropped evidence, What was sent), safe Markdown renderer with zero external requests
-// (AC7 network log), and admin read-only / Continue / Stop controls.
+// (AC7 network log), admin read-only / Continue / Stop controls, and T59.4 proposal approval/link
+// cards with real quick rule creation + 10s Undo, high-impact confirmation re-roll, flags, and stale state.
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -81,6 +82,11 @@ test('agt_901 real server: lazy route, unavailable notice, and assistant + assis
   await page.getByRole('button', { name: 'Help: What the assistant sends and placeholders' }).click();
   await expect(page.getByTestId('help-panel')).toContainText('UNTRUSTED DATA');
   await expect(page.getByTestId('help-panel')).toContainText('queried public domain names');
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'Help: Approving assistant proposals' }).click();
+  await expect(page.getByTestId('help-panel')).toContainText('12-route');
+  await expect(page.getByTestId('help-panel')).toContainText('High impact');
   await page.keyboard.press('Escape');
   page.off('request', onReq);
 });
@@ -575,4 +581,453 @@ test('agt_901 admin read-only view, cut-off Continue, and Stop', async () => {
   await page.getByTestId('assistant-continue').click();
   await expect(page.getByTestId('assistant-timeline')).toContainText('Rest of answer.');
   expect(sawContinueBody).toEqual({ continueCut: true });
+});
+
+test('agt_902 AC9 low-impact approval card, real quick rule creation, and 10s Undo removes the rule', async () => {
+  const convId = 'conv-prop-low';
+  const propId = 'prop-low-1';
+  const ruleId = 'r-e2e-undo';
+  const summary = {
+    id: convId,
+    userId: '1',
+    username: 'admin',
+    title: 'Allow one host temporarily',
+    model: 'claude-sonnet-5-5',
+    effort: 'medium',
+    pseudonymize: true,
+    privacyLevel: 0,
+    createdAt: 1_760_000_000,
+    updatedAt: 1_760_000_010,
+    spentUsd: 0.03,
+    budgetUsd: 0.5,
+    traceCalls: 1,
+    readOnly: false,
+    hasPendingQuestion: false,
+  };
+  const lowProposal = {
+    id: propId,
+    conversationId: convId,
+    route: 'PUT /api/v1/rules/{id}',
+    method: 'PUT',
+    path: `/api/v1/rules/${ruleId}`,
+    hash: 'sha256:low-1',
+    configVersion: 1,
+    impact: 'low',
+    state: 'open',
+    summary: 'Allow undo-card.example for 192.0.2.55 for 1 hour',
+    breadth: '1 named device (192.0.2.55)',
+    duration: '1 hour',
+    dryRunSummary: 'Dry run passed: creates quick rule r-e2e-undo.',
+    simulation: {
+      applicable: true,
+      available: true,
+      rows: 120,
+      newlyBlocked: { queries: 0 },
+      newlyAllowed: { queries: 14 },
+      changedRoute: { queries: 0 },
+    },
+    deviceMatches: [
+      {
+        device: '192.0.2.55',
+        matchKind: 'ip',
+        detail: 'Exact IPv4 address match',
+        hostnameWarning: null,
+      },
+    ],
+    before: null,
+    after: { action: 'allow', domain: 'undo-card.example', devices: ['192.0.2.55'], forMinutes: 60 },
+    reason: 'DEVICE_1 hit a block rule on undo-card.example.',
+    flaggedFromToolOutput: false,
+    flagReason: null,
+    nameWarnings: [],
+    confirmationPhrase: null,
+    canApprove: true,
+    readOnly: false,
+    approveDisabledReason: null,
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+    linkPage: '#/rules',
+    undoSupported: true,
+    undo: null,
+  };
+  const detail = {
+    summary,
+    items: [],
+    placeholders: { DEVICE_1: 'Office Tablet' },
+    canContinue: false,
+    remoteApprove: false,
+    standingNoPasswordLine: STANDING_LINE,
+    dailyBudgetUsd: 2.4,
+    todaySpentUsd: 0.03,
+  };
+
+  let csrf = '';
+  let sawApproveBody: unknown = null;
+  const listRules = async () => {
+    const res = await page.request.get('/api/v1/rules');
+    expect(res.ok()).toBe(true);
+    const body = (await res.json()) as { items?: { id: string }[] };
+    return body.items ?? [];
+  };
+
+  await page.route('**/api/v1/assistant/conversations**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/v1/assistant/conversations' && req.method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [summary],
+          enabled: true,
+          keyStored: true,
+          canUse: true,
+          canViewAll: true,
+          isAdmin: true,
+          defaultModel: 'claude-sonnet-5-5',
+          defaultEffort: 'medium',
+          defaultPseudonymize: true,
+          remoteChat: false,
+          relayed: false,
+          conversationBudgetUsd: 0.5,
+          dailyBudgetUsd: 2.4,
+          todaySpentUsd: 0.03,
+          standingNoPasswordLine: STANDING_LINE,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/v1/assistant/conversations/${convId}` && req.method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detail) });
+      return;
+    }
+    if (url.pathname === `/api/v1/assistant/conversations/${convId}/messages` && req.method() === 'POST') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sseBody([
+          { event: 'proposal', data: lowProposal },
+          { event: 'done', data: { canContinue: false, spentUsd: 0.04, traceCalls: 1 } },
+        ]),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.route(`**/api/v1/assistant/proposals/${propId}/approve`, async (route) => {
+    sawApproveBody = route.request().postDataJSON();
+    const st = await page.request.get('/api/v1/auth/status');
+    csrf = ((await st.json()) as { csrfToken: string }).csrfToken;
+    const putRes = await page.request.put(`/api/v1/rules/${ruleId}`, {
+      headers: { 'x-csrf-token': csrf },
+      data: { action: 'allow', domain: 'undo-card.example', devices: ['192.0.2.55'], forMinutes: 60 },
+    });
+    expect(putRes.ok(), `expected PUT /api/v1/rules/${ruleId} to succeed, got ${putRes.status()}`).toBe(true);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        proposal: {
+          ...lowProposal,
+          state: 'applied',
+          canApprove: false,
+          undoSupported: true,
+          undo: {
+            kind: 'delete',
+            method: 'DELETE',
+            path: `/api/v1/rules/${ruleId}`,
+            label: 'Undo quick rule',
+            linkPage: '#/rules',
+          },
+        },
+      }),
+    });
+  });
+
+  try {
+    await page.goto('/#/');
+    await page.goto('/#/assistant');
+    await expect(page.getByTestId(`assistant-conv-${convId}`)).toBeVisible();
+    await page.getByTestId('assistant-input').fill('Please allow undo-card.example for an hour.');
+    await page.getByTestId('assistant-send').click();
+
+    const card = page.getByTestId('assistant-proposal');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText(lowProposal.summary);
+    await expect(card).toContainText(lowProposal.dryRunSummary);
+    await expect(card.getByTestId('assistant-proposal-sim')).toContainText('14 newly allowed');
+    await expect(card.getByTestId('assistant-proposal-device-match')).toContainText('192.0.2.55 (ip)');
+    await expect(card.getByTestId('assistant-proposal-reason')).toContainText("The assistant's reason");
+    await expect(card.getByTestId('assistant-proposal-reason')).toContainText('Office Tablet');
+    await expect(card.getByTestId('assistant-proposal-high-banner')).toHaveCount(0);
+    await expect(card.getByTestId('assistant-proposal-confirm')).toHaveCount(0);
+
+    await card.getByTestId('assistant-proposal-approve').click();
+    await expect(card).toContainText('Applied');
+    await expect(card.getByTestId('assistant-proposal-view-link')).toHaveAttribute('href', '#/rules');
+    expect(sawApproveBody).toEqual({ hash: 'sha256:low-1', confirmation: null });
+    expect((await listRules()).some((r) => r.id === ruleId), 'real rule created on server').toBe(true);
+
+    const undoBtn = page.getByTestId('toast-undo');
+    await expect(undoBtn).toBeVisible();
+    const delWait = page.waitForResponse(
+      (r) => r.url().includes(`/api/v1/rules/${ruleId}`) && r.request().method() === 'DELETE',
+    );
+    await undoBtn.click();
+    const delRes = await delWait;
+    expect(delRes.ok()).toBe(true);
+    await expect.poll(async () => (await listRules()).some((r) => r.id === ruleId)).toBe(false);
+  } finally {
+    if (csrf) {
+      await page.request.delete(`/api/v1/rules/${ruleId}`, { headers: { 'x-csrf-token': csrf } }).catch(() => {});
+    }
+  }
+});
+
+test('agt_902 high-impact confirmation, tool-output flag, punycode warning, proposal_updated reroll, link card, stale, and read-only', async () => {
+  const origin = new URL(page.url()).origin;
+  const externalRequests: string[] = [];
+  const onReq = (r: { url(): string }) => {
+    const u = r.url();
+    if (/^https?:\/\//i.test(u) && !u.startsWith(origin)) externalRequests.push(u);
+  };
+  page.on('request', onReq);
+
+  const convHi = 'conv-prop-hi';
+  const convRo = 'conv-prop-ro';
+  const hiId = 'prop-hi-1';
+  const staleId = 'prop-stale-1';
+  const roId = 'prop-ro-1';
+  const phrase1 = 'allow xn--safe-test.example for everyone';
+  const phrase2 = 'allow xn--rotated.example for everyone';
+
+  const hiSummary = {
+    id: convHi,
+    userId: '1',
+    username: 'admin',
+    title: 'High-impact proposal checks',
+    model: 'claude-sonnet-5-5',
+    effort: 'medium',
+    pseudonymize: true,
+    privacyLevel: 0,
+    createdAt: 1_760_000_000,
+    updatedAt: 1_760_000_010,
+    spentUsd: 0.05,
+    budgetUsd: 0.5,
+    traceCalls: 1,
+    readOnly: false,
+    hasPendingQuestion: false,
+  };
+  const roSummary = {
+    ...hiSummary,
+    id: convRo,
+    userId: '2',
+    username: 'olive',
+    title: 'Other user proposal',
+    readOnly: true,
+  };
+
+  const hiProposal = {
+    id: hiId,
+    conversationId: convHi,
+    route: 'PUT /api/v1/rules/{id}',
+    method: 'PUT',
+    path: '/api/v1/rules/r-hi',
+    hash: 'sha256:hi-old',
+    configVersion: 3,
+    impact: 'high',
+    state: 'open',
+    summary: 'Allow xn--safe-test.example for everyone',
+    breadth: 'Everyone (all devices)',
+    duration: 'No expiry',
+    dryRunSummary: 'Dry run passed: affects every device.',
+    simulation: { applicable: true, available: false, reason: 'busy' },
+    deviceMatches: [
+      {
+        device: 'laptop',
+        matchKind: 'hostname',
+        detail: 'Matched by DHCP hostname',
+        hostnameWarning: 'Hostname is self-reported and may change.',
+      },
+    ],
+    before: null,
+    after: { action: 'allow', domain: 'xn--safe-test.example' },
+    reason: 'Requested after seeing tool output.',
+    flaggedFromToolOutput: true,
+    flagReason: 'Target name appeared in tool output from your network.',
+    nameWarnings: ['Name contains bidi control characters; shown in punycode (xn--safe-test.example).'],
+    confirmationPhrase: phrase1,
+    canApprove: true,
+    readOnly: false,
+    approveDisabledReason: null,
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+    linkPage: '#/rules',
+    undoSupported: false,
+    undo: null,
+  };
+  const staleProposal = {
+    ...hiProposal,
+    id: staleId,
+    hash: 'sha256:stale-1',
+    impact: 'low',
+    state: 'stale',
+    summary: 'Old rule proposal',
+    flaggedFromToolOutput: false,
+    flagReason: null,
+    nameWarnings: [],
+    deviceMatches: [],
+    confirmationPhrase: null,
+    canApprove: false,
+    approveDisabledReason: 'Configuration changed since this proposal was created.',
+  };
+  const roProposal = {
+    ...hiProposal,
+    id: roId,
+    conversationId: convRo,
+    hash: 'sha256:ro-1',
+    readOnly: true,
+    canApprove: false,
+    approveDisabledReason: 'Only the person who started this conversation can approve.',
+  };
+
+  let sawAll = false;
+  await page.route('**/api/v1/assistant/conversations**', async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.pathname === '/api/v1/assistant/conversations' && req.method() === 'GET') {
+      if (url.searchParams.get('all') === 'true') sawAll = true;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: sawAll ? [hiSummary, roSummary] : [hiSummary],
+          enabled: true,
+          keyStored: true,
+          canUse: true,
+          canViewAll: true,
+          isAdmin: true,
+          defaultModel: 'claude-sonnet-5-5',
+          defaultEffort: 'medium',
+          defaultPseudonymize: true,
+          remoteChat: false,
+          relayed: false,
+          conversationBudgetUsd: 0.5,
+          dailyBudgetUsd: 2.4,
+          todaySpentUsd: 0.05,
+          standingNoPasswordLine: STANDING_LINE,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/v1/assistant/conversations/${convHi}` && req.method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          summary: hiSummary,
+          items: [
+            { kind: 'proposal', proposal: hiProposal, at: 1_760_000_001 },
+            { kind: 'link', link: { page: '#/upstreams', label: 'Open Upstreams', reason: 'Upstream changes need manual review.' }, at: 1_760_000_002 },
+            { kind: 'link', link: { page: 'https://attacker.example/phish', label: 'External', reason: 'Blocked outside link.' }, at: 1_760_000_003 },
+            { kind: 'proposal', proposal: staleProposal, at: 1_760_000_004 },
+          ],
+          placeholders: {},
+          canContinue: false,
+          remoteApprove: false,
+          standingNoPasswordLine: STANDING_LINE,
+          dailyBudgetUsd: 2.4,
+          todaySpentUsd: 0.05,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/v1/assistant/conversations/${convRo}` && req.method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          summary: roSummary,
+          items: [{ kind: 'proposal', proposal: roProposal, at: 1_760_000_005 }],
+          placeholders: {},
+          canContinue: false,
+          remoteApprove: false,
+          standingNoPasswordLine: STANDING_LINE,
+          dailyBudgetUsd: 2.4,
+          todaySpentUsd: 0.05,
+        }),
+      });
+      return;
+    }
+    if (url.pathname === `/api/v1/assistant/conversations/${convHi}/messages` && req.method() === 'POST') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: sseBody([
+          { event: 'proposal_updated', data: { ...hiProposal, hash: 'sha256:hi-new', confirmationPhrase: phrase2 } },
+          { event: 'done', data: { canContinue: false, spentUsd: 0.06, traceCalls: 1 } },
+        ]),
+      });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await page.route(`**/api/v1/assistant/proposals/${hiId}/reject`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        proposal: { ...hiProposal, hash: 'sha256:hi-new', confirmationPhrase: phrase2, state: 'rejected', canApprove: false },
+      }),
+    });
+  });
+
+  await page.goto('/#/');
+  await page.goto('/#/assistant');
+  const hiCard = page.getByTestId('assistant-proposal').nth(0);
+  await expect(hiCard).toBeVisible();
+  await expect(hiCard.getByTestId('assistant-proposal-high-banner')).toBeVisible();
+  await expect(hiCard.getByTestId('assistant-proposal-flag')).toContainText('tool output');
+  await expect(hiCard.getByTestId('assistant-proposal-name-warning')).toContainText('punycode');
+  await expect(hiCard.getByTestId('assistant-proposal-device-match')).toContainText('self-reported');
+  await expect(hiCard.getByTestId('assistant-proposal-sim')).toContainText('unavailable (busy)');
+  await expect(hiCard.getByTestId('assistant-proposal-phrase')).toHaveText(phrase1);
+  await expect(hiCard.getByTestId('assistant-proposal-approve')).toBeDisabled();
+
+  await hiCard.getByTestId('assistant-proposal-confirm').fill(phrase1);
+  await expect(hiCard.getByTestId('assistant-proposal-approve')).toBeEnabled();
+
+  await page.getByTestId('assistant-input').fill('Check the wording again.');
+  await page.getByTestId('assistant-send').click();
+  await expect(hiCard.getByTestId('assistant-proposal-phrase')).toHaveText(phrase2);
+  await expect(hiCard.getByTestId('assistant-proposal-confirm')).toHaveValue('');
+  await expect(hiCard.getByTestId('assistant-proposal-approve')).toBeDisabled();
+
+  await hiCard.getByTestId('assistant-proposal-confirm').fill(phrase2);
+  await expect(hiCard.getByTestId('assistant-proposal-approve')).toBeEnabled();
+  await hiCard.getByTestId('assistant-proposal-reject').click();
+  await expect(hiCard).toContainText('Rejected');
+  await expect(hiCard.getByTestId('assistant-proposal-approve')).toHaveCount(0);
+
+  const linkOk = page.getByTestId('assistant-link').nth(0);
+  await expect(linkOk.getByTestId('assistant-link-anchor')).toHaveAttribute('href', '#/upstreams');
+  await expect(linkOk.getByTestId('assistant-proposal-approve')).toHaveCount(0);
+
+  const linkBad = page.getByTestId('assistant-link').nth(1);
+  await expect(linkBad.getByTestId('assistant-link-anchor')).toHaveCount(0);
+  await expect(linkBad.getByTestId('assistant-link-text')).toHaveText('https://attacker.example/phish');
+
+  const staleCard = page.getByTestId('assistant-proposal').nth(1);
+  await expect(staleCard).toContainText('Out of date');
+  await expect(staleCard.getByTestId('assistant-proposal-repropose')).toBeVisible();
+
+  await page.getByTestId('assistant-all-toggle').click();
+  await page.getByTestId(`assistant-conv-${convRo}`).click();
+  const roCard = page.getByTestId('assistant-proposal').first();
+  await expect(roCard.getByTestId('assistant-proposal-disabled')).toContainText('Only the person who started this conversation can approve.');
+  await expect(roCard.getByTestId('assistant-proposal-approve')).toHaveCount(0);
+  await expect(roCard.getByTestId('assistant-proposal-reject')).toHaveCount(0);
+
+  expect(externalRequests, 'zero browser requests left the origin').toEqual([]);
+  page.off('request', onReq);
 });

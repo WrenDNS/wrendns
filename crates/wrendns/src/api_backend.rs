@@ -13339,4 +13339,29 @@ impl wrendns_api::assistant_api::AssistantBackend for ApiBackend {
         let src = Arc::clone(&self.src);
         Box::pin(crate::assistant::engine::send_answer(src, ctx, id, req))
     }
+
+    fn approve_proposal(
+        &self,
+        ctx: wrendns_api::assistant_api::AssistantWriteContext,
+        id: String,
+        req: wrendns_api::assistant_api::ApproveProposalRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantProposalDecision, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::approve_proposal(
+            src, ctx, id, req,
+        ))
+    }
+
+    fn reject_proposal(
+        &self,
+        principal: wrendns_api::auth::Principal,
+        relayed: bool,
+        id: String,
+        req: wrendns_api::assistant_api::RejectProposalRequest,
+    ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantProposalDecision, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(crate::assistant::engine::reject_proposal(
+            src, principal, relayed, id, req,
+        ))
+    }
 }

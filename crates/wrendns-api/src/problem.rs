@@ -344,6 +344,15 @@ pub enum Code {
     /// REQ: OBS-907 (T58.4) — a person already has a device comparison being read, or the node has as many as it
     /// allows. Not the query log being off.
     CompareBusy,
+    /// REQ: AGT-902 (T59.4; ADR-1149 decision 3) — only the person who started the conversation
+    /// can decide on its proposals.
+    NotYourProposal,
+    /// REQ: AGT-902 (T59.4; ADR-1149 decision 3) — the proposal hash sent with Approve does not
+    /// match the hash recomputed over the stored proposal and approving user.
+    ProposalChanged,
+    /// REQ: AGT-902 (T59.4; ADR-1149 decision 3) — the configuration changed since the proposal was
+    /// prepared, so it must be proposed again.
+    Stale,
 }
 
 impl Code {
@@ -484,6 +493,9 @@ impl Code {
             Self::CompanionTimeout => "https://wrendns.com/problems/companion_timeout",
             Self::CompanionBusy => "https://wrendns.com/problems/companion_busy",
             Self::CompareBusy => "https://wrendns.com/problems/compare_busy",
+            Self::NotYourProposal => "https://wrendns.com/problems/not_your_proposal",
+            Self::ProposalChanged => "https://wrendns.com/problems/proposal_changed",
+            Self::Stale => "https://wrendns.com/problems/stale",
         }
     }
 
@@ -617,6 +629,11 @@ impl Code {
             Self::CompanionTimeout => "Companion timed out",
             Self::CompanionBusy => "Companion proxy is busy",
             Self::CompareBusy => "A device comparison is already being read",
+            Self::NotYourProposal => {
+                "Only the person who started the conversation can decide on this proposal"
+            }
+            Self::ProposalChanged => "The proposal hash does not match",
+            Self::Stale => "The proposal is out of date",
         }
     }
 
@@ -681,6 +698,7 @@ impl Code {
             | Self::StepUpFailed
             | Self::NoSecondFactor
             | Self::CompanionTokenRefused
+            | Self::NotYourProposal
             | Self::ReauthRequired => StatusCode::FORBIDDEN,
             Self::Conflict
             | Self::GitopsManaged
@@ -724,6 +742,8 @@ impl Code {
             | Self::WeakeningNeedsGuarded
             | Self::NameTaken
             | Self::TokenAlreadyPulled
+            | Self::ProposalChanged
+            | Self::Stale
             | Self::SecretInUse => StatusCode::CONFLICT,
             Self::NotPrimary | Self::MisdirectedRequest => StatusCode::MISDIRECTED_REQUEST,
             Self::RateLimited

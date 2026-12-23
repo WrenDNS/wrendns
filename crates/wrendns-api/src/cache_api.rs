@@ -150,18 +150,22 @@ async fn entries(State(b): State<Shared>, Query(p): Query<EntriesParams>) -> Res
 /// name resolves to, use local names instead. Needs the operator role (or the `ops:cache`
 /// agent scope); audit-logged as `cache.flush`.
 #[utoipa::path(post, path = "/api/v1/cache/flush", tag = "system",
+    params(crate::config_api::PlainDryRun),
     request_body = CacheFlushRequest,
     responses(
-        (status = 200, body = CacheFlushResult, description = "What each node removed."),
+        (status = 200, body = CacheFlushResult, description = "What each node removed (or empty on dryRun)."),
         (status = 400, body = Problem, description = "Not a domain name, an unknown type, kind, recursor or node, or a recursor flush combined with an answer flush."),
+        (status = 409, body = Problem, description = "An Idempotency-Key reused for a different request."),
     ))]
+#[allow(clippy::too_many_lines)] // dry-run validation, idempotency replay, audit meta, and flush
 async fn flush(
     State((backend, auth)): State<(Shared, Arc<Auth>)>,
+    Query(query): Query<crate::config_api::PlainDryRun>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
-    b: Result<Json<CacheFlushRequest>, JsonRejection>,
+    json_body: Result<Json<CacheFlushRequest>, JsonRejection>,
 ) -> Response {
-    let req = match body(b) {
+    let req = match body(json_body) {
         Ok(r) => r,
         Err(p) => return p.into_response(),
     };
@@ -173,7 +177,71 @@ async fn flush(
     if let Some(text) = req.problem() {
         return Problem::invalid(text).into_response();
     }
-    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let dry_run = query.dry_run.unwrap_or(false);
+    // REQ: AGT-902 (T59.4; design §8.4.5) — dry run validates locally and never contacts a peer.
+    if dry_run {
+        if let Some(node) = req.node.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            let cluster = backend.cluster();
+            if cluster.enabled
+                && !cluster
+                    .nodes
+                    .iter()
+                    .any(|cn| cn.node_id == node || cn.site == node)
+            {
+                return Problem::invalid(format!("unknown cluster node `{node}`")).into_response();
+            }
+        }
+        return Json(CacheFlushResult {
+            total_removed: 0,
+            nodes: Vec::new(),
+        })
+        .into_response();
+    }
+    let request = format!(
+        "POST /cache/flush {}",
+        serde_json::to_string(&req).unwrap_or_default()
+    );
+    let key = headers
+        .get(crate::config_api::IDEMPOTENCY_KEY)
+        .and_then(|v| v.to_str().ok())
+        .map(|k| format!("{}:{}", p.user_id, k.trim()))
+        .filter(|k| k.len() > 2);
+    let fingerprint = if key.is_some() {
+        match backend.idempotency_request(None, &request, None) {
+            Ok(f) => Some(f),
+            Err(e) => return e.into_response(),
+        }
+    } else {
+        None
+    };
+    let now = backend.now_unix_seconds();
+    if let Some(k) = &key {
+        match auth.state().idempotent(k, now) {
+            Ok(Some(r)) if fingerprint.as_ref() == Some(&r.request) => {
+                return crate::config_api::replay(&r);
+            }
+            Ok(Some(_)) => {
+                return Problem::new(
+                    crate::problem::Code::Conflict,
+                    "this Idempotency-Key was used for a different request",
+                )
+                .hint("Use a new key for each distinct request.")
+                .into_response();
+            }
+            Ok(None) => {}
+            Err(e) => return Problem::internal(e.to_string()).into_response(),
+        }
+    }
+    let mut actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let assistant_meta = ext
+        .get::<crate::assistant_api::AssistantAuditMeta>()
+        .cloned();
+    if let Some(meta) = &assistant_meta {
+        actor.reason = Some(crate::assistant_api::format_assistant_audit_reason(
+            &p.username,
+            &meta.reason,
+        ));
+    }
     let r = req.clone();
     let b2: Arc<dyn Backend> = Arc::clone(&backend);
     let result = tokio::task::spawn_blocking(move || b2.cache_flush(&r)).await;
@@ -190,20 +258,35 @@ async fn flush(
                     .as_ref()
                     .map_or("*".into(), |_| "recursor".into())
             });
-            auth.record(
-                &actor,
-                "cache.flush",
-                &target,
-                &serde_json::json!({
-                    "subtree": req.subtree.unwrap_or(false),
-                    "node": req.node,
-                    "type": req.qtype,
-                    "kind": req.kind,
-                    "recursor": req.recursor,
-                    "removed": total_removed,
-                    "recursorRemoved": recursor_removed,
-                }),
-            );
+            let mut detail = serde_json::json!({
+                "subtree": req.subtree.unwrap_or(false),
+                "node": req.node,
+                "type": req.qtype,
+                "kind": req.kind,
+                "recursor": req.recursor,
+                "removed": total_removed,
+                "recursorRemoved": recursor_removed,
+            });
+            if let Some(meta) = &assistant_meta {
+                detail["via"] = serde_json::json!(format!("assistant:{}", meta.conversation_id));
+                detail["proposalId"] = serde_json::json!(meta.proposal_id);
+                detail["summary"] = serde_json::json!(format!(
+                    "proposed by the assistant, approved by {}",
+                    p.username
+                ));
+                detail["assistantReason"] = serde_json::json!(meta.reason);
+            }
+            auth.record(&actor, "cache.flush", &target, &detail);
+            if let (Some(k), Some(fp)) = (&key, &fingerprint) {
+                let rep = wrendns_store::state::Replay {
+                    request: fp.clone(),
+                    status: axum::http::StatusCode::OK.as_u16(),
+                    response: serde_json::to_string(&out).unwrap_or_default(),
+                };
+                if let Err(e) = auth.state().remember_idempotent(k, &rep, now) {
+                    tracing::warn!("idempotency key not stored: {e}");
+                }
+            }
             // REQ: OBS-033, DNS-905 — a change marker on this node, naming where it applied
             // and what was flushed.
             let scope = match (&req.qtype, &req.kind) {

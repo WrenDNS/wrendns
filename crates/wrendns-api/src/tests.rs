@@ -3030,7 +3030,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 286 with OBS-902's PUT /map/geoip/file (T26.11).
     // 291 with AGT-901/AGT-903/API-913's /assistant/conversations, /conversations/{id},
     // /conversations/{id}/messages, /conversations/{id}/answers, and /conversations/{id}/sent (T59.3).
-    assert_eq!(paths.len(), 291);
+    // 293 with AGT-902/API-913's /assistant/proposals/{id}/approve and /reject (T59.4).
+    assert_eq!(paths.len(), 293);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
@@ -7734,4 +7735,111 @@ async fn obs_003_queries_forward_validation() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, _, v) = get(&app, &format!("/api/v1/queries?order=asc&after={valid}")).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// REQ: AGT-902, API-913 (T59.4; design §§8.4, 8.5) — every `x-assistant-proposable` mark in the
+/// OpenAPI document matches the reviewed version 1 allowlist exactly, and no forbidden or guarded
+/// route is ever marked.
+#[test]
+fn agt_902_proposable_routes_match_reviewed_allowlist_and_never_mark_forbidden() {
+    let doc: serde_json::Value =
+        serde_json::from_str(&generated_openapi_document()).expect("valid OpenAPI JSON");
+    let paths = doc["paths"].as_object().expect("paths object");
+
+    let mut actual = std::collections::BTreeSet::new();
+    for (path, item) in paths {
+        for (method, op) in item.as_object().expect("path item object") {
+            if let Some(ext) = op.get("x-assistant-proposable") {
+                let m = method.to_ascii_uppercase();
+                let validator = ext["validator"]
+                    .as_str()
+                    .expect("validator string on x-assistant-proposable");
+                assert!(
+                    ext["impact"].as_str().is_some(),
+                    "impact missing on {m} {path}"
+                );
+                assert!(
+                    ext["linkPage"].as_str().is_some(),
+                    "linkPage missing on {m} {path}"
+                );
+                assert!(
+                    !path.starts_with("/api/v1/plans")
+                        && !path.starts_with("/api/v1/assistant")
+                        && !path.starts_with("/api/v1/secrets")
+                        && !path.starts_with("/api/v1/guarded"),
+                    "forbidden prefix marked proposable: {m} {path}"
+                );
+                assert!(
+                    !crate::guarded::is_guarded_path(path),
+                    "guarded path marked proposable: {m} {path}"
+                );
+                actual.insert((m, path.clone(), validator.to_owned()));
+            }
+        }
+    }
+
+    let expected: std::collections::BTreeSet<(String, String, String)> = [
+        ("PUT", "/api/v1/rules/{id}", "quick_rule"),
+        ("DELETE", "/api/v1/rules/{id}", "quick_rule_remove"),
+        ("PUT", "/api/v1/exclusions/default", "log_exclusions"),
+        ("POST", "/api/v1/cache/flush", "cache_flush"),
+        ("PUT", "/api/v1/clients/{id}", "client"),
+        ("PUT", "/api/v1/records/{name}", "local_record"),
+        ("DELETE", "/api/v1/records/{name}", "local_record_remove"),
+        ("PUT", "/api/v1/forwards/{domain}", "forward"),
+        ("DELETE", "/api/v1/forwards/{domain}", "forward_remove"),
+        ("PUT", "/api/v1/upstream-groups/{name}", "upstream_group"),
+        ("PUT", "/api/v1/lists/{name}", "list_toggle"),
+        ("PUT", "/api/v1/groups/{name}", "group_filter_toggle"),
+    ]
+    .into_iter()
+    .map(|(m, p, v)| (m.to_owned(), p.to_owned(), v.to_owned()))
+    .collect();
+
+    assert_eq!(actual, expected);
+
+    let from_const: std::collections::BTreeSet<(String, String, String)> =
+        crate::assistant_api::PROPOSABLE_ROUTES
+            .iter()
+            .map(|r| {
+                assert!(
+                    !crate::guarded::is_guarded_path(r.template),
+                    "PROPOSABLE_ROUTES contains guarded path {}",
+                    r.template
+                );
+                (
+                    r.method.to_owned(),
+                    r.template.to_owned(),
+                    r.validator.to_owned(),
+                )
+            })
+            .collect();
+    assert_eq!(from_const, expected);
+
+    let forbidden_ops: &[(&str, &str)] = &[
+        ("PUT", "/api/v1/upstreams/{name}"),
+        ("DELETE", "/api/v1/groups/{name}"),
+        ("DELETE", "/api/v1/lists/{name}"),
+        ("DELETE", "/api/v1/upstreams/{name}"),
+        ("DELETE", "/api/v1/upstream-groups/{name}"),
+        ("DELETE", "/api/v1/schedules/{name}"),
+        ("PUT", "/api/v1/schedules/{name}"),
+        ("PUT", "/api/v1/groups/{name}/content"),
+        ("PUT", "/api/v1/groups/{name}/sources"),
+        ("PUT", "/api/v1/filter-settings/default"),
+        ("DELETE", "/api/v1/exclusions/default"),
+        ("POST", "/api/v1/lists/refresh"),
+        ("POST", "/api/v1/blocking/pause"),
+    ];
+    for (m, p) in forbidden_ops {
+        let lower = m.to_ascii_lowercase();
+        assert!(
+            paths
+                .get(*p)
+                .and_then(|item| item.get(&lower))
+                .and_then(|op| op.get("x-assistant-proposable"))
+                .is_none(),
+            "forbidden operation marked proposable: {m} {p}"
+        );
+    }
 }
