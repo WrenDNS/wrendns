@@ -1199,7 +1199,7 @@ mod tests {
         });
         let out = map.scrub_value(&fixture);
         let serialized = serde_json::to_string(&out).unwrap();
-        for secret in [
+        for (idx, needle) in [
             "MomPhone",
             "192.168.1.42",
             "AA:BB:CC:DD:EE:FF",
@@ -1208,10 +1208,13 @@ mod tests {
             "home.lan",
             "42.1.168.192.in-addr.arpa",
             "8.b.d.0.1.0.0.2.ip6.arpa",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert!(
-                !serialized.contains(secret),
-                "leaked `{secret}` in {serialized}"
+                !serialized.contains(needle),
+                "leaked fixture item #{idx} in {serialized}"
             );
         }
         assert!(out["dnssd"].as_str().unwrap().contains("._airplay._tcp."));

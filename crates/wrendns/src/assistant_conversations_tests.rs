@@ -821,7 +821,7 @@ match = ["192.168.50.13"]
 
     for i in 0..2 {
         let body = String::from_utf8_lossy(&fake.request(i).body).into_owned();
-        for secret in [
+        for (idx, needle) in [
             "Living Room TV",
             "192.168.50.10",
             "192.168.50.11",
@@ -831,8 +831,14 @@ match = ["192.168.50.13"]
             "home.arpa",
             "10.50.168.192",
             TEST_KEY,
-        ] {
-            assert!(!body.contains(secret), "request {i} leaked `{secret}`");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                !body.contains(needle),
+                "request {i} leaked fixture item #{idx}"
+            );
         }
         assert!(
             body.contains("connectivity.microsoft.com"),
