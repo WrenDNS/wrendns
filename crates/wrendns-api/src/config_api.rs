@@ -4986,7 +4986,16 @@ async fn write_inner(
             Err(e) => return Problem::internal(e.to_string()).into_response(),
         }
     }
-    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let mut actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let assistant_meta = ext
+        .get::<crate::assistant_api::AssistantAuditMeta>()
+        .cloned();
+    if let Some(meta) = &assistant_meta {
+        actor.reason = Some(crate::assistant_api::format_assistant_audit_reason(
+            &p.username,
+            &meta.reason,
+        ));
+    }
     let mut action = format!(
         "{}.{}",
         op.audit_kind(),
@@ -5099,6 +5108,16 @@ async fn write_inner(
         // REQ: OBS-007, API-905 (T40.13) - a per-node change (the dnstap settings) names its node.
         if let Some(node) = c.get("node").filter(|n| !n.is_null()) {
             detail["node"] = node.clone();
+        }
+        // REQ: AGT-902 (T59.4; ADR-1149 decision 3) - record assistant proposal provenance.
+        if let Some(meta) = &assistant_meta {
+            detail["via"] = serde_json::json!(format!("assistant:{}", meta.conversation_id));
+            detail["proposalId"] = serde_json::json!(meta.proposal_id);
+            detail["summary"] = serde_json::json!(format!(
+                "proposed by the assistant, approved by {}",
+                p.username
+            ));
+            detail["assistantReason"] = serde_json::json!(meta.reason);
         }
         // REQ: OPS-008 (T51.3) - a DHCP write is `create` when nothing was there before, else `update`.
         if create_update && !action.ends_with(".delete") {

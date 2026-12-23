@@ -40,6 +40,199 @@ type Ctx = (Arc<dyn Backend>, Arc<Auth>);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SettingsWrite;
 
+/// REQ: AGT-902 (T59.4; ADR-1149 decision 3; design §10.2.6) — request extension attached to
+/// in-process proposal replays so audit entries read "proposed by the assistant, approved by
+/// <user>" and record `via = assistant:<conversation>`.
+#[derive(Debug, Clone)]
+pub struct AssistantAuditMeta {
+    pub conversation_id: String,
+    pub proposal_id: String,
+    pub reason: String,
+}
+
+/// Formats the audit `reason` field for an assistant-proposed write approved by `user`.
+#[must_use]
+pub fn format_assistant_audit_reason(user: &str, reason: &str) -> String {
+    let trimmed = reason.trim();
+    if trimmed.is_empty() {
+        format!("proposed by the assistant, approved by {user}")
+    } else {
+        format!("proposed by the assistant, approved by {user}: {trimmed}")
+    }
+}
+
+/// One route template on the version 1 assistant proposal allowlist (design §8.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProposableRoute {
+    pub method: &'static str,
+    pub template: &'static str,
+    pub param: Option<&'static str>,
+    pub impact: &'static str,
+    pub validator: &'static str,
+    pub link_page: &'static str,
+    pub simulates: bool,
+}
+
+/// REQ: AGT-902 (T59.4; ADR-1149 decision 3; design §8.5) — the exact version 1 allowlist of
+/// route templates marked `x-assistant-proposable` in OpenAPI. Default deny: anything absent
+/// here is refused (`not_proposable`) and turned into a link card at most.
+pub const PROPOSABLE_ROUTES: &[ProposableRoute] = &[
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/rules/{id}",
+        param: Some("id"),
+        impact: "conditional",
+        validator: "quick_rule",
+        link_page: "#/rules",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "DELETE",
+        template: "/api/v1/rules/{id}",
+        param: Some("id"),
+        impact: "high",
+        validator: "quick_rule_remove",
+        link_page: "#/rules",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/exclusions/default",
+        param: None,
+        impact: "high",
+        validator: "log_exclusions",
+        link_page: "#/settings?tab=system",
+        simulates: false,
+    },
+    ProposableRoute {
+        method: "POST",
+        template: "/api/v1/cache/flush",
+        param: None,
+        impact: "high",
+        validator: "cache_flush",
+        link_page: "#/cache",
+        simulates: false,
+    },
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/clients/{id}",
+        param: Some("id"),
+        impact: "conditional",
+        validator: "client",
+        link_page: "#/clients",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/records/{name}",
+        param: Some("name"),
+        impact: "high",
+        validator: "local_record",
+        link_page: "#/local-dns",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "DELETE",
+        template: "/api/v1/records/{name}",
+        param: Some("name"),
+        impact: "high",
+        validator: "local_record_remove",
+        link_page: "#/local-dns",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/forwards/{domain}",
+        param: Some("domain"),
+        impact: "high",
+        validator: "forward",
+        link_page: "#/local-dns",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "DELETE",
+        template: "/api/v1/forwards/{domain}",
+        param: Some("domain"),
+        impact: "high",
+        validator: "forward_remove",
+        link_page: "#/local-dns",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/upstream-groups/{name}",
+        param: Some("name"),
+        impact: "high",
+        validator: "upstream_group",
+        link_page: "#/upstreams",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/lists/{name}",
+        param: Some("name"),
+        impact: "high",
+        validator: "list_toggle",
+        link_page: "#/lists",
+        simulates: true,
+    },
+    ProposableRoute {
+        method: "PUT",
+        template: "/api/v1/groups/{name}",
+        param: Some("name"),
+        impact: "high",
+        validator: "group_filter_toggle",
+        link_page: "#/groups",
+        simulates: true,
+    },
+];
+
+/// Looks up a route template in [`PROPOSABLE_ROUTES`] (case-insensitive method, exact template).
+#[must_use]
+pub fn find_proposable_route(method: &str, template: &str) -> Option<&'static ProposableRoute> {
+    let m = method.trim();
+    let t = template.trim();
+    PROPOSABLE_ROUTES
+        .iter()
+        .find(|r| r.method.eq_ignore_ascii_case(m) && r.template == t)
+}
+
+/// REQ: AGT-902 (T59.4; design §8.4) — OpenAPI modifier marking every route in
+/// [`PROPOSABLE_ROUTES`] with `x-assistant-proposable`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AssistantProposable;
+
+impl utoipa::Modify for AssistantProposable {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        for r in PROPOSABLE_ROUTES {
+            let Some(item) = api.paths.paths.get_mut(r.template) else {
+                continue;
+            };
+            let op = match r.method {
+                "PUT" => item.put.as_mut(),
+                "POST" => item.post.as_mut(),
+                "DELETE" => item.delete.as_mut(),
+                "PATCH" => item.patch.as_mut(),
+                _ => None,
+            };
+            let Some(op) = op else {
+                continue;
+            };
+            let ext = op
+                .extensions
+                .get_or_insert_with(utoipa::openapi::extensions::Extensions::default);
+            ext.insert(
+                "x-assistant-proposable".to_owned(),
+                serde_json::json!({
+                    "impact": r.impact,
+                    "validator": r.validator,
+                    "linkPage": r.link_page,
+                }),
+            );
+        }
+    }
+}
+
 /// Anthropic's commercial terms, linked from the card (design section 4).
 pub const TERMS_URL: &str = "https://www.anthropic.com/legal/commercial-terms";
 
@@ -178,9 +371,14 @@ fn may_write(p: &Principal, ext: &axum::http::Extensions) -> Result<(), Problem>
     Ok(())
 }
 
-type ConvCtx = (Arc<dyn Backend>, Arc<Auth>, Router);
+type ConvCtx = (Arc<dyn Backend>, Arc<Auth>, Router, Router);
 
-pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>, read_router: Router) -> Router {
+pub(crate) fn routes(
+    backend: Arc<dyn Backend>,
+    auth: Arc<Auth>,
+    read_router: Router,
+    proposal_router: Router,
+) -> Router {
     let settings = Router::new()
         .route(
             "/api/v1/assistant/settings",
@@ -206,7 +404,15 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>, read_router: Ro
             post(send_answer),
         )
         .route("/api/v1/assistant/conversations/{id}/sent", get(get_sent))
-        .with_state((backend, auth, read_router));
+        .route(
+            "/api/v1/assistant/proposals/{id}/approve",
+            post(approve_proposal),
+        )
+        .route(
+            "/api/v1/assistant/proposals/{id}/reject",
+            post(reject_proposal),
+        )
+        .with_state((backend, auth, read_router, proposal_router));
     settings.merge(conversations)
 }
 
@@ -437,6 +643,7 @@ pub struct AssistantConversationList {
     pub default_effort: String,
     pub default_pseudonymize: bool,
     pub remote_chat: bool,
+    pub remote_approve: bool,
     pub relayed: bool,
     pub conversation_budget_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -498,6 +705,115 @@ pub struct AssistantFindingView {
     pub proposals: Vec<String>,
 }
 
+/// How a proposal matches a device, with a warning for host-name matches (design §10.2.4).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantDeviceMatch {
+    pub device: String,
+    pub match_kind: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname_warning: Option<String>,
+}
+
+/// Information the UI uses to offer a 10-second Undo after Approve (design §10.2.7).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantUndoInfo {
+    pub kind: String,
+    pub method: String,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_body: Option<serde_json::Value>,
+    pub label: String,
+    pub link_page: String,
+}
+
+/// A stored proposal approval card rendered strictly from node-computed fields (design §10.2).
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantProposalView {
+    pub id: String,
+    pub conversation_id: String,
+    pub route: String,
+    pub method: String,
+    pub path: String,
+    pub summary: String,
+    pub impact: String,
+    pub breadth: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<String>,
+    pub reason: String,
+    pub hash: String,
+    pub config_version: u64,
+    pub expires_at: i64,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<serde_json::Value>,
+    pub dry_run_summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<serde_json::Value>,
+    #[serde(default)]
+    pub device_matches: Vec<AssistantDeviceMatch>,
+    pub flagged_from_tool_output: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flag_reason: Option<String>,
+    #[serde(default)]
+    pub name_warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmation_phrase: Option<String>,
+    pub link_page: String,
+    pub undo_supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<AssistantUndoInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    pub read_only: bool,
+    pub can_approve: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approve_disabled_reason: Option<String>,
+}
+
+/// A link-only card pointing the person to a UI page with no Approve button or prefill (design §8.4).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantLinkView {
+    pub page: String,
+    pub label: String,
+    pub reason: String,
+}
+
+/// Request body for `POST /api/v1/assistant/proposals/{id}/approve`.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproveProposalRequest {
+    /// The SHA-256 hash shown on the approval card.
+    pub hash: String,
+    /// Required for high-impact proposals: the exact node-written confirmation phrase.
+    #[serde(default)]
+    pub confirmation: Option<String>,
+}
+
+/// Request body for `POST /api/v1/assistant/proposals/{id}/reject`.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectProposalRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Response body for approve and reject proposal routes.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantProposalDecision {
+    pub proposal: AssistantProposalView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+}
+
 /// One rendered item in a conversation timeline.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -534,6 +850,14 @@ pub enum AssistantChatItem {
         finding: AssistantFindingView,
         at: i64,
     },
+    Proposal {
+        proposal: Box<AssistantProposalView>,
+        at: i64,
+    },
+    Link {
+        link: AssistantLinkView,
+        at: i64,
+    },
     Notice {
         level: String,
         text: String,
@@ -551,6 +875,7 @@ pub struct AssistantConversationDetail {
     pub pending_question: Option<AssistantQuestionView>,
     pub placeholders: BTreeMap<String, String>,
     pub can_continue: bool,
+    pub remote_approve: bool,
     pub standing_no_password_line: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daily_budget_usd: Option<f64>,
@@ -684,6 +1009,7 @@ pub enum SessionCheckError {
 #[derive(Clone)]
 pub struct AssistantReadContext {
     read_router: Router,
+    proposal_router: Router,
     auth: Arc<Auth>,
     principal: Principal,
     session_id_hash: Vec<u8>,
@@ -692,6 +1018,7 @@ pub struct AssistantReadContext {
     on_behalf_of: IpAddr,
     through_tunnel: bool,
     relay_context: Option<crate::auth::RelayContext>,
+    relayed_sni: Option<crate::auth::RelayedSni>,
 }
 
 impl std::fmt::Debug for AssistantReadContext {
@@ -709,6 +1036,7 @@ impl std::fmt::Debug for AssistantReadContext {
 impl AssistantReadContext {
     fn from_request(
         read_router: Router,
+        proposal_router: Router,
         auth: Arc<Auth>,
         principal: Principal,
         headers: &HeaderMap,
@@ -722,17 +1050,25 @@ impl AssistantReadContext {
             ));
         };
         let mut forwarded_headers = HeaderMap::new();
-        for name in ["cookie", "x-csrf-token", "x-forwarded-for"] {
+        for name in [
+            "cookie",
+            "x-csrf-token",
+            "x-forwarded-for",
+            "host",
+            "x-forwarded-host",
+        ] {
             if let Some(v) = headers.get(name) {
                 forwarded_headers.insert(name, v.clone());
             }
         }
         Ok(Self {
             read_router,
+            proposal_router,
             forwarded_https: crate::auth::routes::is_https(&auth, ext, headers),
             on_behalf_of: crate::auth::routes::remote(&auth, ext, headers),
             through_tunnel: ext.get::<crate::auth::ThroughTunnel>().is_some(),
             relay_context: ext.get::<crate::auth::RelayContext>().copied(),
+            relayed_sni: ext.get::<crate::auth::RelayedSni>().cloned(),
             auth,
             session_id_hash: id_hash.clone(),
             principal,
@@ -795,7 +1131,13 @@ impl AssistantReadContext {
     ) -> Result<(StatusCode, serde_json::Value), SessionCheckError> {
         self.check_session(now).await?;
         let mut req = Request::builder().method(method).uri(path);
-        for name in ["cookie", "x-csrf-token", "x-forwarded-for"] {
+        for name in [
+            "cookie",
+            "x-csrf-token",
+            "x-forwarded-for",
+            "host",
+            "x-forwarded-host",
+        ] {
             if let Some(v) = self.forwarded_headers.get(name) {
                 req = req.header(name, v);
             }
@@ -809,6 +1151,9 @@ impl AssistantReadContext {
         }
         if let Some(relay) = self.relay_context {
             req = req.extension(relay);
+        }
+        if let Some(ref sni) = self.relayed_sni {
+            req = req.extension(sni.clone());
         }
         let req = match body {
             Some(b) => req
@@ -843,9 +1188,234 @@ impl AssistantReadContext {
             serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
         ))
     }
+
+    /// Executes a dry run for one allowlisted proposal against the dedicated 12-route proposal
+    /// router, always forcing `dryRun=true` (and `simulate=24h` when applicable).
+    pub async fn execute_proposal_dry_run(
+        &self,
+        method: &str,
+        path: &str,
+        simulates: bool,
+        body: Option<&serde_json::Value>,
+        now: u64,
+    ) -> Result<(StatusCode, serde_json::Value), SessionCheckError> {
+        self.check_session(now).await?;
+        let uri = if simulates {
+            format!("{path}?dryRun=true&simulate=24h")
+        } else {
+            format!("{path}?dryRun=true")
+        };
+        let mut req = Request::builder().method(method).uri(&uri);
+        for name in [
+            "cookie",
+            "x-csrf-token",
+            "x-forwarded-for",
+            "host",
+            "x-forwarded-host",
+        ] {
+            if let Some(v) = self.forwarded_headers.get(name) {
+                req = req.header(name, v);
+            }
+        }
+        if self.forwarded_https {
+            req = req.header("x-forwarded-proto", "https");
+        }
+        req = req.extension(crate::auth::routes::OnBehalfOf(self.on_behalf_of));
+        if self.through_tunnel {
+            req = req.extension(crate::auth::ThroughTunnel);
+        }
+        if let Some(relay) = self.relay_context {
+            req = req.extension(relay);
+        }
+        if let Some(ref sni) = self.relayed_sni {
+            req = req.extension(sni.clone());
+        }
+        let req = match body {
+            Some(b) => req
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        };
+        let Ok(req) = req else {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"detail": "invalid proposal dry-run request"}),
+            ));
+        };
+        let resp = match self.proposal_router.clone().oneshot(req).await {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({"detail": e.to_string()}),
+                ));
+            }
+        };
+        let status = resp.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(SessionCheckError::Ended);
+        }
+        let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20)
+            .await
+            .unwrap_or_default();
+        Ok((
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        ))
+    }
 }
 
-/// Engine hooks implemented by the node crate for assistant conversations (T59.3).
+/// In-process write executor bound to one `POST /proposals/{id}/approve` request's signed-in
+/// session and `RelayContext` (AGT-902, design §§10.2.5, 10.5).
+#[derive(Clone)]
+pub struct AssistantWriteContext {
+    proposal_router: Router,
+    auth: Arc<Auth>,
+    principal: Principal,
+    forwarded_headers: HeaderMap,
+    forwarded_https: bool,
+    on_behalf_of: IpAddr,
+    through_tunnel: bool,
+    relay_context: Option<crate::auth::RelayContext>,
+    relayed_sni: Option<crate::auth::RelayedSni>,
+}
+
+impl std::fmt::Debug for AssistantWriteContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssistantWriteContext")
+            .field("user_id", &self.principal.user_id)
+            .field("role_name", &self.principal.role_name)
+            .field("on_behalf_of", &self.on_behalf_of)
+            .field("through_tunnel", &self.through_tunnel)
+            .field("relayed", &self.relay_context.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl AssistantWriteContext {
+    fn from_request(
+        proposal_router: Router,
+        auth: Arc<Auth>,
+        principal: Principal,
+        headers: &HeaderMap,
+        ext: &axum::http::Extensions,
+    ) -> Result<Self, Problem> {
+        session_only(&principal)?;
+        let mut forwarded_headers = HeaderMap::new();
+        for name in [
+            "cookie",
+            "x-csrf-token",
+            "x-forwarded-for",
+            "host",
+            "x-forwarded-host",
+        ] {
+            if let Some(v) = headers.get(name) {
+                forwarded_headers.insert(name, v.clone());
+            }
+        }
+        Ok(Self {
+            proposal_router,
+            forwarded_https: crate::auth::routes::is_https(&auth, ext, headers),
+            on_behalf_of: crate::auth::routes::remote(&auth, ext, headers),
+            through_tunnel: ext.get::<crate::auth::ThroughTunnel>().is_some(),
+            relay_context: ext.get::<crate::auth::RelayContext>().copied(),
+            relayed_sni: ext.get::<crate::auth::RelayedSni>().cloned(),
+            auth,
+            principal,
+            forwarded_headers,
+        })
+    }
+
+    pub fn auth(&self) -> &Arc<Auth> {
+        &self.auth
+    }
+
+    pub fn principal(&self) -> &Principal {
+        &self.principal
+    }
+
+    pub fn is_relayed(&self) -> bool {
+        self.through_tunnel || self.relay_context.is_some()
+    }
+
+    pub fn on_behalf_of(&self) -> IpAddr {
+        self.on_behalf_of
+    }
+
+    /// Replays a stored proposal write against the dedicated 12-route router with `If-Match`,
+    /// `Idempotency-Key`, `AssistantAuditMeta`, and the Approve request's `RelayContext`.
+    pub async fn execute_proposal_write(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        if_match: Option<u64>,
+        idempotency_key: &str,
+        audit_meta: AssistantAuditMeta,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder().method(method).uri(path);
+        for name in [
+            "cookie",
+            "x-csrf-token",
+            "x-forwarded-for",
+            "host",
+            "x-forwarded-host",
+        ] {
+            if let Some(v) = self.forwarded_headers.get(name) {
+                req = req.header(name, v);
+            }
+        }
+        if self.forwarded_https {
+            req = req.header("x-forwarded-proto", "https");
+        }
+        if let Some(ver) = if_match {
+            req = req.header("if-match", format!("\"{ver}\""));
+        }
+        req = req.header("idempotency-key", idempotency_key);
+        req = req.extension(crate::auth::routes::OnBehalfOf(self.on_behalf_of));
+        req = req.extension(audit_meta);
+        if self.through_tunnel {
+            req = req.extension(crate::auth::ThroughTunnel);
+        }
+        if let Some(relay) = self.relay_context {
+            req = req.extension(relay);
+        }
+        if let Some(ref sni) = self.relayed_sni {
+            req = req.extension(sni.clone());
+        }
+        let req = match body {
+            Some(b) => req
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        };
+        let Ok(req) = req else {
+            return (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"detail": "invalid proposal write request"}),
+            );
+        };
+        let resp = match self.proposal_router.clone().oneshot(req).await {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    serde_json::json!({"detail": e.to_string()}),
+                );
+            }
+        };
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 8 << 20)
+            .await
+            .unwrap_or_default();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+}
+
+/// Engine hooks implemented by the node crate for assistant conversations (T59.3, T59.4).
 pub trait AssistantBackend: Send + Sync + 'static {
     fn list_conversations(
         &self,
@@ -895,6 +1465,25 @@ pub trait AssistantBackend: Send + Sync + 'static {
         id: String,
         req: SendAnswerRequest,
     ) -> BoxFuture<Result<AssistantTurnStream, Problem>>;
+
+    fn approve_proposal(
+        &self,
+        _ctx: AssistantWriteContext,
+        _id: String,
+        _req: ApproveProposalRequest,
+    ) -> BoxFuture<Result<AssistantProposalDecision, Problem>> {
+        Box::pin(async { Err(unavailable()) })
+    }
+
+    fn reject_proposal(
+        &self,
+        _principal: Principal,
+        _relayed: bool,
+        _id: String,
+        _req: RejectProposalRequest,
+    ) -> BoxFuture<Result<AssistantProposalDecision, Problem>> {
+        Box::pin(async { Err(unavailable()) })
+    }
 }
 
 fn unavailable() -> Problem {
@@ -913,7 +1502,7 @@ fn unavailable() -> Problem {
         (status = 403, body = Problem, description = "Not a signed-in session (`session_required`), or viewers are off."),
     ))]
 pub(crate) async fn list_conversations(
-    State((backend, _auth, _reads)): State<ConvCtx>,
+    State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
     Query(q): Query<ListConversationsQuery>,
     ext: axum::http::Extensions,
 ) -> Response {
@@ -949,7 +1538,7 @@ pub(crate) async fn list_conversations(
         (status = 503, body = Problem, description = "Assistant is off, missing a key, or on a witness/resolver node."),
     ))]
 pub(crate) async fn create_conversation(
-    State((backend, _auth, _reads)): State<ConvCtx>,
+    State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
     ext: axum::http::Extensions,
     b: Result<Json<CreateConversationRequest>, JsonRejection>,
 ) -> Response {
@@ -983,7 +1572,7 @@ pub(crate) async fn create_conversation(
         (status = 404, body = Problem, description = "Conversation not found on this node."),
     ))]
 pub(crate) async fn get_conversation(
-    State((backend, _auth, _reads)): State<ConvCtx>,
+    State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
     Path(id): Path<String>,
     ext: axum::http::Extensions,
 ) -> Response {
@@ -1013,7 +1602,7 @@ pub(crate) async fn get_conversation(
         (status = 404, body = Problem, description = "Conversation not found on this node."),
     ))]
 pub(crate) async fn delete_conversation(
-    State((backend, _auth, _reads)): State<ConvCtx>,
+    State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
     Path(id): Path<String>,
     ext: axum::http::Extensions,
 ) -> Response {
@@ -1047,7 +1636,7 @@ pub(crate) async fn delete_conversation(
         (status = 429, body = Problem, description = "Already running 2 conversations on this node or over rate limit."),
     ))]
 pub(crate) async fn send_message(
-    State((backend, auth, reads)): State<ConvCtx>,
+    State((backend, auth, reads, proposals)): State<ConvCtx>,
     Path(id): Path<String>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
@@ -1060,7 +1649,7 @@ pub(crate) async fn send_message(
     let Ok(Json(req)) = b else {
         return Problem::invalid("the body should be a JSON object").into_response();
     };
-    let ctx = match AssistantReadContext::from_request(reads, auth, p, &headers, &ext) {
+    let ctx = match AssistantReadContext::from_request(reads, proposals, auth, p, &headers, &ext) {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -1089,7 +1678,7 @@ pub(crate) async fn send_message(
         (status = 429, body = Problem, description = "Already running 2 conversations on this node or over rate limit."),
     ))]
 pub(crate) async fn send_answer(
-    State((backend, auth, reads)): State<ConvCtx>,
+    State((backend, auth, reads, proposals)): State<ConvCtx>,
     Path(id): Path<String>,
     headers: HeaderMap,
     ext: axum::http::Extensions,
@@ -1102,7 +1691,7 @@ pub(crate) async fn send_answer(
     let Ok(Json(req)) = b else {
         return Problem::invalid("the body should be a JSON object").into_response();
     };
-    let ctx = match AssistantReadContext::from_request(reads, auth, p, &headers, &ext) {
+    let ctx = match AssistantReadContext::from_request(reads, proposals, auth, p, &headers, &ext) {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -1128,7 +1717,7 @@ pub(crate) async fn send_answer(
         (status = 404, body = Problem, description = "Conversation not found on this node."),
     ))]
 pub(crate) async fn get_sent(
-    State((backend, _auth, _reads)): State<ConvCtx>,
+    State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
     Path(id): Path<String>,
     ext: axum::http::Extensions,
 ) -> Response {
@@ -1141,6 +1730,94 @@ pub(crate) async fn get_sent(
     };
     match eng.get_sent(p, id).await {
         Ok(view) => Json(view).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Approve a stored assistant proposal and replay its exact validated write.
+///
+/// REQ: AGT-902, API-913 (T59.4; ADR-1149 decision 3; design §§10.2, 10.3, 11.1). Signed-in
+/// sessions only (`403 session_required` for tokens, companions, and Basic). Only the person who
+/// started the conversation may approve (`403 not_your_proposal` otherwise). Hash mismatches
+/// return `409 proposal_changed`; configuration changes return `409 stale`. High-impact
+/// proposals require the exact typed confirmation phrase and are refused over the relay.
+#[utoipa::path(post, path = "/api/v1/assistant/proposals/{id}/approve", tag = "assistant",
+    operation_id = "approve_assistant_proposal",
+    params(("id" = String, Path, description = "Proposal ID")),
+    request_body = ApproveProposalRequest,
+    responses(
+        (status = 200, body = AssistantProposalDecision, description = "Proposal applied (or replayed result on duplicate approve)."),
+        (status = 403, body = Problem, description = "Not a signed-in session (`session_required`), not the starter (`not_your_proposal`), or refused over the relay (`remote_not_allowed`)."),
+        (status = 404, body = Problem, description = "Proposal not found on this node."),
+        (status = 409, body = Problem, description = "Hash mismatch (`proposal_changed`), configuration moved (`stale`), expired, or already decided."),
+        (status = 422, body = Problem, description = "Confirmation phrase missing or wrong, or proposal no longer passes validator."),
+    ))]
+pub(crate) async fn approve_proposal(
+    State((backend, auth, _reads, proposals)): State<ConvCtx>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<ApproveProposalRequest>, JsonRejection>,
+) -> Response {
+    let p = match principal(&ext).and_then(|p| session_only(&p).map(|()| p)) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let Ok(Json(req)) = b else {
+        return Problem::invalid("the body should be a JSON object").into_response();
+    };
+    let ctx = match AssistantWriteContext::from_request(proposals, auth, p, &headers, &ext) {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
+    let Some(eng) = backend.assistant_backend() else {
+        return unavailable().into_response();
+    };
+    match eng.approve_proposal(ctx, id, req).await {
+        Ok(decision) => Json(decision).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Reject an open assistant proposal without applying any change.
+///
+/// REQ: AGT-902, API-913 (T59.4; design §§10.2, 11.1). Signed-in sessions only; starter only.
+#[utoipa::path(post, path = "/api/v1/assistant/proposals/{id}/reject", tag = "assistant",
+    operation_id = "reject_assistant_proposal",
+    params(("id" = String, Path, description = "Proposal ID")),
+    request_body = Option<RejectProposalRequest>,
+    responses(
+        (status = 200, body = AssistantProposalDecision, description = "Proposal rejected."),
+        (status = 403, body = Problem, description = "Not a signed-in session (`session_required`) or not the starter (`not_your_proposal`)."),
+        (status = 404, body = Problem, description = "Proposal not found on this node."),
+        (status = 409, body = Problem, description = "Proposal is not open."),
+    ))]
+pub(crate) async fn reject_proposal(
+    State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
+    Path(id): Path<String>,
+    ext: axum::http::Extensions,
+    b: axum::body::Bytes,
+) -> Response {
+    let p = match principal(&ext).and_then(|p| session_only(&p).map(|()| p)) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let req: RejectProposalRequest = if b.iter().all(u8::is_ascii_whitespace) {
+        RejectProposalRequest::default()
+    } else {
+        match serde_json::from_slice(&b) {
+            Ok(r) => r,
+            Err(_) => {
+                return Problem::invalid("the body should be a JSON object").into_response();
+            }
+        }
+    };
+    let Some(eng) = backend.assistant_backend() else {
+        return unavailable().into_response();
+    };
+    let relayed = crate::auth::is_relayed(&ext);
+    match eng.reject_proposal(p, relayed, id, req).await {
+        Ok(decision) => Json(decision).into_response(),
         Err(e) => e.into_response(),
     }
 }

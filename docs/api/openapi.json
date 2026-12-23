@@ -2086,6 +2086,168 @@
         }
       }
     },
+    "/api/v1/assistant/proposals/{id}/approve": {
+      "post": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Approve a stored assistant proposal and replay its exact validated write.",
+        "description": "REQ: AGT-902, API-913 (T59.4; ADR-1149 decision 3; design §§10.2, 10.3, 11.1). Signed-in\nsessions only (`403 session_required` for tokens, companions, and Basic). Only the person who\nstarted the conversation may approve (`403 not_your_proposal` otherwise). Hash mismatches\nreturn `409 proposal_changed`; configuration changes return `409 stale`. High-impact\nproposals require the exact typed confirmation phrase and are refused over the relay.",
+        "operationId": "approve_assistant_proposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Proposal ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveProposalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Proposal applied (or replayed result on duplicate approve).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantProposalDecision"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session (`session_required`), not the starter (`not_your_proposal`), or refused over the relay (`remote_not_allowed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Proposal not found on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Hash mismatch (`proposal_changed`), configuration moved (`stale`), expired, or already decided.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Confirmation phrase missing or wrong, or proposal no longer passes validator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assistant/proposals/{id}/reject": {
+      "post": {
+        "tags": [
+          "assistant"
+        ],
+        "summary": "Reject an open assistant proposal without applying any change.",
+        "description": "REQ: AGT-902, API-913 (T59.4; design §§10.2, 11.1). Signed-in sessions only; starter only.",
+        "operationId": "reject_assistant_proposal",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Proposal ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/RejectProposalRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Proposal rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantProposalDecision"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in session (`session_required`) or not the starter (`not_your_proposal`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Proposal not found on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Proposal is not open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/assistant/settings": {
       "get": {
         "tags": [
@@ -3650,6 +3812,17 @@
         "summary": "Flush the cache: one name, a subtree, one type, one kind, or everything; or the recursor's memory.",
         "description": "With `name`, removes that name's cached answers (with `subtree`, every name under it too);\nwithout, empties the cache. `type` (`A`, `AAAA`, `HTTPS`, `TYPE65`) keeps every other type,\nfor the name given or for every name. `kind` is `negative` (NXDOMAIN and no-data answers\nonly) or `bogus` (failed lookups: SERVFAIL, which is how a DNSSEC validation failure is\nanswered). `recursor` (`cuts`, `rtts` or `all`) instead empties what the built-in recursive\nresolver remembers between queries: zone cuts and server addresses (the next lookup starts\nfrom the root again) and each server's round-trip time; it can't be combined with the\nothers. By default every node in the cluster flushes; `node` limits it to one. The next\nquery for a flushed name is asked of the upstreams again. This doesn't clear devices' own\ncaches, blocked answers are never cached (unblocking needs no flush), and to change what a\nname resolves to, use local names instead. Needs the operator role (or the `ops:cache`\nagent scope); audit-logged as `cache.flush`.",
         "operationId": "flush",
+        "parameters": [
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -3662,7 +3835,7 @@
         },
         "responses": {
           "200": {
-            "description": "What each node removed.",
+            "description": "What each node removed (or empty on dryRun).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3680,7 +3853,22 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "An Idempotency-Key reused for a different request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/cache",
+          "validator": "cache_flush"
         }
       }
     },
@@ -4472,6 +4660,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "conditional",
+          "linkPage": "#/clients",
+          "validator": "client"
         }
       },
       "delete": {
@@ -11204,6 +11397,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/settings?tab=system",
+          "validator": "log_exclusions"
         }
       },
       "delete": {
@@ -11596,6 +11794,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/local-dns",
+          "validator": "forward"
         }
       },
       "delete": {
@@ -11684,6 +11887,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/local-dns",
+          "validator": "forward_remove"
         }
       }
     },
@@ -11805,6 +12013,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/groups",
+          "validator": "group_filter_toggle"
         }
       },
       "delete": {
@@ -13668,6 +13881,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/lists",
+          "validator": "list_toggle"
         }
       },
       "delete": {
@@ -17464,6 +17682,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/local-dns",
+          "validator": "local_record"
         }
       },
       "delete": {
@@ -17552,6 +17775,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/local-dns",
+          "validator": "local_record_remove"
         }
       }
     },
@@ -18487,6 +18715,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "conditional",
+          "linkPage": "#/rules",
+          "validator": "quick_rule"
         }
       },
       "delete": {
@@ -18575,6 +18808,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/rules",
+          "validator": "quick_rule_remove"
         }
       }
     },
@@ -22111,6 +22349,11 @@
               }
             }
           }
+        },
+        "x-assistant-proposable": {
+          "impact": "high",
+          "linkPage": "#/upstreams",
+          "validator": "upstream_group"
         }
       },
       "delete": {
@@ -23692,6 +23935,26 @@
         },
         "additionalProperties": false
       },
+      "ApproveProposalRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/assistant/proposals/{id}/approve`.",
+        "required": [
+          "hash"
+        ],
+        "properties": {
+          "confirmation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required for high-impact proposals: the exact node-written confirmation phrase."
+          },
+          "hash": {
+            "type": "string",
+            "description": "The SHA-256 hash shown on the approval card."
+          }
+        }
+      },
       "AssistantChatItem": {
         "oneOf": [
           {
@@ -23845,6 +24108,52 @@
           {
             "type": "object",
             "required": [
+              "proposal",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "proposal"
+                ]
+              },
+              "proposal": {
+                "$ref": "#/components/schemas/AssistantProposalView"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "link",
+              "at",
+              "kind"
+            ],
+            "properties": {
+              "at": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "link"
+                ]
+              },
+              "link": {
+                "$ref": "#/components/schemas/AssistantLinkView"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
               "level",
               "text",
               "at",
@@ -23880,6 +24189,7 @@
           "items",
           "placeholders",
           "canContinue",
+          "remoteApprove",
           "standingNoPasswordLine",
           "todaySpentUsd"
         ],
@@ -23919,6 +24229,9 @@
               "type": "string"
             }
           },
+          "remoteApprove": {
+            "type": "boolean"
+          },
           "standingNoPasswordLine": {
             "type": "string"
           },
@@ -23945,6 +24258,7 @@
           "defaultEffort",
           "defaultPseudonymize",
           "remoteChat",
+          "remoteApprove",
           "relayed",
           "conversationBudgetUsd",
           "todaySpentUsd",
@@ -23993,6 +24307,9 @@
             "type": "boolean"
           },
           "relayed": {
+            "type": "boolean"
+          },
+          "remoteApprove": {
             "type": "boolean"
           },
           "remoteChat": {
@@ -24089,6 +24406,32 @@
           }
         }
       },
+      "AssistantDeviceMatch": {
+        "type": "object",
+        "description": "How a proposal matches a device, with a warning for host-name matches (design §10.2.4).",
+        "required": [
+          "device",
+          "matchKind",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "hostnameWarning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "matchKind": {
+            "type": "string"
+          }
+        }
+      },
       "AssistantEvidenceView": {
         "type": "object",
         "description": "One verified evidence item drawn from a stored tool result.",
@@ -24150,6 +24493,26 @@
           }
         }
       },
+      "AssistantLinkView": {
+        "type": "object",
+        "description": "A link-only card pointing the person to a UI page with no Approve button or prefill (design §8.4).",
+        "required": [
+          "page",
+          "label",
+          "reason"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "page": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "AssistantPersonDay": {
         "type": "object",
         "description": "One person's spending today.",
@@ -24197,6 +24560,156 @@
           "output": {
             "type": "number",
             "format": "double"
+          }
+        }
+      },
+      "AssistantProposalDecision": {
+        "type": "object",
+        "description": "Response body for approve and reject proposal routes.",
+        "required": [
+          "proposal"
+        ],
+        "properties": {
+          "proposal": {
+            "$ref": "#/components/schemas/AssistantProposalView"
+          },
+          "result": {}
+        }
+      },
+      "AssistantProposalView": {
+        "type": "object",
+        "description": "A stored proposal approval card rendered strictly from node-computed fields (design §10.2).",
+        "required": [
+          "id",
+          "conversationId",
+          "route",
+          "method",
+          "path",
+          "summary",
+          "impact",
+          "breadth",
+          "reason",
+          "hash",
+          "configVersion",
+          "expiresAt",
+          "state",
+          "dryRunSummary",
+          "flaggedFromToolOutput",
+          "linkPage",
+          "undoSupported",
+          "readOnly",
+          "canApprove"
+        ],
+        "properties": {
+          "after": {},
+          "approveDisabledReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "before": {},
+          "breadth": {
+            "type": "string"
+          },
+          "canApprove": {
+            "type": "boolean"
+          },
+          "configVersion": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "confirmationPhrase": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "conversationId": {
+            "type": "string"
+          },
+          "deviceMatches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssistantDeviceMatch"
+            }
+          },
+          "dryRunSummary": {
+            "type": "string"
+          },
+          "duration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "flagReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flaggedFromToolOutput": {
+            "type": "boolean"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "linkPage": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "nameWarnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "path": {
+            "type": "string"
+          },
+          "readOnly": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "result": {},
+          "route": {
+            "type": "string"
+          },
+          "simulation": {},
+          "state": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "undo": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AssistantUndoInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "undoSupported": {
+            "type": "boolean"
           }
         }
       },
@@ -24493,6 +25006,35 @@
           },
           "usage": {
             "$ref": "#/components/schemas/AssistantUsage"
+          }
+        }
+      },
+      "AssistantUndoInfo": {
+        "type": "object",
+        "description": "Information the UI uses to offer a 10-second Undo after Approve (design §10.2.7).",
+        "required": [
+          "kind",
+          "method",
+          "path",
+          "label",
+          "linkPage"
+        ],
+        "properties": {
+          "beforeBody": {},
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "linkPage": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
           }
         }
       },
@@ -29534,7 +30076,10 @@
           "redirect_off_companion",
           "companion_timeout",
           "companion_busy",
-          "compare_busy"
+          "compare_busy",
+          "not_your_proposal",
+          "proposal_changed",
+          "stale"
         ]
       },
       "CompanionCertInfo": {
@@ -46178,6 +46723,18 @@
           "zone": {
             "type": "string",
             "description": "The zone whose servers were asked (`start`: the zone the lookup began at)."
+          }
+        }
+      },
+      "RejectProposalRequest": {
+        "type": "object",
+        "description": "Request body for `POST /api/v1/assistant/proposals/{id}/reject`.",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
