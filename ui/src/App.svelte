@@ -16,6 +16,7 @@
   import { watchUpdateReturn } from './lib/updates.svelte';
   import HealthIcon from './lib/components/HealthIcon.svelte';
   import { health, watchHealth } from './lib/health.svelte';
+  import { refreshAssistantEntry, resetAssistantEntry } from './lib/assistant-entry.svelte';
   import AgentChanges from './pages/AgentChanges.svelte';
   import { navigate } from './lib/router.svelte';
   import { currentMode, loadMode, setMode } from './lib/mode.svelte';
@@ -239,6 +240,21 @@
   // REQ: OBS-015 — health for the sidebar icon and the phone menu's dot.
   $effect(() => {
     if (session.user) return watchHealth();
+  });
+  // REQ: API-913, AGT-901 (T59.5) — availability for "Ask the assistant about this" entry points.
+  $effect(() => {
+    if (!session.user || session.user.display) {
+      resetAssistantEntry();
+      return;
+    }
+    const stop = poll(() => refreshAssistantEntry(), 60_000);
+    const changed = () => void refreshAssistantEntry();
+    window.addEventListener('wrendns:assistant-changed', changed);
+    return () => {
+      stop();
+      window.removeEventListener('wrendns:assistant-changed', changed);
+      resetAssistantEntry();
+    };
   });
   const unwell = $derived(health.value && health.value.level !== 'healthy' ? health.value.level : null);
 

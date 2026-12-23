@@ -10884,6 +10884,7 @@ export interface components {
             effort?: string | null;
             /** @description Optional conversation ID whose last verified finding is attached as untrusted context data. */
             fromFinding?: string | null;
+            initialRead?: components["schemas"]["InitialReadRequest"] | null;
             /** @description Optional model override (`claude-sonnet-5-5` or `claude-opus-5-5`). */
             model?: string | null;
             /** @description Replace device names, addresses, MACs, and local domains with placeholders. Set once at start. */
@@ -13783,6 +13784,26 @@ export interface components {
             productId: string;
             /** Format: float */
             score: number;
+        };
+        /** @description Optional first read attached when starting a conversation from a UI entry point (T59.5). */
+        InitialReadRequest: {
+            client: string;
+            id?: string | null;
+            /** @enum {string} */
+            kind: "queryRow";
+            name: string;
+            qtype?: string | null;
+            status?: string | null;
+            time?: string | null;
+        } | {
+            client: string;
+            /** @enum {string} */
+            kind: "device";
+        } | {
+            code: string;
+            /** @enum {string} */
+            kind: "healthReason";
+            node?: string | null;
         };
         /** @description A list wrapper used by every collection endpoint. */
         Items_AnomalyFinding: {

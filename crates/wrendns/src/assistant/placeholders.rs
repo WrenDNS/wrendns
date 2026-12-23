@@ -803,8 +803,16 @@ fn mask_line_secrets(line: &str) -> String {
     for kw in SECRET_KEYWORDS {
         if let Some(pos) = find_keyword_boundary(&lower, kw) {
             let after_idx = pos + kw.len();
-            if after_idx < line.len() {
-                let rest = &line[after_idx..];
+            let src = if lower.len() == line.len()
+                && line
+                    .get(pos..after_idx)
+                    .is_some_and(|s| s.to_lowercase() == *kw)
+            {
+                line
+            } else {
+                lower.as_str()
+            };
+            if let Some(rest) = src.get(after_idx..) {
                 let trimmed = rest.trim_start();
                 let sep_len = rest.len() - trimmed.len();
                 let (has_sep, val_start) = if let Some(r) = trimmed.strip_prefix(':') {
@@ -825,8 +833,11 @@ fn mask_line_secrets(line: &str) -> String {
                 } else {
                     (false, 0)
                 };
-                if has_sep && val_start < line.len() {
-                    return format!("{}[masked]", &line[..val_start]);
+                if has_sep
+                    && val_start < src.len()
+                    && let Some(prefix) = src.get(..val_start)
+                {
+                    return format!("{prefix}[masked]");
                 }
             }
         }
@@ -1056,7 +1067,7 @@ fn is_token_boundary(bytes: &[u8], start: usize, end: usize) -> bool {
 }
 
 fn match_placeholder_at(s: &str, start: usize) -> Option<usize> {
-    let rest = &s[start..];
+    let rest = s.get(start..)?;
     for prefix in PREFIXES {
         if let Some(after) = rest.strip_prefix(prefix) {
             let digits = after.bytes().take_while(u8::is_ascii_digit).count();
@@ -1074,14 +1085,12 @@ fn is_exact_placeholder_shape(s: &str) -> bool {
 
 pub(crate) fn contains_placeholder_shape(s: &str) -> bool {
     let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
+    for (i, _) in s.char_indices() {
         if let Some(end) = match_placeholder_at(s, i)
             && is_token_boundary(bytes, i, end)
         {
             return true;
         }
-        i += 1;
     }
     false
 }
@@ -1138,11 +1147,11 @@ fn parse_mac(s: &str) -> Option<String> {
 }
 
 fn match_mac_at(s: &str, start: usize) -> Option<usize> {
-    let rem = &s[start..];
-    if rem.len() >= 17 && parse_mac(&rem[..17]).is_some() {
+    let rem = s.get(start..)?;
+    if rem.get(..17).and_then(parse_mac).is_some() {
         return Some(start + 17);
     }
-    if rem.len() >= 14 && parse_mac(&rem[..14]).is_some() {
+    if rem.get(..14).and_then(parse_mac).is_some() {
         return Some(start + 14);
     }
     None
@@ -1438,5 +1447,31 @@ mod tests {
         let note = scrubbed["note"].as_str().unwrap();
         assert!(note.starts_with("a cat walked past DEVICE_"), "{note}");
         assert!(!note.contains("Living Room TV"));
+    }
+
+    #[test]
+    fn agt_903_multibyte_utf8_never_panics_in_mac_placeholder_or_secret_scans() {
+        let mut map = PlaceholderMap::new();
+        let slo_summary = "the availability objective (99.9% answers that aren't SERVFAIL) is spending its error budget 711.1× too fast over the last 1h (776.7× over 5m)";
+        let val = json!({
+            "reasons": [
+                { "code": "slo_burn", "summary": slo_summary },
+                { "code": "edge", "summary": "0123456789abcdef×rest" }
+            ]
+        });
+        let scrubbed = map.scrub_value(&val);
+        assert_eq!(scrubbed["reasons"][0]["summary"], slo_summary);
+        assert_eq!(scrubbed["reasons"][1]["summary"], "0123456789abcdef×rest");
+
+        assert!(!contains_placeholder_shape("711.1× too fast — résumé"));
+        assert!(contains_placeholder_shape("711.1× DEVICE_1 résumé"));
+
+        let m1 = mask_user_input("İstanbul password: my-secret-value");
+        assert!(!m1.contains("my-secret-value"), "{m1}");
+        assert!(m1.contains("[masked]"), "{m1}");
+
+        let m2 = mask_user_input("contraseña: secreto");
+        assert!(!m2.contains("secreto"), "{m2}");
+        assert!(m2.contains("[masked]"), "{m2}");
     }
 }

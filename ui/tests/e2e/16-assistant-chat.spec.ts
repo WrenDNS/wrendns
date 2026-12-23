@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: AGT-901, AGT-902, AGT-903, API-913 (T59.3 AC1, AC2, AC5, AC7; T59.4 AC9; ADR-1149; design §§7.3, 10.2, 10.4, 11)
+// REQ: AGT-901, AGT-902, AGT-903, API-913 (T59.3 AC1, AC2, AC5, AC7; T59.4 AC9; T59.5 AC1, AC2; ADR-1149; design §§7.3, 10.2, 10.4, 11)
 // — Playwright E2E coverage for the lazy `#/assistant` page: unavailable state & help topics against
 // the real server, mocked conversation flow (reads, question card + standing no-password line,
 // finding with dropped evidence, What was sent), safe Markdown renderer with zero external requests
-// (AC7 network log), admin read-only / Continue / Stop controls, and T59.4 proposal approval/link
-// cards with real quick rule creation + 10s Undo, high-impact confirmation re-roll, flags, and stale state.
+// (AC7 network log), admin read-only / Continue / Stop controls, T59.4 proposal approval/link
+// cards with real quick rule creation + 10s Undo, high-impact confirmation re-roll, flags, stale state,
+// and T59.5 entry points from the query log row menu, device drawer, and health reasons.
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { query } from './dns';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
 
@@ -1030,4 +1032,224 @@ test('agt_902 high-impact confirmation, tool-output flag, punycode warning, prop
 
   expect(externalRequests, 'zero browser requests left the origin').toEqual([]);
   page.off('request', onReq);
+});
+
+test('agt_901 T59.5 AC1: Ask the assistant from a blocked row, device drawer, and health reason opens a conversation with that first read', async () => {
+  test.setTimeout(90_000);
+  const origin = new URL(page.url()).origin;
+  const externalRequests: string[] = [];
+  const onReq = (r: { url(): string }) => {
+    const u = r.url();
+    if (/^https?:\/\//i.test(u) && !u.startsWith(origin)) externalRequests.push(u);
+  };
+  page.on('request', onReq);
+
+  const csrf = ((await (await page.request.get('/api/v1/auth/status')).json()) as { csrfToken: string }).csrfToken;
+  const h = () => ({ 'x-csrf-token': csrf });
+  const tokenPlaceholder = 'test-placeholder-value-not-live';
+  const blockedName = 'ads.e2e.test';
+
+  try {
+    const putTok = await page.request.put('/api/v1/secrets/assistant.anthropic_key', {
+      headers: h(),
+      data: { value: tokenPlaceholder },
+    });
+    expect(putTok.ok(), `store assistant placeholder: ${putTok.status()}`).toBe(true);
+    const putSet = await page.request.put('/api/v1/assistant/settings', {
+      headers: h(),
+      data: { enabled: true, monthly_cap_usd: 5, viewers: false },
+    });
+    expect(putSet.ok(), `enable assistant: ${putSet.status()}`).toBe(true);
+
+    // 1. Blocked query log row entry point.
+    expect(await query(blockedName)).toBe(0);
+    await expect(async () => {
+      await page.goto('/#/queries?status=blocked&from=all');
+      await page.reload();
+      await expect(page.locator('table.log tbody tr').first()).toBeVisible({ timeout: 3_000 });
+    }).toPass({ timeout: 45_000 });
+    await page.getByPlaceholder('ads.example.com').fill(blockedName);
+    await page.getByLabel('Match').selectOption('exact');
+    const searched = page.waitForResponse((r) => r.url().includes('/api/v1/queries?') && r.url().includes('match=exact') && r.ok());
+    await page.getByRole('button', { name: 'Search' }).click();
+    await searched;
+    await expect(page.locator('table.log tbody tr').first()).toContainText(blockedName);
+
+    await page.getByTestId('row-menu-btn').first().click();
+    const askRow = page.getByTestId('menu-ask-assistant');
+    await expect(askRow).toBeVisible();
+    await askRow.click();
+
+    await expect(page).toHaveURL(/#\/assistant\?id=/);
+    const readCard1 = page.getByTestId('assistant-read').first();
+    await expect(readCard1).toBeVisible();
+    await readCard1.locator('summary').click();
+    await expect(readCard1).toContainText(blockedName);
+    await expect(readCard1).toContainText('blocked');
+
+    // 2. Device drawer entry point.
+    await page.goto('/#/clients');
+    const openDev = page.getByTestId('open-policy-seen').or(page.getByTestId('open-rhythm')).first();
+    await expect(openDev).toBeVisible({ timeout: 15_000 });
+    await openDev.click();
+    const askDev = page.getByTestId('device-ask-assistant');
+    await expect(askDev).toBeVisible();
+    await askDev.click();
+
+    await expect(page).toHaveURL(/#\/assistant\?id=/);
+    const readCard2 = page.getByTestId('assistant-read').first();
+    await expect(readCard2).toBeVisible();
+    await expect(readCard2).toContainText('get_client_profile');
+
+    // 3. Health reason entry point (mocked degraded health response).
+    await page.route('**/api/v1/system/health', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          level: 'degraded',
+          reasons: [{ code: 'upstream_down', level: 'degraded', summary: 'Upstream router unreachable', node: 'pi-01' }],
+          checkedAt: new Date().toISOString(),
+        }),
+      }),
+    );
+    await page.goto('/#/');
+    await page.reload();
+    await expect(page.getByTestId('health-icon')).toHaveAttribute('data-level', 'degraded');
+    await page.getByTestId('health-icon').click();
+    const askHealth = page.getByTestId('health-ask-assistant-upstream_down');
+    await expect(askHealth).toBeVisible();
+    await askHealth.click();
+
+    await expect(page).toHaveURL(/#\/assistant\?id=/);
+    const readCard3 = page.getByTestId('assistant-read').first();
+    await expect(readCard3).toBeVisible();
+    await expect(readCard3).toContainText('health (upstream_down on pi-01)');
+
+    expect(externalRequests, 'zero browser requests left the origin').toEqual([]);
+  } finally {
+    page.off('request', onReq);
+    await page.request.put('/api/v1/assistant/settings', { headers: h(), data: { enabled: false, monthly_cap_usd: 5, viewers: false } }).catch(() => {});
+    await page.request.delete('/api/v1/secrets/assistant.anthropic_key', { headers: h() }).catch(() => {});
+  }
+});
+
+test('agt_901 T59.5 AC2: entry points are absent when assistant is off and for a viewer while viewers are off', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const csrf = ((await (await page.request.get('/api/v1/auth/status')).json()) as { csrfToken: string }).csrfToken;
+  const h = () => ({ 'x-csrf-token': csrf });
+  const tokenPlaceholder = 'test-placeholder-value-not-live';
+  const viewerUser = { user: 't595viewer', pass: 'viewer long password' };
+  const healthMock = {
+    level: 'degraded',
+    reasons: [{ code: 'upstream_down', level: 'degraded', summary: 'Upstream router unreachable', node: 'pi-01' }],
+    checkedAt: new Date().toISOString(),
+  };
+  let viewerCtx: BrowserContext | null = null;
+
+  try {
+    // 1. Assistant OFF: all 3 entry points hidden for admin.
+    await page.request.put('/api/v1/assistant/settings', {
+      headers: h(),
+      data: { enabled: false, monthly_cap_usd: 5, viewers: false },
+    });
+    await page.route('**/api/v1/system/health', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(healthMock) }),
+    );
+    const offListWait = page.waitForResponse((r) => r.url().includes('/api/v1/assistant/conversations?limit=1') && r.ok());
+    await page.goto('/#/queries?status=blocked&from=all');
+    await page.reload();
+    await offListWait;
+    await expect(page.locator('table.log tbody tr').first()).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('row-menu-btn').first().click();
+    await expect(page.getByTestId('menu-ask-assistant')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    await page.goto('/#/clients');
+    const openDevAdmin = page.getByTestId('open-policy-seen').or(page.getByTestId('open-rhythm')).first();
+    await expect(openDevAdmin).toBeVisible({ timeout: 15_000 });
+    await openDevAdmin.click();
+    await expect(page.getByTestId('device-compare')).toBeVisible();
+    await expect(page.getByTestId('device-ask-assistant')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    await expect(page.getByTestId('health-icon')).toHaveAttribute('data-level', 'degraded');
+    await page.getByTestId('health-icon').click();
+    await expect(page.getByTestId('health-reason-upstream_down')).toBeVisible();
+    await expect(page.getByTestId('health-ask-assistant-upstream_down')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // 2. Assistant ON with viewers=false: all 3 entry points hidden for viewer.
+    const putTok = await page.request.put('/api/v1/secrets/assistant.anthropic_key', {
+      headers: h(),
+      data: { value: tokenPlaceholder },
+    });
+    expect(putTok.ok()).toBe(true);
+    const putOn = await page.request.put('/api/v1/assistant/settings', {
+      headers: h(),
+      data: { enabled: true, monthly_cap_usd: 5, viewers: false },
+    });
+    expect(putOn.ok()).toBe(true);
+    const mkUser = await page.request.post('/api/v1/users', {
+      headers: h(),
+      data: { username: viewerUser.user, password: viewerUser.pass, role: 'viewer' },
+    });
+    expect(mkUser.ok(), `create viewer: ${mkUser.status()}`).toBe(true);
+
+    viewerCtx = await browser.newContext();
+    const vPage = await viewerCtx.newPage();
+    await vPage.route('**/api/v1/system/health', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(healthMock) }),
+    );
+    await vPage.goto('/');
+    await signInSent(vPage, viewerUser.user, viewerUser.pass);
+    await expect(vPage.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+
+    const vOffWait = vPage.waitForResponse((r) => r.url().includes('/api/v1/assistant/conversations?limit=1') && r.ok());
+    await vPage.goto('/#/queries?status=blocked&from=all');
+    await vPage.reload();
+    await vOffWait;
+    await expect(vPage.locator('table.log tbody tr').first()).toBeVisible({ timeout: 15_000 });
+    await vPage.getByTestId('row-menu-btn').first().click();
+    await expect(vPage.getByTestId('menu-ask-assistant')).toHaveCount(0);
+    await vPage.keyboard.press('Escape');
+
+    await vPage.goto('/#/clients');
+    const openDevViewer = vPage.getByTestId('open-policy-seen').or(vPage.getByTestId('open-rhythm')).first();
+    await expect(openDevViewer).toBeVisible({ timeout: 15_000 });
+    await openDevViewer.click();
+    await expect(vPage.getByTestId('device-compare')).toBeVisible();
+    await expect(vPage.getByTestId('device-ask-assistant')).toHaveCount(0);
+    await vPage.keyboard.press('Escape');
+
+    await expect(vPage.getByTestId('health-icon')).toHaveAttribute('data-level', 'degraded');
+    await vPage.getByTestId('health-icon').click();
+    await expect(vPage.getByTestId('health-reason-upstream_down')).toBeVisible();
+    await expect(vPage.getByTestId('health-ask-assistant-upstream_down')).toHaveCount(0);
+    await vPage.keyboard.press('Escape');
+
+    // 3. Flip viewers=true: entry point appears for the viewer.
+    const putViewers = await page.request.put('/api/v1/assistant/settings', {
+      headers: h(),
+      data: { enabled: true, monthly_cap_usd: 5, viewers: true },
+    });
+    expect(putViewers.ok()).toBe(true);
+    const vOnWait = vPage.waitForResponse((r) => r.url().includes('/api/v1/assistant/conversations?limit=1') && r.ok());
+    await vPage.goto('/#/queries?status=blocked&from=all');
+    await vPage.reload();
+    await vOnWait;
+    await expect(vPage.locator('table.log tbody tr').first()).toBeVisible({ timeout: 15_000 });
+    await vPage.getByTestId('row-menu-btn').first().click();
+    await expect(vPage.getByTestId('menu-ask-assistant')).toBeVisible();
+  } finally {
+    await viewerCtx?.close().catch(() => {});
+    const usersRes = await page.request.get('/api/v1/users').catch(() => null);
+    if (usersRes?.ok()) {
+      const usersBody = (await usersRes.json()) as { items?: { id: number; username: string }[] };
+      const target = usersBody.items?.find((u) => u.username === viewerUser.user);
+      if (target) await page.request.delete(`/api/v1/users/${target.id}`, { headers: h() }).catch(() => {});
+    }
+    await page.request.put('/api/v1/assistant/settings', { headers: h(), data: { enabled: false, monthly_cap_usd: 5, viewers: false } }).catch(() => {});
+    await page.request.delete('/api/v1/secrets/assistant.anthropic_key', { headers: h() }).catch(() => {});
+  }
 });

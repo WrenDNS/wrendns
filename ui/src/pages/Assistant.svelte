@@ -5,6 +5,7 @@
   // lines, question cards with the standing no-password line, verified finding cards, approval and
   // link cards with typed high-impact confirmation and 10 s Undo, and "What was sent".
   import { api, ApiError, assistantStreamFetch, type S } from '../lib/api';
+  import { route } from '../lib/router.svelte';
   import { consumeSse, isAllowedUiRoute, substitutePlaceholders } from '../lib/assistant-md';
   import { showToast } from '../lib/toast.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
@@ -136,11 +137,23 @@
     }
   }
 
+  let loadedOnce = false;
+  let lastRouteId: string | null = null;
   $effect(() => {
-    void loadList(true);
-    return () => {
-      abortCtl?.abort();
-    };
+    const reqId = route.params.get('id');
+    if (reqId) {
+      if (reqId !== lastRouteId) {
+        lastRouteId = reqId;
+        loadedOnce = true;
+        void loadList(false).then(() => openConv(reqId));
+      }
+    } else if (!loadedOnce) {
+      loadedOnce = true;
+      void loadList(true);
+    }
+  });
+  $effect(() => () => {
+    abortCtl?.abort();
   });
 
   async function toggleAll() {

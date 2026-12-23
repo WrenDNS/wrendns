@@ -21,6 +21,7 @@
   import { showToast } from '../lib/toast.svelte';
   import type { Done } from '../lib/log-actions';
   import { compareHref } from '../lib/compare-actions';
+  import { refreshAssistantEntry, startAssistantFrom } from '../lib/assistant-entry.svelte';
   import { can } from '../lib/session.svelte';
   import DomainIcon from '../lib/icons/DomainIcon.svelte';
   import { isRouterKey, routerLabelOf } from '../lib/router-name';
@@ -38,6 +39,9 @@
     { v: '', l: 'All' },
   ];
   const PAGE = 100;
+  $effect(() => {
+    void refreshAssistantEntry();
+  });
 
   // The form mirrors the URL; "Search" writes it, and the URL drives loading.
   let name = $state('');
@@ -568,7 +572,7 @@
 
 <!-- An each block, so the menu keeps its own row and button while it closes. -->
 {#each menu ? [menu] : [] as m (m)}
-  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} onaround={(r) => (around = { row: r, device: deviceOf(r), opener: m.opener })} oncompare={(r) => (location.hash = compareHref([deviceOf(r)]))} ondone={done} onerror={(e) => (actionError = e)} />
+  <RowMenu row={m.row} opener={m.opener} onclose={() => (menu = null)} onmore={explain} onaround={(r) => (around = { row: r, device: deviceOf(r), opener: m.opener })} oncompare={(r) => (location.hash = compareHref([deviceOf(r)]))} onask={(r) => void startAssistantFrom({ kind: 'queryRow', name: r.name, client: r.client, status: r.status, qtype: r.qtype, time: r.time, id: r.id ?? null }).catch((e) => (actionError = e))} ondone={done} onerror={(e) => (actionError = e)} />
 {/each}
 <Toasts />
 

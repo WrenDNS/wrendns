@@ -755,8 +755,12 @@ export const api = {
   putAssistantSettings: (b: Record<string, unknown>, dryRun = false) => putCfg('/assistant/settings', b, dryRun),
   assistantUsage: () => get<S['AssistantStatus']>('/assistant/usage'),
   // REQ: AGT-901, AGT-903, API-913 (T59.3) — session-only assistant conversations and "What was sent".
-  assistantConversations: (all = false) =>
-    get<S['AssistantConversationList']>('/assistant/conversations', all ? { all: true } : undefined),
+  assistantConversations: (all = false, limit?: number) => {
+    const q: Record<string, string | number | boolean> = {};
+    if (all) q.all = true;
+    if (limit !== undefined) q.limit = limit;
+    return get<S['AssistantConversationList']>('/assistant/conversations', Object.keys(q).length ? q : undefined);
+  },
   createAssistantConversation: (b: S['CreateConversationRequest']) =>
     post<S['AssistantConversationSummary']>('/assistant/conversations', b),
   assistantConversation: (id: string) =>

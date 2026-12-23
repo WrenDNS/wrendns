@@ -588,6 +588,36 @@ pub struct ListConversationsQuery {
     pub limit: Option<usize>,
 }
 
+/// Optional first read attached when starting a conversation from a UI entry point (T59.5).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InitialReadRequest {
+    /// Start from a query log row (`search_queries`).
+    #[serde(rename_all = "camelCase")]
+    QueryRow {
+        name: String,
+        client: String,
+        #[serde(default)]
+        status: Option<String>,
+        #[serde(default)]
+        qtype: Option<String>,
+        #[serde(default)]
+        time: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// Start from a device drawer (`get_client_profile`).
+    #[serde(rename_all = "camelCase")]
+    Device { client: String },
+    /// Start from a health reason (`health`).
+    #[serde(rename_all = "camelCase")]
+    HealthReason {
+        code: String,
+        #[serde(default)]
+        node: Option<String>,
+    },
+}
+
 /// Request body for `POST /api/v1/assistant/conversations`.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -602,6 +632,9 @@ pub struct CreateConversationRequest {
     pub title: Option<String>,
     /// Optional conversation ID whose last verified finding is attached as untrusted context data.
     pub from_finding: Option<String>,
+    /// Optional item to read immediately as the conversation's first read (T59.5).
+    #[serde(default)]
+    pub initial_read: Option<InitialReadRequest>,
 }
 
 /// Summary metadata for one conversation.
@@ -1427,8 +1460,7 @@ pub trait AssistantBackend: Send + Sync + 'static {
 
     fn create_conversation(
         &self,
-        principal: Principal,
-        relayed: bool,
+        ctx: AssistantReadContext,
         req: CreateConversationRequest,
     ) -> BoxFuture<Result<AssistantConversationSummary, Problem>>;
 
@@ -1538,7 +1570,8 @@ pub(crate) async fn list_conversations(
         (status = 503, body = Problem, description = "Assistant is off, missing a key, or on a witness/resolver node."),
     ))]
 pub(crate) async fn create_conversation(
-    State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
+    State((backend, auth, reads, proposals)): State<ConvCtx>,
+    headers: HeaderMap,
     ext: axum::http::Extensions,
     b: Result<Json<CreateConversationRequest>, JsonRejection>,
 ) -> Response {
@@ -1549,11 +1582,14 @@ pub(crate) async fn create_conversation(
     let Ok(Json(req)) = b else {
         return Problem::invalid("the body should be a JSON object").into_response();
     };
+    let ctx = match AssistantReadContext::from_request(reads, proposals, auth, p, &headers, &ext) {
+        Ok(c) => c,
+        Err(e) => return e.into_response(),
+    };
     let Some(eng) = backend.assistant_backend() else {
         return unavailable().into_response();
     };
-    let relayed = crate::auth::is_relayed(&ext);
-    match eng.create_conversation(p, relayed, req).await {
+    match eng.create_conversation(ctx, req).await {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
         Err(e) => e.into_response(),
     }
