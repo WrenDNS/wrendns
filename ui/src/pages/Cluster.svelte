@@ -10,6 +10,7 @@
   import HelpButton from '../lib/components/HelpButton.svelte';
   import HostCard from '../lib/components/HostCard.svelte';
   import Icon from '../lib/components/Icon.svelte';
+  import SecretField from '../lib/components/SecretField.svelte';
   import Topology, { type Node } from '../lib/components/Topology.svelte';
   import MaintenanceForm from '../lib/components/MaintenanceForm.svelte';
   import DrillForm from '../lib/components/DrillForm.svelte';
@@ -384,6 +385,52 @@ wrendns cluster join tt_join_…</pre>
                 <div class="muted">Every node keeps serving the commit above.</div>
               </div>
             {/if}
+            <!-- REQ: API-016, CLU-003 (T23.12, ADR-049, ADR-903) — Git credentials & webhook secret. -->
+            <div class="git-credentials" data-testid="cluster-git-credentials">
+              <div class="small muted">
+                Git credentials and webhook secret <HelpButton id="git-credentials" />
+              </div>
+              <p class="small muted" data-testid="cluster-git-readonly">
+                {#if view.authority === 'gitops'}
+                  Read-only: configuration comes from Git, so only the stored secrets below can be set here.
+                {:else}
+                  Read-only: <code>[cluster.git]</code> is set in the configuration file; only stored secrets can be set here.
+                {/if}
+              </p>
+              {#if view.source.credentials}
+                <SecretField
+                  label="Repository credentials"
+                  testid="git-credentials-field"
+                  setting="cluster.git.credentials_ref"
+                  help="Access token (or user:password) used when polling a private repository."
+                  reference={view.source.credentials.source === 'stored' ? view.source.credentials.at : undefined}
+                  filePath={view.source.credentials.source === 'file' ? view.source.credentials.at : undefined}
+                  fileFromConfig={view.source.credentials.source === 'file'}
+                  fileReadable={view.source.credentials.readable}
+                  fileReason={view.source.credentials.reason}
+                  canSet={can('admin')}
+                  onsaved={load}
+                />
+              {/if}
+              {#if view.source.webhookSecret}
+                <SecretField
+                  label="Webhook secret"
+                  testid="git-webhook-secret-field"
+                  setting="cluster.git.webhook_secret_ref"
+                  help="HMAC secret for POST /api/v1/hooks/git (at least 16 characters)."
+                  reference={view.source.webhookSecret.source === 'stored' ? view.source.webhookSecret.at : undefined}
+                  filePath={view.source.webhookSecret.source === 'file' ? view.source.webhookSecret.at : undefined}
+                  fileFromConfig={view.source.webhookSecret.source === 'file'}
+                  fileReadable={view.source.webhookSecret.readable}
+                  fileReason={view.source.webhookSecret.reason}
+                  canSet={can('admin')}
+                  onsaved={load}
+                />
+              {/if}
+              {#if !view.source.credentials && !view.source.webhookSecret}
+                <p class="small muted">No repository credentials or webhook secret are configured in <code>[cluster.git]</code>.</p>
+              {/if}
+            </div>
           {:else}
             {view.authority === 'gitops' ? 'Git (only Git-managed nodes may publish it)' : 'the primary (its file and UI)'}
           {/if}

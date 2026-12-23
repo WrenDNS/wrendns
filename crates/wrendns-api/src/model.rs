@@ -4565,6 +4565,21 @@ pub struct HostPoint {
     pub temperature_c: Option<f64>,
 }
 
+/// REQ: API-016, CLU-003 (T23.12, ADR-903) — metadata for a Git source credential (never a value).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterGitCredential {
+    /// `file` (set by the configuration file) or `stored` (a stored secret referenced by name).
+    pub source: String,
+    /// The file path or the stored secret's name.
+    pub at: String,
+    /// Whether this node can read it (files opened without reading; stored secrets checked by row).
+    pub readable: bool,
+    /// Why this node cannot read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// The cluster's configuration from Git (ADR-049): the commit in use and the last check.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -4587,6 +4602,12 @@ pub struct ClusterSource {
     /// The newest commit isn't acceptable (invalid, unsigned, rewound): the cluster stays on
     /// `commit`.
     pub refused: bool,
+    /// REQ: API-016, CLU-003 (T23.12) — repository credentials configured on this node, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<ClusterGitCredential>,
+    /// REQ: API-016, CLU-003 (T23.12) — push webhook secret configured on this node, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_secret: Option<ClusterGitCredential>,
 }
 
 /// Automatic failover as this node sees it (ADR-056).

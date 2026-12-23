@@ -941,6 +941,16 @@
       "docs": "replicated-secrets"
     },
     {
+      "id": "git-credentials",
+      "title": "Credentials for the Git repository and push webhook",
+      "term": "Git credentials",
+      "summary": "When [cluster.git] names credentials_ref or webhook_secret_ref, the values live in the replicated secrets store rather than in Git or on disk. Even under GitOps authority, admins can set or replace them here because secrets are node state, never configuration. Values named by credentials_file or webhook_secret_file stay read-only and must be changed in the configuration file.",
+      "when": "A private repository needs a token (or user:password) to poll, or a push webhook at /api/v1/hooks/git needs its HMAC-SHA256 secret (at least 16 characters).",
+      "example": "credentials_ref = \"git-token\" lets an admin enter or rotate the access token on the Cluster page; every full member receives it so a promoted primary can keep polling.",
+      "caution": "The [cluster.git] repository, ref and path stay file-only and read-only here. Stored values are never shown again once saved, and a webhook secret shorter than 16 characters is refused.",
+      "docs": "clusters"
+    },
+    {
       "id": "voter-links",
       "title": "Every voter reachable, all the time",
       "term": "Voter link",

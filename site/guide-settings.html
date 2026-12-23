@@ -118,15 +118,17 @@ sudo systemctl reload wrendns                       # applied with no dropped qu
 repo = "https://github.com/me/homelab"
 ref = "main"
 path = "wrendns/shared.toml"
+# credentials_file = "/etc/wrendns/git-token"   # private repo: or credentials_ref = "git-token"
 # require_signed = true                 # only SSH-signed commits...
 # allowed_signers_file = "/etc/wrendns/allowed_signers"
-# webhook_secret_file = "/etc/wrendns/git-hook"   # push webhook: applied in seconds</code></pre>
+# webhook_secret_file = "/etc/wrendns/git-hook"   # or webhook_secret_ref = "git-hook" (16+ chars)</code></pre>
       <ul>
         <li>A commit is used only if it validates and descends from the one in use; anything else is refused, and the cluster stays on the last good commit.</li>
         <li>If the repository is unreachable, every node keeps serving the last commit. DNS never waits for Git.</li>
+        <li>With <code>credentials_ref</code> or <code>webhook_secret_ref</code>, admins set and rotate the stored secrets on the <b>Cluster</b> page even under GitOps authority: secrets are replicated state, never stored in Git. File-backed credentials stay read-only.</li>
       </ul>
       <p><b>Option 2: only Git-managed nodes may publish.</b> On the primary: <code>wrendns cluster set-authority gitops</code> (or <code>wrendns cluster init --config-authority gitops</code>), then restart. Only nodes with <code>[cluster] config_source = "gitops"</code> may publish the cluster's configuration. Any other node can only take over as an <i>emergency</i> primary, which keeps the last version until a Git-managed node is back. When one is back it takes the role again by itself after about a minute: with automatic failover it asks the emergency primary to hand over and is elected, with manual failover it promotes itself.</p>
-      <div class="callout warn"><p>In both cases the UI and API stop changing shared settings: they answer <b>409 <code>gitops_managed</code></b>, and every change goes through your repository.</p></div>
+      <div class="callout warn"><p>In both cases the UI and API stop changing shared settings: they answer <b>409 <code>gitops_managed</code></b>, and every change goes through your repository. Stored secrets (including Git credentials and the webhook secret) stay settable by admins.</p></div>
     </div>
   </div>
 </section>

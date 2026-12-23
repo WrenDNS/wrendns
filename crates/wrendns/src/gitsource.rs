@@ -438,14 +438,68 @@ pub(crate) async fn run(
     }
 }
 
+fn git_cred(
+    file: Option<&wrendns_config::SafeString>,
+    reference: Option<&wrendns_config::SafeString>,
+    store: Option<&crate::secrets::SecretStore>,
+) -> Option<wrendns_api::model::ClusterGitCredential> {
+    let c = crate::secrets::Credential::of(file, reference);
+    match c.source() {
+        crate::secrets::credential::Source::File => {
+            let p = c.file?;
+            let r = crate::secrets::credential::readable(p);
+            Some(wrendns_api::model::ClusterGitCredential {
+                source: "file".to_owned(),
+                at: p.to_owned(),
+                readable: r.is_ok(),
+                reason: r.err(),
+            })
+        }
+        crate::secrets::credential::Source::Stored => {
+            let n = c.reference?;
+            let r = match store {
+                Some(s) => s.readable(n).map_err(|e| e.to_string()),
+                None => Err("no secrets store".to_owned()),
+            };
+            Some(wrendns_api::model::ClusterGitCredential {
+                source: "stored".to_owned(),
+                at: n.to_owned(),
+                readable: r.is_ok(),
+                reason: r.err(),
+            })
+        }
+        crate::secrets::credential::Source::None | crate::secrets::credential::Source::Inline => {
+            None
+        }
+    }
+}
+
 /// The Git source as the Cluster page shows it: from this primary's polls, or from the
 /// manifest a replica applied.
-pub(crate) fn view(cfg: &Config, primary: bool) -> Option<wrendns_api::model::ClusterSource> {
+pub(crate) fn view(
+    cfg: &Config,
+    primary: bool,
+    store: Option<&crate::secrets::SecretStore>,
+) -> Option<wrendns_api::model::ClusterSource> {
     use wrendns_api::time::format_us;
     let at = |ms: u64| (ms > 0).then(|| format_us(ms.saturating_mul(1000)));
     let secs = |t: i64| {
         (t > 0).then(|| format_us(u64::try_from(t).unwrap_or(0).saturating_mul(1_000_000)))
     };
+    let credentials = cfg.cluster.git.as_ref().and_then(|g| {
+        git_cred(
+            g.credentials_file.as_ref(),
+            g.credentials_ref.as_ref(),
+            store,
+        )
+    });
+    let webhook_secret = cfg.cluster.git.as_ref().and_then(|g| {
+        git_cred(
+            g.webhook_secret_file.as_ref(),
+            g.webhook_secret_ref.as_ref(),
+            store,
+        )
+    });
     if primary && let Some(g) = &cfg.cluster.git {
         let s = status(cfg).unwrap_or_default();
         // REQ: API-014 — a password in the repository's URL never leaves (nor in an error that
@@ -463,6 +517,8 @@ pub(crate) fn view(cfg: &Config, primary: bool) -> Option<wrendns_api::model::Cl
             signed_by: s.signed_by,
             checked_at: at(s.checked_ms),
             refused: s.refused,
+            credentials,
+            webhook_secret,
         });
     }
     let m = crate::replication::last_applied(cfg)?.source?;
@@ -478,6 +534,8 @@ pub(crate) fn view(cfg: &Config, primary: bool) -> Option<wrendns_api::model::Cl
         checked_at: None,
         error: None,
         refused: false,
+        credentials,
+        webhook_secret,
     })
 }
 
@@ -613,7 +671,7 @@ mod tests {
             webhook_secret_file: None,
             webhook_secret_ref: None,
         });
-        let v = view(&cfg, true).unwrap();
+        let v = view(&cfg, true, None).unwrap();
         assert_eq!(v.repo, "https://u:<redacted>@git.example/r.git");
         assert!(!serde_json::to_string(&v).unwrap().contains("pl4ntedgit"));
     }
@@ -652,5 +710,419 @@ mod tests {
             .concat();
         let e = webhook_ok(&cfg, Some(&format!("sha256={hex}")), b"{}", None).unwrap_err();
         assert!(e.contains("empty"), "{e}");
+    }
+
+    fn git_cmd(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Ada",
+                "-c",
+                "user.email=ada@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    fn init_repo() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("r");
+        std::fs::create_dir_all(dir.join("wrendns")).unwrap();
+        git_cmd(&dir, &["init", "-q", "-b", "main"]);
+        git_cmd(&dir, &["config", "uploadpack.allowFilter", "true"]);
+        git_cmd(&dir, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        (tmp, dir)
+    }
+
+    fn commit_shared(dir: &Path, content: &str, msg: &str) -> String {
+        std::fs::write(dir.join("wrendns/shared.toml"), content).unwrap();
+        git_cmd(dir, &["add", "-A"]);
+        git_cmd(dir, &["commit", "-q", "-m", msg]);
+        git_cmd(dir, &["rev-parse", "HEAD"])
+    }
+
+    fn expected_auth_header(token: &str) -> String {
+        use base64::Engine as _;
+        let pair = format!("x-access-token:{token}");
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(pair.as_bytes())
+        )
+    }
+
+    fn run_upload_pack(dir: &Path, advertise: bool, body: &[u8]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut cmd = std::process::Command::new("git");
+        cmd.arg("upload-pack").arg("--stateless-rpc");
+        if advertise {
+            cmd.arg("--advertise-refs");
+        }
+        let mut child = cmd
+            .arg(dir)
+            .env("GIT_PROTOCOL", "version=2")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(body).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "git upload-pack failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    }
+
+    fn check_forge_auth(
+        headers: &axum::http::HeaderMap,
+        expected: &std::sync::Mutex<String>,
+    ) -> bool {
+        let want = expected_auth_header(&expected.lock().unwrap());
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|got| got == want)
+    }
+
+    async fn spawn_fake_forge(
+        dir: PathBuf,
+        expected_token: Arc<std::sync::Mutex<String>>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            Router,
+            body::Bytes,
+            http::{HeaderMap, StatusCode, header},
+            response::IntoResponse,
+            routing::{get, post},
+        };
+
+        let d1 = dir.clone();
+        let t1 = Arc::clone(&expected_token);
+        let d2 = dir;
+        let t2 = expected_token;
+        let app = Router::new()
+            .route(
+                "/r/info/refs",
+                get(move |headers: HeaderMap| {
+                    let dir = d1.clone();
+                    let tok = Arc::clone(&t1);
+                    async move {
+                        if !check_forge_auth(&headers, &tok) {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let body = run_upload_pack(&dir, true, &[]);
+                        (
+                            StatusCode::OK,
+                            [(
+                                header::CONTENT_TYPE,
+                                "application/x-git-upload-pack-advertisement",
+                            )],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/r/git-upload-pack",
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let dir = d2.clone();
+                    let tok = Arc::clone(&t2);
+                    async move {
+                        if !check_forge_auth(&headers, &tok) {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        let out = run_upload_pack(&dir, false, &body);
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/x-git-upload-pack-result")],
+                            out,
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://127.0.0.1:{}/r", addr.port()), task)
+    }
+
+    fn hmac_header(secret: &str, body: &[u8]) -> String {
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+        let tag = ring::hmac::sign(&key, body);
+        let hex = tag
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .concat();
+        format!("sha256={hex}")
+    }
+
+    fn git_cfg(
+        data_dir: &Path,
+        repo: &str,
+        cred_ref: Option<&str>,
+        hook_ref: Option<&str>,
+    ) -> Config {
+        let mut cfg = Config::default();
+        cfg.node.data_dir =
+            wrendns_config::SafeString::new(data_dir.to_string_lossy().into_owned()).unwrap();
+        cfg.cluster.git = Some(GitSourceConfig {
+            repo: wrendns_config::SafeString::new(repo).unwrap(),
+            git_ref: "main".into(),
+            path: "wrendns/shared.toml".into(),
+            credentials_file: None,
+            credentials_ref: cred_ref.map(|r| wrendns_config::SafeString::new(r).unwrap()),
+            poll_secs: 60,
+            require_signed: false,
+            allowed_signers_file: None,
+            allow_rewind: false,
+            max_bytes: wrendns_config::ByteSize::mib(1),
+            webhook_secret_file: None,
+            webhook_secret_ref: hook_ref.map(|r| wrendns_config::SafeString::new(r).unwrap()),
+        });
+        cfg
+    }
+
+    /// REQ: API-016, CLU-003 (T23.12 AC1) — polling a private Git repository resolves
+    /// `credentials_ref` from the secret store at each poll, including rotation.
+    #[tokio::test]
+    async fn clu_003_git_poll_uses_stored_credentials() {
+        let (_repo_tmp, repo_dir) = init_repo();
+        let c1 = commit_shared(
+            &repo_dir,
+            "[[record]]\nname = \"v1.home.arpa\"\ntype = \"A\"\nvalue = \"10.0.0.1\"\n",
+            "first",
+        );
+        let expected = Arc::new(std::sync::Mutex::new("tok-v1".to_owned()));
+        let (repo_url, forge) = spawn_fake_forge(repo_dir.clone(), Arc::clone(&expected)).await;
+
+        let data = tempfile::tempdir().unwrap();
+        let cfg = git_cfg(data.path(), &repo_url, Some("git-token"), None);
+        std::fs::create_dir_all(cluster_dir(&cfg)).unwrap();
+        let g = cfg.cluster.git.as_ref().unwrap();
+        let store = crate::secrets::SecretStore::new(&cfg);
+
+        // Before the secret is set, polling fails.
+        assert!(poll(&cfg, g, &store).await.is_err());
+
+        // Set tok-v1: polling succeeds and view reports metadata without leaking the value.
+        let tok_v1 = crate::secrets::SecretValue::new(
+            crate::secrets::value::Kind::Text,
+            zeroize::Zeroizing::new("tok-v1".to_owned()),
+        )
+        .unwrap();
+        store
+            .put(
+                "git-token",
+                crate::secrets::value::Kind::Text,
+                &tok_v1,
+                0,
+                "admin",
+                "local",
+                1,
+            )
+            .unwrap();
+        assert!(poll(&cfg, g, &store).await.unwrap());
+        assert_eq!(status(&cfg).unwrap().commit.as_deref(), Some(c1.as_str()));
+        assert!(
+            std::fs::read_to_string(cluster_dir(&cfg).join(SHARED))
+                .unwrap()
+                .contains("v1.home.arpa")
+        );
+        let v = view(&cfg, true, Some(&store)).unwrap();
+        let cred = v.credentials.as_ref().unwrap();
+        assert_eq!(
+            (cred.source.as_str(), cred.at.as_str(), cred.readable),
+            ("stored", "git-token", true)
+        );
+        assert!(!serde_json::to_string(&v).unwrap().contains("tok-v1"));
+
+        // Rotate the forge token to tok-v2 and commit v2: stale tok-v1 gets 401.
+        let c2 = commit_shared(
+            &repo_dir,
+            "[[record]]\nname = \"v2.home.arpa\"\ntype = \"A\"\nvalue = \"10.0.0.2\"\n",
+            "second",
+        );
+        *expected.lock().unwrap() = "tok-v2".to_owned();
+        let (err, refused) = poll(&cfg, g, &store).await.unwrap_err();
+        assert!(!refused, "{err}");
+        assert!(err.contains("401"), "{err}");
+
+        // Update the stored secret to tok-v2: polling fetches commit 2.
+        let tok_v2 = crate::secrets::SecretValue::new(
+            crate::secrets::value::Kind::Text,
+            zeroize::Zeroizing::new("tok-v2".to_owned()),
+        )
+        .unwrap();
+        store
+            .put(
+                "git-token",
+                crate::secrets::value::Kind::Text,
+                &tok_v2,
+                0,
+                "admin",
+                "local",
+                2,
+            )
+            .unwrap();
+        assert!(poll(&cfg, g, &store).await.unwrap());
+        assert_eq!(status(&cfg).unwrap().commit.as_deref(), Some(c2.as_str()));
+        assert!(
+            std::fs::read_to_string(cluster_dir(&cfg).join(SHARED))
+                .unwrap()
+                .contains("v2.home.arpa")
+        );
+        forge.abort();
+    }
+
+    /// REQ: API-016, CLU-003 (T23.12 AC2) — webhook HMAC verification resolves
+    /// `webhook_secret_ref` from the secret store without leaking the secret.
+    #[test]
+    fn clu_003_webhook_hmac_with_stored_secret() {
+        let data = tempfile::tempdir().unwrap();
+        let cfg = git_cfg(data.path(), "https://git.example/r", None, Some("git-hook"));
+        let store = crate::secrets::SecretStore::new(&cfg);
+
+        // Missing secret refuses webhooks.
+        assert!(webhook_ok(&cfg, Some("sha256=00"), b"{}", Some(&store)).is_err());
+
+        let secret_text = "super-secret-webhook-16";
+        let secret = crate::secrets::SecretValue::new(
+            crate::secrets::value::Kind::Text,
+            zeroize::Zeroizing::new(secret_text.to_owned()),
+        )
+        .unwrap();
+        store
+            .put(
+                "git-hook",
+                crate::secrets::value::Kind::Text,
+                &secret,
+                0,
+                "admin",
+                "local",
+                1,
+            )
+            .unwrap();
+
+        let body = b"{\"ref\":\"refs/heads/main\"}";
+        let good = hmac_header(secret_text, body);
+        assert!(webhook_ok(&cfg, Some(&good), body, Some(&store)).is_ok());
+        assert!(webhook_ok(&cfg, Some(&good), b"{\"ref\":\"tampered\"}", Some(&store)).is_err());
+        assert!(webhook_ok(&cfg, Some("sha256=deadbeef"), body, Some(&store)).is_err());
+        assert!(webhook_ok(&cfg, None, body, Some(&store)).is_err());
+
+        let v = view(&cfg, true, Some(&store)).unwrap();
+        let hook = v.webhook_secret.as_ref().unwrap();
+        assert_eq!(
+            (hook.source.as_str(), hook.at.as_str(), hook.readable),
+            ("stored", "git-hook", true)
+        );
+        assert!(!serde_json::to_string(&v).unwrap().contains(secret_text));
+    }
+
+    /// REQ: API-016, CLU-003 (T23.12 AC3) — replicated Git credentials and webhook secret survive
+    /// a primary move and a fresh reopen from disk on the new primary.
+    #[tokio::test]
+    async fn clu_003_git_credentials_survive_primary_move() {
+        let (_repo_tmp, repo_dir) = init_repo();
+        let c1 = commit_shared(
+            &repo_dir,
+            "[[record]]\nname = \"moved.home.arpa\"\ntype = \"A\"\nvalue = \"10.0.0.9\"\n",
+            "moved",
+        );
+        let tok_text = "replicated-git-tok-1";
+        let hook_text = "replicated-hook-secret-22";
+        let expected = Arc::new(std::sync::Mutex::new(tok_text.to_owned()));
+        let (repo_url, forge) = spawn_fake_forge(repo_dir, expected).await;
+
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let cfg_a = git_cfg(dir_a.path(), &repo_url, Some("git-token"), Some("git-hook"));
+        let cfg_b = git_cfg(dir_b.path(), &repo_url, Some("git-token"), Some("git-hook"));
+
+        let store_a = crate::secrets::SecretStore::new(&cfg_a);
+        let tok = crate::secrets::SecretValue::new(
+            crate::secrets::value::Kind::Text,
+            zeroize::Zeroizing::new(tok_text.to_owned()),
+        )
+        .unwrap();
+        let hook = crate::secrets::SecretValue::new(
+            crate::secrets::value::Kind::Text,
+            zeroize::Zeroizing::new(hook_text.to_owned()),
+        )
+        .unwrap();
+        store_a
+            .put(
+                "git-token",
+                crate::secrets::value::Kind::Text,
+                &tok,
+                1,
+                "admin",
+                "cluster",
+                10,
+            )
+            .unwrap();
+        store_a
+            .put(
+                "git-hook",
+                crate::secrets::value::Kind::Text,
+                &hook,
+                1,
+                "admin",
+                "cluster",
+                11,
+            )
+            .unwrap();
+
+        let page = store_a.export_page(None, 1 << 20).unwrap();
+        let store_b = crate::secrets::SecretStore::new(&cfg_b);
+        store_b.apply_remote(&page.items, 1, true, 100).unwrap();
+
+        // Simulate primary A going away completely and B reopening its store fresh from disk.
+        drop(store_a);
+        drop(dir_a);
+        drop(store_b);
+
+        let store_b2 = crate::secrets::SecretStore::new(&cfg_b);
+        std::fs::create_dir_all(cluster_dir(&cfg_b)).unwrap();
+        let g = cfg_b.cluster.git.as_ref().unwrap();
+        assert!(poll(&cfg_b, g, &store_b2).await.unwrap());
+        assert_eq!(status(&cfg_b).unwrap().commit.as_deref(), Some(c1.as_str()));
+        let body = b"{}";
+        let sig = hmac_header(hook_text, body);
+        assert!(webhook_ok(&cfg_b, Some(&sig), body, Some(&store_b2)).is_ok());
+
+        let v = view(&cfg_b, true, Some(&store_b2)).unwrap();
+        assert_eq!(
+            v.credentials
+                .as_ref()
+                .map(|c| (c.source.as_str(), c.readable)),
+            Some(("stored", true))
+        );
+        assert_eq!(
+            v.webhook_secret
+                .as_ref()
+                .map(|c| (c.source.as_str(), c.readable)),
+            Some(("stored", true))
+        );
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(!json.contains(tok_text) && !json.contains(hook_text));
+        forge.abort();
     }
 }

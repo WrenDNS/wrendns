@@ -2963,8 +2963,10 @@ repo = "https://github.com/me/homelab"
 ref = "main"                              # branch, tag, or commit
 path = "wrendns/shared.toml"             # the shared settings, in WrenDNS's format
 # credentials_file = "/etc/wrendns/git-token"   # private repositories: a token, or user:password
+# credentials_ref = "git-token"                 # or a stored secret set on the Cluster page
 # poll_secs = 60
 # webhook_secret_file = "/etc/wrendns/git-hook" # then add a push webhook to /api/v1/hooks/git
+# webhook_secret_ref = "git-hook"               # or a stored secret (16+ characters)
 # require_signed = true                          # only SSH-signed commits by...
 # allowed_signers_file = "/etc/wrendns/allowed_signers"   # ...these keys (git's format)
 # allow_rewind = false                           # refuse force-pushes and rewinds
@@ -2978,14 +2980,18 @@ path = "wrendns/shared.toml"             # the shared settings, in WrenDNS's for
 - **Signed commits:** with `require_signed`, only commits SSH-signed by a key in
   `allowed_signers_file` are accepted (`git config gpg.format ssh`; Ed25519 keys).
 - **Webhook:** point the repository's push webhook at `https://<node>/api/v1/hooks/git` with
-  the secret from `webhook_secret_file`. Changes then apply within seconds, not at the next
-  poll. A refused webhook gets a plain 401 (the log says why: a wrong signature, an unreadable
-  file), and an empty secret file refuses every webhook.
+  the secret from `webhook_secret_file` or `webhook_secret_ref` (stored secrets must be at least
+  16 characters). Changes then apply within seconds, not at the next poll. A refused webhook
+  gets a plain 401 (the log says why: a wrong signature, an unreadable file or missing secret),
+  and an empty secret file refuses every webhook.
 - **Outages don't matter to DNS:** with the repository unreachable, every node keeps serving
   the last commit (`wrendns_cluster_git_failing` and an alert after 15 minutes).
 - **What you see:** the Cluster page shows the repository, the commit in use (author,
-  message, signer), and each node's commit. `wrendns_cluster_config_commit{commit=…}` on
-  every node should be the same.
+  message, signer), each node's commit, and the status of the Git credentials and webhook
+  secret. When `[cluster.git]` uses `credentials_ref` or `webhook_secret_ref`, admins can set
+  or replace those stored secrets right on the Cluster page (even under GitOps authority,
+  since secrets are replicated state, never in Git). File-backed credentials stay read-only.
+  `wrendns_cluster_config_commit{commit=…}` on every node should be the same.
 - **Changes go through Git:** with a Git source the cluster is GitOps-managed, so the UI and
   API don't change shared settings (409 `gitops_managed`).
 - **Failover:** any eligible node with the same `[cluster.git]` can take over and keep
@@ -4244,7 +4250,7 @@ wrendns ctl secrets clear unifi                              # refused while a f
 - **Checks.** `?dryRun=true` checks the name, kind and value and answers `wouldCreate` or `wouldReplace` with the fields that would use it, storing nothing. `Idempotency-Key` replays the first answer for the same value (the record keeps the request line and a hash keyed with the node's secrets key, never the value; another value with the same key is 409). `If-Match` takes the ETag of `GET /api/v1/secrets` (412 when another change came first). `X-Wrendns-Reason` goes into the audit log, which records `secret.put` and `secret.delete` with the name, kind, stamp and users, never the value or its length. Answers carry `Cache-Control: no-store`.
 - **Values.** One line of text (kind `text`), or PEM blocks only with their line breaks (kind `pem`: an admin stores one through `PUT /api/v1/secrets/{name}` or the PEM form on Settings → Integrations & secrets, once every cluster member's build knows the kind; the secrets API refuses any write or delete of the five names the certificate issuer keeps, `acme.account`, `cert.<name>.key`, `cert.<name>.chain`, `cert.cluster.key` and `cert.cluster.chain`, with 409; no API, MCP or `ctl` path returns a `pem` value, a credential field cannot name one, a backup leaves it out), at most 8 KiB, trimmed; empty, control characters in a text value, `<redacted>` and a `pem` value that is not PEM blocks are refused (400), and so is a 129th secret. A secret a `webhook_secret_ref` names needs at least 16 characters. The name the UI gives a credential (`<kind>.<entry>.<field>`, such as `router.unifi.api_key`) is refused with 409 `set_by_file` when the configuration files already set that credential.
 - **Deleting** a secret a field still names, on any node, is refused with 409 `secret_in_use`, listing the fields (a node-local one, such as an OIDC provider in a replica's own files, with its node). When a full member can't be asked (it's offline, or too old to say), the delete needs `?force=true`; fields that are known to use it refuse even then.
-- **In a cluster** the primary keeps the set: a replica sends the change there over the cluster channel (`secret.put`, `secret.delete`) and logs only the operation and the name. With no primary reachable the answer is 409; a primary too old to know the call gives 409 `upgrade_required`. Secret writes go through while the configuration is managed in Git (secrets are state, never in Git) and while the cluster is pinned or a rollout is baking (they aren't configuration versions); an emergency primary and a primary without its lease refuse them (409). For now a secret set in a cluster is stored on the primary only (replication to the other full members isn't in yet): integrations that read it on another member report it as not set there. `GET /api/v1/secrets` on a replica shows the primary's list (with `stale: true` when the primary can't be asked).
+- **In a cluster** the primary keeps the set: a replica sends the change there over the cluster channel (`secret.put`, `secret.delete`) and logs only the operation and the name. With no primary reachable the answer is 409; a primary too old to know the call gives 409 `upgrade_required`. Secret writes go through while the configuration is managed in Git (secrets are state, never in Git) and while the cluster is pinned or a rollout is baking (they aren't configuration versions); an emergency primary and a primary without its lease refuse them (409). Every full member replicates the encrypted rows over the cluster channel and re-encrypts each with its own key (`GET /api/v1/secrets` shows each member's status; resolver pods and witnesses never receive secrets). `GET /api/v1/secrets` on a replica shows the primary's list (with `stale: true` when the primary can't be asked).
 - **Mixed versions.** An older replica forwards no secret writes (it doesn't know the call), and an older primary refuses them.
 
 #### Who may point a credential somewhere

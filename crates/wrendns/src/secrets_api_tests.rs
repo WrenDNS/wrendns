@@ -1051,6 +1051,124 @@ async fn api_015_gitops_authority_allows_secret_writes() {
     assert_eq!(s, StatusCode::OK, "{v}");
 }
 
+/// REQ: API-016, CLU-003 (T23.12 AC4) — a secret referenced by `webhook_secret_ref` must be at
+/// least 16 characters (checked on dry-run and write without echoing the value), and once set it
+/// authenticates `POST /api/v1/hooks/git` while invalid signatures get a generic 401.
+#[tokio::test]
+async fn clu_003_webhook_secret_minimum_length() {
+    let h = harness(
+        "[cluster.git]\nrepo = \"https://git.example/net.git\"\npath = \"wrendns.toml\"\nwebhook_secret_ref = \"git-hook\"\n",
+    );
+    let short = "123456789012345";
+    assert_eq!(short.len(), 15);
+    for uri in [
+        "/api/v1/secrets/git-hook?dryRun=true",
+        "/api/v1/secrets/git-hook",
+    ] {
+        let (s, _, v) = h.call("PUT", uri, Some(&json!({"value": short}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{uri}: {v}");
+        let detail = v["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("16"), "{uri}: {v}");
+        assert!(!v.to_string().contains(short), "{uri}: {v}");
+    }
+
+    let ok_secret = "1234567890123456";
+    assert_eq!(ok_secret.len(), 16);
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/secrets/git-hook",
+            Some(&json!({"value": ok_secret})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!v.to_string().contains(ok_secret), "{v}");
+
+    let body = b"{}";
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, ok_secret.as_bytes());
+    let tag = ring::hmac::sign(&key, body);
+    let hex = tag
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .concat();
+
+    let bad_req = Request::post("/api/v1/hooks/git")
+        .header("x-hub-signature-256", "sha256=deadbeef")
+        .extension(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))))
+        .body(Body::from(&body[..]))
+        .unwrap();
+    let (s, _, bad_text) = h.send(bad_req).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{bad_text}");
+    assert!(!bad_text.contains(ok_secret), "{bad_text}");
+    assert!(bad_text.contains("webhook_secret_ref"), "{bad_text}");
+
+    let good_req = Request::post("/api/v1/hooks/git")
+        .header("x-hub-signature-256", format!("sha256={hex}"))
+        .extension(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))))
+        .body(Body::from(&body[..]))
+        .unwrap();
+    let (s, _, good_text) = h.send(good_req).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{good_text}");
+}
+
+/// REQ: API-016, CLU-003 (T23.12 AC5) — under `GitOps` authority, configuration entries are refused
+/// with 409 `gitops_managed`, while Git credential and webhook secrets can be written and show up
+/// as readable metadata on `GET /api/v1/cluster`.
+#[tokio::test]
+async fn clu_003_gitops_authority_allows_git_secrets_not_entries() {
+    let (c, _d) = lone_primary("gitops");
+    let h = harness_in(
+        "[cluster.git]\nrepo = \"https://git.example/net.git\"\npath = \"wrendns.toml\"\ncredentials_ref = \"git-token\"\nwebhook_secret_ref = \"git-hook\"\n",
+        Some(c),
+    );
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/upstreams/quad9",
+            Some(&json!({"url": "tls://9.9.9.9", "tls_server_name": "dns.quad9.net"})),
+        )
+        .await;
+    assert_eq!(
+        (s, v["code"].clone()),
+        (StatusCode::CONFLICT, json!("gitops_managed")),
+        "{v}"
+    );
+
+    let tok = "gitops-secret-token-value";
+    let hook = "gitops-webhook-secret-24";
+    for (name, val) in [("git-token", tok), ("git-hook", hook)] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                &format!("/api/v1/secrets/{name}"),
+                Some(&json!({"value": val})),
+            )
+            .await;
+        assert_eq!(s, StatusCode::OK, "{name}: {v}");
+        assert_eq!(v["secret"]["origin"], "cluster", "{name}: {v}");
+    }
+
+    let (s, _, v) = h.call("GET", "/api/v1/cluster", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["authority"], "gitops", "{v}");
+    assert_eq!(v["source"]["credentials"]["source"], "stored", "{v}");
+    assert_eq!(v["source"]["credentials"]["at"], "git-token", "{v}");
+    assert_eq!(v["source"]["credentials"]["readable"], true, "{v}");
+    assert_eq!(v["source"]["webhookSecret"]["source"], "stored", "{v}");
+    assert_eq!(v["source"]["webhookSecret"]["at"], "git-hook", "{v}");
+    assert_eq!(v["source"]["webhookSecret"]["readable"], true, "{v}");
+    let text = v.to_string();
+    assert!(!text.contains(tok) && !text.contains(hook), "{text}");
+}
+
 /// REQ: API-015, CLU-013 (AC10) — a pin holds back configuration, not secrets.
 #[tokio::test]
 async fn api_015_pinned_allows_secret_writes() {
