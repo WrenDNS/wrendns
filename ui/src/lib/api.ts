@@ -765,6 +765,18 @@ export const api = {
     del(`/assistant/conversations/${enc(id)}`),
   assistantSent: (id: string) =>
     get<S['AssistantSentView']>(`/assistant/conversations/${enc(id)}/sent`),
+  // REQ: AGT-902, API-913 (T59.4) — session-only assistant proposal approve, reject, and Undo.
+  approveAssistantProposal: (id: string, b: S['ApproveProposalRequest']) =>
+    post<S['AssistantProposalDecision']>(`/assistant/proposals/${enc(id)}/approve`, b),
+  rejectAssistantProposal: (id: string, b: S['RejectProposalRequest'] = {}) =>
+    post<S['AssistantProposalDecision']>(`/assistant/proposals/${enc(id)}/reject`, b),
+  undoAssistantProposal: (u: S['AssistantUndoInfo']) => {
+    if (!u.path.startsWith('/api/v1/')) throw new Error('Invalid undo path');
+    const p = u.path.slice('/api/v1'.length);
+    if (u.method === 'DELETE') return call<unknown>('DELETE', p);
+    if (u.method === 'PUT') return call<unknown>('PUT', p, { body: u.beforeBody });
+    throw new Error('Unsupported undo method');
+  },
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
   /** REQ: API-901 (T58.2) — the entries with the configuration version they were read at (the ETag), for `If-Match`. */

@@ -756,6 +756,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assistant/proposals/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a stored assistant proposal and replay its exact validated write.
+         * @description REQ: AGT-902, API-913 (T59.4; ADR-1149 decision 3; design §§10.2, 10.3, 11.1). Signed-in
+         *     sessions only (`403 session_required` for tokens, companions, and Basic). Only the person who
+         *     started the conversation may approve (`403 not_your_proposal` otherwise). Hash mismatches
+         *     return `409 proposal_changed`; configuration changes return `409 stale`. High-impact
+         *     proposals require the exact typed confirmation phrase and are refused over the relay.
+         */
+        post: operations["approve_assistant_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/proposals/{id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject an open assistant proposal without applying any change.
+         * @description REQ: AGT-902, API-913 (T59.4; design §§10.2, 11.1). Signed-in sessions only; starter only.
+         */
+        post: operations["reject_assistant_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assistant/settings": {
         parameters: {
             query?: never;
@@ -7796,6 +7840,13 @@ export interface components {
             /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
             role: string;
         };
+        /** @description Request body for `POST /api/v1/assistant/proposals/{id}/approve`. */
+        ApproveProposalRequest: {
+            /** @description Required for high-impact proposals: the exact node-written confirmation phrase. */
+            confirmation?: string | null;
+            /** @description The SHA-256 hash shown on the approval card. */
+            hash: string;
+        };
         /** @description One rendered item in a conversation timeline. */
         AssistantChatItem: {
             /** Format: int64 */
@@ -7838,6 +7889,18 @@ export interface components {
             /** Format: int64 */
             at: number;
             /** @enum {string} */
+            kind: "proposal";
+            proposal: components["schemas"]["AssistantProposalView"];
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "link";
+            link: components["schemas"]["AssistantLinkView"];
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
             kind: "notice";
             level: string;
             text: string;
@@ -7852,6 +7915,7 @@ export interface components {
             placeholders: {
                 [key: string]: string;
             };
+            remoteApprove: boolean;
             standingNoPasswordLine: string;
             summary: components["schemas"]["AssistantConversationSummary"];
             /** Format: double */
@@ -7873,6 +7937,7 @@ export interface components {
             items: components["schemas"]["AssistantConversationSummary"][];
             keyStored: boolean;
             relayed: boolean;
+            remoteApprove: boolean;
             remoteChat: boolean;
             standingNoPasswordLine: string;
             /** Format: double */
@@ -7903,6 +7968,13 @@ export interface components {
             userId: string;
             username: string;
         };
+        /** @description How a proposal matches a device, with a warning for host-name matches (design §10.2.4). */
+        AssistantDeviceMatch: {
+            detail: string;
+            device: string;
+            hostnameWarning?: string | null;
+            matchKind: string;
+        };
         /** @description One verified evidence item drawn from a stored tool result. */
         AssistantEvidenceView: {
             data: unknown;
@@ -7918,6 +7990,12 @@ export interface components {
             proposals: string[];
             rootCause: string;
             summary: string;
+        };
+        /** @description A link-only card pointing the person to a UI page with no Approve button or prefill (design §8.4). */
+        AssistantLinkView: {
+            label: string;
+            page: string;
+            reason: string;
         };
         /** @description One person's spending today. */
         AssistantPersonDay: {
@@ -7937,6 +8015,46 @@ export interface components {
             model: string;
             /** Format: double */
             output: number;
+        };
+        /** @description Response body for approve and reject proposal routes. */
+        AssistantProposalDecision: {
+            proposal: components["schemas"]["AssistantProposalView"];
+            result?: unknown;
+        };
+        /** @description A stored proposal approval card rendered strictly from node-computed fields (design §10.2). */
+        AssistantProposalView: {
+            after?: unknown;
+            approveDisabledReason?: string | null;
+            before?: unknown;
+            breadth: string;
+            canApprove: boolean;
+            /** Format: int64 */
+            configVersion: number;
+            confirmationPhrase?: string | null;
+            conversationId: string;
+            deviceMatches?: components["schemas"]["AssistantDeviceMatch"][];
+            dryRunSummary: string;
+            duration?: string | null;
+            /** Format: int64 */
+            expiresAt: number;
+            flagReason?: string | null;
+            flaggedFromToolOutput: boolean;
+            hash: string;
+            id: string;
+            impact: string;
+            linkPage: string;
+            method: string;
+            nameWarnings?: string[];
+            path: string;
+            readOnly: boolean;
+            reason: string;
+            result?: unknown;
+            route: string;
+            simulation?: unknown;
+            state: string;
+            summary: string;
+            undo?: components["schemas"]["AssistantUndoInfo"] | null;
+            undoSupported: boolean;
         };
         /** @description One multiple-choice option in an `ask_user` card. */
         AssistantQuestionOption: {
@@ -8049,6 +8167,15 @@ export interface components {
              */
             remoteChat: boolean;
             usage: components["schemas"]["AssistantUsage"];
+        };
+        /** @description Information the UI uses to offer a 10-second Undo after Approve (design §10.2.7). */
+        AssistantUndoInfo: {
+            beforeBody?: unknown;
+            kind: string;
+            label: string;
+            linkPage: string;
+            method: string;
+            path: string;
         };
         /** @description What has been spent (design section 9, the usage view). */
         AssistantUsage: {
@@ -10225,7 +10352,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale";
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -17194,6 +17321,10 @@ export interface components {
             /** @description The zone whose servers were asked (`start`: the zone the lookup began at). */
             zone: string;
         };
+        /** @description Request body for `POST /api/v1/assistant/proposals/{id}/reject`. */
+        RejectProposalRequest: {
+            reason?: string | null;
+        };
         /** @description A group's rewrite: `domain` (or `*.domain`) answered with `answer`. */
         RewriteInfo: {
             /**
@@ -21079,6 +21210,123 @@ export interface operations {
             };
         };
     };
+    approve_assistant_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Proposal ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveProposalRequest"];
+            };
+        };
+        responses: {
+            /** @description Proposal applied (or replayed result on duplicate approve). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantProposalDecision"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`), not the starter (`not_your_proposal`), or refused over the relay (`remote_not_allowed`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Proposal not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Hash mismatch (`proposal_changed`), configuration moved (`stale`), expired, or already decided. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Confirmation phrase missing or wrong, or proposal no longer passes validator. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reject_assistant_proposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Proposal ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RejectProposalRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Proposal rejected. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantProposalDecision"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`) or not the starter (`not_your_proposal`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Proposal not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Proposal is not open. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_assistant_settings: {
         parameters: {
             query?: never;
@@ -22294,7 +22542,10 @@ export interface operations {
     };
     flush: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -22305,7 +22556,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description What each node removed. */
+            /** @description What each node removed (or empty on dryRun). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -22316,6 +22567,15 @@ export interface operations {
             };
             /** @description Not a domain name, an unknown type, kind, recursor or node, or a recursor flush combined with an answer flush. */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An Idempotency-Key reused for a different request. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

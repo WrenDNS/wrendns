@@ -1,19 +1,24 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <script lang="ts">
-  // REQ: AGT-901, AGT-903, API-913 (T59.3; ADR-1149; design §§6, 7, 10.2, 10.4, 11) — lazy-loaded
-  // troubleshooting Assistant page: conversations list, live SSE chat, expandable read lines,
-  // question cards with the standing no-password line, verified finding cards, and "What was sent".
-  import { api, assistantStreamFetch, type S } from '../lib/api';
-  import { consumeSse, substitutePlaceholders } from '../lib/assistant-md';
+  // REQ: AGT-901, AGT-902, AGT-903, API-913 (T59.3, T59.4; ADR-1149; design §§6, 7, 10.2-10.4, 11)
+  // — lazy-loaded troubleshooting Assistant page: conversations list, live SSE chat, expandable read
+  // lines, question cards with the standing no-password line, verified finding cards, approval and
+  // link cards with typed high-impact confirmation and 10 s Undo, and "What was sent".
+  import { api, ApiError, assistantStreamFetch, type S } from '../lib/api';
+  import { consumeSse, isAllowedUiRoute, substitutePlaceholders } from '../lib/assistant-md';
+  import { showToast } from '../lib/toast.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
   import SafeMarkdown from '../lib/components/SafeMarkdown.svelte';
+  import Toasts from '../lib/components/Toasts.svelte';
 
   type Summary = S['AssistantConversationSummary'];
   type Detail = S['AssistantConversationDetail'];
   type ChatItem = S['AssistantChatItem'];
   type QuestionView = S['AssistantQuestionView'];
   type FindingView = S['AssistantFindingView'];
+  type ProposalView = S['AssistantProposalView'];
+  type LinkView = S['AssistantLinkView'];
   type ReadEntry = S['AssistantReadEntry'];
   type SentView = S['AssistantSentView'];
 
@@ -39,6 +44,10 @@
   let answerSelected = $state<string[]>([]);
   let answerText = $state('');
 
+  let confirmText = $state<Record<string, string>>({});
+  let busyProposal = $state<Record<string, boolean>>({});
+  let proposalErrors = $state<Record<string, unknown>>({});
+
   let sentOpen = $state(false);
   let sentLoading = $state(false);
   let sentView = $state<SentView | null>(null);
@@ -53,6 +62,36 @@
     }
   };
   const sub = (text: string) => substitutePlaceholders(text, detail?.placeholders ?? {});
+
+  const STATE_LABELS: Record<string, string> = {
+    open: 'Open',
+    applying: 'Applying',
+    applied: 'Applied',
+    rejected: 'Rejected',
+    stale: 'Out of date',
+    expired: 'Expired',
+    gone: 'Cleared on restart',
+    discarded: 'Discarded',
+  };
+  const proposalStateLabel = (state: string) => STATE_LABELS[state] ?? state;
+
+  function simCount(obj: unknown): number {
+    if (!obj || typeof obj !== 'object') return 0;
+    const rec = obj as Record<string, unknown>;
+    return typeof rec.queries === 'number' ? rec.queries : typeof rec.count === 'number' ? rec.count : 0;
+  }
+
+  function simSummary(sim: unknown): string | null {
+    if (!sim || typeof sim !== 'object') return null;
+    const s = sim as Record<string, unknown>;
+    if (s.applicable === false) return null;
+    if (s.available === false) return `24-hour simulation unavailable (${String(s.reason ?? 'unavailable')})`;
+    const rows = typeof s.rows === 'number' ? s.rows : 0;
+    const nb = simCount(s.newlyBlocked);
+    const na = simCount(s.newlyAllowed);
+    const cr = simCount(s.changedRoute);
+    return `Last 24h: ${rows} checked, ${nb} newly blocked, ${na} newly allowed, ${cr} changed route`;
+  }
 
   async function loadList(selectFirst = false) {
     try {
@@ -86,6 +125,9 @@
     sentError = null;
     answerSelected = [];
     answerText = '';
+    confirmText = {};
+    busyProposal = {};
+    proposalErrors = {};
     try {
       detail = await api.assistantConversation(id);
     } catch (e) {
@@ -168,6 +210,76 @@
     }
   }
 
+  function updateProposalItem(updated: ProposalView) {
+    if (!detail) return;
+    detail.items = detail.items.map((it) =>
+      it.kind === 'proposal' && it.proposal.id === updated.id ? { ...it, proposal: updated } : it,
+    );
+  }
+
+  function clearConfirm(id: string) {
+    const next = { ...confirmText };
+    delete next[id];
+    confirmText = next;
+  }
+
+  async function approveProposal(p: ProposalView) {
+    if (!detail || busyProposal[p.id]) return;
+    const nextErr = { ...proposalErrors };
+    delete nextErr[p.id];
+    proposalErrors = nextErr;
+    busyProposal = { ...busyProposal, [p.id]: true };
+    try {
+      const decision = await api.approveAssistantProposal(p.id, {
+        hash: p.hash,
+        confirmation: p.impact === 'high' ? (confirmText[p.id] ?? '').trim() : null,
+      });
+      updateProposalItem(decision.proposal);
+      clearConfirm(p.id);
+      if (decision.proposal.undoSupported && decision.proposal.undo) {
+        const u = decision.proposal.undo;
+        const linkHref = isAllowedUiRoute(u.linkPage) ? u.linkPage : '#/';
+        showToast({
+          text: `Applied: ${decision.proposal.summary}.`,
+          link: { href: linkHref, label: 'View' },
+          undo: async () => {
+            await api.undoAssistantProposal(u);
+          },
+        });
+      }
+    } catch (e) {
+      proposalErrors = { ...proposalErrors, [p.id]: e };
+      if (e instanceof ApiError && (e.code === 'stale' || e.code === 'proposal_changed') && detail) {
+        detail = await api.assistantConversation(detail.summary.id).catch(() => detail);
+      }
+    } finally {
+      busyProposal = { ...busyProposal, [p.id]: false };
+    }
+  }
+
+  async function rejectProposal(p: ProposalView) {
+    if (!detail || busyProposal[p.id]) return;
+    const nextErr = { ...proposalErrors };
+    delete nextErr[p.id];
+    proposalErrors = nextErr;
+    busyProposal = { ...busyProposal, [p.id]: true };
+    try {
+      const decision = await api.rejectAssistantProposal(p.id);
+      updateProposalItem(decision.proposal);
+      clearConfirm(p.id);
+    } catch (e) {
+      proposalErrors = { ...proposalErrors, [p.id]: e };
+    } finally {
+      busyProposal = { ...busyProposal, [p.id]: false };
+    }
+  }
+
+  async function proposeAgain(p: ProposalView) {
+    if (!detail || streaming || !canInteract) return;
+    const text = `Please propose again: ${p.summary}`;
+    await runStream(`/assistant/conversations/${encodeURIComponent(detail.summary.id)}/messages`, { text }, text);
+  }
+
   function handleSseEvent(event: string, data: unknown) {
     if (!detail) return;
     const d = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
@@ -180,6 +292,11 @@
       streamingText = '';
       streamingThinking = '';
       detail.items = [...detail.items, data as ChatItem];
+    } else if (event === 'assistant_item_updated' && typeof d.index === 'number' && d.item) {
+      const idx = d.index;
+      if (idx >= 0 && idx < detail.items.length) {
+        detail.items = detail.items.map((it, i) => (i === idx ? (d.item as ChatItem) : it));
+      }
     } else if (event === 'read_start' && typeof d.toolUseId === 'string') {
       pendingReads = [
         ...pendingReads,
@@ -195,6 +312,14 @@
       detail.items = [...detail.items, { kind: 'read', read, at }];
     } else if (event === 'finding') {
       detail.items = [...detail.items, { kind: 'finding', finding: data as FindingView, at }];
+    } else if (event === 'proposal') {
+      detail.items = [...detail.items, { kind: 'proposal', proposal: data as ProposalView, at }];
+    } else if (event === 'proposal_updated') {
+      const updated = data as ProposalView;
+      updateProposalItem(updated);
+      clearConfirm(updated.id);
+    } else if (event === 'link') {
+      detail.items = [...detail.items, { kind: 'link', link: data as LinkView, at }];
     } else if (event === 'question' && d.question) {
       const question = d.question as QuestionView;
       detail.pendingQuestion = question;
@@ -341,6 +466,7 @@
       <h1>Assistant</h1>
       <HelpButton id="assistant" />
       <HelpButton id="assistant-privacy" />
+      <HelpButton id="assistant-approvals" />
     </div>
     <div class="row">
       {#if list?.canViewAll}
@@ -446,11 +572,11 @@
 
     <section class="card assistant-main" aria-label="Conversation">
       {#if !detail}
-        <p class="muted">Select a conversation or start a new one to troubleshoot DNS, filtering, upstream, or device issues using read-only checks.</p>
+        <p class="muted">Select a conversation or start a new one to troubleshoot DNS, filtering, upstream, or device issues and review proposed fixes.</p>
       {:else}
         {#if detail.summary.readOnly}
           <div class="notice" role="status" data-testid="assistant-readonly">
-            Viewing {detail.summary.username}'s conversation read-only. Only the person who started a conversation can reply or answer questions.
+            Viewing {detail.summary.username}'s conversation read-only. Only the person who started a conversation can reply, answer questions, or approve proposals.
           </div>
         {/if}
 
@@ -598,6 +724,139 @@
                   </div>
                 {/if}
               </article>
+            {:else if item.kind === 'proposal'}
+              {@const p = item.proposal}
+              {@const sim = simSummary(p.simulation)}
+              <article
+                class="card-inner"
+                class:proposal-high={p.impact === 'high'}
+                data-testid="assistant-proposal"
+                data-proposal-id={p.id}
+                data-impact={p.impact}
+                data-state={p.state}
+              >
+                <div class="row small">
+                  <span class="badge" class:bad={p.impact === 'high'} class:ok={p.impact === 'low'}>{p.impact === 'high' ? 'High impact' : 'Low impact'}</span>
+                  <span class="badge" class:ok={p.state === 'applied'} class:warn={p.state === 'stale' || p.state === 'expired' || p.state === 'gone'}>{proposalStateLabel(p.state)}</span>
+                  <span class="mono muted">{p.method} {p.path}</span>
+                  <HelpButton id="assistant-approvals" />
+                </div>
+                {#if p.impact === 'high'}
+                  <div class="notice bad" role="alert" data-testid="assistant-proposal-high-banner">
+                    High-impact change. Review every field carefully and type the exact confirmation phrase below to approve.
+                  </div>
+                {/if}
+                {#if p.flaggedFromToolOutput}
+                  <div class="notice warn" role="status" data-testid="assistant-proposal-flag">
+                    {p.flagReason ?? 'This name or device appeared in data from your network.'}
+                  </div>
+                {/if}
+                {#each p.nameWarnings ?? [] as w}
+                  <div class="notice warn" role="status" data-testid="assistant-proposal-name-warning">{w}</div>
+                {/each}
+                <p class="plain-text"><strong>{p.summary}</strong></p>
+                <p class="plain-text small">{p.breadth}{#if p.duration} · {p.duration}{/if}</p>
+                <p class="plain-text small muted">{p.dryRunSummary}</p>
+                {#if sim}<p class="plain-text small muted" data-testid="assistant-proposal-sim">{sim}</p>{/if}
+                {#if (p.deviceMatches ?? []).length > 0}
+                  <ul class="dm-list small">
+                    {#each p.deviceMatches ?? [] as dm}
+                      <li data-testid="assistant-proposal-device-match">
+                        <strong>{dm.device}</strong> ({dm.matchKind}): {dm.detail}
+                        {#if dm.hostnameWarning}<span class="badge warn">{dm.hostnameWarning}</span>{/if}
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                {#if p.before != null || p.after != null}
+                  <details class="read-line">
+                    <summary class="small">Before and after</summary>
+                    <div class="read-body">
+                      {#if p.before != null}<div class="small muted">Before</div><pre class="json-box">{fmtJson(p.before)}</pre>{/if}
+                      {#if p.after != null}<div class="small muted">After</div><pre class="json-box">{fmtJson(p.after)}</pre>{/if}
+                    </div>
+                  </details>
+                {/if}
+                <div class="reason-box" data-testid="assistant-proposal-reason">
+                  <div class="small muted">The assistant's reason</div>
+                  <p class="plain-text small">{sub(p.reason)}</p>
+                </div>
+                {#if proposalErrors[p.id]}
+                  <ErrorNote error={proposalErrors[p.id]} />
+                {/if}
+                {#if p.state === 'open'}
+                  {#if p.canApprove}
+                    {#if p.impact === 'high' && p.confirmationPhrase}
+                      <label class="field small">
+                        <span class="muted">Type this phrase to confirm:</span>
+                        <code class="mono confirm-phrase" data-testid="assistant-proposal-phrase">{p.confirmationPhrase}</code>
+                        <input
+                          type="text"
+                          data-testid="assistant-proposal-confirm"
+                          autocomplete="off"
+                          value={confirmText[p.id] ?? ''}
+                          oninput={(e) => (confirmText = { ...confirmText, [p.id]: e.currentTarget.value })}
+                          placeholder="Type the phrase shown above"
+                        />
+                      </label>
+                    {/if}
+                    <div class="row">
+                      <button
+                        type="button"
+                        class="btn primary"
+                        data-testid="assistant-proposal-approve"
+                        disabled={busyProposal[p.id] || (p.impact === 'high' && (confirmText[p.id] ?? '').trim() !== (p.confirmationPhrase ?? ''))}
+                        onclick={() => approveProposal(p)}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        class="btn"
+                        data-testid="assistant-proposal-reject"
+                        disabled={busyProposal[p.id]}
+                        onclick={() => rejectProposal(p)}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  {:else}
+                    <p class="small muted no-pw" data-testid="assistant-proposal-disabled">{p.approveDisabledReason ?? 'This proposal cannot be approved here.'}</p>
+                    {#if !p.readOnly}
+                      <div class="row">
+                        <button type="button" class="btn" data-testid="assistant-proposal-reject" disabled={busyProposal[p.id]} onclick={() => rejectProposal(p)}>Reject</button>
+                      </div>
+                    {/if}
+                  {/if}
+                {:else if p.state === 'stale' || p.state === 'expired' || p.state === 'gone'}
+                  <div class="row small">
+                    <span class="muted">{p.approveDisabledReason ?? (p.state === 'stale' ? 'Configuration changed since this proposal was created.' : 'This proposal is no longer open.')}</span>
+                    {#if canInteract}
+                      <button type="button" class="btn small" data-testid="assistant-proposal-repropose" disabled={streaming} onclick={() => proposeAgain(p)}>Propose again</button>
+                    {/if}
+                  </div>
+                {:else if p.state === 'applied'}
+                  <div class="row small">
+                    <span class="muted">Applied.</span>
+                    {#if isAllowedUiRoute(p.linkPage)}<a href={p.linkPage} data-testid="assistant-proposal-view-link">Open page</a>{/if}
+                  </div>
+                {/if}
+              </article>
+            {:else if item.kind === 'link'}
+              <article class="card-inner" data-testid="assistant-link">
+                <div class="row small muted">
+                  <span class="badge">Link only</span>
+                  <span>No change proposed</span>
+                </div>
+                <p class="plain-text small">{sub(item.link.reason)}</p>
+                <div class="row">
+                  {#if isAllowedUiRoute(item.link.page)}
+                    <a class="btn" href={item.link.page} data-testid="assistant-link-anchor">{item.link.label}</a>
+                  {:else}
+                    <span class="small muted" data-testid="assistant-link-text">{item.link.page}</span>
+                  {/if}
+                </div>
+              </article>
             {:else if item.kind === 'notice'}
               <div class="notice" class:warn={item.level === 'warn'} role="status" data-testid="assistant-notice">
                 {sub(item.text)}
@@ -698,6 +957,8 @@
     </section>
   </div>
 </div>
+
+<Toasts />
 
 <style>
   .assistant-shell {
@@ -802,6 +1063,28 @@
     gap: 8px;
     background: var(--surface);
   }
+  .proposal-high {
+    border-color: var(--bad);
+  }
+  .reason-box {
+    border: 1px solid var(--border);
+    padding: 4px 10px;
+    background: var(--surface-2);
+    border-radius: var(--radius);
+  }
+  .confirm-phrase {
+    padding: 4px 8px;
+    background: var(--bad-soft);
+    color: var(--bad);
+    border-radius: var(--radius);
+    overflow-wrap: anywhere;
+  }
+  .dm-list {
+    margin: 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 4px;
+  }
   .read-line {
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -856,7 +1139,8 @@
     padding-top: 10px;
   }
   .composer textarea,
-  .card-inner textarea {
+  .card-inner textarea,
+  .card-inner input[type='text'] {
     width: 100%;
     font: inherit;
     color: var(--text);
