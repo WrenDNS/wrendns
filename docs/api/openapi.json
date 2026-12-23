@@ -24173,6 +24173,18 @@
               "level": {
                 "type": "string"
               },
+              "link_label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "link_page": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "text": {
                 "type": "string"
               }
@@ -24194,6 +24206,9 @@
           "todaySpentUsd"
         ],
         "properties": {
+          "allowanceInUse": {
+            "type": "boolean"
+          },
           "canContinue": {
             "type": "boolean"
           },
@@ -24265,6 +24280,9 @@
           "standingNoPasswordLine"
         ],
         "properties": {
+          "allowanceInUse": {
+            "type": "boolean"
+          },
           "canUse": {
             "type": "boolean"
           },

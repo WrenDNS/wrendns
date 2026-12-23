@@ -227,6 +227,20 @@ pub(crate) async fn call_with<B: BookKeeper>(
     now: &(dyn Fn() -> i64 + Send + Sync),
     on_event: &mut (dyn FnMut(&sse::Event) + Send),
 ) -> Result<Done, Failure> {
+    call_with_retry(client, key, books, plan, now, on_event, &mut |_, _, _| {}).await
+}
+
+/// Same as [`call_with`], notifying `on_retry(status, attempt, wait)` before sleeping on each
+/// retried 429 or 529 response (design §12 row 5).
+pub(crate) async fn call_with_retry<B: BookKeeper>(
+    client: &Client,
+    key: &ApiKey,
+    books: &B,
+    plan: &Plan,
+    now: &(dyn Fn() -> i64 + Send + Sync),
+    on_event: &mut (dyn FnMut(&sse::Event) + Send),
+    on_retry: &mut (dyn FnMut(u16, u32, Duration) + Send),
+) -> Result<Done, Failure> {
     let est = price::estimate_tokens(plan.body.len());
     // The conversation budget, at the requested model's price (design section 9, T59.1).
     let own = price::worst_case(est, plan.max_tokens, &price::price_of(&plan.model).0);
@@ -287,11 +301,18 @@ pub(crate) async fn call_with<B: BookKeeper>(
             }
             Err(e) if e.retryable() && attempt <= RETRIES => {
                 held.release().await;
-                let wait = match &e {
-                    CallError::Status { retry_after, .. } => retry_after
-                        .unwrap_or(DEFAULT_RETRY_AFTER)
-                        .min(MAX_RETRY_AFTER),
-                    _ => DEFAULT_RETRY_AFTER,
+                let (status, wait) = match &e {
+                    CallError::Status {
+                        status,
+                        retry_after,
+                        ..
+                    } => (
+                        *status,
+                        retry_after
+                            .unwrap_or(DEFAULT_RETRY_AFTER)
+                            .min(MAX_RETRY_AFTER),
+                    ),
+                    _ => (0, DEFAULT_RETRY_AFTER),
                 };
                 if Instant::now() + wait >= plan.deadline {
                     return Err(Failure::Call {
@@ -299,6 +320,7 @@ pub(crate) async fn call_with<B: BookKeeper>(
                         charged: 0,
                     });
                 }
+                on_retry(status, attempt, wait);
                 tokio::time::sleep(wait).await;
             }
             Err(e) => {

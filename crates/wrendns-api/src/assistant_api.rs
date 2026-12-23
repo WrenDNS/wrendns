@@ -682,6 +682,8 @@ pub struct AssistantConversationList {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daily_budget_usd: Option<f64>,
     pub today_spent_usd: f64,
+    #[serde(default)]
+    pub allowance_in_use: bool,
     pub standing_no_password_line: String,
 }
 
@@ -894,6 +896,10 @@ pub enum AssistantChatItem {
     Notice {
         level: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_page: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_label: Option<String>,
         at: i64,
     },
 }
@@ -913,6 +919,8 @@ pub struct AssistantConversationDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daily_budget_usd: Option<f64>,
     pub today_spent_usd: f64,
+    #[serde(default)]
+    pub allowance_in_use: bool,
 }
 
 /// Request body for `POST /api/v1/assistant/conversations/{id}/messages`.

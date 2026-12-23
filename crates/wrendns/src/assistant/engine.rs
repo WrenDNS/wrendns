@@ -496,19 +496,20 @@ fn update_conv(
         .map_err(|e| Problem::internal(format!("conversation save failed: {e}")))
 }
 
-async fn today_spent_for(src: &Arc<Sources>, person_id: &str, now: i64) -> f64 {
+async fn today_spent_and_allowance(src: &Arc<Sources>, person_id: &str, now: i64) -> (f64, bool) {
     let status = match &src.cluster {
         Some(c) => {
             super::cluster_ledger::federated_status(Arc::clone(src), Arc::clone(c), now).await
         }
         None => super::cluster_ledger::local_status(Arc::clone(src), now).await,
     };
-    status
+    let spent = status
         .usage
         .today
         .into_iter()
         .find(|d| d.person == person_id)
-        .map_or(0.0, |d| d.spent_usd)
+        .map_or(0.0, |d| d.spent_usd);
+    (spent, status.usage.allowance_in_use)
 }
 
 fn seed_placeholders(
@@ -765,6 +766,25 @@ fn format_call_error(err: &CallError, admin: bool) -> (String, bool) {
     }
 }
 
+fn format_refusal_notice(details: Option<&Value>) -> String {
+    let category = details
+        .and_then(|d| d.get("category"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explanation = details
+        .and_then(|d| d.get("explanation"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (category, explanation) {
+        (Some(c), Some(e)) => format!("The model declined this request ({c}): {e}"),
+        (Some(c), None) => format!("The model declined this request ({c})."),
+        (None, Some(e)) => format!("The model declined this request: {e}"),
+        (None, None) => "The model declined this request.".to_owned(),
+    }
+}
+
 fn extract_text_and_thinking(content: &[Value]) -> (String, Option<String>) {
     let mut text = String::new();
     let mut thinking = String::new();
@@ -805,7 +825,10 @@ fn sanitize_fallback_content(content: &[Value]) -> (Vec<(usize, Value)>, Option<
     };
     let from = content[idx]
         .get("from")
-        .and_then(Value::as_str)
+        .and_then(|f| {
+            f.as_str()
+                .or_else(|| f.get("model").and_then(Value::as_str))
+        })
         .map(ToOwned::to_owned);
     let mut out = Vec::with_capacity(content.len());
     for (i, block) in content.iter().enumerate() {
@@ -1086,7 +1109,7 @@ pub(crate) async fn list_conversations(
         .into_iter()
         .map(|(s, budget_nanos, has_q)| summary_view(&s, budget_nanos, has_q, &principal, &cfg))
         .collect();
-    let today_spent_usd = today_spent_for(&src, &uid, now).await;
+    let (today_spent_usd, allowance_in_use) = today_spent_and_allowance(&src, &uid, now).await;
     Ok(AssistantConversationList {
         items,
         enabled: cfg.assistant.enabled,
@@ -1104,6 +1127,7 @@ pub(crate) async fn list_conversations(
         conversation_budget_usd: cfg.assistant.conversation_budget_usd,
         daily_budget_usd: cfg.assistant.daily_budget(),
         today_spent_usd,
+        allowance_in_use,
         standing_no_password_line: cred_guard::STANDING_NO_PASSWORD_LINE.to_owned(),
     })
 }
@@ -1788,7 +1812,8 @@ pub(crate) async fn get_conversation(
             }
         }
     }
-    let today_spent_usd = today_spent_for(&src, &row.summary.user_id, now).await;
+    let (today_spent_usd, allowance_in_use) =
+        today_spent_and_allowance(&src, &row.summary.user_id, now).await;
     let pending_question = doc.pending_question.as_ref().map(to_question_view);
     let summary = summary_view(
         &row.summary,
@@ -1807,6 +1832,7 @@ pub(crate) async fn get_conversation(
         standing_no_password_line: cred_guard::STANDING_NO_PASSWORD_LINE.to_owned(),
         daily_budget_usd: cfg.assistant.daily_budget(),
         today_spent_usd,
+        allowance_in_use,
     })
 }
 
@@ -2557,6 +2583,8 @@ async fn drive_turn(
             doc.items.push(AssistantChatItem::Notice {
                 level: "warn".to_owned(),
                 text: text.clone(),
+                link_page: None,
+                link_label: None,
                 at: now_unix(&src),
             });
             send_ev(&tx, "notice", json!({"level": "warn", "text": text})).await;
@@ -2573,6 +2601,8 @@ async fn drive_turn(
             doc.items.push(AssistantChatItem::Notice {
                 level: "warn".to_owned(),
                 text: text.clone(),
+                link_page: None,
+                link_label: None,
                 at: now_unix(&src),
             });
             send_ev(&tx, "notice", json!({"level": "warn", "text": text})).await;
@@ -2582,6 +2612,8 @@ async fn drive_turn(
             doc.items.push(AssistantChatItem::Notice {
                 level: "warn".to_owned(),
                 text: p.detail.clone(),
+                link_page: None,
+                link_label: None,
                 at: now_unix(&src),
             });
             send_ev(&tx, "error", json!({"text": p.detail})).await;
@@ -2591,6 +2623,8 @@ async fn drive_turn(
             doc.items.push(AssistantChatItem::Notice {
                 level: "warn".to_owned(),
                 text: msg.clone(),
+                link_page: None,
+                link_label: None,
                 at: now_unix(&src),
             });
             send_ev(&tx, "error", json!({"text": msg})).await;
@@ -2650,10 +2684,18 @@ async fn drive_turn(
             }
         };
 
+        let tx_retry = tx.clone();
+        let mut on_retry = |_status: u16, _attempt: u32, _wait: std::time::Duration| {
+            emit(
+                &tx_retry,
+                "notice",
+                json!({ "level": "info", "text": "The model service is busy, retrying." }),
+            );
+        };
         let result = tokio::select! {
-            r = call::call_with(&client, &key, &books, &plan, &now_fn, &mut on_event) => r,
+            r = call::call_with_retry(&client, &key, &books, &plan, &now_fn, &mut on_event, &mut on_retry) => r,
             _ = cancel_rx.changed() => {
-                // Dropping call_with settles any open reservation via Held::drop.
+                // Dropping call_with_retry settles any open reservation via Held::drop.
                 break;
             }
             () = tx.closed() => {
@@ -2669,6 +2711,8 @@ async fn drive_turn(
                 doc.items.push(AssistantChatItem::Notice {
                     level: "warn".to_owned(),
                     text: text.clone(),
+                    link_page: None,
+                    link_label: None,
                     at: call_at,
                 });
                 send_ev(&tx, "error", json!({"text": text})).await;
@@ -2678,6 +2722,21 @@ async fn drive_turn(
                 summary.spent_nanos = summary.spent_nanos.saturating_add(charged);
                 summary.updated_at = call_at;
                 let (msg, cont) = format_call_error(&error, admin);
+                let (link_page, link_label) = if admin
+                    && matches!(
+                        error,
+                        CallError::Status {
+                            status: 401 | 403,
+                            ..
+                        }
+                    ) {
+                    (
+                        Some("#/settings?tab=assistant".to_owned()),
+                        Some("Replace key in Settings → Assistant".to_owned()),
+                    )
+                } else {
+                    (None, None)
+                };
                 let partial_blocks = error
                     .partial()
                     .map(|p| p.content.clone())
@@ -2736,9 +2795,16 @@ async fn drive_turn(
                 doc.items.push(AssistantChatItem::Notice {
                     level: "error".to_owned(),
                     text: msg.clone(),
+                    link_page: link_page.clone(),
+                    link_label: link_label.clone(),
                     at: call_at,
                 });
-                send_ev(&tx, "error", json!({"text": msg, "canContinue": cont})).await;
+                let mut err_ev = json!({"text": msg, "canContinue": cont});
+                if let (Some(lp), Some(ll)) = (link_page, link_label) {
+                    err_ev["linkPage"] = Value::String(lp);
+                    err_ev["linkLabel"] = Value::String(ll);
+                }
+                send_ev(&tx, "error", err_ev).await;
                 send_usage(&tx, &summary, &doc).await;
                 break;
             }
@@ -2815,23 +2881,40 @@ async fn drive_turn(
         match stop_reason.as_deref() {
             Some("refusal") => {
                 doc.last_cut_off = false;
-                send_ev(
+                let notice_text = mask_text_and_reroll(
+                    &format_refusal_notice(done.message.stop_details.as_ref()),
+                    &open_phrases,
+                    &engine,
+                    &mut doc,
                     &tx,
-                    "notice",
-                    json!({"level": "warn", "text": "The model declined this request."}),
+                    ctx.is_relayed(),
+                    cfg.api.assistant_remote_approve,
+                    call_at,
                 )
                 .await;
+                doc.items.push(AssistantChatItem::Notice {
+                    level: "warn".to_owned(),
+                    text: notice_text.clone(),
+                    link_page: None,
+                    link_label: None,
+                    at: call_at,
+                });
+                send_ev(&tx, "notice", json!({"level": "warn", "text": notice_text})).await;
                 break;
             }
             Some("max_tokens") => {
                 doc.last_cut_off = true;
                 can_continue = true;
-                send_ev(
-                    &tx,
-                    "notice",
-                    json!({"level": "warn", "text": "The answer was cut off. Select Continue to ask for the rest."}),
-                )
-                .await;
+                let notice_text =
+                    "The answer was cut off. Select Continue to ask for the rest.".to_owned();
+                doc.items.push(AssistantChatItem::Notice {
+                    level: "warn".to_owned(),
+                    text: notice_text.clone(),
+                    link_page: None,
+                    link_label: None,
+                    at: call_at,
+                });
+                send_ev(&tx, "notice", json!({"level": "warn", "text": notice_text})).await;
                 break;
             }
             Some("tool_use") => {
@@ -2874,13 +2957,6 @@ async fn drive_turn(
         let mut open_question: Option<(usize, PendingQuestion)> = None;
 
         for (pos, (orig_idx, tuid, name, raw_input)) in tool_uses.into_iter().enumerate() {
-            if bad_set.contains(&orig_idx) {
-                results_by_pos.insert(
-                    pos,
-                    tool_result_block(&tuid, "malformed tool input JSON", true),
-                );
-                continue;
-            }
             if tool_calls_this_turn >= MAX_TOOL_CALLS_PER_TURN {
                 results_by_pos.insert(
                     pos,
@@ -2895,6 +2971,13 @@ async fn drive_turn(
                 continue;
             }
             tool_calls_this_turn += 1;
+            if bad_set.contains(&orig_idx) {
+                results_by_pos.insert(
+                    pos,
+                    tool_result_block(&tuid, "malformed tool input JSON", true),
+                );
+                continue;
+            }
 
             if name == "ask_user" {
                 if open_question.is_some() {
@@ -3083,6 +3166,8 @@ async fn drive_turn(
             doc.items.push(AssistantChatItem::Notice {
                 level: "warn".to_owned(),
                 text: text.clone(),
+                link_page: None,
+                link_label: None,
                 at: now_unix(&src),
             });
             send_ev(&tx, "notice", json!({"level": "warn", "text": text})).await;
@@ -3682,6 +3767,8 @@ async fn drive_turn(
             doc.items.push(AssistantChatItem::Notice {
                 level: "warn".to_owned(),
                 text: text.clone(),
+                link_page: None,
+                link_label: None,
                 at: now_unix(&src),
             });
             send_ev(&tx, "notice", json!({"level": "warn", "text": text})).await;

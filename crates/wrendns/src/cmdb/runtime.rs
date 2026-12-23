@@ -278,6 +278,12 @@ impl Runtime {
         (**self.db.load()).clone()
     }
 
+    /// Attaches a test database directly without spawning the full CMDB thread.
+    #[cfg(test)]
+    pub(crate) fn set_test_db(&self, db: Arc<CmdbDb>) {
+        self.db.store(Arc::new(Some(db)));
+    }
+
     /// REQ: DSC-918 (T31.9b) - the observation feed on this node.
     pub(crate) fn feed(&self) -> Arc<Feed> {
         Arc::clone(&self.feed)

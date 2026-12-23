@@ -76,6 +76,17 @@
   };
   const proposalStateLabel = (state: string) => STATE_LABELS[state] ?? state;
 
+  function refusalSummary(refusal: unknown): string | null {
+    if (!refusal || typeof refusal !== 'object' || Array.isArray(refusal)) return null;
+    const r = refusal as Record<string, unknown>;
+    const cat = typeof r.category === 'string' && r.category.trim() ? r.category.trim() : null;
+    const exp = typeof r.explanation === 'string' && r.explanation.trim() ? r.explanation.trim() : null;
+    if (cat && exp) return `The model declined this request (${cat}): ${exp}`;
+    if (cat) return `The model declined this request (${cat}).`;
+    if (exp) return `The model declined this request: ${exp}`;
+    return null;
+  }
+
   function simCount(obj: unknown): number {
     if (!obj || typeof obj !== 'object') return 0;
     const rec = obj as Record<string, unknown>;
@@ -347,7 +358,17 @@
       detail.items = [...detail.items, { kind: 'notice', level: String(d.level ?? 'info'), text: String(d.text ?? ''), at }];
     } else if (event === 'error') {
       if (d.canContinue === true) detail.canContinue = true;
-      detail.items = [...detail.items, { kind: 'notice', level: 'warn', text: String(d.text ?? 'Model request failed.'), at }];
+      detail.items = [
+        ...detail.items,
+        {
+          kind: 'notice',
+          level: 'warn',
+          text: String(d.text ?? 'Model request failed.'),
+          ...(typeof d.linkPage === 'string' ? { link_page: d.linkPage } : {}),
+          ...(typeof d.linkLabel === 'string' ? { link_label: d.linkLabel } : {}),
+          at,
+        },
+      ];
     } else if (event === 'usage') {
       applyUsage(d);
     } else if (event === 'done') {
@@ -515,6 +536,12 @@
     </div>
   {/if}
 
+  {#if list?.allowanceInUse || detail?.allowanceInUse}
+    <div class="notice warn" role="status" data-testid="assistant-allowance-notice">
+      The primary node can't be reached. This node is using its 10% local allowance for assistant calls.
+    </div>
+  {/if}
+
   <div class="assistant-shell">
     <aside class="card assistant-side" aria-label="Conversations">
       {#if creating && list?.canUse}
@@ -617,6 +644,9 @@
                 <SafeMarkdown text={item.text} placeholders={detail.placeholders} />
                 {#if item.cut_off}
                   <p class="small muted">{sub(item.cut_off)}</p>
+                {/if}
+                {#if item.refusal}
+                  <p class="small muted" data-testid="assistant-refusal-details">{sub(refusalSummary(item.refusal) ?? 'The model declined this request.')}</p>
                 {/if}
               </article>
             {:else if item.kind === 'read'}
@@ -871,8 +901,11 @@
                 </div>
               </article>
             {:else if item.kind === 'notice'}
-              <div class="notice" class:warn={item.level === 'warn'} role="status" data-testid="assistant-notice">
+              <div class="notice" class:warn={item.level === 'warn' || item.level === 'error'} role="status" data-testid="assistant-notice">
                 {sub(item.text)}
+                {#if item.link_page && isAllowedUiRoute(item.link_page)}
+                  {' '}<a href={item.link_page} data-testid="assistant-notice-link">{item.link_label ?? 'Open settings'}</a>
+                {/if}
               </div>
             {/if}
           {/each}

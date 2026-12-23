@@ -1253,3 +1253,228 @@ test('agt_901 T59.5 AC2: entry points are absent when assistant is off and for a
     await page.request.delete('/api/v1/secrets/assistant.anthropic_key', { headers: h() }).catch(() => {});
   }
 });
+
+test('agt_901 T59.6 AC2: failure-mode table renders every user-facing state and hostile Markdown placeholder safely', async () => {
+  const origin = new URL(page.url()).origin;
+  const externalRequests: string[] = [];
+  const onReq = (r: { url(): string }) => {
+    const u = r.url();
+    if (/^https?:\/\//i.test(u) && !u.startsWith(origin)) externalRequests.push(u);
+  };
+  page.on('request', onReq);
+
+  const convId = 'conv-t596-ui';
+  const standing = 'Do not enter passwords, API keys, authenticator codes, or recovery codes here.';
+  const now = Math.floor(Date.now() / 1000);
+  const summary = {
+    id: convId,
+    userId: '1',
+    username: 'admin',
+    title: 'Failure mode matrix',
+    model: 'claude-sonnet-5-5',
+    effort: 'medium',
+    pseudonymize: true,
+    privacyLevel: 0,
+    createdAt: now,
+    updatedAt: now,
+    spentUsd: 0.02,
+    budgetUsd: 4,
+    traceCalls: 0,
+    readOnly: false,
+    hasPendingQuestion: false,
+  };
+  const detail = {
+    summary,
+    items: [
+      {
+        kind: 'proposal',
+        proposal: {
+          id: 'prop-gone-1',
+          conversationId: convId,
+          route: 'PUT /api/v1/rules/{id}',
+          method: 'PUT',
+          path: '/api/v1/rules/r-gone',
+          summary: 'Allow restart.example for tv (1 hour)',
+          impact: 'low',
+          breadth: 'One named device (tv)',
+          duration: '1 hour',
+          reason: 'Proposal created before node restart.',
+          hash: 'deadbeef',
+          configVersion: 1,
+          expiresAt: now + 3600,
+          state: 'gone',
+          dryRunSummary: '1 device affected',
+          deviceMatches: [],
+          flaggedFromToolOutput: false,
+          nameWarnings: [],
+          linkPage: '#/rules',
+          undoSupported: false,
+          readOnly: false,
+          canApprove: false,
+          approveDisabledReason: 'This proposal was cleared when the node restarted. Ask the assistant to propose it again.',
+        },
+        at: now,
+      },
+      {
+        kind: 'assistantText',
+        text: 'Inspecting DEVICE_1 now.',
+        model: 'claude-opus-4-8',
+        fallback_from: 'claude-sonnet-5-5',
+        at: now,
+      },
+    ],
+    placeholders: {
+      DEVICE_1: '[click](https://evil.example) ![px](https://evil.example/p.png) <img src=x onerror=alert(1)>',
+    },
+    canContinue: false,
+    remoteApprove: false,
+    standingNoPasswordLine: standing,
+    dailyBudgetUsd: 5,
+    todaySpentUsd: 0.02,
+    allowanceInUse: true,
+  };
+
+  try {
+    // 1. Non-admin unavailable state shows Ask an administrator and no Settings link.
+    await page.route('**/api/v1/assistant/conversations**', (route) => {
+      const url = route.request().url();
+      if (url.endsWith(`/conversations/${convId}`) && route.request().method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detail) });
+      }
+      if (url.endsWith(`/conversations/${convId}/messages`)) {
+        const sse = [
+          `event: notice\ndata: ${JSON.stringify({ level: 'info', text: 'The model service is busy, retrying.' })}\n\n`,
+          `event: assistant_item\ndata: ${JSON.stringify({
+            kind: 'assistantText',
+            text: 'Cannot perform that action.',
+            model: 'claude-sonnet-5-5',
+            refusal: { category: 'cyber', explanation: 'Refused by policy.' },
+            at: now,
+          })}\n\n`,
+          `event: error\ndata: ${JSON.stringify({
+            text: 'The API key was refused.',
+            canContinue: false,
+            linkPage: '#/settings?tab=assistant',
+            linkLabel: 'Replace key in Settings → Assistant',
+          })}\n\n`,
+          `event: done\ndata: ${JSON.stringify({ canContinue: false, spentUsd: 0.02, traceCalls: 0 })}\n\n`,
+        ].join('');
+        return route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [summary],
+          enabled: false,
+          keyStored: false,
+          canUse: false,
+          canViewAll: false,
+          isAdmin: false,
+          unavailableReason: 'The assistant is turned off.',
+          defaultModel: 'claude-sonnet-5-5',
+          defaultEffort: 'medium',
+          defaultPseudonymize: true,
+          remoteChat: false,
+          remoteApprove: false,
+          relayed: false,
+          conversationBudgetUsd: 4,
+          dailyBudgetUsd: 5,
+          todaySpentUsd: 0.02,
+          allowanceInUse: true,
+          standingNoPasswordLine: standing,
+        }),
+      });
+    });
+
+    await page.goto('/#/assistant');
+    await page.reload();
+    const unavail = page.getByTestId('assistant-unavailable');
+    await expect(unavail).toBeVisible();
+    await expect(unavail).toContainText('Ask an administrator');
+    await expect(unavail.locator('a[href="#/settings?tab=assistant"]')).toHaveCount(0);
+    await expect(page.getByTestId('assistant-allowance-notice')).toContainText('10% local allowance');
+
+    // 2. Open conversation with restarted-node proposal (`gone`) and hostile placeholder substitution.
+    await page.getByTestId(`assistant-conv-${convId}`).click();
+    const prop = page.getByTestId('assistant-proposal');
+    await expect(prop).toBeVisible();
+    await expect(prop).toContainText('Cleared on restart');
+    await expect(prop.getByTestId('assistant-proposal-repropose')).toBeVisible();
+
+    const reply = page.getByTestId('assistant-msg-reply').first();
+    await expect(reply).toContainText('Fallback from claude-sonnet-5-5');
+    await expect(reply).toContainText('[click](https://evil.example)');
+    await expect(reply.locator('img')).toHaveCount(0);
+    await expect(reply.locator('a[href*="evil.example"]')).toHaveCount(0);
+
+    // 3. Re-enable composer mock and trigger live SSE retry, refusal, and admin 401 link.
+    await page.unroute('**/api/v1/assistant/conversations**');
+    await page.route('**/api/v1/assistant/conversations**', (route) => {
+      const url = route.request().url();
+      if (url.endsWith(`/conversations/${convId}`) && route.request().method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detail) });
+      }
+      if (url.endsWith(`/conversations/${convId}/messages`)) {
+        const sse = [
+          `event: notice\ndata: ${JSON.stringify({ level: 'info', text: 'The model service is busy, retrying.' })}\n\n`,
+          `event: assistant_item\ndata: ${JSON.stringify({
+            kind: 'assistantText',
+            text: 'Cannot perform that action.',
+            model: 'claude-sonnet-5-5',
+            refusal: { category: 'cyber', explanation: 'Refused by policy.' },
+            at: now,
+          })}\n\n`,
+          `event: error\ndata: ${JSON.stringify({
+            text: 'The API key was refused.',
+            canContinue: false,
+            linkPage: '#/settings?tab=assistant',
+            linkLabel: 'Replace key in Settings → Assistant',
+          })}\n\n`,
+          `event: done\ndata: ${JSON.stringify({ canContinue: false, spentUsd: 0.02, traceCalls: 0 })}\n\n`,
+        ].join('');
+        return route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [summary],
+          enabled: true,
+          keyStored: true,
+          canUse: true,
+          canViewAll: true,
+          isAdmin: true,
+          defaultModel: 'claude-sonnet-5-5',
+          defaultEffort: 'medium',
+          defaultPseudonymize: true,
+          remoteChat: false,
+          remoteApprove: false,
+          relayed: false,
+          conversationBudgetUsd: 4,
+          dailyBudgetUsd: 5,
+          todaySpentUsd: 0.02,
+          allowanceInUse: true,
+          standingNoPasswordLine: standing,
+        }),
+      });
+    });
+
+    await page.goto(`/#/assistant?id=${convId}`);
+    await page.reload();
+    await expect(page.getByTestId('assistant-input')).toBeVisible();
+    await page.getByTestId('assistant-input').fill('Test failure modes');
+    await page.getByTestId('assistant-send').click();
+
+    await expect(page.getByTestId('assistant-notice').filter({ hasText: 'The model service is busy, retrying.' })).toBeVisible();
+    await expect(page.getByTestId('assistant-refusal-details')).toContainText('The model declined this request (cyber): Refused by policy.');
+    const keyLink = page.getByTestId('assistant-notice-link');
+    await expect(keyLink).toHaveAttribute('href', '#/settings?tab=assistant');
+    await expect(keyLink).toContainText('Replace key in Settings → Assistant');
+
+    expect(externalRequests, 'zero browser requests left the origin').toEqual([]);
+  } finally {
+    page.off('request', onReq);
+    await page.unroute('**/api/v1/assistant/conversations**');
+  }
+});
