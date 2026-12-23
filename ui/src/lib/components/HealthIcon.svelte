@@ -3,7 +3,9 @@
   // a circle with a check (healthy, quiet), a triangle with "!" (degraded), an octagon with "×"
   // (severe). The shape changes with the color, so it reads without color too. Clicking lists
   // the reasons, each with its node and where to look.
+  import type { S } from '../api';
   import { health } from '../health.svelte';
+  import { assistantEntry, refreshAssistantEntry, startAssistantFrom } from '../assistant-entry.svelte';
   import { cmdbNoticeHref } from '../cmdb-target';
   import { dateTime } from '../format';
   import Icon from './Icon.svelte';
@@ -11,6 +13,8 @@
   let open = $state(false);
   let wrap = $state<HTMLElement | undefined>();
   let panel = $state<HTMLElement | undefined>();
+  let asking = $state(false);
+  let askError = $state<string | null>(null);
   // The sidebar scrolls, is 72 px wide at medium widths, and is its own stacking context
   // (sticky), so the panel lives in <body>, fixed to the viewport just above the button.
   function portal(node: HTMLElement) {
@@ -25,11 +29,27 @@
   function toggle() {
     open = !open;
     const r = wrap?.getBoundingClientRect();
-    if (open && r) {
-      pos = {
-        left: Math.max(8, Math.min(r.left, window.innerWidth - 336)),
-        bottom: window.innerHeight - r.top + 6,
-      };
+    if (open) {
+      askError = null;
+      void refreshAssistantEntry();
+      if (r) {
+        pos = {
+          left: Math.max(8, Math.min(r.left, window.innerWidth - 336)),
+          bottom: window.innerHeight - r.top + 6,
+        };
+      }
+    }
+  }
+  async function askHealth(reason: S['HealthReason']) {
+    asking = true;
+    askError = null;
+    try {
+      await startAssistantFrom({ kind: 'healthReason', code: reason.code, node: reason.node ?? null });
+      open = false;
+    } catch (e) {
+      askError = e instanceof Error ? e.message : String(e);
+    } finally {
+      asking = false;
     }
   }
   const h = $derived(health.value);
@@ -94,11 +114,14 @@
           {#each h.reasons as r, i (i)}
             <li class={r.level}>
               <span class="lvl" role="img" aria-label={reasonWord(r.level)} data-testid={`health-reason-${r.code}`} data-level={reasonLevel(r.level)}><Icon name={`health-${reasonLevel(r.level)}`} size={16} /></span>
-              <span class="small grow">{#if r.node}<strong>{r.node}</strong>: {/if}{r.summary}{#if help[r.code]}<br /><span class="muted" data-testid={`health-help-${r.code}`}>{help[r.code]}</span>{/if}</span>
+              <span class="small grow">{#if r.node}<strong>{r.node}</strong>: {/if}{r.summary}{#if help[r.code]}<br /><span class="muted" data-testid={`health-help-${r.code}`}>{help[r.code]}</span>{/if}{#if assistantEntry.available}<br /><button type="button" class="link small" data-testid={`health-ask-assistant-${r.code}`} disabled={asking} onclick={() => askHealth(r)}>Ask the assistant about this</button>{/if}</span>
               {#if r.link}<a class="small" href={cmdbNoticeHref(r.link)} onclick={() => (open = false)}>Look</a>{/if}
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if askError}
+        <p class="notice bad small" role="alert">{askError}</p>
       {/if}
       {#if h?.maintenance?.length}
         <!-- REQ: OPS-010 — nodes in maintenance are left out of the level; say so. -->

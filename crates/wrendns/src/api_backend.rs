@@ -13277,14 +13277,11 @@ impl wrendns_api::assistant_api::AssistantBackend for ApiBackend {
 
     fn create_conversation(
         &self,
-        principal: wrendns_api::auth::Principal,
-        relayed: bool,
+        ctx: wrendns_api::assistant_api::AssistantReadContext,
         req: wrendns_api::assistant_api::CreateConversationRequest,
     ) -> BoxFuture<Result<wrendns_api::assistant_api::AssistantConversationSummary, Problem>> {
         let src = Arc::clone(&self.src);
-        Box::pin(crate::assistant::engine::create_conversation(
-            src, principal, relayed, req,
-        ))
+        Box::pin(crate::assistant::engine::create_conversation(src, ctx, req))
     }
 
     fn get_conversation(

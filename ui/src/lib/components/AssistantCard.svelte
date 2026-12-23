@@ -11,6 +11,7 @@
   import { onMount } from 'svelte';
   import { api, ApiError, type S } from '../api';
   import { refreshGuarded } from '../guarded.svelte';
+  import { notifyAssistantChanged } from '../assistant-entry.svelte';
   import ErrorNote from './ErrorNote.svelte';
   import GuardedChange from './GuardedChange.svelte';
   import HelpButton from './HelpButton.svelte';
@@ -61,6 +62,7 @@
       remoteChat = v.status.remoteChat;
       remoteApprove = v.status.remoteApprove;
       loadError = null;
+      notifyAssistantChanged();
     } catch (e) {
       loadError = e;
     }
@@ -152,7 +154,7 @@
     </p>
     <div data-setting="assistant.anthropic_key">
       <SecretField label="Anthropic API key" testid="assistant-key" reference="assistant.anthropic_key"
-        onreference={() => {}} canSet={editable} onsaved={load} />
+        onreference={() => {}} canSet={editable} onsaved={load} onremoved={load} />
     </div>
     <p class="small" data-testid="assistant-key-state">{view.keyStored ? 'A key is stored.' : 'No key is stored.'}</p>
 

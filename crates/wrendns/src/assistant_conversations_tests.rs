@@ -1524,3 +1524,257 @@ async fn agt_901_concurrency_cap_disconnect_cancel_signout_and_kill_switch() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// REQ: API-913, AGT-901 (T59.5) — `initialRead` seeds `queryRow`, `device`, and `healthReason`
+/// conversations as `initial_read_1` with zero model calls, scrubs placeholders before sending,
+/// allows citing `initial_read_1` in `report_finding`, and enforces viewer/disabled gates.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn agt_901_initial_read_entry_points_seed_first_read_and_scrub_placeholders() {
+    let extra = r#"
+[[client]]
+name = "Office Laptop"
+match = ["192.0.2.20"]
+"#;
+    let replies = vec![
+        sse_reply(
+            "msg_init_1",
+            &[json!({
+                "type": "tool_use",
+                "id": "tu_find_init",
+                "name": "report_finding",
+                "input": {
+                    "summary": "Blocked query matched the initial read.",
+                    "root_cause": "Rule blocked ads.example.test for the device.",
+                    "confidence": "likely",
+                    "evidence": [
+                        { "tool_use_id": "initial_read_1", "item": "0" }
+                    ],
+                    "proposals": []
+                }
+            })],
+            "tool_use",
+            180,
+            40,
+        ),
+        sse_reply(
+            "msg_init_2",
+            &[json!({ "type": "text", "text": "Confirmed from the initial read." })],
+            "end_turn",
+            220,
+            20,
+        ),
+    ];
+    let fake = Fake::start(TEST_KEY, replies).await;
+    let h = new_harness(extra, &fake);
+    store_key(&h).await;
+    write_qlog(
+        &h,
+        &[
+            (
+                ip4_mapped(192, 0, 2, 20),
+                "other.example.test",
+                Status::Forwarded,
+                1,
+            ),
+            (
+                ip4_mapped(192, 0, 2, 20),
+                "ads.example.test",
+                Status::Blocked,
+                1,
+            ),
+        ],
+    );
+    let sess = make_session(&h, h.admin_id);
+
+    // 1. QueryRow initial read.
+    let (st, qc, _) = send_json(
+        &h,
+        req_with_sess(
+            &sess,
+            "POST",
+            "/api/v1/assistant/conversations",
+            Some(&json!({
+                "pseudonymize": true,
+                "initialRead": {
+                    "kind": "queryRow",
+                    "name": "ads.example.test",
+                    "client": "192.0.2.20",
+                    "status": "blocked",
+                    "qtype": "A"
+                }
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "queryRow create: {qc}");
+    assert_eq!(qc["title"], "Blocked: ads.example.test");
+    let qcid = qc["id"].as_str().unwrap().to_owned();
+    assert_eq!(fake.count(), 0, "no model call during queryRow creation");
+
+    let (st, qdet, _) = send_json(
+        &h,
+        req_with_sess(
+            &sess,
+            "GET",
+            &format!("/api/v1/assistant/conversations/{qcid}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "queryRow detail: {qdet}");
+    assert_eq!(qdet["items"][0]["kind"], "read");
+    assert_eq!(qdet["items"][0]["read"]["toolUseId"], "initial_read_1");
+    assert_eq!(qdet["items"][0]["read"]["tool"], "search_queries");
+    assert_eq!(
+        qdet["items"][0]["read"]["result"]["items"][0]["name"],
+        "ads.example.test"
+    );
+    assert_eq!(
+        qdet["items"][0]["read"]["result"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 2. Device initial read.
+    let (st, dc, _) = send_json(
+        &h,
+        req_with_sess(
+            &sess,
+            "POST",
+            "/api/v1/assistant/conversations",
+            Some(&json!({
+                "initialRead": { "kind": "device", "client": "192.0.2.20" }
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "device create: {dc}");
+    assert_eq!(dc["title"], "Device: 192.0.2.20");
+    let dcid = dc["id"].as_str().unwrap().to_owned();
+    let (st, ddet, _) = send_json(
+        &h,
+        req_with_sess(
+            &sess,
+            "GET",
+            &format!("/api/v1/assistant/conversations/{dcid}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "device detail: {ddet}");
+    assert_eq!(ddet["items"][0]["read"]["toolUseId"], "initial_read_1");
+    assert_eq!(ddet["items"][0]["read"]["tool"], "get_client_profile");
+
+    // 3. HealthReason initial read.
+    let (st, hc, _) = send_json(
+        &h,
+        req_with_sess(
+            &sess,
+            "POST",
+            "/api/v1/assistant/conversations",
+            Some(&json!({
+                "initialRead": { "kind": "healthReason", "code": "upstream_down", "node": "pi-01" }
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "health create: {hc}");
+    assert_eq!(hc["title"], "Health: upstream down");
+    let hcid = hc["id"].as_str().unwrap().to_owned();
+    let (st, hdet, _) = send_json(
+        &h,
+        req_with_sess(
+            &sess,
+            "GET",
+            &format!("/api/v1/assistant/conversations/{hcid}"),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "health detail: {hdet}");
+    assert_eq!(hdet["items"][0]["read"]["toolUseId"], "initial_read_1");
+    assert_eq!(hdet["items"][0]["read"]["tool"], "health");
+    assert_eq!(
+        hdet["items"][0]["read"]["summary"],
+        "health (upstream_down on pi-01)"
+    );
+    assert_eq!(
+        fake.count(),
+        0,
+        "still zero model calls after all 3 creates"
+    );
+
+    // 4. First message sends scrubbed initial read and allows citing initial_read_1.
+    let (st, evs, raw) = send_sse(
+        &h,
+        req_with_sess(
+            &sess,
+            "POST",
+            &format!("/api/v1/assistant/conversations/{qcid}/messages"),
+            Some(&json!({ "text": "Why was this blocked?" })),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{raw}");
+    let finding = evs
+        .iter()
+        .find(|(e, _)| e == "finding")
+        .map(|(_, d)| d)
+        .expect("expected finding event");
+    assert_eq!(
+        finding["droppedEvidence"], 0,
+        "initial_read_1 must verify: {finding}"
+    );
+    assert_eq!(finding["evidence"][0]["toolUseId"], "initial_read_1");
+    let sent_body = String::from_utf8_lossy(&fake.request(0).body).into_owned();
+    assert!(
+        sent_body.contains("initial_read_1"),
+        "initial read attached to first prompt: {sent_body}"
+    );
+    assert!(
+        !sent_body.contains("Office Laptop") && !sent_body.contains("192.0.2.20"),
+        "device name and IP must be scrubbed before sending: {sent_body}"
+    );
+    assert!(
+        sent_body.contains("ADDR_"),
+        "address placeholder token must appear in first prompt: {sent_body}"
+    );
+
+    // 5. Viewer refused while viewers = false.
+    let viewer_id = create_user(&h, "vera", auth::Role::Viewer, false);
+    let viewer_sess = make_session(&h, viewer_id);
+    let (vst, vbody, _) = send_json(
+        &h,
+        req_with_sess(
+            &viewer_sess,
+            "POST",
+            "/api/v1/assistant/conversations",
+            Some(&json!({ "initialRead": { "kind": "device", "client": "192.0.2.20" } })),
+        ),
+    )
+    .await;
+    assert_eq!(vst, StatusCode::FORBIDDEN, "viewer refused: {vbody}");
+
+    // 6. Disabled assistant returns 503.
+    let mut off_cfg = (*h.src.config.load_full()).clone();
+    off_cfg.assistant.enabled = false;
+    h.src.config.store(std::sync::Arc::new(off_cfg));
+    let (dst, dbody, _) = send_json(
+        &h,
+        req_with_sess(
+            &sess,
+            "POST",
+            "/api/v1/assistant/conversations",
+            Some(&json!({ "initialRead": { "kind": "healthReason", "code": "upstream_down" } })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        dst,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "disabled 503: {dbody}"
+    );
+}

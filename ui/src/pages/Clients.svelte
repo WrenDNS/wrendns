@@ -16,6 +16,7 @@
   import TabPanel from '../lib/components/TabPanel.svelte';
   import Drawer from '../lib/components/Drawer.svelte';
   import { compareHref } from '../lib/compare-actions';
+  import { assistantEntry, refreshAssistantEntry, startAssistantFrom } from '../lib/assistant-entry.svelte';
   import { cmdbCompanionOwns, cmdbHref } from '../lib/cmdb-target';
   import RhythmStrip from '../lib/components/RhythmStrip.svelte';
   import PolicyPanel from '../lib/components/PolicyPanel.svelte';
@@ -261,10 +262,25 @@
   const view = $derived(route.params.get('view') === 'timeline' ? 'timeline' : route.params.get('view') === 'policy' ? 'policy' : 'rhythm');
   let rhythm = $state<S['ClientRhythm'] | null>(null);
   let rhythmError = $state<unknown>(null);
+  let askingAssistant = $state(false);
+  let askAssistantError = $state<unknown>(null);
+  async function askAboutDevice(ip: string) {
+    askingAssistant = true;
+    askAssistantError = null;
+    try {
+      await startAssistantFrom({ kind: 'device', client: ip });
+    } catch (e) {
+      askAssistantError = e;
+    } finally {
+      askingAssistant = false;
+    }
+  }
   function openDevice(ip: string, v: 'rhythm' | 'timeline' | 'policy') {
     const params: Record<string, string> = { device: ip, view: v };
     const t = route.params.get('tab');
     if (t) params.tab = t;
+    askAssistantError = null;
+    void refreshAssistantEntry();
     navigate('/clients', params);
   }
   function closeDevice() {
@@ -273,7 +289,9 @@
   }
   $effect(() => {
     const ip = rhythmFor;
-    if (!ip || view !== 'rhythm') return;
+    if (!ip) return;
+    void refreshAssistantEntry();
+    if (view !== 'rhythm') return;
     rhythm = null;
     rhythmError = null;
     api
@@ -632,6 +650,13 @@
       </div>
       <!-- REQ: OBS-907 (T58.4) — from a device's page: what it had blocked, next to another device. -->
       <p class="small"><a href={compareHref([rhythmFor])} data-testid="device-compare">Compare what this device had blocked with another device</a><HelpButton id="compare-devices" /></p>
+      {#if assistantEntry.available}
+        <!-- REQ: API-913, AGT-901 (T59.5) — launch the built-in assistant seeded with this device's profile. -->
+        <p class="small"><button type="button" class="link small" data-testid="device-ask-assistant" disabled={askingAssistant} onclick={() => askAboutDevice(rhythmFor)}>Ask the assistant about this</button><HelpButton id="assistant" /></p>
+      {/if}
+      {#if askAssistantError}
+        <ErrorNote error={askAssistantError} />
+      {/if}
       {#if drawerRes || drawerLease}
         <p class="small muted" data-testid="drawer-dhcp">
           {#if drawerRes}
