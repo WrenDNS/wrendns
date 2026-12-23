@@ -1796,20 +1796,23 @@ pub(crate) async fn reject_proposal(
     State((backend, _auth, _reads, _proposals)): State<ConvCtx>,
     Path(id): Path<String>,
     ext: axum::http::Extensions,
-    b: axum::body::Bytes,
+    b: Result<Json<RejectProposalRequest>, JsonRejection>,
 ) -> Response {
     let p = match principal(&ext).and_then(|p| session_only(&p).map(|()| p)) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
-    let req: RejectProposalRequest = if b.iter().all(u8::is_ascii_whitespace) {
-        RejectProposalRequest::default()
-    } else {
-        match serde_json::from_slice(&b) {
-            Ok(r) => r,
-            Err(_) => {
-                return Problem::invalid("the body should be a JSON object").into_response();
-            }
+    let req: RejectProposalRequest = match b {
+        Ok(Json(r)) => r,
+        Err(JsonRejection::MissingJsonContentType(_)) => RejectProposalRequest::default(),
+        Err(JsonRejection::JsonSyntaxError(e))
+            if e.body_text()
+                .contains("EOF while parsing a value at line 1 column 0") =>
+        {
+            RejectProposalRequest::default()
+        }
+        Err(_) => {
+            return Problem::invalid("the body should be a JSON object").into_response();
         }
     };
     let Some(eng) = backend.assistant_backend() else {
