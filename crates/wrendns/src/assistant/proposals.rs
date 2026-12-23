@@ -2492,12 +2492,12 @@ pub(crate) enum ApplySlot {
 
 /// In-memory assistant proposal store with TTL expiration, per-conversation cap, and concurrent
 /// Approve deduplication.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct ProposalStore {
     inner: Mutex<StoreInner>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct StoreInner {
     items: BTreeMap<String, StoredProposal>,
     inflight: BTreeMap<String, watch::Receiver<Option<Result<AssistantProposalDecision, Problem>>>>,

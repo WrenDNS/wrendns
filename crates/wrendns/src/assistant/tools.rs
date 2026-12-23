@@ -36,7 +36,7 @@ Rules:
 - Use `ask_user` (2 to 4 concise options) when you need the person to disambiguate which device, app, or symptom they see. Never ask for passwords, API keys, tokens, PINs, or verification/recovery codes.
 - When you have a diagnosis, call `report_finding` with a one-sentence summary, a concise root cause, a confidence level (`likely`, `possible`, or `unknown`), and evidence entries referencing exact `tool_use_id` values and row IDs/indices/keys from earlier reads in this conversation. Never invent evidence.
 - `trace_recursion` performs a real recursive DNS lookup. Call it only when needed, only for exact whole domain names already seen in name fields of this conversation or typed by the person, never with placeholders, and at most 5 times per conversation.
-- You have no write tools and cannot change configuration. Explain clearly what the person can check or change themselves.";
+- You cannot change configuration directly. When a fix fits an allowlisted route, call `propose_change` so the person gets an approval card to review and approve themselves (include the proposal ID in `report_finding.proposals` when appropriate). For anything outside the allowlist or guarded settings, call `link_to_page` to point the person to the right UI page.";
 
 /// Returns the fixed, byte-identical [`Prefix`] (sorted strict tools + cached system prompt).
 pub(crate) fn prefix() -> &'static Prefix {
@@ -239,9 +239,9 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "get_config",
-            "description": "Read-only. One section of running configuration (secrets redacted): groups, lists, clients, upstreams, records, zones, or forwards.",
+            "description": "Read-only. One section of running configuration (secrets redacted): groups, lists, clients, upstreams, records, zones, forwards, or rules.",
             "input_schema": obj_schema(json!({
-                "section": {"type": "string", "enum": ["groups", "lists", "clients", "upstreams", "records", "zones", "forwards"]}
+                "section": {"type": "string", "enum": ["groups", "lists", "clients", "upstreams", "records", "zones", "forwards", "rules"]}
             }), &["section"])
         }),
         json!({
@@ -273,6 +273,14 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 "histogram": b_opt(),
                 "scope": scope_prop
             }), &["by", "hour", "histogram", "scope"])
+        }),
+        json!({
+            "name": "link_to_page",
+            "description": "Show a link-only card pointing the person to a UI page (no Approve button, no prefilled values). Use for changes outside the proposal allowlist or guarded settings.",
+            "input_schema": obj_schema(json!({
+                "page": {"type": "string", "description": "UI hash route from the fixed in-app page list (e.g. `#/upstreams`, `#/rules`, `#/settings?tab=system`)."},
+                "reason": {"type": "string", "description": "Plain-text reason for sending the person to this page (at most 500 characters)."}
+            }), &["page", "reason"])
         }),
         json!({
             "name": "list_discovered_devices",
@@ -310,6 +318,16 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             "name": "probe_status",
             "description": "Read-only. Per-listener synthetic DNS probe results and TLS expiry.",
             "input_schema": obj_schema(json!({}), &[])
+        }),
+        json!({
+            "name": "propose_change",
+            "description": "Propose a configuration change on an allowlisted route template for the person to review and approve. Never writes anything directly; returns only the proposal ID and dry-run summary.",
+            "input_schema": obj_schema(json!({
+                "route": {"type": "string", "description": "Allowlisted `METHOD /api/v1/...` route template (e.g. `PUT /api/v1/rules/{id}`, `POST /api/v1/cache/flush`)."},
+                "params": {"type": ["object", "null"], "additionalProperties": true, "description": "Path parameter object for the template, or null if none."},
+                "body": {"type": ["object", "null"], "additionalProperties": true, "description": "JSON body object, or null for DELETE."},
+                "reason": {"type": "string", "description": "Plain-text explanation shown in 'The assistant's reason' (at most 500 characters)."}
+            }), &["route", "params", "body", "reason"])
         }),
         json!({
             "name": "report_finding",
@@ -707,6 +725,7 @@ pub(crate) fn build_read_calls(name: &str, args: &Value) -> Result<Vec<RestCall>
                 "records",
                 "zones",
                 "forwards",
+                "rules",
             ]
             .contains(&section.as_str())
             {
@@ -1125,6 +1144,318 @@ fn lookup_in_collection(v: &Value, item_key: &str) -> Option<Value> {
     None
 }
 
+/// Facts extracted from stored conversation reads for proposal validators (design §8.5).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReadFacts {
+    pub api_rule_ids_read: BTreeSet<String>,
+    pub read_device_matches: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Returns a human-readable button label for an allowlisted in-app hash route.
+#[must_use]
+pub(crate) fn page_label(page: &str) -> &'static str {
+    let path = page.split('?').next().unwrap_or(page);
+    if page == "#/settings?tab=system" {
+        return "Open System settings";
+    }
+    if page == "#/settings?tab=assistant" {
+        return "Open Assistant settings";
+    }
+    match path {
+        "#/" => "Open Overview",
+        "#/traffic" => "Open Traffic",
+        "#/map" => "Open Network map",
+        "#/world" => "Open World map",
+        "#/heatmap" => "Open Heatmap",
+        "#/flow" => "Open Flow",
+        "#/queries" => "Open Query log",
+        "#/analyze" => "Open Analyze",
+        "#/explain" => "Open Explain",
+        "#/anomalies" => "Open Anomalies",
+        "#/assistant" => "Open Assistant",
+        "#/clients" => "Open Clients",
+        "#/networks" => "Open Networks",
+        "#/dhcp" => "Open DHCP",
+        "#/network-inventory" => "Open Network inventory",
+        "#/cmdb" => "Open CMDB",
+        "#/locations" => "Open Locations",
+        "#/groups" => "Open Groups",
+        "#/routers" => "Open Routers",
+        "#/lists" => "Open Filter lists",
+        "#/rules" => "Open Quick rules",
+        "#/upstreams" => "Open Upstreams",
+        "#/local-dns" => "Open Local DNS",
+        "#/cluster" => "Open Cluster",
+        "#/alerts" => "Open Alerts",
+        "#/agent-changes" => "Open Agent changes",
+        "#/cache" => "Open Cache",
+        "#/settings" => "Open Settings",
+        _ => "Open page",
+    }
+}
+
+/// Allowed UI hash routes matching `ui/src/lib/assistant-md.ts`.
+const ALLOWED_LINK_PAGES: &[&str] = &[
+    "#/",
+    "#/traffic",
+    "#/map",
+    "#/world",
+    "#/heatmap",
+    "#/flow",
+    "#/queries",
+    "#/analyze",
+    "#/explain",
+    "#/anomalies",
+    "#/assistant",
+    "#/clients",
+    "#/networks",
+    "#/dhcp",
+    "#/network-inventory",
+    "#/cmdb",
+    "#/locations",
+    "#/groups",
+    "#/routers",
+    "#/lists",
+    "#/rules",
+    "#/upstreams",
+    "#/local-dns",
+    "#/cluster",
+    "#/alerts",
+    "#/agent-changes",
+    "#/cache",
+    "#/settings",
+    "#/settings?tab=system",
+    "#/settings?tab=assistant",
+];
+
+/// Validates `link_to_page` arguments and returns `(page, label, reason)`.
+pub(crate) fn parse_link_to_page(args: &Value) -> Result<(String, String, String), String> {
+    let raw_page = str_arg(args, "page").ok_or("`page` is required")?;
+    let reason = str_arg(args, "reason").ok_or("`reason` is required")?;
+    if reason.chars().count() > 500 {
+        return Err("`reason` must be at most 500 characters".to_owned());
+    }
+    if raw_page.contains("..")
+        || raw_page.contains('\\')
+        || raw_page
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        || contains_placeholder_shape(&raw_page)
+    {
+        return Err("`page` is not a valid in-app route".to_owned());
+    }
+    let normalized = if raw_page == "#/overview" {
+        "#/"
+    } else {
+        raw_page.as_str()
+    };
+    if !ALLOWED_LINK_PAGES.contains(&normalized) {
+        return Err(format!("`{raw_page}` is not on the fixed UI route list"));
+    }
+    Ok((
+        normalized.to_owned(),
+        page_label(normalized).to_owned(),
+        reason,
+    ))
+}
+
+/// Splits a `propose_change` `route` string (`"PUT /api/v1/rules/{id}"`) into `(method, template)`.
+#[must_use]
+pub(crate) fn parse_propose_change_route(raw: &str) -> (&str, &str) {
+    let trimmed = raw.trim();
+    if let Some((method, path)) = trimmed.split_once(' ') {
+        let m = method.trim();
+        let p = path.trim();
+        if matches!(
+            m.to_ascii_uppercase().as_str(),
+            "GET" | "POST" | "PUT" | "DELETE" | "PATCH"
+        ) && p.starts_with('/')
+        {
+            return (m, p);
+        }
+    }
+    ("", trimmed)
+}
+
+/// Extracts API-created rule IDs and per-device match strings returned by earlier reads in this
+/// conversation so validators enforce design §8.5 rows 1, 2, and 5.
+#[must_use]
+pub(crate) fn extract_read_context(
+    reads: &BTreeMap<String, StoredRead>,
+    state: Option<&wrendns_store::state::State>,
+) -> ReadFacts {
+    let api_managed_rules: BTreeSet<String> = state
+        .and_then(|s| s.managed(crate::managed::RULE).ok())
+        .map(|entries| entries.into_iter().map(|e| e.name).collect())
+        .unwrap_or_default();
+    let mut facts = ReadFacts::default();
+    for read in reads.values() {
+        collect_rules_from_read(
+            &read.result,
+            &api_managed_rules,
+            &mut facts.api_rule_ids_read,
+        );
+        collect_device_matches(&read.tool, &read.result, &mut facts.read_device_matches);
+    }
+    facts
+}
+
+fn collect_rules_from_read(
+    v: &Value,
+    api_managed_rules: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match v {
+        Value::Object(map) => {
+            if let Some(id) = map.get("id").and_then(Value::as_str) {
+                let is_api_source = map.get("source").and_then(Value::as_str) == Some("api");
+                if is_api_source || api_managed_rules.contains(id) {
+                    out.insert(id.to_owned());
+                }
+            }
+            for child in map.values() {
+                collect_rules_from_read(child, api_managed_rules, out);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_rules_from_read(item, api_managed_rules, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn record_device_matches(
+    out: &mut BTreeMap<String, BTreeSet<String>>,
+    key: Option<&str>,
+    values: &[&str],
+) {
+    let Some(k) = key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let entry = out.entry(k.to_owned()).or_default();
+    for val in values {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            entry.insert(trimmed.to_owned());
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn collect_device_matches(tool: &str, v: &Value, out: &mut BTreeMap<String, BTreeSet<String>>) {
+    match tool {
+        "get_config" => {
+            if let Some(arr) = v
+                .get("clients")
+                .and_then(|c| c.get("items").or(Some(c)))
+                .and_then(Value::as_array)
+            {
+                for item in arr {
+                    let name = item.get("name").and_then(Value::as_str);
+                    let id = item.get("id").and_then(Value::as_str);
+                    let matches: Vec<&str> = item
+                        .get("match")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    record_device_matches(out, name, &matches);
+                    record_device_matches(out, id, &matches);
+                }
+            }
+        }
+        "get_client_profile" => {
+            if let Some(arr) = v
+                .get("clients")
+                .and_then(|c| c.get("items").or(Some(c)))
+                .and_then(Value::as_array)
+            {
+                for item in arr {
+                    let name = item.get("name").and_then(Value::as_str);
+                    let id = item.get("id").and_then(Value::as_str);
+                    let matches: Vec<&str> = item
+                        .get("match")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    record_device_matches(out, name, &matches);
+                    record_device_matches(out, id, &matches);
+                }
+            }
+            if let Some(arr) = v
+                .get("queries")
+                .and_then(|q| q.get("items"))
+                .and_then(Value::as_array)
+            {
+                for row in arr {
+                    if let Some(ip) = row.get("client").and_then(Value::as_str) {
+                        record_device_matches(
+                            out,
+                            row.get("clientName").and_then(Value::as_str),
+                            &[ip],
+                        );
+                    }
+                }
+            }
+        }
+        "list_networks" => {
+            if let Some(arr) = v
+                .get("leases")
+                .and_then(|l| l.get("items").or(Some(l)))
+                .and_then(Value::as_array)
+            {
+                for lease in arr {
+                    let name = lease
+                        .get("hostname")
+                        .or_else(|| lease.get("name"))
+                        .and_then(Value::as_str);
+                    let mut vals = Vec::new();
+                    if let Some(ip) = lease.get("ip").and_then(Value::as_str) {
+                        vals.push(ip);
+                    }
+                    if let Some(mac) = lease.get("mac").and_then(Value::as_str) {
+                        vals.push(mac);
+                    }
+                    record_device_matches(out, name, &vals);
+                }
+            }
+        }
+        "list_discovered_devices" => {
+            if let Some(arr) = v.get("items").and_then(Value::as_array) {
+                for item in arr {
+                    let name = item
+                        .get("hostname")
+                        .or_else(|| item.get("name"))
+                        .and_then(Value::as_str);
+                    let mut vals = Vec::new();
+                    if let Some(ip) = item.get("ip").and_then(Value::as_str) {
+                        vals.push(ip);
+                    }
+                    if let Some(mac) = item.get("mac").and_then(Value::as_str) {
+                        vals.push(mac);
+                    }
+                    record_device_matches(out, name, &vals);
+                }
+            }
+        }
+        "search_queries" | "blocked_around" => {
+            if let Some(arr) = v.get("items").and_then(Value::as_array) {
+                for row in arr {
+                    if let Some(ip) = row.get("client").and_then(Value::as_str) {
+                        record_device_matches(
+                            out,
+                            row.get("clientName").and_then(Value::as_str),
+                            &[ip],
+                        );
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,7 +1485,9 @@ url = "https://1.1.1.1/dns-query"
         let mut sorted = names.clone();
         sorted.sort_unstable();
         assert_eq!(names, sorted);
-        assert_eq!(names.len(), 28);
+        assert_eq!(names.len(), 30);
+        assert!(names.contains(&"propose_change"));
+        assert!(names.contains(&"link_to_page"));
         for t in &parsed {
             assert_eq!(t["strict"], true, "tool {} must be strict", t["name"]);
             assert_eq!(t["input_schema"]["additionalProperties"], false);

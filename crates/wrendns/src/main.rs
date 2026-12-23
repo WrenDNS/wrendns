@@ -18,6 +18,8 @@ mod assistant;
 #[cfg(test)]
 mod assistant_conversations_tests;
 #[cfg(test)]
+mod assistant_proposals_tests;
+#[cfg(test)]
 mod assistant_settings_tests;
 mod auth_setup;
 mod authoritative;

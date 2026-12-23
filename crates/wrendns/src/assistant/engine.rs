@@ -18,11 +18,13 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use wrendns_api::assistant_api::{
-    AssistantChatItem, AssistantConversationDetail, AssistantConversationList,
-    AssistantConversationSummary, AssistantEvidenceView, AssistantFindingView,
+    ApproveProposalRequest, AssistantAuditMeta, AssistantChatItem, AssistantConversationDetail,
+    AssistantConversationList, AssistantConversationSummary, AssistantEvidenceView,
+    AssistantFindingView, AssistantLinkView, AssistantProposalDecision, AssistantProposalView,
     AssistantQuestionOption, AssistantQuestionView, AssistantReadContext, AssistantReadEntry,
     AssistantSentCall, AssistantSentView, AssistantSseEvent, AssistantTurnStream,
-    CreateConversationRequest, SendAnswerRequest, SendMessageRequest, SessionCheckError,
+    AssistantWriteContext, CreateConversationRequest, ProposableRoute, RejectProposalRequest,
+    SendAnswerRequest, SendMessageRequest, SessionCheckError, find_proposable_route,
 };
 use wrendns_api::auth::{Actor, Principal, Role};
 use wrendns_api::problem::{Code, Problem};
@@ -35,6 +37,10 @@ use super::cluster_ledger::ClusterBooks;
 use super::cred_guard;
 use super::ledger::{Caps, Refusal, usd_to_nanos};
 use super::placeholders::{self, FieldKind, PlaceholderMap};
+use super::proposals::{
+    self, ApplyOutcome, ApplySlot, PROPOSAL_TTL_SECS, ProposalRejection, ProposalStore,
+    StoredProposal, ValidationContext,
+};
 use super::request;
 use super::sse;
 use super::tools::{self, PendingQuestion, RestCall, StoredRead, VerifiedFinding};
@@ -69,6 +75,7 @@ pub(crate) struct Engine {
     active: Mutex<HashMap<String, watch::Sender<bool>>>,
     model_rates: Mutex<HashMap<String, VecDeque<Instant>>>,
     tool_rates: Mutex<HashMap<String, VecDeque<Instant>>>,
+    pub(crate) proposals: ProposalStore,
     #[cfg(test)]
     test_endpoint: Mutex<Option<Endpoint>>,
 }
@@ -192,6 +199,7 @@ pub(crate) fn on_reload(src: &Sources, old_cfg: &Config, new_cfg: &Config, now_u
         && let Some(eng) = src.assistant_engine.get()
     {
         eng.cancel_all();
+        eng.proposals.discard_all();
     }
     let Some(auth) = src.auth.get() else {
         return;
@@ -1206,10 +1214,227 @@ pub(crate) async fn create_conversation(
     ))
 }
 
+// =========================================================================
+// Proposal helpers (AGT-902, T59.4)
+// =========================================================================
+
+fn collect_open_phrases(
+    engine: &Engine,
+    conv_id: &str,
+    pseudonymize: bool,
+    placeholders: &PlaceholderMap,
+    now: i64,
+) -> Vec<(String, String)> {
+    let open = engine.proposals.open_phrases_for_conversation(conv_id, now);
+    let mut out = Vec::with_capacity(open.len().saturating_mul(2));
+    for (id, raw) in open {
+        out.push((id.clone(), raw.clone()));
+        if pseudonymize {
+            let mut cloned = placeholders.clone();
+            let scrubbed = cloned.scrub_text(&raw, FieldKind::FreeText);
+            if scrubbed != raw && !scrubbed.is_empty() {
+                out.push((id, scrubbed));
+            }
+        }
+    }
+    out
+}
+
+async fn reroll_matched_proposals(
+    engine: &Engine,
+    matched_ids: BTreeSet<String>,
+    doc: &mut ConversationDoc,
+    tx: &mpsc::Sender<AssistantSseEvent>,
+    relayed: bool,
+    remote_approve: bool,
+    now: i64,
+) {
+    for pid in matched_ids {
+        if let Some(updated) = engine.proposals.reroll_phrase(&pid, now) {
+            let view = updated.to_view(true, relayed, remote_approve, now);
+            for item in &mut doc.items {
+                if let AssistantChatItem::Proposal { proposal, .. } = item
+                    && proposal.id == pid
+                {
+                    **proposal = view.clone();
+                }
+            }
+            send_ev(
+                tx,
+                "proposal_updated",
+                serde_json::to_value(&view).unwrap_or(Value::Null),
+            )
+            .await;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn mask_and_reroll(
+    text: String,
+    thinking: Option<String>,
+    open_phrases: &[(String, String)],
+    engine: &Engine,
+    doc: &mut ConversationDoc,
+    tx: &mpsc::Sender<AssistantSseEvent>,
+    relayed: bool,
+    remote_approve: bool,
+    now: i64,
+) -> (String, Option<String>) {
+    if open_phrases.is_empty() {
+        return (text, thinking);
+    }
+    let mut matched = BTreeSet::new();
+    let (masked_text, text_hits) = proposals::mask_open_phrases(&text, open_phrases);
+    matched.extend(text_hits);
+    let masked_thinking = thinking.map(|th| {
+        let (m, hits) = proposals::mask_open_phrases(&th, open_phrases);
+        matched.extend(hits);
+        m
+    });
+    if !matched.is_empty() {
+        reroll_matched_proposals(engine, matched, doc, tx, relayed, remote_approve, now).await;
+    }
+    (masked_text, masked_thinking)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn mask_text_and_reroll(
+    text: &str,
+    open_phrases: &[(String, String)],
+    engine: &Engine,
+    doc: &mut ConversationDoc,
+    tx: &mpsc::Sender<AssistantSseEvent>,
+    relayed: bool,
+    remote_approve: bool,
+    now: i64,
+) -> String {
+    if open_phrases.is_empty() {
+        return text.to_owned();
+    }
+    let (masked, hits) = proposals::mask_open_phrases(text, open_phrases);
+    if !hits.is_empty() {
+        let matched: BTreeSet<String> = hits.into_iter().collect();
+        reroll_matched_proposals(engine, matched, doc, tx, relayed, remote_approve, now).await;
+    }
+    masked
+}
+
+fn best_effort_unmap_text(text: &str, pseudonymize: bool, placeholders: &PlaceholderMap) -> String {
+    if !pseudonymize || text.is_empty() {
+        return text.to_owned();
+    }
+    let mut entries: Vec<(&String, &String)> = placeholders.reverse_map().iter().collect();
+    entries.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+    let mut out = text.to_owned();
+    for (placeholder, real) in entries {
+        if !placeholder.is_empty() && out.contains(placeholder.as_str()) {
+            out = out.replace(placeholder.as_str(), real.as_str());
+        }
+    }
+    out
+}
+
+fn extract_param_from_path(route: &ProposableRoute, path: &str) -> Option<String> {
+    let expected = route.param?;
+    let placeholder = format!("{{{expected}}}");
+    route
+        .template
+        .split('/')
+        .zip(path.split('/'))
+        .find(|(t, _)| *t == placeholder)
+        .map(|(_, actual)| actual.to_owned())
+}
+
+fn build_validation_sets(state: &State) -> (BTreeSet<String>, BTreeSet<String>) {
+    let recs = state
+        .managed(crate::managed::RECORD)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.name.trim().trim_end_matches('.').to_ascii_lowercase())
+        .collect();
+    let fwds = state
+        .managed(crate::managed::FORWARD)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| e.name.trim().trim_end_matches('.').to_ascii_lowercase())
+        .collect();
+    (recs, fwds)
+}
+
+fn preset_ids_set() -> BTreeSet<String> {
+    wrendns_upstream::presets::catalog()
+        .map(|list| list.iter().map(|p| p.id.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn service_ids_set() -> BTreeSet<String> {
+    wrendns_config::services::catalog()
+        .iter()
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+async fn persist_proposal_view(src: &Sources, conv_id: &str, updated_view: &AssistantProposalView) {
+    let Ok(state) = auth_state(src) else {
+        return;
+    };
+    let cid = conv_id.to_owned();
+    let view = updated_view.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let Ok(Some(row)) = state.assistant_conv_get(&cid) else {
+            return;
+        };
+        let Ok(mut doc) = decode_doc(&row) else {
+            return;
+        };
+        let mut changed = false;
+        for item in &mut doc.items {
+            if let AssistantChatItem::Proposal { proposal, .. } = item
+                && proposal.id == view.id
+            {
+                **proposal = view.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = update_conv(&state, &row.summary, &doc);
+        }
+    })
+    .await;
+}
+
+fn problem_from_response(status: axum::http::StatusCode, body: &Value) -> Problem {
+    let detail = body
+        .get("detail")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("request failed"));
+    match (status, body.get("code").and_then(Value::as_str)) {
+        (_, Some("not_your_proposal")) => Problem::new(Code::NotYourProposal, detail),
+        (_, Some("proposal_changed")) => Problem::new(Code::ProposalChanged, detail),
+        (_, Some("stale")) | (axum::http::StatusCode::PRECONDITION_FAILED, _) => {
+            Problem::new(Code::Stale, detail)
+        }
+        (_, Some("remote_not_allowed")) => Problem::new(Code::RemoteNotAllowed, detail),
+        (_, Some("session_required")) => Problem::new(Code::SessionRequired, detail),
+        (axum::http::StatusCode::FORBIDDEN, _) => Problem::new(Code::Forbidden, detail),
+        (axum::http::StatusCode::NOT_FOUND, _) => Problem::not_found(detail),
+        (axum::http::StatusCode::CONFLICT, _) => Problem::new(Code::Conflict, detail),
+        (axum::http::StatusCode::UNPROCESSABLE_ENTITY, _) => {
+            Problem::new(Code::InvalidConfig, detail)
+        }
+        (axum::http::StatusCode::BAD_REQUEST, _) => Problem::invalid(detail),
+        (axum::http::StatusCode::TOO_MANY_REQUESTS, _) => Problem::new(Code::RateLimited, detail),
+        (axum::http::StatusCode::SERVICE_UNAVAILABLE, _) => Problem::unavailable(detail),
+        _ => Problem::internal(detail),
+    }
+}
+
 pub(crate) async fn get_conversation(
     src: Arc<Sources>,
     principal: Principal,
-    _relayed: bool,
+    relayed: bool,
     id: String,
 ) -> Result<AssistantConversationDetail, Problem> {
     let cfg = src.config.load_full();
@@ -1227,8 +1452,31 @@ pub(crate) async fn get_conversation(
             "you can only read your own conversations",
         ));
     }
-    let doc = decode_doc(&row)?;
-    let today_spent_usd = today_spent_for(&src, &row.summary.user_id, now_unix(&src)).await;
+    let mut doc = decode_doc(&row)?;
+    let now = now_unix(&src);
+    let live_engine = src.assistant_engine.get().cloned();
+    for item in &mut doc.items {
+        if let AssistantChatItem::Proposal { proposal, .. } = item {
+            if let Some(live) = live_engine
+                .as_ref()
+                .and_then(|e| e.proposals.get(&proposal.id, now))
+            {
+                **proposal = live.to_view(is_owner, relayed, cfg.api.assistant_remote_approve, now);
+            } else if proposal.state == "open" || proposal.state == "applying" {
+                "gone".clone_into(&mut proposal.state);
+                proposal.can_approve = false;
+                proposal.read_only = !is_owner;
+                proposal.approve_disabled_reason = Some(
+                    "This proposal was cleared when the node restarted. Ask the assistant to propose it again."
+                        .to_owned(),
+                );
+            } else {
+                proposal.read_only = !is_owner;
+                proposal.can_approve = false;
+            }
+        }
+    }
+    let today_spent_usd = today_spent_for(&src, &row.summary.user_id, now).await;
     let pending_question = doc.pending_question.as_ref().map(to_question_view);
     let summary = summary_view(
         &row.summary,
@@ -1273,6 +1521,7 @@ pub(crate) async fn delete_conversation(
     }
     if let Some(eng) = src.assistant_engine.get() {
         eng.cancel_one(&id);
+        eng.proposals.discard_conversation(&id);
     }
     let state = auth_state(&src)?;
     tokio::task::spawn_blocking(move || state.assistant_conv_delete(&id))
@@ -1349,6 +1598,291 @@ pub(crate) async fn send_answer(
     req: SendAnswerRequest,
 ) -> Result<AssistantTurnStream, Problem> {
     start_turn(src, ctx, id, TurnInput::Answer(req)).await
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) async fn approve_proposal(
+    src: Arc<Sources>,
+    ctx: AssistantWriteContext,
+    id: String,
+    req: ApproveProposalRequest,
+) -> Result<AssistantProposalDecision, Problem> {
+    let cfg = src.config.load_full();
+    let uid = ctx.principal().user_id.to_string();
+    let now = now_unix(&src);
+    let engine = engine_of(&src);
+    let stored = engine
+        .proposals
+        .get(&id, now)
+        .ok_or_else(|| Problem::not_found(format!("no proposal `{id}` on this node")))?;
+    // Starter check runs before relay/hash checks so another user always gets 403 not_your_proposal.
+    if stored.user_id != uid
+        || stored.owner_key != proposals::owner_key(&stored.conversation_id, &uid)
+    {
+        return Err(Problem::new(
+            Code::NotYourProposal,
+            "only the person who started this conversation can approve its proposals",
+        ));
+    }
+    if ctx.is_relayed() {
+        if stored.impact == "high" {
+            return Err(Problem::new(
+                Code::RemoteNotAllowed,
+                "high-impact proposals cannot be approved through the remote connection",
+            ));
+        }
+        if !cfg.api.assistant_remote_approve {
+            return Err(Problem::new(
+                Code::RemoteNotAllowed,
+                "approving assistant proposals through the remote connection is off on this node",
+            ));
+        }
+    }
+    if req.hash.trim() != stored.compute_hash_for(&uid) {
+        return Err(Problem::new(
+            Code::ProposalChanged,
+            "the proposal changed since it was shown; reload the card and review it again",
+        ));
+    }
+    if stored.impact == "high"
+        && req.confirmation.as_deref().map(str::trim) != stored.confirmation_phrase.as_deref()
+    {
+        return Err(Problem::new(
+            Code::InvalidConfig,
+            "type the exact confirmation phrase shown on the card before approving",
+        ));
+    }
+
+    match engine.proposals.begin_apply(&id, &uid, now) {
+        ApplySlot::AlreadyApplied(d) => Ok(*d),
+        ApplySlot::Wait(mut rx) => loop {
+            if let Some(res) = rx.borrow().clone() {
+                return res;
+            }
+            if rx.changed().await.is_err() {
+                return Err(Problem::internal(
+                    "approval ended without returning a result",
+                ));
+            }
+        },
+        ApplySlot::Refused(p) => Err(p),
+        ApplySlot::Acquired(snapshot, tx) => {
+            let (res, outcome) = execute_acquired_proposal(&src, &ctx, &snapshot, now).await;
+            engine
+                .proposals
+                .finish_apply(&id, res.clone(), outcome, &tx);
+            res
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn execute_acquired_proposal(
+    src: &Arc<Sources>,
+    ctx: &AssistantWriteContext,
+    snapshot: &StoredProposal,
+    now: i64,
+) -> (Result<AssistantProposalDecision, Problem>, ApplyOutcome) {
+    let cfg = src.config.load_full();
+    if !cfg.assistant.enabled {
+        return (
+            Err(Problem::unavailable("the assistant is turned off")),
+            ApplyOutcome::Discard,
+        );
+    }
+    let state = match auth_state(src) {
+        Ok(s) => s,
+        Err(e) => return (Err(e), ApplyOutcome::KeepOpen),
+    };
+    let conv_id = snapshot.conversation_id.clone();
+    let loaded = tokio::task::spawn_blocking(move || {
+        let current_ver = state.config_version().unwrap_or(0);
+        let (recs, fwds) = build_validation_sets(&state);
+        let stored_reads = state
+            .assistant_conv_get(&conv_id)
+            .ok()
+            .flatten()
+            .and_then(|r| decode_doc(&r).ok())
+            .map(|d| d.stored_reads)
+            .unwrap_or_default();
+        let read_facts = tools::extract_read_context(&stored_reads, Some(&state));
+        (current_ver, recs, fwds, read_facts)
+    })
+    .await;
+    let Ok((current_ver, api_record_names, api_forward_domains, read_facts)) = loaded else {
+        return (
+            Err(Problem::internal("proposal validation worker failed")),
+            ApplyOutcome::KeepOpen,
+        );
+    };
+    if current_ver != snapshot.config_version {
+        let mut stale_view = snapshot.to_view(
+            true,
+            ctx.is_relayed(),
+            cfg.api.assistant_remote_approve,
+            now,
+        );
+        "stale".clone_into(&mut stale_view.state);
+        stale_view.can_approve = false;
+        stale_view.approve_disabled_reason =
+            Some("Configuration changed since this proposal was created.".to_owned());
+        persist_proposal_view(src, &snapshot.conversation_id, &stale_view).await;
+        return (
+            Err(Problem::new(
+                Code::Stale,
+                "configuration changed since this proposal was created",
+            )),
+            ApplyOutcome::Stale,
+        );
+    }
+    let Some(route) = find_proposable_route(&snapshot.method, &snapshot.route) else {
+        return (
+            Err(Problem::new(
+                Code::InvalidConfig,
+                "proposal route is no longer on the allowlist",
+            )),
+            ApplyOutcome::Discard,
+        );
+    };
+    let param_val = extract_param_from_path(route, &snapshot.path);
+    let inventory_nets = proposals::config_inventory_networks(&cfg);
+    let preset_ids = preset_ids_set();
+    let service_ids = service_ids_set();
+    let vctx = ValidationContext {
+        cfg: &cfg,
+        inventory_nets: &inventory_nets,
+        preset_ids: &preset_ids,
+        service_ids: &service_ids,
+        api_rule_ids_read: &read_facts.api_rule_ids_read,
+        read_device_matches: &read_facts.read_device_matches,
+        api_record_names: &api_record_names,
+        api_forward_domains: &api_forward_domains,
+        new_rule_id: None,
+        now,
+        at_approve: true,
+    };
+    if let Err(rej) = proposals::validate_proposal_payload(
+        route,
+        param_val.as_deref(),
+        &snapshot.path,
+        snapshot.body.as_ref(),
+        &vctx,
+    ) {
+        return (
+            Err(Problem::new(Code::InvalidConfig, rej.message())),
+            ApplyOutcome::Discard,
+        );
+    }
+
+    let if_match = (snapshot.route != "/api/v1/cache/flush").then_some(snapshot.config_version);
+    let audit_meta = AssistantAuditMeta {
+        conversation_id: snapshot.conversation_id.clone(),
+        proposal_id: snapshot.id.clone(),
+        reason: snapshot.reason.clone(),
+    };
+    let (status, resp_body) = ctx
+        .execute_proposal_write(
+            &snapshot.method,
+            &snapshot.path,
+            snapshot.body.as_ref(),
+            if_match,
+            &snapshot.id,
+            audit_meta,
+        )
+        .await;
+    if status == axum::http::StatusCode::PRECONDITION_FAILED {
+        let mut stale_view = snapshot.to_view(
+            true,
+            ctx.is_relayed(),
+            cfg.api.assistant_remote_approve,
+            now,
+        );
+        "stale".clone_into(&mut stale_view.state);
+        stale_view.can_approve = false;
+        stale_view.approve_disabled_reason =
+            Some("Configuration changed since this proposal was created.".to_owned());
+        persist_proposal_view(src, &snapshot.conversation_id, &stale_view).await;
+        return (
+            Err(Problem::new(
+                Code::Stale,
+                "configuration changed since this proposal was created",
+            )),
+            ApplyOutcome::Stale,
+        );
+    }
+    if !status.is_success() {
+        return (
+            Err(problem_from_response(status, &resp_body)),
+            ApplyOutcome::KeepOpen,
+        );
+    }
+
+    let mut applied_view = snapshot.to_view(
+        true,
+        ctx.is_relayed(),
+        cfg.api.assistant_remote_approve,
+        now,
+    );
+    "applied".clone_into(&mut applied_view.state);
+    applied_view.can_approve = false;
+    applied_view.approve_disabled_reason = None;
+    applied_view.result = Some(resp_body.clone());
+    persist_proposal_view(src, &snapshot.conversation_id, &applied_view).await;
+    let decision = AssistantProposalDecision {
+        proposal: applied_view,
+        result: Some(resp_body),
+    };
+    (
+        Ok(decision.clone()),
+        ApplyOutcome::Applied(Box::new(decision)),
+    )
+}
+
+pub(crate) async fn reject_proposal(
+    src: Arc<Sources>,
+    principal: Principal,
+    relayed: bool,
+    id: String,
+    req: RejectProposalRequest,
+) -> Result<AssistantProposalDecision, Problem> {
+    let cfg = src.config.load_full();
+    ensure_remote_chat_allowed(relayed, &cfg)?;
+    let now = now_unix(&src);
+    let uid = principal.user_id.to_string();
+    let decision = engine_of(&src).proposals.reject(
+        &id,
+        &uid,
+        relayed,
+        cfg.api.assistant_remote_approve,
+        now,
+    )?;
+    if let Some(auth) = src.auth.get() {
+        let actor = Actor {
+            name: principal.username.clone(),
+            kind: "session",
+            remote: None,
+            reason: req
+                .reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| Some(format!("assistant:{}", decision.proposal.conversation_id))),
+            relay: principal.relay,
+        };
+        auth.record(
+            &actor,
+            "assistant.proposal.reject",
+            &decision.proposal.id,
+            &json!({
+                "conversation": decision.proposal.conversation_id,
+                "route": decision.proposal.route,
+                "path": decision.proposal.path,
+            }),
+        );
+    }
+    persist_proposal_view(&src, &decision.proposal.conversation_id, &decision.proposal).await;
+    Ok(decision)
 }
 
 async fn start_turn(
@@ -1625,6 +2159,48 @@ async fn send_usage(
     .await;
 }
 
+async fn emit_link_card(
+    doc: &mut ConversationDoc,
+    tx: &mpsc::Sender<AssistantSseEvent>,
+    page: &str,
+    label: &str,
+    reason: String,
+    at: i64,
+) {
+    let link = AssistantLinkView {
+        page: page.to_owned(),
+        label: label.to_owned(),
+        reason,
+    };
+    send_ev(
+        tx,
+        "link",
+        serde_json::to_value(&link).unwrap_or(Value::Null),
+    )
+    .await;
+    doc.items.push(AssistantChatItem::Link { link, at });
+}
+
+fn proposal_ids_in_conversation(
+    engine: &Engine,
+    conv_id: &str,
+    doc: &ConversationDoc,
+    now: i64,
+) -> BTreeSet<String> {
+    let mut ids: BTreeSet<String> = engine
+        .proposals
+        .for_conversation(conv_id, now)
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    for item in &doc.items {
+        if let AssistantChatItem::Proposal { proposal, .. } = item {
+            ids.insert(proposal.id.clone());
+        }
+    }
+    ids
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn drive_turn(
     src: Arc<Sources>,
@@ -1726,9 +2302,22 @@ async fn drive_turn(
             caps: Caps::from_usd(month_cap, daily_cap),
             deadline,
         };
+        let open_phrases = collect_open_phrases(
+            &engine,
+            &summary.id,
+            summary.pseudonymize,
+            &doc.placeholders,
+            now_unix(&src),
+        );
+        let suppress_live_deltas = !open_phrases.is_empty();
         let now_fn = || i64::try_from(crate::pipeline::unix_now()).unwrap_or(i64::MAX);
         let tx_ev = tx.clone();
         let mut on_event = |ev: &sse::Event| {
+            // Suppress live deltas whenever any proposal confirmation phrase is open so an
+            // unmasked phrase can never stream before mask_open_phrases runs (design §10.2.2).
+            if suppress_live_deltas {
+                return;
+            }
             if ev.event == "content_block_delta"
                 && let Ok(v) = serde_json::from_str::<Value>(&ev.data)
             {
@@ -1778,6 +2367,18 @@ async fn drive_turn(
                     .map(|p| p.content.clone())
                     .unwrap_or_default();
                 let (partial_text, partial_thinking) = extract_text_and_thinking(&partial_blocks);
+                let (partial_text, partial_thinking) = mask_and_reroll(
+                    partial_text,
+                    partial_thinking,
+                    &open_phrases,
+                    &engine,
+                    &mut doc,
+                    &tx,
+                    ctx.is_relayed(),
+                    cfg.api.assistant_remote_approve,
+                    call_at,
+                )
+                .await;
                 doc.calls.push(RecordedCall {
                     call_index: doc.calls.len(),
                     at: call_at,
@@ -1832,6 +2433,18 @@ async fn drive_turn(
         let (clean_indexed, fallback_from) = sanitize_fallback_content(&done.message.content);
         let clean_blocks: Vec<Value> = clean_indexed.iter().map(|(_, b)| b.clone()).collect();
         let (text, thinking) = extract_text_and_thinking(&clean_blocks);
+        let (text, thinking) = mask_and_reroll(
+            text,
+            thinking,
+            &open_phrases,
+            &engine,
+            &mut doc,
+            &tx,
+            ctx.is_relayed(),
+            cfg.api.assistant_remote_approve,
+            call_at,
+        )
+        .await;
         let stop_reason = done.message.stop_reason.clone();
         doc.calls.push(RecordedCall {
             call_index: doc.calls.len(),
@@ -1863,6 +2476,7 @@ async fn drive_turn(
             .then(|| "The answer reached the output token limit.".to_owned());
         let refusal = (stop_reason.as_deref() == Some("refusal"))
             .then(|| done.message.stop_details.clone().unwrap_or(Value::Null));
+        let mut last_text_item_idx: Option<usize> = None;
         if !text.is_empty() || thinking.is_some() || cut_off.is_some() || refusal.is_some() {
             let item = AssistantChatItem::AssistantText {
                 text,
@@ -1876,6 +2490,7 @@ async fn drive_turn(
             if let Ok(v) = serde_json::to_value(&item) {
                 send_ev(&tx, "assistant_item", v).await;
             }
+            last_text_item_idx = Some(doc.items.len());
             doc.items.push(item);
         }
         send_usage(&tx, &summary, &doc).await;
@@ -1937,6 +2552,8 @@ async fn drive_turn(
 
         let mut results_by_pos: BTreeMap<usize, Value> = BTreeMap::new();
         let mut pending_reads: Vec<PreparedRead> = Vec::new();
+        let mut pending_links: Vec<(usize, String, Value)> = Vec::new();
+        let mut pending_proposals: Vec<(usize, String, Value)> = Vec::new();
         let mut pending_findings: Vec<(usize, String, Value)> = Vec::new();
         let mut open_question: Option<(usize, PendingQuestion)> = None;
 
@@ -1981,6 +2598,16 @@ async fn drive_turn(
                         results_by_pos.insert(pos, tool_result_block(&tuid, &err, true));
                     }
                 }
+                continue;
+            }
+
+            if name == "link_to_page" {
+                pending_links.push((pos, tuid, raw_input));
+                continue;
+            }
+
+            if name == "propose_change" {
+                pending_proposals.push((pos, tuid, raw_input));
                 continue;
             }
 
@@ -2146,10 +2773,615 @@ async fn drive_turn(
             break;
         }
 
-        // Run report_finding after reads in the same turn so newly fetched rows can be cited.
+        // Run link_to_page after reads so open phrases are checked and masked cleanly.
+        for (pos, tuid, raw_input) in pending_links {
+            match tools::parse_link_to_page(&raw_input) {
+                Ok((page, label, raw_reason)) => {
+                    let link_now = now_unix(&src);
+                    let open_now = collect_open_phrases(
+                        &engine,
+                        &summary.id,
+                        summary.pseudonymize,
+                        &doc.placeholders,
+                        link_now,
+                    );
+                    let masked_reason = mask_text_and_reroll(
+                        &raw_reason,
+                        &open_now,
+                        &engine,
+                        &mut doc,
+                        &tx,
+                        ctx.is_relayed(),
+                        cfg.api.assistant_remote_approve,
+                        link_now,
+                    )
+                    .await;
+                    let reason = best_effort_unmap_text(
+                        &masked_reason,
+                        summary.pseudonymize,
+                        &doc.placeholders,
+                    );
+                    emit_link_card(&mut doc, &tx, &page, &label, reason, link_now).await;
+                    let reply = json!({ "linked": true, "page": page });
+                    results_by_pos.insert(pos, tool_result_block(&tuid, &reply.to_string(), false));
+                }
+                Err(err) => {
+                    results_by_pos.insert(pos, tool_result_block(&tuid, &err, true));
+                }
+            }
+        }
+
+        // Run propose_change after reads (so same-turn reads are in doc.stored_reads) and before
+        // report_finding (so findings can cite same-turn proposal IDs).
+        for (pos, tuid, raw_input) in pending_proposals {
+            if !ctx.principal().is_custom_role && ctx.principal().role < Role::Operator {
+                results_by_pos.insert(
+                    pos,
+                    tool_result_block(
+                        &tuid,
+                        "not_allowed_for_your_role: your role cannot propose configuration changes",
+                        true,
+                    ),
+                );
+                continue;
+            }
+            let prop_now = now_unix(&src);
+            let route_str = raw_input
+                .get("route")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let raw_reason = raw_input
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            if raw_reason.is_empty() || raw_reason.chars().count() > 500 {
+                results_by_pos.insert(
+                    pos,
+                    tool_result_block(
+                        &tuid,
+                        "invalid_input: `reason` must be a non-empty string of at most 500 characters",
+                        true,
+                    ),
+                );
+                continue;
+            }
+            let open_now = collect_open_phrases(
+                &engine,
+                &summary.id,
+                summary.pseudonymize,
+                &doc.placeholders,
+                prop_now,
+            );
+            let masked_reason = mask_text_and_reroll(
+                raw_reason,
+                &open_now,
+                &engine,
+                &mut doc,
+                &tx,
+                ctx.is_relayed(),
+                cfg.api.assistant_remote_approve,
+                prop_now,
+            )
+            .await;
+            let mut reason =
+                best_effort_unmap_text(&masked_reason, summary.pseudonymize, &doc.placeholders);
+
+            let raw_params = raw_input.get("params").filter(|v| !v.is_null());
+            let raw_body = raw_input.get("body").filter(|v| !v.is_null());
+            let unmapped_params = if summary.pseudonymize {
+                match raw_params {
+                    Some(v) => match doc.placeholders.unmap_value(v, false) {
+                        Ok(u) => Some(u),
+                        Err(err) => {
+                            results_by_pos.insert(pos, tool_result_block(&tuid, &err, true));
+                            continue;
+                        }
+                    },
+                    None => None,
+                }
+            } else {
+                raw_params.cloned()
+            };
+            let unmapped_body = if summary.pseudonymize {
+                match raw_body {
+                    Some(v) => match doc.placeholders.unmap_value(v, false) {
+                        Ok(u) => Some(u),
+                        Err(err) => {
+                            results_by_pos.insert(pos, tool_result_block(&tuid, &err, true));
+                            continue;
+                        }
+                    },
+                    None => None,
+                }
+            } else {
+                raw_body.cloned()
+            };
+
+            let (method, template) = tools::parse_propose_change_route(route_str);
+            let (route, built_path, param_val) = match proposals::build_proposable_path(
+                method,
+                template,
+                unmapped_params.as_ref(),
+            ) {
+                Ok(ok) => ok,
+                Err(ProposalRejection::HardRefusal { code, message }) => {
+                    results_by_pos.insert(
+                        pos,
+                        tool_result_block(&tuid, &format!("{code}: {message}"), true),
+                    );
+                    continue;
+                }
+                Err(ProposalRejection::LinkOnly {
+                    code,
+                    message,
+                    page,
+                }) => {
+                    emit_link_card(
+                        &mut doc,
+                        &tx,
+                        page,
+                        tools::page_label(page),
+                        message.clone(),
+                        prop_now,
+                    )
+                    .await;
+                    results_by_pos.insert(
+                        pos,
+                        tool_result_block(&tuid, &format!("{code}: {message}"), true),
+                    );
+                    continue;
+                }
+            };
+
+            let state = match auth_state(&src) {
+                Ok(s) => s,
+                Err(e) => {
+                    results_by_pos.insert(pos, tool_result_block(&tuid, &e.detail, true));
+                    continue;
+                }
+            };
+            let reads_snap = doc.stored_reads.clone();
+            let loaded = tokio::task::spawn_blocking(move || {
+                let state_ver = state.config_version().unwrap_or(0);
+                let (recs, fwds) = build_validation_sets(&state);
+                let read_facts = tools::extract_read_context(&reads_snap, Some(&state));
+                (state_ver, recs, fwds, read_facts)
+            })
+            .await;
+            let Ok((state_config_version, api_record_names, api_forward_domains, read_facts)) =
+                loaded
+            else {
+                results_by_pos.insert(
+                    pos,
+                    tool_result_block(&tuid, "internal: proposal validation worker failed", true),
+                );
+                continue;
+            };
+
+            let prop_id = proposals::new_proposal_id();
+            let new_rule_id = format!("r-{}", &prop_id[5..17]);
+            let inventory_nets = proposals::config_inventory_networks(&cfg);
+            let preset_ids = preset_ids_set();
+            let service_ids = service_ids_set();
+            let vctx = ValidationContext {
+                cfg: &cfg,
+                inventory_nets: &inventory_nets,
+                preset_ids: &preset_ids,
+                service_ids: &service_ids,
+                api_rule_ids_read: &read_facts.api_rule_ids_read,
+                read_device_matches: &read_facts.read_device_matches,
+                api_record_names: &api_record_names,
+                api_forward_domains: &api_forward_domains,
+                new_rule_id: Some(&new_rule_id),
+                now: prop_now,
+                at_approve: false,
+            };
+            let validated = match proposals::validate_proposal_payload(
+                route,
+                param_val.as_deref(),
+                &built_path,
+                unmapped_body.as_ref(),
+                &vctx,
+            ) {
+                Ok(v) => v,
+                Err(ProposalRejection::HardRefusal { code, message }) => {
+                    results_by_pos.insert(
+                        pos,
+                        tool_result_block(&tuid, &format!("{code}: {message}"), true),
+                    );
+                    continue;
+                }
+                Err(ProposalRejection::LinkOnly {
+                    code,
+                    message,
+                    page,
+                }) => {
+                    emit_link_card(
+                        &mut doc,
+                        &tx,
+                        page,
+                        tools::page_label(page),
+                        message.clone(),
+                        prop_now,
+                    )
+                    .await;
+                    results_by_pos.insert(
+                        pos,
+                        tool_result_block(&tuid, &format!("{code}: {message}"), true),
+                    );
+                    continue;
+                }
+            };
+
+            let mut sim_busy_fallback = false;
+            let mut dry_result = None;
+            let max_attempts = if validated.simulates { 6 } else { 1 };
+            for attempt in 0..max_attempts {
+                let res = ctx
+                    .execute_proposal_dry_run(
+                        validated.method,
+                        &validated.path,
+                        validated.simulates,
+                        validated.body.as_ref(),
+                        crate::pipeline::unix_now(),
+                    )
+                    .await;
+                match res {
+                    Ok((status, body))
+                        if validated.simulates
+                            && status == axum::http::StatusCode::CONFLICT
+                            && body.get("code").and_then(Value::as_str)
+                                == Some("simulation_busy") =>
+                    {
+                        if *cancel_rx.borrow() {
+                            break;
+                        }
+                        if attempt + 1 < max_attempts {
+                            tokio::select! {
+                                () = tokio::time::sleep(Duration::from_millis(25)) => {}
+                                _ = cancel_rx.changed() => break,
+                            }
+                        } else {
+                            sim_busy_fallback = true;
+                            dry_result = Some(
+                                ctx.execute_proposal_dry_run(
+                                    validated.method,
+                                    &validated.path,
+                                    false,
+                                    validated.body.as_ref(),
+                                    crate::pipeline::unix_now(),
+                                )
+                                .await,
+                            );
+                        }
+                    }
+                    other => {
+                        dry_result = Some(other);
+                        break;
+                    }
+                }
+            }
+            let Some(dry_result) = dry_result else {
+                break;
+            };
+            let (dry_status, dry_body) = match dry_result {
+                Ok(res) => res,
+                Err(err) => {
+                    session_ended = Some(err);
+                    break;
+                }
+            };
+            if dry_status == axum::http::StatusCode::FORBIDDEN {
+                let err_code = dry_body.get("code").and_then(Value::as_str);
+                let detail = dry_body
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("forbidden");
+                if err_code == Some("signing_required") {
+                    emit_link_card(
+                        &mut doc,
+                        &tx,
+                        validated.link_page,
+                        tools::page_label(validated.link_page),
+                        detail.to_owned(),
+                        prop_now,
+                    )
+                    .await;
+                    results_by_pos.insert(
+                        pos,
+                        tool_result_block(&tuid, &format!("not_proposable: {detail}"), true),
+                    );
+                } else {
+                    results_by_pos.insert(
+                        pos,
+                        tool_result_block(
+                            &tuid,
+                            &format!("not_allowed_for_your_role: {detail}"),
+                            true,
+                        ),
+                    );
+                }
+                continue;
+            }
+            if !dry_status.is_success() {
+                let err_code = dry_body
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dry_run_failed");
+                let detail = dry_body
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or("dry run failed");
+                results_by_pos.insert(
+                    pos,
+                    tool_result_block(&tuid, &format!("{err_code}: {detail}"), true),
+                );
+                continue;
+            }
+
+            let config_version = dry_body
+                .get("configVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(state_config_version);
+            let before = dry_body
+                .get("before")
+                .cloned()
+                .filter(|v| !v.is_null())
+                .or_else(|| validated.before.clone());
+            let after = dry_body
+                .get("after")
+                .cloned()
+                .filter(|v| !v.is_null())
+                .or_else(|| validated.body.clone());
+            let dry_run_summary = dry_body
+                .get("impact")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| validated.summary.clone(), ToOwned::to_owned);
+            let simulation = dry_body
+                .get("simulation")
+                .cloned()
+                .filter(|v| !v.is_null())
+                .or_else(|| {
+                    sim_busy_fallback.then(
+                        || json!({ "available": false, "applicable": true, "reason": "busy" }),
+                    )
+                });
+
+            let is_regex_rule = validated.template == "/api/v1/rules/{id}"
+                && validated
+                    .body
+                    .as_ref()
+                    .and_then(|b| b.get("match"))
+                    .and_then(Value::as_str)
+                    == Some("regex");
+            let mut breadth = validated.breadth.clone();
+            if is_regex_rule
+                && let Some(sim) = &simulation
+                && sim.get("available").and_then(Value::as_bool) == Some(true)
+                && sim.get("applicable").and_then(Value::as_bool) == Some(true)
+            {
+                let rows = sim.get("rows").and_then(Value::as_u64).unwrap_or(0);
+                let nb = sim
+                    .pointer("/newlyBlocked/count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let na = sim
+                    .pointer("/newlyAllowed/count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let _ = write!(
+                    breadth,
+                    " (last 24h: {rows} queries checked, {nb} newly blocked, {na} newly allowed)"
+                );
+            }
+
+            let stored_read_values: Vec<Value> = doc
+                .stored_reads
+                .values()
+                .map(|r| r.result.clone())
+                .collect();
+            let flagged_from_tool_output = proposals::target_appeared_in_stored_reads(
+                &validated.target_strings,
+                &stored_read_values,
+            );
+            let flag_reason = flagged_from_tool_output
+                .then(|| "This name or device appeared in data from your network.".to_owned());
+
+            // Same-turn guessed-phrase defense: if model text/thinking or reason already holds
+            // the newly generated phrase, mask it and rotate phrase_variant.
+            let mut phrase_variant = 0u8;
+            let mut confirmation_phrase = None;
+            let mut name_warnings = validated.name_warnings.clone();
+            if validated.impact == "high" {
+                let mut picked = String::new();
+                for v in 0..4u8 {
+                    let (candidate, warn) = proposals::generate_confirmation_phrase(
+                        &validated.phrase_verb,
+                        &validated.phrase_target,
+                        &validated.phrase_scope,
+                        v,
+                    );
+                    if let Some(w) = warn
+                        && !name_warnings.contains(&w)
+                    {
+                        name_warnings.push(w);
+                    }
+                    let mut checks = vec![(prop_id.clone(), candidate.clone())];
+                    if summary.pseudonymize {
+                        let mut cloned = doc.placeholders.clone();
+                        let scrubbed = cloned.scrub_text(&candidate, FieldKind::FreeText);
+                        if scrubbed != candidate && !scrubbed.is_empty() {
+                            checks.push((prop_id.clone(), scrubbed));
+                        }
+                    }
+                    let (masked_reason, r_hits) = proposals::mask_open_phrases(&reason, &checks);
+                    let mut hit = !r_hits.is_empty();
+                    if !r_hits.is_empty() {
+                        reason = masked_reason;
+                    }
+                    if let Some(idx) = last_text_item_idx
+                        && let Some(AssistantChatItem::AssistantText { text, thinking, .. }) =
+                            doc.items.get_mut(idx)
+                    {
+                        let (mt, th1) = proposals::mask_open_phrases(text, &checks);
+                        let mut item_changed = !th1.is_empty();
+                        if !th1.is_empty() {
+                            *text = mt;
+                        }
+                        if let Some(th) = thinking.as_mut() {
+                            let (mth, th2) = proposals::mask_open_phrases(th, &checks);
+                            if !th2.is_empty() {
+                                *th = mth;
+                                item_changed = true;
+                            }
+                        }
+                        if item_changed {
+                            hit = true;
+                            let updated_item = doc.items[idx].clone();
+                            send_ev(
+                                &tx,
+                                "assistant_item_updated",
+                                json!({ "index": idx, "item": updated_item }),
+                            )
+                            .await;
+                        }
+                    }
+                    phrase_variant = v;
+                    picked = candidate;
+                    if !hit {
+                        break;
+                    }
+                }
+                confirmation_phrase = Some(picked);
+            }
+
+            let mut stored = StoredProposal {
+                id: prop_id.clone(),
+                owner_key: proposals::owner_key(&summary.id, &person_id),
+                conversation_id: summary.id.clone(),
+                user_id: person_id.clone(),
+                route: validated.template.to_owned(),
+                method: validated.method.to_owned(),
+                path: validated.path.clone(),
+                query: String::new(),
+                body: validated.body.clone(),
+                target_node: cfg.node.name.as_str().to_owned(),
+                config_version,
+                expires_at: prop_now + PROPOSAL_TTL_SECS,
+                summary: validated.summary.clone(),
+                impact: validated.impact.to_owned(),
+                breadth,
+                duration: validated.duration.clone(),
+                reason,
+                before,
+                after,
+                dry_run_summary: dry_run_summary.clone(),
+                simulation,
+                device_matches: validated.device_matches.clone(),
+                flagged_from_tool_output,
+                flag_reason,
+                name_warnings,
+                phrase_verb: validated.phrase_verb.clone(),
+                phrase_target: validated.phrase_target.clone(),
+                phrase_scope: validated.phrase_scope.clone(),
+                phrase_variant,
+                confirmation_phrase,
+                link_page: validated.link_page.to_owned(),
+                undo: validated.undo.clone(),
+                hash: String::new(),
+                state: proposals::StoredState::Open,
+                created_at: prop_now,
+            };
+            stored.hash = stored.compute_hash_for(&person_id);
+            let stored = match engine.proposals.insert(stored, prop_now) {
+                Ok(s) => s,
+                Err(rej) => {
+                    results_by_pos.insert(
+                        pos,
+                        tool_result_block(
+                            &tuid,
+                            &format!("{}: {}", rej.code(), rej.message()),
+                            true,
+                        ),
+                    );
+                    continue;
+                }
+            };
+            if let Some(auth) = src.auth.get() {
+                let actor = Actor {
+                    name: ctx.principal().username.clone(),
+                    kind: "session",
+                    remote: Some(ctx.on_behalf_of().to_string()),
+                    reason: Some(format!("assistant:{}", summary.id)),
+                    relay: ctx.principal().relay,
+                };
+                auth.record(
+                    &actor,
+                    "assistant.proposal.create",
+                    &stored.id,
+                    &json!({
+                        "conversation": summary.id,
+                        "route": stored.route,
+                        "path": stored.path,
+                        "impact": stored.impact,
+                        "flaggedFromToolOutput": stored.flagged_from_tool_output,
+                    }),
+                );
+            }
+            let view = stored.to_view(
+                true,
+                ctx.is_relayed(),
+                cfg.api.assistant_remote_approve,
+                prop_now,
+            );
+            send_ev(
+                &tx,
+                "proposal",
+                serde_json::to_value(&view).unwrap_or(Value::Null),
+            )
+            .await;
+            doc.items.push(AssistantChatItem::Proposal {
+                proposal: Box::new(view),
+                at: prop_now,
+            });
+            // Never return hash or confirmation phrase to the model.
+            let reply = json!({
+                "proposalId": stored.id,
+                "summary": stored.dry_run_summary,
+                "impact": stored.impact,
+            });
+            results_by_pos.insert(pos, tool_result_block(&tuid, &reply.to_string(), false));
+        }
+        if let Some(err) = session_ended {
+            let text = match err {
+                SessionCheckError::RoleChanged => {
+                    "Your role changed while this turn was running; the turn was stopped."
+                        .to_owned()
+                }
+                _ => "Your session ended; this turn was stopped.".to_owned(),
+            };
+            doc.items.push(AssistantChatItem::Notice {
+                level: "warn".to_owned(),
+                text: text.clone(),
+                at: now_unix(&src),
+            });
+            send_ev(&tx, "notice", json!({"level": "warn", "text": text})).await;
+            break;
+        }
+
+        // Run report_finding after reads and proposals in the same turn so newly fetched rows and
+        // same-turn proposal IDs can be cited.
+        let conv_proposal_ids =
+            proposal_ids_in_conversation(&engine, &summary.id, &doc, now_unix(&src));
         for (pos, tuid, raw_input) in pending_findings {
             match tools::verify_finding(&raw_input, &doc.stored_reads) {
-                Ok(finding) => {
+                Ok(mut finding) => {
+                    finding
+                        .proposals
+                        .retain(|pid| conv_proposal_ids.contains(pid));
                     let view = to_finding_view(&finding);
                     send_ev(
                         &tx,
