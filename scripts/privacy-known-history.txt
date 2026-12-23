@@ -13,3 +13,5 @@ commit 59da8ceefda0 crates/wrendns/src/access_settings_tests.rs: pattern #1
 # Pending maintainer confirmation (#82): scrubbed in 718f771 / unmerged PR ref; tree is clean.
 commit 3af44eb40f5d crates/wrendns/src/update_rollout/tests.rs: pattern #5
 commit 02c8649e801c crates/wrendns/src/companion_origins_tests.rs: pattern #5
+# Accepted by maintainer on 2026-12-23 (#438): scrubbed in 61f4f1d; tree is clean.
+commit e97d46839deb crates/wrendns/src/assistant_conversations_tests.rs: pattern #3
