@@ -642,6 +642,120 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/assistant/conversations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List assistant conversations and current availability for the signed-in person.
+         * @description REQ: AGT-901, API-913 (T59.3; design §11.1). Signed-in sessions only (`403 session_required`
+         *     otherwise). Admins may pass `all=true` to view every user's conversations read-only.
+         */
+        get: operations["list_assistant_conversations"];
+        put?: never;
+        /**
+         * Start a new troubleshooting assistant conversation on this node.
+         * @description REQ: AGT-901, AGT-903, API-913 (T59.3; design §§6, 7.4, 11.1). Signed-in sessions only.
+         *     Placeholder replacement can only be turned off when the conversation starts.
+         */
+        post: operations["create_assistant_conversation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read one assistant conversation's timeline, pending question, and placeholder map.
+         * @description REQ: AGT-901, API-913 (T59.3; design §§6.4, 11.1). Signed-in sessions only; starter or admin
+         *     (read-only for admins viewing another person's conversation).
+         */
+        get: operations["get_assistant_conversation"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete an assistant conversation from this node's local database.
+         * @description REQ: AGT-901, API-913 (T59.3; design §11.1). Signed-in sessions only; starter or admin.
+         */
+        delete: operations["delete_assistant_conversation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}/answers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer an open `ask_user` question card and stream the resumed assistant turn as SSE.
+         * @description REQ: AGT-901, AGT-903, API-913 (T59.3; design §§8.2, 11.1). Signed-in sessions only,
+         *     starter only; streams `text/event-stream` and cancels the model call if disconnected.
+         */
+        post: operations["send_assistant_answer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a message (or continue a cut-off turn) and stream assistant events as SSE.
+         * @description REQ: AGT-901, AGT-903, API-913 (T59.3; design §§7, 8, 10.4, 11.1). Signed-in sessions only,
+         *     starter only; streams `text/event-stream` and cancels the model call if disconnected.
+         */
+        post: operations["send_assistant_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assistant/conversations/{id}/sent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Inspect "What was sent": each model call's exact messages, response, tokens, and cost.
+         * @description REQ: AGT-903, API-913 (T59.3; design §§6.3, 7.5, 11.1). Signed-in sessions only; starter or
+         *     admin. Rebuilt from per-call offsets into the single stored transcript.
+         */
+        get: operations["get_assistant_sent"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/assistant/settings": {
         parameters: {
             query?: never;
@@ -7682,6 +7796,129 @@ export interface components {
             /** @description Built-in role (`viewer`, `operator`, `admin`) or custom role name. */
             role: string;
         };
+        /** @description One rendered item in a conversation timeline. */
+        AssistantChatItem: {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "user";
+            text: string;
+        } | {
+            /** Format: int64 */
+            at: number;
+            cut_off?: string | null;
+            fallback_from?: string | null;
+            /** @enum {string} */
+            kind: "assistantText";
+            model: string;
+            refusal?: unknown;
+            text: string;
+            thinking?: string | null;
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "read";
+            read: components["schemas"]["AssistantReadEntry"];
+        } | {
+            answer_summary?: string | null;
+            answered: boolean;
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "question";
+            question: components["schemas"]["AssistantQuestionView"];
+        } | {
+            /** Format: int64 */
+            at: number;
+            finding: components["schemas"]["AssistantFindingView"];
+            /** @enum {string} */
+            kind: "finding";
+        } | {
+            /** Format: int64 */
+            at: number;
+            /** @enum {string} */
+            kind: "notice";
+            level: string;
+            text: string;
+        };
+        /** @description `GET /api/v1/assistant/conversations/{id}`. */
+        AssistantConversationDetail: {
+            canContinue: boolean;
+            /** Format: double */
+            dailyBudgetUsd?: number | null;
+            items: components["schemas"]["AssistantChatItem"][];
+            pendingQuestion?: components["schemas"]["AssistantQuestionView"] | null;
+            placeholders: {
+                [key: string]: string;
+            };
+            standingNoPasswordLine: string;
+            summary: components["schemas"]["AssistantConversationSummary"];
+            /** Format: double */
+            todaySpentUsd: number;
+        };
+        /** @description `GET /api/v1/assistant/conversations`. */
+        AssistantConversationList: {
+            canUse: boolean;
+            canViewAll: boolean;
+            /** Format: double */
+            conversationBudgetUsd: number;
+            /** Format: double */
+            dailyBudgetUsd?: number | null;
+            defaultEffort: string;
+            defaultModel: string;
+            defaultPseudonymize: boolean;
+            enabled: boolean;
+            isAdmin: boolean;
+            items: components["schemas"]["AssistantConversationSummary"][];
+            keyStored: boolean;
+            relayed: boolean;
+            remoteChat: boolean;
+            standingNoPasswordLine: string;
+            /** Format: double */
+            todaySpentUsd: number;
+            unavailableReason?: string | null;
+        };
+        /** @description Summary metadata for one conversation. */
+        AssistantConversationSummary: {
+            /** Format: double */
+            budgetUsd: number;
+            /** Format: int64 */
+            createdAt: number;
+            effort: string;
+            hasPendingQuestion: boolean;
+            id: string;
+            model: string;
+            /** Format: int32 */
+            privacyLevel: number;
+            pseudonymize: boolean;
+            readOnly: boolean;
+            /** Format: double */
+            spentUsd: number;
+            title: string;
+            /** Format: int32 */
+            traceCalls: number;
+            /** Format: int64 */
+            updatedAt: number;
+            userId: string;
+            username: string;
+        };
+        /** @description One verified evidence item drawn from a stored tool result. */
+        AssistantEvidenceView: {
+            data: unknown;
+            item: string;
+            tool: string;
+            toolUseId: string;
+        };
+        /** @description A `report_finding` card with evidence checked against stored reads. */
+        AssistantFindingView: {
+            confidence: string;
+            droppedEvidence: number;
+            evidence: components["schemas"]["AssistantEvidenceView"][];
+            proposals: string[];
+            rootCause: string;
+            summary: string;
+        };
         /** @description One person's spending today. */
         AssistantPersonDay: {
             /** @description The person's user ID. */
@@ -7700,6 +7937,61 @@ export interface components {
             model: string;
             /** Format: double */
             output: number;
+        };
+        /** @description One multiple-choice option in an `ask_user` card. */
+        AssistantQuestionOption: {
+            description: string;
+            label: string;
+        };
+        /** @description An `ask_user` question card. */
+        AssistantQuestionView: {
+            multiple: boolean;
+            options: components["schemas"]["AssistantQuestionOption"][];
+            question: string;
+            toolUseId: string;
+        };
+        /** @description One read tool call displayed as an expandable line in the chat. */
+        AssistantReadEntry: {
+            input: unknown;
+            isError: boolean;
+            result: unknown;
+            summary: string;
+            tool: string;
+            toolUseId: string;
+            truncated: boolean;
+        };
+        /** @description One model API call shown in "What was sent". */
+        AssistantSentCall: {
+            /** Format: int64 */
+            at: number;
+            /** Format: int64 */
+            cacheCreationInputTokens: number;
+            /** Format: int64 */
+            cacheReadInputTokens: number;
+            callIndex: number;
+            /** Format: double */
+            costUsd: number;
+            effort: string;
+            /** Format: int64 */
+            inputTokens: number;
+            messages: unknown[];
+            model: string;
+            /** Format: int64 */
+            outputTokens: number;
+            prefixHash: string;
+            requestedModel: string;
+            response: unknown;
+            stopReason?: string | null;
+            unknownModelPriced: boolean;
+        };
+        /** @description `GET /api/v1/assistant/conversations/{id}/sent`. */
+        AssistantSentView: {
+            calls: components["schemas"]["AssistantSentCall"][];
+            conversationId: string;
+            prefixHash: string;
+            pseudonymize: boolean;
+            /** Format: double */
+            totalCostUsd: number;
         };
         /** @description `GET /api/v1/assistant/settings`. */
         AssistantSettingsView: {
@@ -10458,6 +10750,19 @@ export interface components {
             tiers?: {
                 [key: string]: string;
             } | null;
+        };
+        /** @description Request body for `POST /api/v1/assistant/conversations`. */
+        CreateConversationRequest: {
+            /** @description Optional effort override (`low`, `medium`, or `high`). */
+            effort?: string | null;
+            /** @description Optional conversation ID whose last verified finding is attached as untrusted context data. */
+            fromFinding?: string | null;
+            /** @description Optional model override (`claude-sonnet-5-5` or `claude-opus-5-5`). */
+            model?: string | null;
+            /** @description Replace device names, addresses, MACs, and local domains with placeholders. Set once at start. */
+            pseudonymize?: boolean | null;
+            /** @description Optional short title shown in the sidebar. */
+            title?: string | null;
         };
         /** @description `POST /api/v1/displays`. */
         CreateDisplay: {
@@ -17407,6 +17712,22 @@ export interface components {
             /** @description `starting`, `ready`, `locked`, or `ephemeral` (a resolver pod: it holds none). */
             state: string;
         };
+        /** @description Request body for `POST /api/v1/assistant/conversations/{id}/answers`. */
+        SendAnswerRequest: {
+            /** @description Selected option labels. */
+            selected?: string[];
+            /** @description Optional free-text answer (masked for credentials before storing or sending). */
+            text?: string | null;
+            /** @description The `tool_use_id` of the open question card. */
+            toolUseId: string;
+        };
+        /** @description Request body for `POST /api/v1/assistant/conversations/{id}/messages`. */
+        SendMessageRequest: {
+            /** @description Continue after a cut-off or `max_tokens` turn (never uses assistant prefill). */
+            continueCut?: boolean | null;
+            /** @description Message text (masked for credentials before storing or sending). */
+            text?: string | null;
+        };
         /** @description REQ: FLT-012 (T7.9) — a blockable service. */
         ServiceInfo: {
             /** @description `social`, `video`, `music`, `gaming`, `messaging`, `dating`, `ai`, ... */
@@ -20434,6 +20755,320 @@ export interface operations {
                 };
             };
             /** @description Nothing was changed through the API: the file's settings are in effect already. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_assistant_conversations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Admins only: return every user's conversations (other users' are read-only). */
+                all: boolean | null;
+                /** @description Maximum conversations to return (1..=500; default 100). */
+                limit: number | null;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conversations and assistant availability. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversationList"];
+                };
+            };
+            /** @description Not a signed-in session (`session_required`), or viewers are off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_assistant_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConversationRequest"];
+            };
+        };
+        responses: {
+            /** @description The newly created conversation. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversationSummary"];
+                };
+            };
+            /** @description Not a signed-in session, viewers are off, or remote chat is off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Invalid model or effort. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Assistant is off, missing a key, or on a witness/resolver node. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_assistant_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conversation timeline and metadata. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantConversationDetail"];
+                };
+            };
+            /** @description Not a signed-in session, or not the starter or an admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conversation not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_assistant_conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conversation deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not a signed-in session, remote chat off, or not allowed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conversation not found on this node. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_assistant_answer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendAnswerRequest"];
+            };
+        };
+        responses: {
+            /** @description SSE stream of resumed assistant turn events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Not a signed-in session, not the starter, or remote chat is off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No matching open question or a turn is already running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Already running 2 conversations on this node or over rate limit. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_assistant_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description SSE stream of assistant turn events. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Not a signed-in session, not the starter, or remote chat is off. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A turn is already running or a question is open. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Already running 2 conversations on this node or over rate limit. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_assistant_sent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Conversation ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Per-call request, response, tokens, and cost. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantSentView"];
+                };
+            };
+            /** @description Not a signed-in session, or not the starter or an admin. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Conversation not found on this node. */
             404: {
                 headers: {
                     [name: string]: unknown;

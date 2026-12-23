@@ -174,6 +174,43 @@ async function call<T>(
   return json as T;
 }
 
+/** REQ: AGT-901, API-913 (T59.3) — POST returning an SSE stream (`text/event-stream`), throwing `ApiError` on non-2xx. */
+export async function assistantStreamFetch(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  const headers: Record<string, string> = {
+    accept: 'text/event-stream, application/json',
+    'content-type': 'application/json',
+  };
+  if (csrf) headers['x-csrf-token'] = csrf;
+  let res: Response;
+  try {
+    res = await fetch(`/api/v1${path}`, {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new ApiError({ status: 0, code: 'unavailable', detail: 'cannot reach the server' });
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = text ? JSON.parse(text) : undefined;
+    } catch {
+      json = undefined;
+    }
+    const p = (json ?? {}) as Partial<Problem>;
+    const wait = Number(res.headers.get('retry-after'));
+    const err = new ApiError({ ...p, status: res.status, detail: p.detail ?? (text || res.statusText), retryAfter: wait > 0 ? wait : undefined });
+    if (res.status === 401 && err.code === 'unauthorized') onSignedOut?.();
+    throw err;
+  }
+  return res;
+}
+
 /** A random Idempotency-Key (getRandomValues also works on plain-HTTP LAN addresses). */
 function newKey(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -717,6 +754,17 @@ export const api = {
   assistantSettings: () => get<S['AssistantSettingsView']>('/assistant/settings'),
   putAssistantSettings: (b: Record<string, unknown>, dryRun = false) => putCfg('/assistant/settings', b, dryRun),
   assistantUsage: () => get<S['AssistantStatus']>('/assistant/usage'),
+  // REQ: AGT-901, AGT-903, API-913 (T59.3) — session-only assistant conversations and "What was sent".
+  assistantConversations: (all = false) =>
+    get<S['AssistantConversationList']>('/assistant/conversations', all ? { all: true } : undefined),
+  createAssistantConversation: (b: S['CreateConversationRequest']) =>
+    post<S['AssistantConversationSummary']>('/assistant/conversations', b),
+  assistantConversation: (id: string) =>
+    get<S['AssistantConversationDetail']>(`/assistant/conversations/${enc(id)}`),
+  deleteAssistantConversation: (id: string) =>
+    del(`/assistant/conversations/${enc(id)}`),
+  assistantSent: (id: string) =>
+    get<S['AssistantSentView']>(`/assistant/conversations/${enc(id)}/sent`),
   // REQ: API-002 (T7.5, ADR-069) — upstreams, upstream groups, lists, and groups.
   configEntries: (kind?: string) => get<S['Items_ConfigEntry']>('/config/entries', { kind }),
   /** REQ: API-901 (T58.2) — the entries with the configuration version they were read at (the ETag), for `If-Match`. */
