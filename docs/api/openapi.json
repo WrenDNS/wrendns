@@ -27074,6 +27074,15 @@
             "description": "REQ: OBS-025 — what kind of device it is, as set (`[[client]] kind`), if set.",
             "example": "camera"
           },
+          "lastSeenAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this\ndevice was last seen (Unix seconds), merged across cluster members on the primary.\nAbsent when never seen or at privacy level 1 and above.",
+            "example": 1764460800
+          },
           "location": {
             "type": [
               "string",
@@ -39599,6 +39608,15 @@
                   ],
                   "description": "REQ: OBS-025 — what kind of device it is, as set (`[[client]] kind`), if set.",
                   "example": "camera"
+                },
+                "lastSeenAt": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this\ndevice was last seen (Unix seconds), merged across cluster members on the primary.\nAbsent when never seen or at privacy level 1 and above.",
+                  "example": 1764460800
                 },
                 "location": {
                   "type": [

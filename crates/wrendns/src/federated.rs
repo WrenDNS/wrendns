@@ -369,6 +369,9 @@ enum Read {
     DiscoveryHealth {
         min_level: u8,
     },
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — the peer's own per-device/matcher last-seen
+    /// timestamps (empty at privacy level 1 and above).
+    DeviceLastSeen,
 }
 
 /// REQ: CLU-004 (upstream #7) — runs a federated read's future to completion on `rt` from
@@ -612,6 +615,8 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::DiscoveryHealth { min_level } => {
             serde_json::to_vec(&b.discovery_health_at(min_level))
         }
+        // REQ: DSC-919 (T31.10b, ADR-1118 point 2) - this node's own device last-seen snapshot.
+        Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
     }
     .map_err(|e| e.to_string())
 }
@@ -3912,6 +3917,22 @@ impl Backend for Federated {
             }));
         }
         rows
+    }
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last seen merged from every
+    // reachable cluster member. Older peers that do not know `Read::DeviceLastSeen` are skipped.
+    fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
+        let mut parts = Vec::new();
+        if self.with_me() {
+            parts.push(self.local.device_last_seen());
+        }
+        for (_, rows) in
+            self.everyone_labelled::<Vec<wrendns_api::model::DeviceLastSeenRecord>>(|| {
+                Read::DeviceLastSeen
+            })
+        {
+            parts.push(rows);
+        }
+        crate::device_last_seen::merge_snapshots(parts)
     }
     // REQ: OBS-033 (ADR-133) — each node keeps its own markers: every node's, labelled,
     // newest first.

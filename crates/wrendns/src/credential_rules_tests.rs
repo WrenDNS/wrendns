@@ -717,6 +717,7 @@ async fn api_014_admin_redirect_audited_and_alerted() {
         when: wrendns_config::AlertWhen::CredentialRedirected,
         for_secs: 60,
         threshold: None,
+        quiet_after_hours: None,
         to: Vec::new(),
         enabled: true,
     };

@@ -735,7 +735,58 @@ fn observe(
         AlertWhen::DnsDown | AlertWhen::DnsSlow | AlertWhen::DnsLocal => {
             observe_network_dns(&b.network_dns_checks(), rule, m)
         }
+        // REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — quiet registry devices.
+        AlertWhen::DeviceQuiet => {
+            let privacy = b.privacy_level();
+            if privacy >= 1 {
+                Vec::new()
+            } else {
+                observe_device_quiet(&b.clients(), privacy, rule, now)
+            }
+        }
     }
+}
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — pure evaluator for `device_quiet`. Off at
+/// privacy level 1 and above; devices never seen once (`last_seen_at` absent or `<= 0`) do not fire.
+pub(crate) fn observe_device_quiet(
+    clients: &[wrendns_api::model::ClientInfo],
+    privacy_level: u8,
+    rule: &AlertRule,
+    now: u64,
+) -> Observed {
+    if privacy_level >= 1 {
+        return Vec::new();
+    }
+    let hours = u64::from(
+        rule.quiet_after_hours
+            .unwrap_or(wrendns_config::DEVICE_QUIET_DEFAULT_HOURS)
+            .clamp(
+                wrendns_config::DEVICE_QUIET_MIN_HOURS,
+                wrendns_config::DEVICE_QUIET_MAX_HOURS,
+            ),
+    );
+    let limit_secs = hours.saturating_mul(3600);
+    clients
+        .iter()
+        .filter_map(|c| {
+            let last = c
+                .last_seen_at
+                .and_then(|t| u64::try_from(t).ok())
+                .filter(|&t| t > 0)?;
+            let quiet_secs = now.saturating_sub(last);
+            (quiet_secs >= limit_secs).then(|| {
+                (
+                    c.name.clone(),
+                    format!(
+                        "device {} hasn't been seen for {} h (threshold {hours} h)",
+                        c.name,
+                        quiet_secs / 3600
+                    ),
+                )
+            })
+        })
+        .collect()
 }
 
 /// REQ: OBS-020 (T47.1, ADR-1161) — pure evaluator for `dns_down`, `dns_slow`, and `dns_local`
@@ -1503,6 +1554,7 @@ pub(crate) fn with_update_rules(mut rules: Vec<AlertRule>, cfg: &Config) -> Vec<
             when,
             for_secs: 0,
             threshold: None,
+            quiet_after_hours: None,
             to: rest,
             enabled: true,
         });
@@ -1786,6 +1838,7 @@ mod tests {
             when,
             for_secs,
             threshold: None,
+            quiet_after_hours: None,
             to: Vec::new(),
             enabled: true,
         }
@@ -2718,5 +2771,116 @@ mod tests {
             again.iter().any(|n| n.rule == 0 && n.subject == "1.9"),
             "{again:?}"
         );
+    }
+
+    fn client_with_seen(name: &str, last_seen_at: Option<i64>) -> wrendns_api::model::ClientInfo {
+        wrendns_api::model::ClientInfo {
+            name: name.into(),
+            matches: vec!["10.0.0.10".into()],
+            groups: vec!["default".into()],
+            source: "api".into(),
+            effective_groups: vec!["default".into()],
+            groups_from: "device".into(),
+            kind: None,
+            location: None,
+            location_name: None,
+            location_pinned: false,
+            identity: None,
+            name_changed_at: None,
+            name_origin: None,
+            id: Some("dev_00000000000000000000000000000010".into()),
+            id_from_node_map: false,
+            owner: None,
+            owner_hidden: false,
+            cmdb_hint: None,
+            last_seen_at,
+        }
+    }
+
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — AC 1: `device_quiet` fires once when quiet and
+    // resolves when seen again, with no companion installed; never-seen devices do not fire.
+    #[test]
+    fn dsc_919_device_quiet_fires_once_and_resolves_without_companion() {
+        assert!(!one_off(AlertWhen::DeviceQuiet));
+        let r = rule(AlertWhen::DeviceQuiet, 0);
+        let rules = [r];
+        let mut engine = Engine::default();
+        let now = 200_000_u64;
+
+        // Never-seen device never fires.
+        let never = [client_with_seen("new-box", None)];
+        assert_eq!(observe_device_quiet(&never, 0, &rules[0], now), []);
+
+        // One second short of 24h: quiet does not fire.
+        let recent = [client_with_seen(
+            "cam",
+            Some(i64::try_from(now - 86_399).unwrap()),
+        )];
+        assert_eq!(observe_device_quiet(&recent, 0, &rules[0], now), []);
+
+        // At 24h: fires once, does not repeat on next tick.
+        let quiet = [client_with_seen(
+            "cam",
+            Some(i64::try_from(now - 86_400).unwrap()),
+        )];
+        let obs = observe_device_quiet(&quiet, 0, &rules[0], now);
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].0, "cam");
+        assert!(obs[0].1.contains("threshold 24 h"), "{}", obs[0].1);
+        let first = engine.step(now, &rules, std::slice::from_ref(&obs));
+        assert_eq!(first.len(), 1);
+        assert!(first[0].firing);
+        assert_eq!(
+            engine.step(now + 60, &rules, std::slice::from_ref(&obs)),
+            []
+        );
+
+        // Seen again: resolves cleanly.
+        let back = [client_with_seen(
+            "cam",
+            Some(i64::try_from(now + 100).unwrap()),
+        )];
+        let obs_back = observe_device_quiet(&back, 0, &rules[0], now + 120);
+        assert_eq!(obs_back, []);
+        let resolved = engine.step(now + 120, &rules, &[obs_back]);
+        assert_eq!(resolved.len(), 1);
+        assert!(!resolved[0].firing);
+        assert_eq!(resolved[0].subject, "cam");
+    }
+
+    // REQ: DSC-919, ADR-102 (T31.10b) — AC 2: off at privacy level 1 and above.
+    #[test]
+    fn dsc_919_device_quiet_off_at_privacy_level_1_and_above() {
+        let r = rule(AlertWhen::DeviceQuiet, 0);
+        let quiet = [client_with_seen("cam", Some(100))];
+        for level in [1_u8, 2, 3] {
+            assert!(
+                observe_device_quiet(&quiet, level, &r, 200_000).is_empty(),
+                "level {level}"
+            );
+        }
+        assert_eq!(observe_device_quiet(&quiet, 0, &r, 200_000).len(), 1);
+    }
+
+    // REQ: DSC-919 (T31.10b) — custom `quiet_after_hours` replaces the 24 h default.
+    #[test]
+    fn dsc_919_device_quiet_custom_quiet_after_hours() {
+        let r = AlertRule {
+            quiet_after_hours: Some(2),
+            ..rule(AlertWhen::DeviceQuiet, 0)
+        };
+        let now = 50_000_u64;
+        let almost = [client_with_seen(
+            "iot",
+            Some(i64::try_from(now - 7_199).unwrap()),
+        )];
+        let past = [client_with_seen(
+            "iot",
+            Some(i64::try_from(now - 7_200).unwrap()),
+        )];
+        assert_eq!(observe_device_quiet(&almost, 0, &r, now), []);
+        let obs = observe_device_quiet(&past, 0, &r, now);
+        assert_eq!(obs.len(), 1);
+        assert!(obs[0].1.contains("threshold 2 h"), "{}", obs[0].1);
     }
 }

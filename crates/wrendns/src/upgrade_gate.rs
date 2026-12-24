@@ -332,6 +332,29 @@ pub(crate) fn enforce_snmp_health_tables(
     enforce(cluster, Feature::SnmpHealthTables)
 }
 
+/// REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — `Ok` unless `after` adds or modifies a
+/// `device_quiet` alert rule (or a rule carrying `quiet_after_hours`) not identically present in
+/// `before` while a cluster member does not announce `device_quiet`.
+pub(crate) fn enforce_device_quiet(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let is_quiet_rule = |r: &wrendns_config::AlertRule| {
+        r.when == wrendns_config::AlertWhen::DeviceQuiet || r.quiet_after_hours.is_some()
+    };
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| is_quiet_rule(r))
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DeviceQuiet)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
 /// them its configuration uses.

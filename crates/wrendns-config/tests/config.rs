@@ -3643,3 +3643,40 @@ fn obs_020_t47_1_network_dns_config_validation() {
         "{errs:?}"
     );
 }
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — `device_quiet` accepts omitted or 1..=720 hours for
+/// `quiet_after_hours`, rejects out-of-range values, and rejects `quiet_after_hours` on any other
+/// alert condition with the exact field path.
+#[test]
+fn dsc_919_device_quiet_rule_validation() {
+    let base = "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n";
+    for ok in [
+        format!("{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nto = [\"d\"]\n"),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 1\nto = [\"d\"]\n"
+        ),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 720\nto = [\"d\"]\n"
+        ),
+    ] {
+        assert!(load_str(&ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 0\nto = [\"d\"]\n"
+        ),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"q\"\nwhen = \"device_quiet\"\nquiet_after_hours = 721\nto = [\"d\"]\n"
+        ),
+        format!(
+            "{base}[[alerts.rule]]\nname = \"u\"\nwhen = \"upstream_down\"\nquiet_after_hours = 24\nto = [\"d\"]\n"
+        ),
+    ] {
+        let errs = load_str(&bad).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.path == "alerts.rule[0].quiet_after_hours"),
+            "{bad}: {errs:?}"
+        );
+    }
+}

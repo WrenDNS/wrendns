@@ -1778,6 +1778,10 @@
         {
           "name": "dns_local",
           "line": "a private network DNS server answered externally but failed its local-name lookup twice in a row."
+        },
+        {
+          "name": "device_quiet",
+          "line": "a configured device has not been seen on any of its matchers or keys for quiet_after_hours hours (default 24, 1 to 720); off at privacy level 1 and above."
         }
       ]
     },
@@ -1870,6 +1874,16 @@
       "example": "192.168.1.1:53 answers example.com in 12 ms, but returns NXDOMAIN for nas.home.arpa twice in a row: dns_local fires while WrenDNS stays healthy.",
       "caution": "Off by default because queries go to servers WrenDNS does not own. Local names are never sent to public IPs, and failures never degrade WrenDNS's own health or /readyz. Enable it under Listener checks → Change the listener checks, or in [probe.network_dns].",
       "docs": "listener-checks"
+    },
+    {
+      "id": "device-quiet",
+      "title": "Quiet-device alert",
+      "term": "Quiet after (hours) — device_quiet",
+      "summary": "How many hours a configured device may go without matching a DNS query on any cluster member before a device_quiet alert fires (default 24, from 1 to 720). The primary merges member last-seen times every 5 minutes and flushes them to state.db at most every 15 minutes; no CMDB companion is required.",
+      "when": "You want to know when a critical configured device such as a camera, server, or sensor stops sending DNS queries, and hear a Resolved message once it comes back.",
+      "example": "A rule with when = \"device_quiet\" and quiet_after_hours = 48 alerts once a configured device has been unseen for 48 hours, and resolves when any of its matchers or keys is seen again.",
+      "caution": "Off at privacy level 1 and above (ADR-102): raising privacy clears stored last-seen timestamps and suppresses device_quiet alerts. A device never fires before it has been seen at least once.",
+      "docs": "alerts"
     },
     {
       "id": "listeners",

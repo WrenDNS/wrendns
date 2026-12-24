@@ -34,4 +34,6 @@ export const alertConditions: string[] = [
   'dns_down',
   'dns_slow',
   'dns_local',
+  // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — configured device unseen for quiet_after_hours.
+  'device_quiet',
 ];
