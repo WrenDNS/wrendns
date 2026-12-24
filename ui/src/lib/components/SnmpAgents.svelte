@@ -215,7 +215,7 @@
         </label>
       </details>
       <fieldset>
-        <legend class="small">Tables to poll (a table the device doesn't answer is skipped)</legend>
+        <legend class="small">Tables to poll (a table the device doesn't answer is skipped)<HelpButton id="snmp-health-tables" /></legend>
         {#each SNMP_TABLES as t (t)}
           <label class="row">
             <input type="checkbox" checked={draft.tables.includes(t)} onchange={(e) => toggle(t, e.currentTarget.checked)} aria-label={`Poll the ${t} table`} />

@@ -15865,6 +15865,11 @@ export interface components {
             source: string;
             /**
              * Format: float
+             * @description Storage utilisation percentage (highest volume) when reported by the device.
+             */
+            storage_pct?: number | null;
+            /**
+             * Format: float
              * @description Temperature in degrees Celsius when reported by the device.
              */
             temp_c?: number | null;
@@ -15887,6 +15892,11 @@ export interface components {
             last_seen_unix: number;
             /** @description Operational state word (`up`, `down`, ...), if reported. */
             oper?: string | null;
+            /**
+             * Format: float
+             * @description Power over Ethernet draw in watts when reported by the device.
+             */
+            poe_watts?: number | null;
             /** @description Numeric port identifier (`if<index>` or `port<idx>`; hashed if another shape appears). */
             port_id: string;
             /**

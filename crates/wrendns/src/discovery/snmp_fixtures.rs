@@ -47,6 +47,8 @@ pub(crate) fn parse_walk(text: &str) -> Vec<VarBind> {
             ),
             "OID" => Value::Oid(Oid::parse(value.trim().trim_start_matches('.')).expect("oid")),
             "Gauge32" => Value::Gauge32(value.trim().parse().expect("gauge")),
+            "Counter32" => Value::Counter32(value.trim().parse().expect("counter32")),
+            "Counter64" => Value::Counter64(value.trim().parse().expect("counter64")),
             other => panic!("walk type {other}"),
         };
         out.push(VarBind {

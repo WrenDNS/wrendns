@@ -26,6 +26,11 @@ UniFi's API never reports the ports of a switch that isn't UniFi. They need SNMP
 1. On the switch, enable SNMPv3: create a user with SHA authentication and AES (128-bit) privacy, and give it read-only access to the standard MIBs (the bridge, Q-BRIDGE, IF-MIB and LLDP tables). The commands differ between vendors, switch operating systems and models; follow the vendor's SNMPv3 documentation for yours.
 2. Allow only the DNS host's address, as the model's access-list or SNMP source setting allows.
 3. Add the switch as an agent with `bridge` and `lldp` (and `ifmib` for port names). **Test** shows which of `dot1qTpFdbTable` (Q-BRIDGE) or `dot1dTpFdbTable` (BRIDGE) answered, whether `dot1dBasePortIfIndex` maps its ports, whether the VLAN table `dot1qVlanCurrentTable` is there, and whether `entPhysicalTable` (under `ifmib`) and `lldpLocChassisId` (under `lldp`) answer.
+4. Optional health tables (`if_counters`, `etherlike`, `host_resources`, `entity_sensor`) are **off by default** and strictly read-only (`Get`/`GetNext`/`GetBulk` only; no write PDU exists). Enable only the tables your device answers:
+   - `if_counters`: IF-MIB 64-bit HC octet counters (`ifXTable`), falling back to 32-bit `ifTable` octet counters when HC counters are absent, plus `ifInErrors` and `ifOutErrors` (pair with `ifmib` for port speed and alias).
+   - `etherlike`: `dot3StatsDuplexStatus` (EtherLike-MIB) for port duplex state.
+   - `host_resources`: HOST-RESOURCES-MIB processor load (`hrProcessorLoad`, averaged across CPUs) and memory/disk storage utilisation (`hrStorageTable`). Counts as answered when *either* processor or storage answers.
+   - `entity_sensor`: ENTITY-SENSOR-MIB Celsius temperature readings (maximum reading kept for the device).
 
 How a device is placed on a port:
 
@@ -35,9 +40,10 @@ How a device is placed on a port:
 
 ## 4. What the poller does and shows
 
-- Each agent is polled every `interval_secs` (60 s or more, 300 s by default), one at a time. A walk stops at 5,000 rows or 30 seconds, and a poll at 100 seconds or after three timeouts in a row.
+- Each agent is polled every `interval_secs` (60 s or more, 300 s by default), one at a time. A walk stops at 5,000 rows or 30 seconds (2,048 rows for `if_counters`/`etherlike`, 256 rows for `host_resources`/`entity_sensor`), and a poll at 100 seconds or after three timeouts in a row.
 - The first poll (and every **Test**) probes each table with one request; the answer, the security level reached, the v3 engine ID and the device's sysObjectID are the capability record, shown on the page. A table that did not answer is skipped, and logged once, until the next test.
 - When `ifmib` is enabled, the poller also probes `entPhysicalTable` (ENTITY-MIB) read-only to supply ranked serials (standalone chassis serials as identity, and stack, member, module, and other component serials as asset) to the observation feed. When `lldp` is enabled, it also reads `lldpLocChassisId` so a device reporting a `stack(11)` entity without a stack serial falls back to its local chassis MAC as `stack_id`.
+- Health figures feed the bounded in-memory health store (`GET /api/v1/discovery/health` and Network inventory) even with no companion and the feed off. Counter rates require two ascending polls; a counter that goes backwards produces no rate for that round, and a rate above twice the port's link speed is dropped as a glitch.
 - An ARP entry becomes a current address of the device only inside a `[[discovery.subnet]]` you listed. It expires when no poll has refreshed it for twice the slowest agent's interval (15 minutes at least).
 - Everything a device says (names, descriptions, the sysObjectID) is cut to 64 or 255 bytes, has its control characters removed and is shown as text only.
 - A poll that fails never affects DNS. The page shows why; three failed polls in a row raise the degraded health reason `discovery_agent_failing`. Metrics: `wrendns_discovery_agent_up`, `_polls_total`, `_poll_failures_total`, `_last_success_timestamp_seconds`, `_poll_duration_seconds`, `_table_rows` and `_table_answered`.
@@ -68,7 +74,7 @@ name = "gateway"
 address = "192.168.1.1"                # an RFC 1918 IPv4 literal; never a host name
 credential = "gateway-v3"
 interval_secs = 300
-tables = ["arp", "ifmib"]                  # arp, ifmib, bridge, lldp
+tables = ["arp", "ifmib"]                  # arp, ifmib, bridge, lldp; opt-in: if_counters, etherlike, host_resources, entity_sensor
 ```
 
 MD5, SHA-224, DES, AES-192, AES-256 and no authentication are refused when the file loads, with the reason. An inline `community` or password is not a key at all and fails the load. `wrendns snmp walk --agent gateway --table arp` prints a table from a configured agent for a quick look; it takes the agent's name and never an address.

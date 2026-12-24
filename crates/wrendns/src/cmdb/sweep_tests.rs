@@ -787,6 +787,7 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
             cpu_pct: Some(10.0),
             mem_pct: Some(20.0),
             temp_c: Some(40.0),
+            ..crate::discovery::health_store::HealthDeviceSample::default()
         }],
         &[crate::discovery::health_store::HealthPortSample {
             device_id: "device".to_owned(),
@@ -794,6 +795,7 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
             oper: Some("up"),
             speed_mbps: Some(1_000),
             full_duplex: Some(true),
+            ..crate::discovery::health_store::HealthPortSample::default()
         }],
         1_700_000_000,
     );

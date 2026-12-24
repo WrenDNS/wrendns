@@ -137,11 +137,15 @@ pub enum Feature {
     /// (`assertion.key` + `NodeRecord.assertion_key`): distinguishes T27.19 nodes from N-1 builds
     /// during rolling upgrades.
     PerNodeAssertionKeys,
+    /// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — opt-in SNMP health table variants
+    /// (`if_counters`, `etherlike`, `host_resources`, `entity_sensor`) in
+    /// `[[discovery.snmp_agent]].tables`: older members reject unknown `SnmpTable` variants.
+    SnmpHealthTables,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 31] = [
+    pub const ALL: [Feature; 32] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -173,6 +177,7 @@ impl Feature {
         Self::SiemSinks,
         Self::NetworkDnsChecks,
         Self::PerNodeAssertionKeys,
+        Self::SnmpHealthTables,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -209,6 +214,7 @@ impl Feature {
             Self::SiemSinks => "siem_sinks",
             Self::NetworkDnsChecks => "network_dns_checks",
             Self::PerNodeAssertionKeys => "per_node_assertion_keys",
+            Self::SnmpHealthTables => "snmp_health_tables",
         }
     }
 
@@ -252,6 +258,9 @@ impl Feature {
                 "network DNS checks and the dns_down/dns_slow/dns_local alert conditions"
             }
             Self::PerNodeAssertionKeys => "per-node guarded assertion keys",
+            Self::SnmpHealthTables => {
+                "opt-in SNMP health tables (if_counters, etherlike, host_resources, entity_sensor)"
+            }
         }
     }
 }
@@ -266,7 +275,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 31] = [
+const ANNOUNCED: [Feature; 32] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -298,6 +307,7 @@ const ANNOUNCED: [Feature; 31] = [
     Feature::SiemSinks,
     Feature::NetworkDnsChecks,
     Feature::PerNodeAssertionKeys,
+    Feature::SnmpHealthTables,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -455,7 +465,8 @@ mod tests {
                 "geoip_providers".to_owned(),
                 "siem_sinks".to_owned(),
                 "network_dns_checks".to_owned(),
-                "per_node_assertion_keys".to_owned()
+                "per_node_assertion_keys".to_owned(),
+                "snmp_health_tables".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -727,6 +738,26 @@ mod tests {
         assert_eq!(
             r.to_string(),
             "node pi-b runs version 1.6.0, which does not know per-node guarded assertion keys; upgrade it first"
+        );
+    }
+
+    // REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — this build announces `snmp_health_tables`, and a
+    // member without it blocks enabling any opt-in health table on an SNMP agent.
+    #[test]
+    fn clu_010_snmp_health_tables_gate() {
+        assert!(knows(&own_features(), Feature::SnmpHealthTables));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::PerNodeAssertionKeys]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::SnmpHealthTables).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know opt-in SNMP health tables (if_counters, etherlike, host_resources, entity_sensor); upgrade it first"
         );
     }
 }

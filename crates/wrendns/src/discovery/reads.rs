@@ -168,6 +168,65 @@ fn opt_f32(v: &Value, key: &str) -> Option<f32> {
         .map(|f| f as f32)
 }
 
+/// REQ: DSC-004 (T45.1) — highest volume utilisation percentage from UniFi `storage[]`, falling
+/// back to `system-stats.storage`, rounded to 0.1%.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn unifi_storage_pct(d: &Value) -> Option<f32> {
+    if let Some(arr) = d.get("storage").and_then(Value::as_array) {
+        let mut best: Option<f64> = None;
+        for entry in arr {
+            let Some(size) = num(entry, "size").filter(|s| *s > 0) else {
+                continue;
+            };
+            let Some(used) = num(entry, "used") else {
+                continue;
+            };
+            let pct = (used.min(size) as f64 / size as f64) * 100.0;
+            if pct.is_finite() {
+                best = Some(best.map_or(pct, |cur| cur.max(pct)));
+            }
+        }
+        if let Some(pct) = best {
+            return Some(((pct * 10.0).round() / 10.0) as f32);
+        }
+    }
+    d.get("system-stats")
+        .and_then(|s| opt_f32(s, "storage"))
+        .filter(|v| (0.0..=100.0).contains(v))
+}
+
+/// REQ: DSC-004 (T45.1) — device temperature from `general_temperature`, else the maximum valid
+/// entry in `temperatures[]` (in -50.0..=200.0 °C).
+fn unifi_temp_c(d: &Value) -> Option<f32> {
+    if let Some(t) = opt_f32(d, "general_temperature").filter(|v| (-50.0..=200.0).contains(v)) {
+        return Some(t);
+    }
+    let arr = d.get("temperatures").and_then(Value::as_array)?;
+    let mut best: Option<f32> = None;
+    for entry in arr {
+        if let Some(v) = opt_f32(entry, "value").filter(|t| (-50.0..=200.0).contains(t)) {
+            best = Some(best.map_or(v, |cur| cur.max(v)));
+        }
+    }
+    best
+}
+
+/// REQ: DSC-004 (T45.1) — `PoE` draw in centiwatts from `port_table[].poe_power`, skipping disabled
+/// ports and unpowered `"0.00"` rows where neither `poe_enable` nor `poe_good` is true.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn unifi_poe_cw(p: &Value) -> Option<u16> {
+    let poe_enable = p.get("poe_enable").and_then(Value::as_bool);
+    if poe_enable == Some(false) {
+        return None;
+    }
+    let watts = opt_f32(p, "poe_power").filter(|w| (0.0..=655.34).contains(w))?;
+    let poe_good = p.get("poe_good").and_then(Value::as_bool);
+    if watts == 0.0 && poe_enable != Some(true) && poe_good != Some(true) {
+        return None;
+    }
+    Some(((watts * 100.0).round() as u16).min(u16::MAX.saturating_sub(1)))
+}
+
 /// The row objects of a UniFi answer: `data`, or a bare array.
 fn rows(v: &Value) -> &[Value] {
     v.get("data")
@@ -497,15 +556,16 @@ pub(crate) fn devices_with_topology(
             h.firmware = first_str(d, &["version"]);
         }
         out.observations.push(o);
-        // REQ: DSC-918, DSC-004 (T38.11) — health samples are always collected while discovery is
-        // on, regardless of `[cmdb_feed] enabled` (`collect_topology`).
+        // REQ: DSC-918, DSC-004 (T38.11, T45.1) — health samples are always collected while discovery
+        // is on, regardless of `[cmdb_feed] enabled` (`collect_topology`).
         let stats = d.get("system-stats");
         out.health_devices
             .push(super::health_store::HealthDeviceSample {
                 device_id: key.clone(),
                 cpu_pct: stats.and_then(|s| opt_f32(s, "cpu")),
                 mem_pct: stats.and_then(|s| opt_f32(s, "mem")),
-                temp_c: opt_f32(d, "general_temperature"),
+                storage_pct: unifi_storage_pct(d),
+                temp_c: unifi_temp_c(d),
             });
         if collect_topology {
             let sys_name = first_str(d, &["name", "hostname"]).and_then(|s| norm_topo_name(&s));
@@ -589,6 +649,11 @@ pub(crate) fn devices_with_topology(
                     oper,
                     speed_mbps,
                     full_duplex,
+                    rx_octets: num(p, "rx_bytes"),
+                    tx_octets: num(p, "tx_bytes"),
+                    rx_errors: num(p, "rx_errors"),
+                    tx_errors: num(p, "tx_errors"),
+                    poe_cw: unifi_poe_cw(p),
                 });
             let is_unifi_uplink = p.get("is_uplink").and_then(Value::as_bool) == Some(true)
                 || uplink_port == Some(idx);

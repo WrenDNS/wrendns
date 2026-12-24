@@ -2233,6 +2233,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
         crate::upgrade_gate::enforce_network_dns_checks(cluster, current, new),
+        crate::upgrade_gate::enforce_snmp_health_tables(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)

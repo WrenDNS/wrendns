@@ -604,3 +604,201 @@ fn dsc_920_multi_chassis_without_stack_entity_and_cycles_are_safe() {
             .all(|s| s.rank == SerialRank::Asset && s.role == SerialRole::Member)
     );
 }
+
+/// REQ: DSC-004 (T45.1) — IF-MIB counters prefer 64-bit `ifXTableCounters` and fall back to
+/// 32-bit `ifTableCounters` when `ifHCInOctets` is absent.
+#[test]
+fn dsc_004_t45_1_if_counters_64bit_and_32bit_fallback() {
+    let walk_hc = "\
+.1.3.6.1.2.1.31.1.1.1.6.1 = Counter64: 5000000000
+.1.3.6.1.2.1.31.1.1.1.10.1 = Counter64: 6000000000
+.1.3.6.1.2.1.2.2.1.14.1 = Counter32: 12
+.1.3.6.1.2.1.2.2.1.20.1 = Counter32: 3
+.1.3.6.1.2.1.2.2.1.10.1 = Counter32: 100
+.1.3.6.1.2.1.2.2.1.16.1 = Counter32: 200
+";
+    let clock = Clock::new();
+    let mut mib = FakeMib::from_walk(walk_hc, &clock);
+    let req = SnmpRequest {
+        agent: "sw".into(),
+        address: Ipv4Addr::new(10, 0, 0, 2),
+        port: 161,
+        auth: AuthSpec::V2c {
+            community: Secret::new(b"c".to_vec()),
+        },
+        tables: vec![SnmpTable::IfCounters],
+        max_repetitions: 10,
+        known: None,
+    };
+    let o = snmp_poll::run(&mut mib, &mut clock.clone(), &req, false);
+    assert_eq!(
+        o.result.capability.unwrap().choices[0].alt.as_deref(),
+        Some("ifXTableCounters")
+    );
+    assert!(o.rows.iter().any(|r| matches!(
+        r,
+        Row::IfCounter {
+            index: 1,
+            in_octets: Some(5_000_000_000),
+            out_octets: Some(6_000_000_000),
+            in_errors: Some(12),
+            out_errors: Some(3),
+        }
+    )));
+
+    // Without ifHCInOctets, falls back to 32-bit ifTableCounters.
+    let mut mib32 = FakeMib::from_walk(walk_hc, &clock).without("1.3.6.1.2.1.31.1.1.1.6");
+    let o32 = snmp_poll::run(&mut mib32, &mut clock.clone(), &req, false);
+    assert_eq!(
+        o32.result.capability.unwrap().choices[0].alt.as_deref(),
+        Some("ifTableCounters")
+    );
+    assert!(o32.rows.iter().any(|r| matches!(
+        r,
+        Row::IfCounter {
+            index: 1,
+            in_octets: Some(100),
+            out_octets: Some(200),
+            in_errors: Some(12),
+            out_errors: Some(3),
+        }
+    )));
+}
+
+/// REQ: DSC-004 (T45.1) — `EtherLike` duplex, HOST-RESOURCES CPU/RAM/storage, and ENTITY-SENSOR
+/// Celsius scaling, skipping unknown duplex, unavailable sensors, and non-Celsius sensors.
+#[test]
+fn dsc_004_t45_1_etherlike_host_resources_and_entity_sensor() {
+    let walk = "\
+.1.3.6.1.2.1.10.7.2.1.19.1 = INTEGER: 3
+.1.3.6.1.2.1.10.7.2.1.19.2 = INTEGER: 2
+.1.3.6.1.2.1.10.7.2.1.19.3 = INTEGER: 1
+.1.3.6.1.2.1.25.3.3.1.2.1 = INTEGER: 20
+.1.3.6.1.2.1.25.3.3.1.2.2 = INTEGER: 40
+.1.3.6.1.2.1.25.3.3.1.2.3 = INTEGER: 150
+.1.3.6.1.2.1.25.2.3.1.2.1 = OID: .1.3.6.1.2.1.25.2.1.2
+.1.3.6.1.2.1.25.2.3.1.4.1 = INTEGER: 1024
+.1.3.6.1.2.1.25.2.3.1.5.1 = INTEGER: 1000
+.1.3.6.1.2.1.25.2.3.1.6.1 = INTEGER: 250
+.1.3.6.1.2.1.25.2.3.1.2.2 = OID: .1.3.6.1.2.1.25.2.1.2
+.1.3.6.1.2.1.25.2.3.1.4.2 = INTEGER: 1024
+.1.3.6.1.2.1.25.2.3.1.5.2 = INTEGER: 1000
+.1.3.6.1.2.1.25.2.3.1.6.2 = INTEGER: 750
+.1.3.6.1.2.1.25.2.3.1.2.3 = OID: .1.3.6.1.2.1.25.2.1.4
+.1.3.6.1.2.1.25.2.3.1.4.3 = INTEGER: 4096
+.1.3.6.1.2.1.25.2.3.1.5.3 = INTEGER: 100
+.1.3.6.1.2.1.25.2.3.1.6.3 = INTEGER: 42
+.1.3.6.1.2.1.25.2.3.1.2.4 = OID: .1.3.6.1.2.1.25.2.1.9
+.1.3.6.1.2.1.25.2.3.1.4.4 = INTEGER: 4096
+.1.3.6.1.2.1.25.2.3.1.5.4 = INTEGER: 200
+.1.3.6.1.2.1.25.2.3.1.6.4 = INTEGER: 130
+.1.3.6.1.2.1.99.1.1.1.1.1 = INTEGER: 8
+.1.3.6.1.2.1.99.1.1.1.2.1 = INTEGER: 9
+.1.3.6.1.2.1.99.1.1.1.3.1 = INTEGER: 1
+.1.3.6.1.2.1.99.1.1.1.4.1 = INTEGER: 465
+.1.3.6.1.2.1.99.1.1.1.5.1 = INTEGER: 1
+.1.3.6.1.2.1.99.1.1.1.1.2 = INTEGER: 8
+.1.3.6.1.2.1.99.1.1.1.2.2 = INTEGER: 9
+.1.3.6.1.2.1.99.1.1.1.3.2 = INTEGER: 0
+.1.3.6.1.2.1.99.1.1.1.4.2 = INTEGER: 99
+.1.3.6.1.2.1.99.1.1.1.5.2 = INTEGER: 2
+.1.3.6.1.2.1.99.1.1.1.1.3 = INTEGER: 10
+.1.3.6.1.2.1.99.1.1.1.2.3 = INTEGER: 9
+.1.3.6.1.2.1.99.1.1.1.3.3 = INTEGER: 0
+.1.3.6.1.2.1.99.1.1.1.4.3 = INTEGER: 4500
+.1.3.6.1.2.1.99.1.1.1.5.3 = INTEGER: 1
+";
+    let rows = rows_of(
+        walk,
+        &[
+            SnmpTable::Etherlike,
+            SnmpTable::HostResources,
+            SnmpTable::EntitySensor,
+        ],
+    );
+    let out = interpret(&rows, &cx("sw-h", &[], &InfraSet::default()));
+    let dev = &out.health.devices[0];
+    assert_eq!(dev.cpu_pct, Some(30.0));
+    assert_eq!(dev.mem_pct, Some(50.0));
+    assert_eq!(dev.storage_pct, Some(65.0));
+    assert_eq!(dev.temp_c, Some(46.5));
+    assert_eq!(out.health.ports.len(), 2, "unknown duplex skipped");
+    assert_eq!(out.health.ports[0].port_id, "if1");
+    assert_eq!(out.health.ports[0].full_duplex, Some(true));
+    assert_eq!(out.health.ports[1].port_id, "if2");
+    assert_eq!(out.health.ports[1].full_duplex, Some(false));
+}
+
+/// REQ: DSC-004 (T45.1) — two full SNMP poll -> interpret -> `HealthStore` rounds compute port bps
+/// rates alongside duplex, errors, CPU, RAM, storage, and temperature.
+#[test]
+fn dsc_004_t45_1_snmp_two_round_health_store_rates() {
+    use super::super::health_store::HealthStore;
+    use crate::cmdb::model::SourceId;
+
+    let make_walk = |rx: u64, tx: u64, rx_err: u32, tx_err: u32| {
+        format!(
+            "\
+.1.3.6.1.2.1.2.2.1.2.1 = STRING: eth0
+.1.3.6.1.2.1.2.2.1.6.1 = Hex-STRING: 94 60 D5 AA 00 01 
+.1.3.6.1.2.1.2.2.1.8.1 = INTEGER: 1
+.1.3.6.1.2.1.31.1.1.1.1.1 = STRING: eth0
+.1.3.6.1.2.1.31.1.1.1.15.1 = Gauge32: 1000
+.1.3.6.1.2.1.31.1.1.1.6.1 = Counter64: {rx}
+.1.3.6.1.2.1.31.1.1.1.10.1 = Counter64: {tx}
+.1.3.6.1.2.1.2.2.1.14.1 = Counter32: {rx_err}
+.1.3.6.1.2.1.2.2.1.20.1 = Counter32: {tx_err}
+.1.3.6.1.2.1.10.7.2.1.19.1 = INTEGER: 3
+.1.3.6.1.2.1.25.3.3.1.2.1 = INTEGER: 22
+.1.3.6.1.2.1.25.2.3.1.2.1 = OID: .1.3.6.1.2.1.25.2.1.2
+.1.3.6.1.2.1.25.2.3.1.4.1 = INTEGER: 1024
+.1.3.6.1.2.1.25.2.3.1.5.1 = INTEGER: 100
+.1.3.6.1.2.1.25.2.3.1.6.1 = INTEGER: 40
+.1.3.6.1.2.1.25.2.3.1.2.2 = OID: .1.3.6.1.2.1.25.2.1.4
+.1.3.6.1.2.1.25.2.3.1.4.2 = INTEGER: 4096
+.1.3.6.1.2.1.25.2.3.1.5.2 = INTEGER: 100
+.1.3.6.1.2.1.25.2.3.1.6.2 = INTEGER: 55
+.1.3.6.1.2.1.99.1.1.1.1.1 = INTEGER: 8
+.1.3.6.1.2.1.99.1.1.1.2.1 = INTEGER: 9
+.1.3.6.1.2.1.99.1.1.1.3.1 = INTEGER: 1
+.1.3.6.1.2.1.99.1.1.1.4.1 = INTEGER: 412
+.1.3.6.1.2.1.99.1.1.1.5.1 = INTEGER: 1
+"
+        )
+    };
+    let tables = [
+        SnmpTable::Ifmib,
+        SnmpTable::IfCounters,
+        SnmpTable::Etherlike,
+        SnmpTable::HostResources,
+        SnmpTable::EntitySensor,
+    ];
+    let store = HealthStore::default();
+    let src = SourceId::named("snmp", "sw-health");
+    let infra = InfraSet::default();
+
+    let r1 = interpret(
+        &rows_of(&make_walk(1_000_000, 2_000_000, 1, 2), &tables),
+        &cx("sw-health", &[], &infra),
+    );
+    store.record_source_poll(&src, &r1.health.devices, &r1.health.ports, 10_000);
+    let r2 = interpret(
+        &rows_of(&make_walk(1_125_000, 2_250_000, 2, 2), &tables),
+        &cx("sw-health", &[], &infra),
+    );
+    store.record_source_poll(&src, &r2.health.devices, &r2.health.ports, 10_010);
+
+    let snap = store.snapshot_discovery(true, None, 0, 10_010);
+    assert_eq!(snap.devices[0].cpu_pct, Some(22.0));
+    assert_eq!(snap.devices[0].mem_pct, Some(40.0));
+    assert_eq!(snap.devices[0].storage_pct, Some(55.0));
+    assert_eq!(snap.devices[0].temp_c, Some(41.2));
+    let p = &snap.ports[0];
+    assert_eq!(p.port_id, "if1");
+    assert_eq!(p.speed_mbps, Some(1_000));
+    assert_eq!(p.full_duplex, Some(true));
+    assert_eq!(p.rx_bps, Some(100_000));
+    assert_eq!(p.tx_bps, Some(200_000));
+    assert_eq!(p.rx_errors, Some(2));
+    assert_eq!(p.tx_errors, Some(2));
+}

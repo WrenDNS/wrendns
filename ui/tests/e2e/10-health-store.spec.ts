@@ -132,3 +132,93 @@ test('t38_11 clients and network inventory show health store figures and help to
   await expect(page.getByTestId('help-panel')).toContainText('Network health store');
   await page.keyboard.press('Escape');
 });
+
+test('t45_1 opt-in snmp health tables default unchecked and show help topic', async () => {
+  await page.unroute('**/api/v1/discovery/health').catch(() => {});
+  await page.goto('/#/network-inventory');
+  const settings = page.getByTestId('inventory-settings');
+  await settings.getByTestId('agent-add').click();
+  const form = settings.getByTestId('agent-form');
+  for (const t of ['arp', 'ifmib', 'bridge', 'lldp']) {
+    await expect(form.getByRole('checkbox', { name: `Poll the ${t} table` })).toBeChecked();
+  }
+  for (const t of ['if_counters', 'etherlike', 'host_resources', 'entity_sensor']) {
+    await expect(form.getByRole('checkbox', { name: `Poll the ${t} table` })).not.toBeChecked();
+  }
+  await form.getByRole('checkbox', { name: 'Poll the if_counters table' }).check();
+  await expect(form.getByRole('checkbox', { name: 'Poll the if_counters table' })).toBeChecked();
+  await form.getByRole('button', { name: /Help/ }).click();
+  await expect(page.getByTestId('help-panel')).toContainText('SNMP health tables');
+  await page.keyboard.press('Escape');
+  await form.getByRole('button', { name: 'Cancel' }).click();
+});
+
+test('t45_1 device and port health figures show with no companion and feed off', async () => {
+  await page.request.delete('/api/v1/cmdb-feed-settings/default', { headers: h() }).catch(() => {});
+  const mocked = {
+    enabled: true,
+    privacy_level: 0,
+    node: 'node-a',
+    at_unix: 1_700_000_010,
+    estimated_bytes: 4096,
+    device_count: 1,
+    offline_devices: 0,
+    port_count: 1,
+    flapping_ports: 1,
+    wifi_count: 0,
+    weak_signal_count: 0,
+    roaming_wifi_count: 0,
+    devices: [
+      {
+        source: 'snmp:sw-core',
+        device_key: 'snmp:sw-core|device',
+        last_seen_unix: 1_700_000_010,
+        present_rounds: [true, true],
+        rounds_seen: 2,
+        offline: false,
+        cpu_pct: 22.5,
+        mem_pct: 48.0,
+        storage_pct: 61.5,
+        temp_c: 46.2,
+      },
+    ],
+    ports: [
+      {
+        source: 'snmp:sw-core',
+        device_key: 'snmp:sw-core|device',
+        port_id: 'if1',
+        oper: 'up',
+        speed_mbps: 1000,
+        full_duplex: false,
+        rx_bps: 12_500_000,
+        tx_bps: 2_000_000,
+        rx_errors: 4,
+        tx_errors: 1,
+        poe_watts: 7.25,
+        state_changes_1h: 3,
+        flapping: true,
+        last_seen_unix: 1_700_000_010,
+      },
+    ],
+    wifi: [],
+  };
+  await page.route('**/api/v1/discovery/health', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mocked) }),
+  );
+  await page.goto('/#/');
+  await page.goto('/#/network-inventory');
+  const devTable = page.getByTestId('health-devices');
+  await expect(devTable).toContainText('snmp:sw-core|device');
+  await expect(devTable).toContainText('22.5%');
+  await expect(devTable).toContainText('48.0%');
+  await expect(devTable).toContainText('61.5%');
+  await expect(devTable).toContainText('46.2°C');
+  const portTable = page.getByTestId('health-ports');
+  await expect(portTable).toContainText('if1');
+  await expect(portTable).toContainText('1000 half');
+  await expect(portTable).toContainText('12.5M / 2.0M');
+  await expect(portTable).toContainText('4 / 1');
+  await expect(portTable).toContainText('7.3W');
+  await expect(portTable).toContainText('3 flap');
+  await page.unroute('**/api/v1/discovery/health').catch(() => {});
+});
