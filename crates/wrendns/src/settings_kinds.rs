@@ -32,6 +32,7 @@ pub(crate) fn section(kind: ManagedKind) -> &'static str {
         ManagedKind::Discovery => "discovery",
         ManagedKind::Cmdb => "cmdb",
         ManagedKind::CmdbFeed => "cmdb_feed",
+        ManagedKind::Identify => "identify",
         ManagedKind::Cache => "cache",
         ManagedKind::Support => "support",
         ManagedKind::Updates => "updates",
@@ -89,6 +90,7 @@ pub(crate) fn is_settings(kind: ManagedKind) -> bool {
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Dnssec
             | ManagedKind::Filter
             | ManagedKind::Drill
@@ -169,6 +171,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
         ManagedKind::Discovery => DISCOVERY_KEYS,
         ManagedKind::Cmdb => CMDB_KEYS,
         ManagedKind::CmdbFeed => CMDB_FEED_KEYS,
+        ManagedKind::Identify => &["enabled", "max_clients"],
         ManagedKind::Cache => CACHE_KEYS,
         ManagedKind::Support => &["persist_logs"],
         // REQ: API-910 (T43.4) - `from_ui`: the node's own switch for updates from the web UI.
@@ -261,6 +264,8 @@ pub(crate) fn admin_keys(kind: ManagedKind) -> &'static [&'static str] {
         ManagedKind::Cmdb => CMDB_KEYS,
         // REQ: DSC-918 (T31.9b) — every field of the observation feed is admin-only.
         ManagedKind::CmdbFeed => CMDB_FEED_KEYS,
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]` is admin-only.
+        ManagedKind::Identify => &["enabled", "max_clients"],
         // REQ: CLU-014 (T27.11, ADR-1006) - the drill schedule starts drills on the cluster's nodes.
         ManagedKind::Drill => &["schedule", "nodes"],
         ManagedKind::Access => &["allowed_networks"],
@@ -303,6 +308,7 @@ fn section_full(kind: ManagedKind, cfg: &Config) -> Value {
         ManagedKind::Discovery => serde_json::to_value(&cfg.discovery),
         ManagedKind::Cmdb => serde_json::to_value(&cfg.cmdb),
         ManagedKind::CmdbFeed => serde_json::to_value(&cfg.cmdb_feed),
+        ManagedKind::Identify => serde_json::to_value(&cfg.identify),
         ManagedKind::Cache => serde_json::to_value(&cfg.cache),
         ManagedKind::Support => serde_json::to_value(&cfg.support),
         ManagedKind::Updates => serde_json::to_value(&cfg.updates),
@@ -328,6 +334,7 @@ fn section_full(kind: ManagedKind, cfg: &Config) -> Value {
 fn set_section(cfg: &mut Config, kind: ManagedKind, v: Value) -> Result<(), String> {
     let bad = |e: serde_json::Error| e.to_string();
     match kind {
+        ManagedKind::Identify => cfg.identify = serde_json::from_value(v).map_err(bad)?,
         ManagedKind::Cache => cfg.cache = serde_json::from_value(v).map_err(bad)?,
         ManagedKind::Support => cfg.support = serde_json::from_value(v).map_err(bad)?,
         ManagedKind::Updates => cfg.updates = serde_json::from_value(v).map_err(bad)?,
@@ -373,7 +380,8 @@ pub(crate) fn restore_api_fields(cfg: &mut Config, own: &Config, kind: ManagedKi
             ManagedKind::Assistant => {
                 cfg.assistant = serde_json::from_value(full.clone()).map_err(bad)?;
             }
-            ManagedKind::Dnssec
+            ManagedKind::Identify
+            | ManagedKind::Dnssec
             | ManagedKind::Filter
             | ManagedKind::Drill
             | ManagedKind::Access
@@ -391,6 +399,7 @@ pub(crate) fn restore_api_fields(cfg: &mut Config, own: &Config, kind: ManagedKi
             ManagedKind::Probe => cfg.probe = own.probe.clone(),
             ManagedKind::UpstreamCheck => cfg.upstream_check = own.upstream_check.clone(),
             ManagedKind::Assistant => cfg.assistant = own.assistant.clone(),
+            ManagedKind::Identify => cfg.identify = own.identify.clone(),
             ManagedKind::Dnssec => cfg.dnssec = own.dnssec.clone(),
             ManagedKind::Filter => cfg.filter = own.filter.clone(),
             ManagedKind::Drill => cfg.drill = own.drill.clone(),
@@ -484,7 +493,8 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
             }
             cfg.local = serde_json::from_value::<LocalConfig>(body).map_err(bad)?;
         }
-        ManagedKind::Cache
+        ManagedKind::Identify
+        | ManagedKind::Cache
         | ManagedKind::Support
         | ManagedKind::Updates
         | ManagedKind::Dnssec
@@ -492,6 +502,13 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
         | ManagedKind::Drill
         | ManagedKind::Access
         | ManagedKind::TelemetryDnstap => {
+            if kind == ManagedKind::Identify && body.get("signatures_file").is_some() {
+                return Err(Problem::new(
+                    Code::InvalidConfig,
+                    "`signatures_file`: the signatures file is set in the configuration file, not here",
+                )
+                .hint("Edit `[identify] signatures_file` in the configuration file. The Clients page shows it read-only."));
+            }
             if let Value::Object(o) = body
                 && let Some(k) = o.keys().find(|k| !keys(kind).contains(&k.as_str()))
             {
@@ -531,6 +548,7 @@ pub(crate) const DNSTAP_BUFFER_MAX: u64 = 1_000_000;
 /// A PUT body as stored: a field the files set and the body leaves out keeps the file's value
 /// (as credentials do, OPS-014); a body that sets one to another value is refused (409
 /// `set_by_file`). `file` is the section as the files give it.
+#[allow(clippy::too_many_lines)] // one check per kind
 pub(crate) fn prepare(
     kind: ManagedKind,
     body: &Value,
@@ -617,6 +635,18 @@ pub(crate) fn prepare(
     {
         obj.remove("mdns_port");
     }
+    // REQ: API-016, OBS-025 (T23.13) — `signatures_file` comes back in the entry as read (shown
+    // read-only): sending back the same value (or null while unset) is fine.
+    if kind == ManagedKind::Identify
+        && (obj.get("signatures_file")
+            == serde_json::to_value(&own.identify.signatures_file)
+                .ok()
+                .as_ref()
+            || (obj.get("signatures_file") == Some(&Value::Null)
+                && own.identify.signatures_file.as_str().is_empty()))
+    {
+        obj.remove("signatures_file");
+    }
     for k in keys(kind) {
         if file_set(kind, own, k) && !obj.contains_key(*k) {
             obj.insert(
@@ -665,6 +695,7 @@ pub(crate) fn apply_stored(cfg: &mut Config, own: &Config, e: &Entries) -> Vec<S
         (ManagedKind::Discovery, &e.discovery),
         (ManagedKind::Cmdb, &e.cmdb),
         (ManagedKind::CmdbFeed, &e.cmdb_feed),
+        (ManagedKind::Identify, &e.identify),
         (ManagedKind::Dnssec, &e.dnssec),
         (ManagedKind::Filter, &e.filter),
         (ManagedKind::Drill, &e.drill),
@@ -756,7 +787,8 @@ pub(crate) fn overlay(
             }
             cfg.local = serde_json::from_value(lj).map_err(|e| e.to_string())?;
         }
-        ManagedKind::Cache
+        ManagedKind::Identify
+        | ManagedKind::Cache
         | ManagedKind::Support
         | ManagedKind::Updates
         | ManagedKind::Dnssec
@@ -795,6 +827,8 @@ fn admin_only_kind(kind: ManagedKind, role: Option<Role>) -> Problem {
                 noun(kind),
                 if kind == ManagedKind::Access {
                     "who may use this resolver, its web UI and its API is at stake"
+                } else if kind == ManagedKind::Identify {
+                    "device identification inspects per-device query domains and runs on every node"
                 } else {
                     "privacy and retention are at stake"
                 }
@@ -807,6 +841,7 @@ fn admin_only_kind(kind: ManagedKind, role: Option<Role>) -> Problem {
 /// The admin-only fields a change moves (ADR-914): `before` and `after` are the sections in
 /// effect before and after. An agent never changes them; an operator's change is 403 naming
 /// the field; a request from a node too old to say who asked is refused (409).
+#[allow(clippy::too_many_lines)] // one check per kind
 pub(crate) fn check_admin_fields(
     kind: ManagedKind,
     before: &Value,
@@ -819,7 +854,8 @@ pub(crate) fn check_admin_fields(
     if agent.is_some()
         && matches!(
             kind,
-            ManagedKind::Cache
+            ManagedKind::Identify
+                | ManagedKind::Cache
                 | ManagedKind::Support
                 | ManagedKind::Updates
                 | ManagedKind::Dnssec
@@ -839,7 +875,8 @@ pub(crate) fn check_admin_fields(
     // admin-only as a whole, so an operator's write is refused even when it changes no field.
     // REQ: DNS-014 (T27.14h) - the allowed networks are an admin's as a whole, likewise: the list also
     // limits the web UI and the API.
-    if (is_node_telemetry(kind) || kind == ManagedKind::Access)
+    // REQ: API-016, OBS-025 (T23.13) - `[identify]` is admin-only as a whole.
+    if (is_node_telemetry(kind) || matches!(kind, ManagedKind::Access | ManagedKind::Identify))
         && agent.is_none()
         && role != Some(Role::Admin)
     {
@@ -891,6 +928,9 @@ pub(crate) fn check_admin_fields(
         ManagedKind::Cmdb => "the CMDB keeps the network's devices and their changes, on one node",
         ManagedKind::CmdbFeed => {
             "the observation feed sends the network's devices to the CMDB companion"
+        }
+        ManagedKind::Identify => {
+            "device identification inspects per-device query domains and runs on every node"
         }
         ManagedKind::Map => {
             "it makes every node that serves the console download a database from the internet"
@@ -962,6 +1002,7 @@ pub(crate) fn none_stored(entries: &Entries, kind: ManagedKind) -> bool {
         ManagedKind::Discovery => entries.discovery.is_none(),
         ManagedKind::Cmdb => entries.cmdb.is_none(),
         ManagedKind::CmdbFeed => entries.cmdb_feed.is_none(),
+        ManagedKind::Identify => entries.identify.is_none(),
         ManagedKind::Dnssec => entries.dnssec.is_none(),
         ManagedKind::Filter => entries.filter.is_none(),
         ManagedKind::Drill => entries.drill.is_none(),
@@ -985,6 +1026,7 @@ pub(crate) fn set_stored(entries: &mut Entries, kind: ManagedKind, v: Option<Val
         ManagedKind::Discovery => entries.discovery = v,
         ManagedKind::Cmdb => entries.cmdb = v,
         ManagedKind::CmdbFeed => entries.cmdb_feed = v,
+        ManagedKind::Identify => entries.identify = v,
         ManagedKind::Dnssec => entries.dnssec = v,
         ManagedKind::Filter => entries.filter = v,
         ManagedKind::Drill => entries.drill = v,
@@ -1008,6 +1050,7 @@ pub(crate) fn noun(kind: ManagedKind) -> &'static str {
         ManagedKind::Discovery => "network inventory settings",
         ManagedKind::Cmdb => "CMDB settings",
         ManagedKind::CmdbFeed => "observation feed settings",
+        ManagedKind::Identify => "device identification settings",
         ManagedKind::Dnssec => "DNSSEC settings",
         ManagedKind::Filter => "list settings",
         ManagedKind::Drill => "drill schedule",
@@ -1040,7 +1083,7 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::Assistant, true) => "Applies on every node within a few seconds. The assistant is used only from the Assistant page; turning it off ends running conversations at their next step.".into(),
         (ManagedKind::Assistant, false) => "The config file's assistant settings (or the defaults: off) apply again within a few seconds.".into(),
         (ManagedKind::TelemetryAnomaly, true) => "Applies on every node within a few seconds, with no restart. Findings already recorded stay as they are.".into(),
-        (ManagedKind::TelemetryAnomaly, false) => "The config file's anomaly settings (or the defaults) apply again on every node within a few seconds.".into(),
+        (ManagedKind::TelemetryAnomaly, false) => "The config file's anomaly settings (or the defaults) apply again within a few seconds.".into(),
         (ManagedKind::TelemetryQlog, true) => "The privacy level and the answer address switch apply on every node within a few seconds. Turning the log on or off, its retention and its flush and fsync settings take effect after a restart of the node.".into(),
         (ManagedKind::TelemetryQlog, false) => "The config file's query log settings (or the defaults) apply again: the privacy level and the answer address switch within a few seconds, the rest after a restart.".into(),
         (ManagedKind::TelemetryMetrics, true) => "Applies on every node within a few seconds, with no restart: per-client series appear or go, up to the cap.".into(),
@@ -1063,6 +1106,9 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::CmdbFeed, true) => "Applies on the designated node within a few seconds, with no restart: the observation producer starts or stops there and its ring is resized (a new ring starts a new epoch, and the companion takes a snapshot). Other nodes change nothing, and no DNS answer changes.".into(),
         (ManagedKind::CmdbFeed, false) => "The config file's observation feed settings (or the defaults: off) apply again on the designated node within a few seconds. Nothing was written to disk.".into(),
         (ManagedKind::Cmdb, false) => "The config file's CMDB settings (or the defaults: off) apply again on the designated node within a few seconds. What the CMDB stored stays on disk.".into(),
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]` applies on reload on every node.
+        (ManagedKind::Identify, true) => "Applies on every node within a few seconds, with no restart: turning identification off clears guesses at once, and changing max_clients trims tracked devices to that limit.".into(),
+        (ManagedKind::Identify, false) => "The config file's device identification settings (or the defaults: on, up to 1,024 devices) apply again on every node within a few seconds.".into(),
         (ManagedKind::Local, true) => "Device names in DNS change within about 10 seconds on every node, with no restart. A location without a domain of its own composes its names under this domain, so changing it renames those too, and their flat names move to the new domain (the names under the old domain stop answering); clearing it is refused while such a location exists.".into(),
         (ManagedKind::Local, false) => "The config file's device-name settings (or the defaults) apply again within about 10 seconds.".into(),
         // REQ: DNS-011 (T27.11) - the validator's mode and trust anchors are read on a reload.

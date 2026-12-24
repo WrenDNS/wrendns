@@ -93,6 +93,8 @@ mod host;
 mod http;
 mod http_redirect;
 mod identify;
+#[cfg(test)]
+mod identify_settings_tests;
 mod import;
 mod key_gate;
 mod kubernetes;

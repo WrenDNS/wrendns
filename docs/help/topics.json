@@ -1889,6 +1889,26 @@
       "docs": "what-is-this-device"
     },
     {
+      "id": "identify-settings",
+      "title": "Device identification settings",
+      "term": "Device identification settings",
+      "summary": "Turns device identification on or off across the cluster and sets how many recently seen devices each node tracks (1 to 65,536, default 1,024). Changes apply on every node on reload without a restart.",
+      "when": "Turn identification off if you do not want WrenDNS to guess device types, or adjust the per-node cap on very large networks.",
+      "example": "Set \"Devices tracked per node\" to 2048 on a busy office network, or turn the switch off to keep only your own [[client]] kind entries.",
+      "caution": "Admin only; operators see these settings read-only, and agents cannot change them. Custom signatures_file paths stay in the configuration file (shown read-only on the Clients page), and fields set in the config files always win. Identification also stops automatically at query-log privacy level 1 or higher.",
+      "docs": "what-is-this-device"
+    },
+    {
+      "id": "device-classes",
+      "title": "Device classes",
+      "term": "Group device classes",
+      "summary": "Lists the kinds of device (such as camera, doorbell, or plug) that belong in a group. When WrenDNS spots an unnamed device of one of those kinds, it suggests this group next to the device on the Clients page.",
+      "when": "Set these under Groups → Manage groups so new IoT gear, cameras, TVs, or printers get suggested for the right group automatically.",
+      "example": "Add camera, doorbell, plug, and bulb to your iot group. A newly seen Ring camera gets \"iot suggested\" without moving automatically.",
+      "caution": "Each device class can belong to one group at most; saving a class already claimed by another group is rejected. \"unknown\" cannot be assigned to a group. Nothing moves until you add the device.",
+      "docs": "what-is-this-device"
+    },
+    {
       "id": "slo",
       "title": "Service level",
       "term": "Service-level objectives (SLOs) and error budgets",

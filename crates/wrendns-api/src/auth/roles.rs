@@ -770,6 +770,7 @@ pub const fn object_kind_of(kind: ManagedKind) -> ObjectKind {
         ManagedKind::Rollout => ObjectKind::Cluster,
         ManagedKind::Clients | ManagedKind::Discovery => ObjectKind::Discovery,
         ManagedKind::Cmdb | ManagedKind::CmdbFeed => ObjectKind::Cmdb,
+        ManagedKind::Identify => ObjectKind::Clients,
         ManagedKind::Support | ManagedKind::Updates => ObjectKind::Updates,
         ManagedKind::Drill => ObjectKind::Drills,
         ManagedKind::Access => ObjectKind::Access,
@@ -797,6 +798,7 @@ pub const fn is_admin_only_managed_kind(kind: ManagedKind) -> bool {
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Support
             | ManagedKind::Updates
             | ManagedKind::Drill
@@ -831,6 +833,7 @@ pub const fn is_singleton_managed_kind(kind: ManagedKind) -> bool {
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Cache
             | ManagedKind::Support
             | ManagedKind::Updates
@@ -845,7 +848,7 @@ pub const fn is_singleton_managed_kind(kind: ManagedKind) -> bool {
 #[must_use]
 pub fn config_entry_object_kind(kind: &str) -> Option<ObjectKind> {
     match kind.trim().to_ascii_lowercase().as_str() {
-        "client" => Some(ObjectKind::Clients),
+        "client" | "identify" => Some(ObjectKind::Clients),
         "record" => Some(ObjectKind::Records),
         "zone" => Some(ObjectKind::Zones),
         "forward" => Some(ObjectKind::Forwards),

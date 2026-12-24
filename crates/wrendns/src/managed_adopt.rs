@@ -288,6 +288,7 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
         managed::SLO => K::Slo,
         managed::PROBE => K::Probe,
         managed::UPSTREAM_CHECK => K::UpstreamCheck,
+        managed::IDENTIFY => K::Identify,
         _ => return,
     };
     crate::settings_kinds::restore_api_fields(cfg, own, kind);
@@ -324,6 +325,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::CLIENTS,
     managed::DISCOVERY,
     managed::CMDB,
+    managed::IDENTIFY,
     managed::ROUTER,
     managed::DNSSEC,
     managed::FILTER,
@@ -819,6 +821,7 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
         (managed::DISCOVERY, wrendns_api::ManagedKind::Discovery),
         (managed::CMDB, wrendns_api::ManagedKind::Cmdb),
         (managed::CMDB_FEED, wrendns_api::ManagedKind::CmdbFeed),
+        (managed::IDENTIFY, wrendns_api::ManagedKind::Identify),
         // REQ: DNS-011, FLT-004, CLU-014, OBS-016, OBS-020, OBS-019 (T27.11, T27.5) — the shared
         // tuning sections, by the fields the API edits (a field only the files set stays served).
         (managed::DNSSEC, wrendns_api::ManagedKind::Dnssec),
@@ -947,7 +950,8 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             | managed::ACCESS
             | managed::SLO
             | managed::PROBE
-            | managed::UPSTREAM_CHECK => strip_tuning(cfg, e, own),
+            | managed::UPSTREAM_CHECK
+            | managed::IDENTIFY => strip_tuning(cfg, e, own),
             managed::LOCAL => {
                 let hosts_files = std::mem::take(&mut cfg.local.hosts_files);
                 cfg.local = own.local.clone();

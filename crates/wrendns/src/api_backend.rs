@@ -5363,6 +5363,8 @@ impl Backend for ApiBackend {
             (ManagedKind::Cmdb, "cmdb", e.cmdb.is_some()),
             // REQ: DSC-918 (T31.9b) — `[cmdb_feed]`.
             (ManagedKind::CmdbFeed, "cmdb_feed", e.cmdb_feed.is_some()),
+            // REQ: API-016, OBS-025 (T23.13) — `[identify]`.
+            (ManagedKind::Identify, "identify", e.identify.is_some()),
             // REQ: DNS-011, FLT-004, CLU-014 (T27.11, ADR-1006) — `[dnssec]`, `[filter]`, `[drill]`.
             (ManagedKind::Dnssec, "dnssec", e.dnssec.is_some()),
             (ManagedKind::Filter, "filter", e.filter.is_some()),
@@ -5417,6 +5419,15 @@ impl Backend for ApiBackend {
                 {
                     set_by_file.push("mdns_port".to_owned());
                 }
+                // REQ: API-016, OBS-025 (T23.13) — `signatures_file` is read-only here.
+                if mk == ManagedKind::Identify
+                    && file
+                        .file_set
+                        .iter()
+                        .any(|f| f == "identify.signatures_file")
+                {
+                    set_by_file.push("signatures_file".to_owned());
+                }
                 // `hosts_files` is the files' (read-only here until T27.17), shown beside the
                 // fields; `answering` counts the device names in DNS now.
                 let mut definition = crate::settings_kinds::section_json(mk, &cfg);
@@ -5469,6 +5480,16 @@ impl Backend for ApiBackend {
                     d.insert(
                         "mdns_port".into(),
                         serde_json::to_value(cfg.clients.mdns_port).unwrap_or_default(),
+                    );
+                }
+                // REQ: API-016, OBS-025 (T23.13) — `signatures_file` likewise: read-only here.
+                if mk == ManagedKind::Identify
+                    && let Some(d) = definition.as_object_mut()
+                {
+                    d.insert(
+                        "signatures_file".into(),
+                        serde_json::to_value(cfg.identify.signatures_file.as_str())
+                            .unwrap_or_default(),
                     );
                 }
                 out.push(wrendns_api::model::ConfigEntry {
@@ -7267,6 +7288,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Discovery => crate::managed::DISCOVERY,
         ManagedKind::Cmdb => crate::managed::CMDB,
         ManagedKind::CmdbFeed => crate::managed::CMDB_FEED,
+        ManagedKind::Identify => crate::managed::IDENTIFY,
         ManagedKind::Cache => crate::managed::CACHE,
         ManagedKind::Support => crate::managed::SUPPORT,
         ManagedKind::Updates => crate::managed::UPDATES,
@@ -8078,6 +8100,7 @@ pub(crate) fn managed_impact(
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::Access
@@ -10700,6 +10723,7 @@ fn keep_in_git(
         ManagedKind::Discovery => "discovery",
         ManagedKind::Cmdb => "cmdb",
         ManagedKind::CmdbFeed => "cmdb_feed",
+        ManagedKind::Identify => "identify",
         ManagedKind::Cache => "cache",
         ManagedKind::Support => "support",
         ManagedKind::Updates => "updates",
@@ -10753,6 +10777,7 @@ fn keep_in_git(
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck

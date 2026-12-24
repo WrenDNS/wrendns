@@ -2460,6 +2460,8 @@ async fn reload(
     sources.cloud.refresh_config(&new);
     sources.file_config.store(Arc::new(file));
     *current = new;
+    // REQ: API-016, OBS-025 (T23.13) — `[identify]` changes apply without a restart.
+    sources.identify.reconfigure(current);
     // REQ: API-016 (T23.10, ADR-903 §7) — OIDC providers added, changed or removed (the files',
     // the UI's, or a replicated node-managed entry) apply now, without a restart; discovery and
     // keys are read off this task, and a failure keeps the previous settings.

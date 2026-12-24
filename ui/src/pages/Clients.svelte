@@ -26,6 +26,7 @@
   import { loadLocations, locationOfAddress } from '../lib/locations.svelte';
   import LocationBadge from '../lib/components/LocationBadge.svelte';
   import LocationFilter from '../lib/components/LocationFilter.svelte';
+  import IdentifySettingsCard from '../lib/components/IdentifySettingsCard.svelte';
 
   // REQ: DSC-918 (T31.24) — the registered, enabled CMDB companion (registry entry `cmdb`), if any.
   const cmdbCompanion = $derived(cmdbCompanionOwns());
@@ -641,6 +642,7 @@
     </section>
   {/if}
   </TabPanel>
+  <IdentifySettingsCard onchanged={load} />
   {#if rhythmFor}
     <Drawer title={drawerTitle} onclose={closeDevice}>
       <div class="seg" role="group" aria-label="Device view">
