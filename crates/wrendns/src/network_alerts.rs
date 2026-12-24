@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(conf_l1.len(), 1);
         assert!(!conf_l1[0].1.contains("secret-laptop"), "{}", conf_l1[0].1);
 
-        let mut pool = net("198.51.100.0/24", "Kids-VLAN");
+        let mut pool = net("198.51.100.0/24", "example-net");
         pool.dhcp_pool = Some(NetworkDhcpPool {
             name: "secret-pool-name".to_owned(),
             range_start: "198.51.100.10".to_owned(),
@@ -886,7 +886,7 @@ mod tests {
                 !got[0].1.contains("secret-pool-name"),
                 "level {level}: {got:?}"
             );
-            assert!(!got[0].1.contains("Kids-VLAN"), "level {level}: {got:?}");
+            assert!(!got[0].1.contains("example-net"), "level {level}: {got:?}");
             assert!(
                 got[0].1.contains("198.51.100.0/24"),
                 "level {level}: {got:?}"
