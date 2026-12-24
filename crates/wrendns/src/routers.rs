@@ -2452,9 +2452,9 @@ mod tests {
                 {
                     "name": "Guest",
                     "purpose": "guest",
-                    "ip_subnet": "192.168.2.1/24",
+                    "ip_subnet": "192.168.20.1/24",
                     "dhcpd_dns_enabled": false,
-                    "dhcpd_dns_1": "192.168.2.10"
+                    "dhcpd_dns_1": "192.168.20.10"
                 }
             ]
         });
