@@ -39,6 +39,13 @@ pub(crate) fn start(
         }
     };
     info!(cluster = %id.meta.cluster_name, node = %id.meta.node_id, primary = id.is_primary(), "cluster member");
+    // REQ: API-902, CLU-001, CLU-010 (T27.19; ADR-1163) — upgrade a pre-T27.19 primary without a
+    // registered assertion key; fail closed (warn only, DNS unaffected per CLU-004) if missing.
+    if id.is_primary()
+        && let Err(e) = id.ensure_primary_assertion_key()
+    {
+        warn!("cluster: guarded assertion key unavailable: {e}");
+    }
     let cluster = Cluster::new(id, VERSION);
     cluster.set_ephemeral(cfg.cluster.ephemeral);
     // REQ: CLU-005 (ADR-154, GitHub issue #3) — how this node's configuration is managed goes out in
@@ -216,6 +223,7 @@ async fn bootstrap_join(
     let c = &cfg.cluster;
     let token = net::bootstrap_token(url, secret).await?;
     let key = pki::new_node_key().map_err(|e| e.to_string())?;
+    let ak = pki::new_assertion_key().map_err(|e| e.to_string())?;
     let eligible = c.eligible && !c.ephemeral;
     let req = JoinRequest {
         witness: false,
@@ -226,11 +234,13 @@ async fn bootstrap_join(
         site: c.site.to_string(),
         eligible,
         version: VERSION.to_owned(),
+        assertion_key: ak.public_hex.clone(),
     };
     let resp = net::join(&token, &req).await?;
-    let id = Identity::save_joined(
+    let id = Identity::save_joined_with_assertion_key(
         data_dir(cfg),
         &key.key_pem,
+        Some(&ak.key_pem),
         &resp,
         c.site.as_str(),
         eligible,
@@ -489,6 +499,12 @@ pub(crate) fn view(
             .find(|n| n.node_id == id)
             .map_or((false, false), |n| (n.ephemeral, n.witness))
     };
+    let key_fp = |id: &str| {
+        registry
+            .iter()
+            .find(|n| n.node_id == id)
+            .and_then(|n| wrendns_cluster::pki::assertion_key_fingerprint(&n.assertion_key))
+    };
     // REQ: CLU-015 — the primary's secrets head, which each member's applied head is compared with.
     let secrets_primary = if c.is_primary() {
         local.secrets.head.clone()
@@ -537,6 +553,7 @@ pub(crate) fn view(
         host: crate::host::report(host.latest(), &host.history(), None),
         // REQ: API-902 (T27.14g0) - the URL this node announces for its web UI and API.
         api_url: Some(c.api_url()).filter(|u| !u.is_empty()),
+        assertion_key_fingerprint: key_fp(&me.node_id),
         kube_node: Some(local.kube_node.clone()).filter(|s| !s.is_empty()),
         pod: Some(local.pod.clone()).filter(|s| !s.is_empty()),
         started_at: started_at(local.started_ms),
@@ -593,6 +610,7 @@ pub(crate) fn view(
                 p.clock_offset_ms,
             ),
             api_url: Some(p.api_url.clone()).filter(|u| !u.is_empty()),
+            assertion_key_fingerprint: key_fp(&p.node_id),
             kube_node: Some(p.kube_node.clone()).filter(|s| !s.is_empty()),
             pod: Some(p.pod.clone()).filter(|s| !s.is_empty()),
             started_at: started_at(p.started_ms),
@@ -634,6 +652,9 @@ pub(crate) fn view(
             config_lag: lag,
             behind_seconds: behind,
             last_seen_seconds_ago: now.saturating_sub(rel.heard_ms) / 1000,
+            assertion_key_fingerprint: wrendns_cluster::pki::assertion_key_fingerprint(
+                &r.assertion_key,
+            ),
             ..ClusterNode::default()
         });
     }
@@ -653,6 +674,9 @@ pub(crate) fn view(
                 link: "none".into(),
                 protocol: 0,
                 last_seen_seconds_ago: (now / 1000).saturating_sub(r.joined),
+                assertion_key_fingerprint: wrendns_cluster::pki::assertion_key_fingerprint(
+                    &r.assertion_key,
+                ),
                 ..ClusterNode::default()
             });
         }
@@ -1380,6 +1404,10 @@ pub(crate) fn join(
         Ok(k) => k,
         Err(e) => return fail(&e.to_string()),
     };
+    let ak = match pki::new_assertion_key() {
+        Ok(k) => k,
+        Err(e) => return fail(&e.to_string()),
+    };
     let site = site.unwrap_or(cfg.cluster.site.as_str()).to_owned();
     let req = JoinRequest {
         witness,
@@ -1390,6 +1418,7 @@ pub(crate) fn join(
         site: site.clone(),
         eligible,
         version: VERSION.to_owned(),
+        assertion_key: ak.public_hex.clone(),
     };
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1402,7 +1431,15 @@ pub(crate) fn join(
         Ok(r) => r,
         Err(e) => return fail(&format!("join failed: {e}")),
     };
-    match Identity::save_joined(dir, &key.key_pem, &resp, &site, eligible, advertise) {
+    match Identity::save_joined_with_assertion_key(
+        dir,
+        &key.key_pem,
+        Some(&ak.key_pem),
+        &resp,
+        &site,
+        eligible,
+        advertise,
+    ) {
         Ok(mut id) => {
             if witness && let Err(e) = id.mark_witness() {
                 return fail(&e);
@@ -1479,6 +1516,12 @@ pub(crate) fn status(cfg: &wrendns_config::Config, out: &mut impl Write) -> Exit
             let _ = writeln!(out, "primary    {}", m.live_primary_urls.join(", "));
         }
     }
+    if let Some(fp) = id
+        .assertion_public_key()
+        .and_then(|k| pki::assertion_key_fingerprint(&k))
+    {
+        let _ = writeln!(out, "assert key {}", &fp[..16]);
+    }
     let _ = writeln!(
         out,
         "cert until {}",
@@ -1536,6 +1579,9 @@ pub(crate) fn promote_offline(
     let epoch = id.meta.epoch + 1;
     if let Err(e) = id.save_role(role, epoch) {
         return fail(&e);
+    }
+    if let Err(e) = id.ensure_primary_assertion_key() {
+        let _ = writeln!(out, "Warning: guarded assertion key unavailable: {e}");
     }
     let _ = writeln!(
         out,
@@ -1924,6 +1970,7 @@ mod tests {
                     joined: 0,
                     witness: false,
                     ephemeral: false,
+                    assertion_key: String::new(),
                 }],
                 failover: failover.into(),
                 ..ClusterManifest::default()
@@ -1967,6 +2014,7 @@ mod tests {
                 joined: 0,
                 witness: false,
                 ephemeral: false,
+                assertion_key: String::new(),
             }],
             failover: failover.into(),
             ..ClusterManifest::default()
@@ -2036,6 +2084,7 @@ mod tests {
                     joined: 0,
                     witness: false,
                     ephemeral: false,
+                    assertion_key: String::new(),
                 }],
                 failover: failover.into(),
                 ..ClusterManifest::default()
@@ -2375,6 +2424,7 @@ mod tests {
                     site: "pi".into(),
                     eligible: true,
                     version: "0.1.0".into(),
+                    assertion_key: String::new(),
                 },
                 None,
             )

@@ -543,6 +543,7 @@ pub(crate) async fn pair_both_features(
         site: "pi".into(),
         eligible: true,
         version: replica_version.into(),
+        assertion_key: String::new(),
     };
     // Poll until the listener is up, with a deadline, instead of a fixed sleep (flaky under load).
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -1249,6 +1250,7 @@ async fn api_015_no_lease_refuses() {
         joined: 0,
         witness: false,
         ephemeral: false,
+        assertion_key: String::new(),
     };
     id.save_registry(&[me, voter("b"), voter("c")]).unwrap();
     id.meta.failover = "auto".into();
@@ -1328,6 +1330,7 @@ async fn api_015_delete_in_use_refused() {
         joined: 0,
         witness: false,
         ephemeral: false,
+        assertion_key: String::new(),
     });
     p.primary.identity.save_registry(&reg).unwrap();
     let (s, _, v) = ph.call("DELETE", "/api/v1/secrets/oidc-gh", None).await;
@@ -1900,6 +1903,7 @@ async fn join_other(p: &Pair, witness: bool, ephemeral: bool) -> String {
         site: "extra".into(),
         eligible: !witness,
         version: crate::build_info::VERSION.into(),
+        assertion_key: String::new(),
     };
     join(&token, &req).await.unwrap().node_id
 }

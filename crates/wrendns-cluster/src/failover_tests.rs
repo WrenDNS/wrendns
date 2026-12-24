@@ -54,6 +54,7 @@ fn joined(primary: &Identity, dir: &Path, kind: Kind, issuer: Option<&str>) -> I
         site: "pi".into(),
         eligible,
         version: "0.1.0".into(),
+        assertion_key: String::new(),
     };
     let mut resp = primary.accept_join(&req, Some("pod-secret")).unwrap();
     resp.issuer = issuer.unwrap_or_default().to_owned();
@@ -73,6 +74,7 @@ fn record(node_id: &str, eligible: bool, witness: bool) -> NodeRecord {
         joined: 1,
         witness,
         ephemeral: false,
+        assertion_key: String::new(),
     }
 }
 

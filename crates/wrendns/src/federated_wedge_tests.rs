@@ -139,6 +139,7 @@ async fn replica_inner(
         site: "pi".into(),
         eligible: true,
         version: crate::build_info::VERSION.into(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let rid = Identity::save_joined(rdir.path(), &key.key_pem, &resp, "pi", true, vec![]).unwrap();

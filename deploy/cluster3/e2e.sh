@@ -265,6 +265,39 @@ for n in replica-a replica-b; do
   primary_linked "$n" || bad "$n doesn't have its primary connected"
 done
 [ "$(connected_count primary)" = 3 ] || bad "the primary doesn't list three connected nodes"
+# REQ: API-902, CLU-001 (T27.19; ADR-1163) — every member registers a distinct Ed25519 assertion key,
+# and all three views agree on the exact same set of 64-hex SHA-256 fingerprints.
+# Retry up to 30 s so replica-a finishes applying the manifest published after replica-b joins.
+FP_ERR=
+for _ in $(seq 60); do
+  FP_SET=
+  FP_ERR=
+  for n in "${NODES[@]}"; do
+    call "$n" GET /api/v1/cluster
+    if ! CUR_FPS=$(printf '%s' "$RB" | python3 -c '
+import json, re, sys
+d = json.load(sys.stdin)
+fps = [m.get("assertionKeyFingerprint") or "" for m in d["nodes"]]
+assert len(fps) == 3, f"expected 3 nodes, got {fps}"
+for fp in fps:
+    assert re.fullmatch(r"[0-9a-f]{64}", fp), f"bad assertionKeyFingerprint: {fp!r}"
+assert len(set(fps)) == 3, f"duplicate assertionKeyFingerprint: {fps}"
+print(",".join(sorted(fps)))
+' 2>&1); then
+      FP_ERR="$n did not report 3 distinct 64-hex assertionKeyFingerprint values: $CUR_FPS ($RB)"
+      break
+    fi
+    if [ -z "$FP_SET" ]; then
+      FP_SET=$CUR_FPS
+    elif [ "$CUR_FPS" != "$FP_SET" ]; then
+      FP_ERR="$n assertionKeyFingerprint set $CUR_FPS != primary $FP_SET"
+      break
+    fi
+  done
+  [ -z "$FP_ERR" ] && break
+  sleep 0.5
+done
+[ -z "$FP_ERR" ] || bad "$FP_ERR"
 pass "$(connected_count primary) connected nodes"
 
 if [ "${ONLY:-}" != upgrade ] && [ "${ONLY:-}" != prerename ] && [ "${ONLY:-}" != companions ]; then

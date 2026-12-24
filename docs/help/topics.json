@@ -941,6 +941,16 @@
       "docs": "replicated-secrets"
     },
     {
+      "id": "cluster-assertion-key",
+      "title": "Each node's guarded-assertion signing key",
+      "term": "Assertion key",
+      "summary": "Every node holds its own private Ed25519 key (assertion.key, mode 0600) that never leaves the machine and is never shared with other eligible replicas. The node registers its public key when it initializes or joins the cluster; the primary signs forwarded guarded requests and relayed confirms with it, and targets accept an assertion only under the key registered for the primary's node ID. This row shows the first 16 hex characters of the key's SHA-256 fingerprint (hover for all 64).",
+      "when": "Verifying that each member has registered its own guarded-assertion key after joining or rejoining, or confirming a key rotation after a node rejoined the cluster.",
+      "example": "pi-a shows key 9f2a4c01b8d7e630 (hover for the full 64-character SHA-256 fingerprint). A compromised replica holding the cluster CA key can no longer forge a guarded assertion for pi-a by minting a certificate with its node ID.",
+      "caution": "Nodes from before T27.19 omit this line until upgraded and registered. The private key stays only in assertion.key on its own node; if it is lost, rejoin the node to register a fresh key.",
+      "docs": "clusters"
+    },
+    {
       "id": "git-credentials",
       "title": "Credentials for the Git repository and push webhook",
       "term": "Git credentials",

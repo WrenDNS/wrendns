@@ -2756,6 +2756,51 @@ test('clu_008 cluster topology', async () => {
   await page.unroute('**/api/v1/cluster/versions');
 });
 
+// REQ: API-902, CLU-001 (T27.19; ADR-1163) — the Cluster page shows each registered member's
+// guarded-assertion key fingerprint (first 16 hex chars, full SHA-256 on hover) with its help
+// topic, and omits the line for an N-1 member with no registered key.
+test('api_902 cluster member assertion key fingerprint', async () => {
+  const fpA = '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff';
+  const fpB = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+  const node = (o: Record<string, unknown>) => ({
+    ephemeral: false, witness: false, protocol: 4, role: 'replica', thisNode: false, eligible: true, version: '1.1.0',
+    up: true, connected: true, link: 'inbound', lastSeenSecondsAgo: 1, rttMs: 3, configSeq: 9, configLag: 0, ready: true,
+    qps: 10, servfailPercent: 0, upstreamP90Ms: 12, uptimeSeconds: 3600, restarts: 0, cacheEntries: 500,
+    cacheHitPercent: 80, querySharePercent: 33, ...o,
+  });
+  await page.route('**/api/v1/cluster', (route) => route.fulfill({
+    json: {
+      enabled: true, clusterId: 'c1', name: 'home', thisNode: 'id-a', newestConfigSeq: 9, healthy: true, checks: [],
+      events: [], conflicts: [], authority: 'primary',
+      nodes: [
+        node({ nodeId: 'id-a', site: 'pi-a', role: 'primary', thisNode: true, link: 'self', rttMs: null, assertionKeyFingerprint: fpA }),
+        node({ nodeId: 'id-b', site: 'pi-b', assertionKeyFingerprint: fpB }),
+        node({ nodeId: 'id-old', site: 'pi-old', version: '1.0.0' }),
+      ],
+    },
+  }));
+  await page.route('**/api/v1/cluster/rollout', (route) => route.fulfill({ json: { fromPrimary: true, canaries: [], bakeSecs: 300, stable: '1.9', stage: 'none', nodes: [] } }));
+  await page.route('**/api/v1/cluster/versions', (route) => route.fulfill({ json: { items: [], history: 20 } }));
+  // A fresh document, so the route's data is fetched even if the page is already on #/cluster.
+  await page.goto('about:blank');
+  await page.goto('/#/cluster');
+
+  const keyA = page.locator('#node-id-a').getByTestId('cluster-node-assertion-key');
+  await expect(keyA).toContainText(`key ${fpA.slice(0, 16)}`);
+  await expect(keyA).toHaveAttribute('title', `Assertion key SHA-256: ${fpA}`);
+  const keyB = page.locator('#node-id-b').getByTestId('cluster-node-assertion-key');
+  await expect(keyB).toContainText(`key ${fpB.slice(0, 16)}`);
+  await expect(keyB).toHaveAttribute('title', `Assertion key SHA-256: ${fpB}`);
+  await expect(page.locator('#node-id-old').getByTestId('cluster-node-assertion-key')).toHaveCount(0);
+
+  await keyA.getByRole('button').click();
+  await expect(page.getByRole('dialog')).toContainText('guarded-assertion signing key');
+
+  await page.unroute('**/api/v1/cluster');
+  await page.unroute('**/api/v1/cluster/rollout');
+  await page.unroute('**/api/v1/cluster/versions');
+});
+
 // REQ: CLU-009 (T24.33, ADR-1011) — a witness only votes. Its row says "witness, votes only" and
 // shows "not applicable" for configuration, secrets and DNS (whatever an older witness reports),
 // its vote state and real uptime; the topology draws it green; the Health tab counts only real

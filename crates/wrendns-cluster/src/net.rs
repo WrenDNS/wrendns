@@ -1787,6 +1787,9 @@ impl Cluster {
             // Set at join (ADR-056, CLU-009); Hello doesn't carry them.
             witness: known.is_some_and(|n| n.witness),
             ephemeral: known.is_none_or(|n| n.ephemeral),
+            // REQ: API-902, CLU-001 (T27.19; ADR-1163) — assertion keys are registered at
+            // init/join only; Hello never sets, overwrites, or clears them.
+            assertion_key: known.map(|n| n.assertion_key.clone()).unwrap_or_default(),
         };
         if nodes.contains(&rec) {
             return;
@@ -2866,6 +2869,11 @@ impl Cluster {
     ) -> Result<(), String> {
         let mut id = self.identity.reload();
         id.save_role(role, epoch)?;
+        if matches!(role, Role::Primary | Role::Emergency)
+            && let Err(e) = id.ensure_primary_assertion_key()
+        {
+            warn!("cluster: guarded assertion key unavailable after promotion: {e}");
+        }
         if !matches!(role, Role::Primary | Role::Emergency) {
             self.set_lease_snapshot(crate::election::LeaseSnapshot::CLEARED);
         }

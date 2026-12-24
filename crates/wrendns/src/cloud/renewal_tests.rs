@@ -1130,6 +1130,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     site: site.to_owned(),
                     eligible: true,
                     version: crate::build_info::VERSION.to_owned(),
+                    assertion_key: String::new(),
                 },
             )
             .await

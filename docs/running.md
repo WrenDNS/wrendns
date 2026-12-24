@@ -2640,6 +2640,8 @@ groups, query log, and live query stream cover every node:
 - Settings and Explain are always this node's own.
 - Nodes answer each other's reads whether or not their own API is on.
 
+**Per-node guarded assertion keys.** Each cluster member generates its own Ed25519 signing key (`<data_dir>/cluster/assertion.key`, mode `0600`) when it initializes or joins the cluster. The private key never leaves its node and is never shared with eligible replicas; the public key is registered in `nodes.json` (and rotated when a node rejoins). The primary signs forwarded guarded requests and relayed confirms with its own assertion key, and targets accept an assertion only under the key registered for the primary's node ID, so a compromised CA-holding replica cannot forge one by minting a certificate. The Cluster page displays the first 16 hex characters of each member's SHA-256 key fingerprint (hover for all 64).
+
 **Keeping a node's query log on another node (ship mode).** A node with little or
 wear-sensitive storage, such as a Pi on an SD card or a pod without a volume, can hand its
 query log to another node:

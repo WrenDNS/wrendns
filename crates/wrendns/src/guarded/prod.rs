@@ -167,6 +167,71 @@ impl ProdHost {
     }
 }
 
+/// REQ: API-902, CLU-010 (T27.19; ADR-1163) — signs `bytes` for `target_node` using this node's
+/// local `assertion.key`, falling back to `ca.key` ONLY when `target_node` is a known N-1 member
+/// whose `Hello` does not announce `Feature::PerNodeAssertionKeys`.
+pub(super) fn sign_for_members(
+    c: &Cluster,
+    members: &[wrendns_cluster::net::Member],
+    target_node: &str,
+    bytes: &[u8],
+) -> Option<Vec<u8>> {
+    if !c.is_primary() {
+        return None;
+    }
+    let n_minus_1_target = members.iter().any(|m| {
+        m.node_id == target_node
+            && !wrendns_cluster::gate::knows(
+                &m.features,
+                wrendns_cluster::gate::Feature::PerNodeAssertionKeys,
+            )
+    });
+    if n_minus_1_target {
+        let key = c.identity.ca_key_pem().ok()?;
+        return wrendns_cluster::sync::sign_bytes(bytes, &key).ok();
+    }
+    let key = c.identity.assertion_key_pem().ok()?;
+    wrendns_cluster::sync::sign_bytes(bytes, &key).ok()
+}
+
+/// REQ: API-902, CLU-001, CLU-010 (T27.19; ADR-1163) — verifies `sig` over `bytes` from `node`
+/// strictly against its registered `NodeRecord.assertion_key` (never falling back to `ca.crt`, and
+/// rejecting any registered key equal to a CA key). Fails closed when an empty key belongs to a
+/// peer announcing `Feature::PerNodeAssertionKeys`; falls back to `ca.crt` only for N-1 senders.
+pub(super) fn verify_for_members(
+    c: &Cluster,
+    members: &[wrendns_cluster::net::Member],
+    node: &str,
+    bytes: &[u8],
+    sig: &[u8],
+) -> bool {
+    let id = c.identity.reload();
+    let registry = id.registry();
+    let entry = registry.iter().find(|n| n.node_id == node);
+    if let Some(n) = entry
+        && !n.assertion_key.is_empty()
+    {
+        if wrendns_cluster::sync::matches_any_ca_key(&n.assertion_key, &id.ca_pem) {
+            return false;
+        }
+        return wrendns_cluster::sync::verify_ed25519_hex(bytes, sig, &n.assertion_key);
+    }
+    if entry.is_none() && id.has_registry() {
+        return false;
+    }
+    let sender_supports_t27_19 = members.iter().any(|m| {
+        m.node_id == node
+            && wrendns_cluster::gate::knows(
+                &m.features,
+                wrendns_cluster::gate::Feature::PerNodeAssertionKeys,
+            )
+    });
+    if sender_supports_t27_19 {
+        return false;
+    }
+    wrendns_cluster::sync::verify_bytes(bytes, sig, &id.ca_pem)
+}
+
 /// A listener that serves the API for the confirmation window, tagging every request with the
 /// address it was reached on (a client can't set the tag).
 struct ProofListener {
@@ -469,11 +534,9 @@ impl Host for ProdHost {
         if c.is_primary() {
             return Some(c.identity.meta.node_id.clone());
         }
-        let id = c.connected_primary().or_else(|| c.reachable_primary())?;
-        c.members()
-            .into_iter()
-            .find(|m| m.node_id == id)
-            .map(|m| m.node_id)
+        // REQ: API-902, CLU-001 (T27.19; ADR-1163) — `connected_primary()` returns a URL, not a
+        // node ID; `reachable_primary()` returns the highest-epoch reachable primary's node ID.
+        c.reachable_primary()
     }
 
     fn primary_url(&self) -> Option<String> {
@@ -486,13 +549,22 @@ impl Host for ProdHost {
         if !c.is_primary() {
             return None;
         }
-        let key = c.identity.ca_key_pem().ok()?;
+        // REQ: API-902, CLU-001 (T27.19; ADR-1163) — sign guarded assertions strictly with this
+        // node's local assertion.key (never ca.key).
+        let key = c.identity.assertion_key_pem().ok()?;
         wrendns_cluster::sync::sign_bytes(bytes, &key).ok()
     }
 
-    fn verify(&self, _node: &str, bytes: &[u8], sig: &[u8]) -> bool {
-        self.cluster()
-            .is_some_and(|c| wrendns_cluster::sync::verify_bytes(bytes, sig, &c.identity.ca_pem))
+    fn sign_for(&self, target_node: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+        let c = self.cluster()?;
+        sign_for_members(c, &c.members(), target_node, bytes)
+    }
+
+    fn verify(&self, node: &str, bytes: &[u8], sig: &[u8]) -> bool {
+        let Some(c) = self.cluster() else {
+            return false;
+        };
+        verify_for_members(c, &c.members(), node, bytes, sig)
     }
 
     fn forward(&self, node: &str, req: Forwarded) -> BoxFuture<Result<ForwardedAnswer, Problem>> {
