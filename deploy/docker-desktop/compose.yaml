@@ -38,13 +38,20 @@ services:
       #   docker run --rm alpine nslookup -port=1053 nas.home.arpa host.docker.internal   (README.md, section 4)
       - "1053:1053/udp"
       - "1053:1053/tcp"
-      - "8053:8053"       # the web UI and API
+      - "127.0.0.1:8053:8053" # the web UI and API (loopback only; see [api] in wrendns.toml)
     volumes:
       - ./wrendns.toml:/etc/wrendns/wrendns.toml:ro
       - ./secrets:/run/secrets:ro
+      # Holds lists, the query log, users, and secrets.key (generated mode 0600 on first start to
+      # encrypt secrets entered in the UI; lost if removed with `docker compose down -v`). To keep
+      # the key outside the volume, place it in ./secrets/secrets.key (mode 0600, readable by
+      # 65532) and uncomment WRENDNS_NODE_SECRETS_KEY_FILE below.
       - wrendns-data:/var/lib/wrendns
     environment:
       WRENDNS_LOG: info
+      # REQ: OPS-014 (ADR-903 §3) - uncomment to load the secrets store key from ./secrets instead
+      # of generating /var/lib/wrendns/secrets.key inside the volume.
+      # WRENDNS_NODE_SECRETS_KEY_FILE: /run/secrets/secrets.key
       # REQ: API-902 (T27.13) - `restart: unless-stopped` starts the container again after any exit.
       WRENDNS_SUPERVISOR: docker
     healthcheck:

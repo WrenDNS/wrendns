@@ -5,9 +5,9 @@
 config_version = 1
 
 # DNS listens on UDP and TCP port 53 on every address (IPv4 and IPv6) unless [[listen]] is
-# set. The web UI and API listen on port 8053: open http://<this machine>:8053/ and use the
-# setup token from `wrendns auth setup-token` (Compose: `docker compose exec wrendns
-# wrendns auth setup-token`) to create the first admin.
+# set. The web UI and API listen on port 8053: open https://<this machine>:8053/ (accept the
+# self-signed certificate) and use the setup token from `wrendns auth setup-token` (Compose:
+# `docker compose exec wrendns wrendns auth setup-token`) to create the first admin.
 
 # Where answers come from: encrypted (DNS over TLS) to Cloudflare and Quad9, whichever is
 # faster. `wrendns presets list` shows other providers.
@@ -32,6 +32,15 @@ strategy = "fastest"
 [[group]]
 name = "default"
 content = { ads = true }
+
+# REQ: API-003, API-015 (ADR-903) — the API listens on 0.0.0.0:8053 (exposed on the LAN with
+# host networking), so serve HTTPS with a self-signed certificate kept in
+# /var/lib/wrendns/api-tls/. Admins can then save stored secrets from another machine without
+# sending them in clear; health probes (/readyz, /livez, /healthz) still answer plain HTTP.
+# Replace with cert/key PEM files, or remove tls when behind a TLS reverse proxy listed in
+# trusted_proxies.
+[api]
+tls = { self_signed = true }
 
 # On an SD-card Pi, keep the query log small (or put /var/lib/wrendns on a USB SSD).
 [telemetry.qlog]

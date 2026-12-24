@@ -21,7 +21,12 @@ For real per-device use, run WrenDNS with host networking on a Pi or a Linux hos
 
 ## 1. Credentials
 
-Put two files in `secrets/`. That folder is git-ignored, and both files are mounted read-only.
+You have two options for the UniFi API key and Home Assistant token:
+
+- **Option A — files in `./secrets/` (default in `wrendns.toml`).** That folder is git-ignored and mounted read-only at `/run/secrets`. File-defined entries win and show as read-only in the web UI.
+- **Option B — stored secrets in the web UI.** Remove the `[[router]]` blocks from `wrendns.toml` and add them under **Devices → Routers** (or manage stored secrets under **Settings → Integrations & secrets**). Values are write-only and encrypted in `state.db` with `secrets.key` (mode `0600`), generated on first start inside the `wrendns-data` volume (removed by `docker compose down -v`). To keep the key outside the volume, place a `ttsk1:...` key in `secrets/secrets.key` and uncomment `WRENDNS_NODE_SECRETS_KEY_FILE` in `compose.yaml`. See [docs/secrets.md](../../docs/secrets.md).
+
+`compose.yaml` publishes port `8053` on `127.0.0.1` only (`127.0.0.1:8053:8053`), and `wrendns.toml` sets `[api] allow_secrets_over_http = true` because Docker Desktop routes `localhost:8053` through the container bridge address.
 
 | File | What | Where to get it |
 |---|---|---|
@@ -136,7 +141,7 @@ You get:
 
 To check the source and the integration against a throwaway Home Assistant without starting this bundle's services, run `deploy/ha-test/e2e.sh` (its own Compose project; see `deploy/ha-test/README.md`).
 
-`integrations/home-assistant/README.md` has example automations. When you're happy with it, copy `integrations/home-assistant/custom_components/wrendns` into your real Home Assistant's `config/custom_components/` and restart. Then use `http://<this computer's LAN address>:8053` as the address; you may need to allow port 8053 through your computer's firewall.
+`integrations/home-assistant/README.md` has example automations. When you're happy with it, copy `integrations/home-assistant/custom_components/wrendns` into your real Home Assistant's `config/custom_components/` and restart. Then change the port mapping in `compose.yaml` from `127.0.0.1:8053:8053` to `8053:8053`, replace `allow_secrets_over_http = true` in `wrendns.toml` with `tls = { self_signed = true }` (or your own certificate), use `https://<this computer's LAN address>:8053` as the address, and allow port 8053 through your computer's firewall.
 
 ## Stopping and cleaning up
 

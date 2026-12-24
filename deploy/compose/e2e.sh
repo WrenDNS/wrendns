@@ -25,15 +25,15 @@ addr = "127.0.0.1:5300"
 [[listen]]
 proto = "tcp"
 addr = "127.0.0.1:5300"
-
-[api]
-listen = "127.0.0.1:18053"
 EOF
 cat > "$WORK/compose.override.yaml" <<EOF
 services:
   wrendns:
     image: $IMAGE
     pull_policy: never
+    environment:
+      # Override [api].listen without duplicating the [api] table that wrendns.toml defines for TLS.
+      WRENDNS_API_LISTEN: "127.0.0.1:18053"
     healthcheck:
       test: ["CMD", "/usr/local/bin/wrendns", "health", "--url", "http://127.0.0.1:18053/readyz"]
       interval: 2s
@@ -46,7 +46,8 @@ if [ -n "$CMDB_IMAGE" ]; then
     pull_policy: never
     environment:
       WRENDNS_CMDB_LISTEN: 127.0.0.1:18090
-      WRENDNS_CMDB_NODE_URL: http://127.0.0.1:18053
+      WRENDNS_CMDB_NODE_URL: https://127.0.0.1:18053
+      WRENDNS_CMDB_NODE_CA: /run/secrets/wrendns-cmdb/node-ca.pem
     healthcheck:
       interval: 2s
       start_period: 5s
@@ -69,7 +70,7 @@ if [ -n "$CMDB_IMAGE" ]; then
   mkdir -p cmdb cmdb-secrets
   docker run --rm -v "$WORK:/w" busybox:1.37 chown 65532:65532 /w/cmdb
 fi
-dc up -d
+dc up -d wrendns
 echo "== waiting for healthy"
 for _ in $(seq 1 30); do
   state="$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q wrendns)")"
@@ -90,7 +91,19 @@ caps="$(docker inspect -f '{{.HostConfig.CapAdd}}' "$id")"
 [ "$caps" = "[NET_BIND_SERVICE]" ] || [ "$caps" = "[CAP_NET_BIND_SERVICE]" ] || { echo "FAIL: caps $caps"; exit 1; }
 dc exec -T wrendns wrendns auth setup-token -c /etc/wrendns/wrendns.toml >/dev/null
 
+echo "== secrets key and HTTPS API"
+sstatus="$(dc exec -T wrendns wrendns secrets status -c /etc/wrendns/wrendns.toml)"
+grep -q -- "store: ready" <<<"$sstatus" || { echo "FAIL: secrets store not ready: $sstatus"; exit 1; }
+grep -q -- "key: /var/lib/wrendns/secrets.key" <<<"$sstatus" || { echo "FAIL: secrets key not in volume: $sstatus"; exit 1; }
+ca_tmp="$(mktemp)"
+docker run --rm -v "$WORK:/w:ro" busybox:1.37 cat /w/data/api-tls/cert.pem > "$ca_tmp"
+curl -fsS --cacert "$ca_tmp" https://127.0.0.1:18053/api/v1/auth/status >/dev/null || { rm -f "$ca_tmp"; echo "FAIL: HTTPS API check"; exit 1; }
+rm -f "$ca_tmp"
+
 if [ -n "$CMDB_IMAGE" ]; then
+  docker run --rm -v "$WORK:/w" busybox:1.37 sh -c \
+    'cp /w/data/api-tls/cert.pem /w/cmdb-secrets/node-ca.pem && chown 65532:65532 /w/cmdb-secrets/node-ca.pem && chmod 0444 /w/cmdb-secrets/node-ca.pem'
+  dc up -d wrendns-cmdb
   wait_healthy() { # service
     local st=""
     for _ in $(seq 1 60); do
