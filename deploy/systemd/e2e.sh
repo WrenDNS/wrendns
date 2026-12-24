@@ -188,6 +188,15 @@ user="$(ps -o user= -C wrendns | head -1)"
 systemd-analyze security wrendns --no-pager | tail -1
 [ -f /var/lib/wrendns/setup-token ] || { fail "no setup token in the data directory"; }
 sudo -u wrendns /usr/local/bin/wrendns auth setup-token -c /etc/wrendns/wrendns.toml >/dev/null
+# REQ: OPS-014, OPS-004 (T23.14) — secrets.key created owned by wrendns (0600) and ready.
+[ -f /var/lib/wrendns/secrets.key ] || { fail "no /var/lib/wrendns/secrets.key"; }
+[ "$(stat -c '%a %U %G' /var/lib/wrendns/secrets.key)" = "600 wrendns wrendns" ] \
+  || fail "secrets.key mode/owner is $(stat -c '%a %U %G' /var/lib/wrendns/secrets.key)"
+grep -qE '^ttsk1:[A-Za-z0-9_-]{43}$' /var/lib/wrendns/secrets.key || fail "secrets.key format invalid"
+sstatus="$(sudo -u wrendns /usr/local/bin/wrendns secrets status -c /etc/wrendns/wrendns.toml)"
+grep -qF "store: ready" <<<"$sstatus" || fail "secrets store not ready: $sstatus"
+grep -qF "key: /var/lib/wrendns/secrets.key" <<<"$sstatus" || fail "secrets key path mismatch: $sstatus"
+key_hash="$(sha256sum /var/lib/wrendns/secrets.key | cut -d' ' -f1)"
 
 # REQ: OPS-904 (T43.3 AC 1) — the update helper after an install: both sockets and the timer
 # enabled and running, the sockets there, the user made, the units version recorded.
@@ -212,6 +221,7 @@ echo "== re-run upgrades in place and keeps the config"
 echo "# local edit" >> /etc/wrendns/wrendns.toml
 sh "$HERE/install.sh" --disable-resolved-stub >/dev/null
 grep -q "# local edit" /etc/wrendns/wrendns.toml || { fail "config overwritten"; }
+[ "$(sha256sum /var/lib/wrendns/secrets.key | cut -d' ' -f1)" = "$key_hash" ] || { fail "secrets.key changed on re-run"; }
 systemctl is-active --quiet wrendns
 helper_installed "re-run"
 

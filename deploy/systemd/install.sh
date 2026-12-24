@@ -693,6 +693,23 @@ fi
 "$PREFIX/bin/wrendns" config check /etc/wrendns/wrendns.toml >/dev/null \
   || die "/etc/wrendns/wrendns.toml has errors (wrendns config check /etc/wrendns/wrendns.toml)"
 
+# REQ: OPS-014, OPS-004 (T23.14, ADR-903 §3) — pre-create the node's secrets key owned by
+# wrendns (mode 0600) on a fresh install only. Never overwrite an existing key, and never
+# mint a key when state.db already exists (a missing key with stored rows must lock the store).
+install -d -m 0750 -o wrendns -g wrendns /var/lib/wrendns
+if [ ! -e /var/lib/wrendns/secrets.key ] && [ ! -e /var/lib/wrendns/state.db ]; then
+  _raw_key="$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | base64 | tr -d '\n=' | tr '+/' '-_')"
+  if [ "${#_raw_key}" -eq 43 ]; then
+    _tmp_key=/var/lib/wrendns/secrets.key.tmp
+    rm -f "$_tmp_key"
+    ( umask 077; printf 'ttsk1:%s\n' "$_raw_key" > "$_tmp_key" )
+    chown wrendns:wrendns "$_tmp_key"
+    chmod 0600 "$_tmp_key"
+    mv -f "$_tmp_key" /var/lib/wrendns/secrets.key
+  fi
+  _raw_key=
+fi
+
 UNIT=/etc/systemd/system/wrendns.service
 if [ -f "$HERE/wrendns.service" ]; then cp "$HERE/wrendns.service" "$TMP/wrendns.service"
 else fetch "$REPO_RAW/deploy/systemd/wrendns.service" "$TMP/wrendns.service"; fi
@@ -836,9 +853,13 @@ if [ "$START" = yes ]; then
     updates="sudo wrendns self-update --restart (no update helper on this machine, so the web UI
                shows this command; sudo $PREFIX/bin/wrendns update-helper install adds its Update button)"
   fi
+  _ui_scheme=http
+  if grep -qE '^[[:space:]]*tls[[:space:]]*=' /etc/wrendns/wrendns.toml 2>/dev/null; then
+    _ui_scheme=https
+  fi
   cat <<EOF
 
-  Web UI:      http://${ip:-<this machine>}:8053/
+  Web UI:      ${_ui_scheme}://${ip:-<this machine>}:8053/
   First admin: $first
   Test:        dig @${ip:-127.0.0.1} example.com
   Updates:     $updates

@@ -99,7 +99,7 @@ docker compose ps        # STATUS shows "healthy" within a minute</code></pre></
 <pre><code>dig @192.168.1.2 example.com          # an address: it resolves
 dig @192.168.1.2 doubleclick.net      # 0.0.0.0 or NXDOMAIN: the blocklist works</code></pre>
           On Windows: <code>nslookup example.com 192.168.1.2</code>.</li>
-        <li><b>Create the admin account.</b> Print the one-time setup token and open the UI at <code>http://&lt;pi&gt;:8053/</code>:
+        <li><b>Create the admin account.</b> Print the one-time setup token and open the UI at <code>https://&lt;pi&gt;:8053/</code> (accept the self-signed certificate configured in <code>wrendns.toml</code>; stored secrets are encrypted with <code>./data/secrets.key</code> or <code>WRENDNS_NODE_SECRETS_KEY_FILE</code>):
 <pre><code>docker compose exec wrendns wrendns auth setup-token</code></pre></li>
       </ol>
       <p class="muted">Updating: <code>docker compose pull &amp;&amp; docker compose up -d</code>. Editing the config: change <code>wrendns.toml</code>, then <code>docker compose kill -s HUP</code> applies it without dropping a query. On an SD card, the starter config keeps the query log for 7 days; a USB SSD is better for longer history.</p>
@@ -113,7 +113,7 @@ sudo sh install.sh                 # the latest release; --edge: builds from mai
 sudo -u wrendns wrendns auth setup-token -c /etc/wrendns/wrendns.toml</code></pre>
       <ul>
         <li>It asks first: press Enter for the recommended settings, or <b>walk me through the options</b> to pick upstreams (encrypted presets or your own server), starting blocklists (or none), the listen address, the first admin (a setup token, or a password now), and the query log's retention and privacy. Every step shows its default; Enter keeps it. Piped or automated runs (and <code>--yes</code>) ask nothing.</li>
-        <li>It creates a <code>wrendns</code> user, writes the config to <code>/etc/wrendns/wrendns.toml</code> (never overwriting yours), and keeps data in <code>/var/lib/wrendns</code>.</li>
+        <li>It creates a <code>wrendns</code> user, writes the config to <code>/etc/wrendns/wrendns.toml</code> (never overwriting yours), creates <code>/var/lib/wrendns/secrets.key</code> owned by <code>wrendns</code> (mode <code>0600</code>) on fresh installs, and keeps data in <code>/var/lib/wrendns</code>.</li>
         <li>If systemd-resolved holds port 53 (Ubuntu, some Debian setups), it offers to turn the stub listener off (<code>--disable-resolved-stub</code> does it without asking).</li>
         <li>Updates: <code>sudo wrendns self-update --restart</code> (add <code>--channel edge</code> if you installed with <code>--edge</code>). The previous binary is kept as <code>wrendns.prev</code>.</li>
         <li>Logs: <code>journalctl -u wrendns -f</code>. Reload after editing the config: <code>sudo systemctl reload wrendns</code>.</li>

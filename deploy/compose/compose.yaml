@@ -1,7 +1,7 @@
 # WrenDNS on a Raspberry Pi (or any Linux box) with Docker Compose (REQ: OPS-004, spec/08 §3.4).
 #
 #   docker compose up -d
-#   docker compose exec wrendns wrendns auth setup-token   # then open http://<pi>:8053/
+#   docker compose exec wrendns wrendns auth setup-token   # then open https://<pi>:8053/ (accept the self-signed cert)
 #
 # Host networking: queries keep the real client addresses and the neighbor table shows
 # MAC addresses, so per-device statistics and rules work. Nothing else may use port 53 on
@@ -25,11 +25,18 @@ services:
     read_only: true
     volumes:
       - ./wrendns.toml:/etc/wrendns/wrendns.toml:ro
-      # Lists, the query log, users. Docker creates ./data owned by root; when switching to the
-      # unprivileged user, first run `sudo chown -R 65532:65532 data`.
+      # Lists, the query log, users, api-tls/ (self-signed API cert), and secrets.key (generated
+      # mode 0600 on first start; keep a backup). Docker creates ./data owned by root; when
+      # switching to the unprivileged user, first run `sudo chown -R 65532:65532 data`.
       - ./data:/var/lib/wrendns
+      # Optional: keep the stored-secrets key outside ./data (mode 0600, matching the user above)
+      # and uncomment WRENDNS_NODE_SECRETS_KEY_FILE below.
+      # - ./secrets/secrets.key:/run/secrets/secrets.key:ro
     environment:
       WRENDNS_LOG: info
+      # REQ: OPS-014 (ADR-903 §3) - uncomment with the mount above to load the secrets store key
+      # from outside ./data instead of generating /var/lib/wrendns/secrets.key.
+      # WRENDNS_NODE_SECRETS_KEY_FILE: /run/secrets/secrets.key
       # REQ: API-013 (ADR-1000) - this container is on the host network, so its interfaces are the Pi's own
       # networks (VLANs); without this the Networks page treats it as a bridged container and lists none.
       WRENDNS_HOST_NETWORK: "1"
