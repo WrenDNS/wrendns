@@ -245,22 +245,32 @@ pub(crate) fn feed_reasons(quiet_ms: Option<i64>) -> Vec<HealthReason> {
 /// new devices are then not sent to the companion. One degraded reason, never a DNS one. Its words
 /// name the limit that was hit (T31.9b third review): the snapshot store, which `ring_mib` raises
 /// only above 4 (the store holds at least 4 MiB), or the tracked records, which no setting raises.
+#[cfg(test)]
 pub(crate) fn feed_full_reasons(left_out: Option<crate::cmdb::feed::LeftOut>) -> Vec<HealthReason> {
+    feed_full_reasons_with(left_out, 4, crate::cmdb::feed::MAX_TRACKED)
+}
+
+/// REQ: DSC-918 (T38.10) — [`feed_full_reasons`] using the active feed's snapshot floor (4 or
+/// 8 MiB) and tracked-record cap (16,384 or 20,480).
+pub(crate) fn feed_full_reasons_with(
+    left_out: Option<crate::cmdb::feed::LeftOut>,
+    snapshot_floor_mib: u32,
+    max_tracked: usize,
+) -> Vec<HealthReason> {
     let Some(l) = left_out.filter(|l| l.total() > 0) else {
         return Vec::new();
     };
     let mut why: Vec<String> = Vec::new();
     if l.room > 0 {
         why.push(format!(
-            "{} for want of room in the snapshot store (it holds `[cmdb_feed] ring_mib` and at least 4 MiB, so only a `ring_mib` above 4 adds room)",
+            "{} for want of room in the snapshot store (it holds `[cmdb_feed] ring_mib` and at least {snapshot_floor_mib} MiB, so only a `ring_mib` above {snapshot_floor_mib} adds room)",
             l.room
         ));
     }
     if l.tracked > 0 {
         why.push(format!(
-            "{} because the producer already tracks the most records it keeps ({}; no setting raises it: fewer sources or smaller networks do)",
+            "{} because the producer already tracks the most records it keeps ({max_tracked}; no setting raises it: fewer sources or smaller networks do)",
             l.tracked,
-            crate::cmdb::feed::MAX_TRACKED
         ));
     }
     vec![reason(

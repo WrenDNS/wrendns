@@ -32,4 +32,6 @@ mod tests_manual;
 #[cfg(test)]
 mod tests_property;
 pub(crate) mod thread;
+#[cfg(test)]
+mod topology_tests;
 pub(crate) mod view;

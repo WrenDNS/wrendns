@@ -134,6 +134,12 @@ pub(crate) struct Runtime {
     cache: ArcSwap<Option<Arc<wrendns_cache::Cache>>>,
     /// REQ: DSC-925 (T44.7) - read-only handle to the running inventory snapshot.
     inventory: ArcSwap<Option<Arc<ArcSwap<super::inventory::Inventory>>>>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — true while discovery and `[cmdb_feed] enabled` are on.
+    topology_feed: Arc<AtomicBool>,
+    /// Shared Wi-Fi client MAC set refreshed from the inventory for `wifi_mac_count`.
+    wifi_macs: Arc<ArcSwap<std::collections::HashSet<super::snmp_tables::Mac>>>,
+    /// Shared UniFi infrastructure MAC set published by UniFi `stat/device` reads.
+    unifi_infra_macs: Arc<ArcSwap<std::collections::HashSet<super::snmp_tables::Mac>>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -161,6 +167,9 @@ impl Default for Runtime {
             )),
             cache: ArcSwap::from_pointee(None),
             inventory: ArcSwap::from_pointee(None),
+            topology_feed: Arc::new(AtomicBool::new(false)),
+            wifi_macs: Arc::new(ArcSwap::from_pointee(std::collections::HashSet::new())),
+            unifi_infra_macs: Arc::new(ArcSwap::from_pointee(std::collections::HashSet::new())),
         }
     }
 }
@@ -285,6 +294,11 @@ impl Runtime {
         *applied = generation;
         let me = own.me();
         let want = gate::should_run(&cfg.discovery, me) && cfg.telemetry.qlog.privacy_level < 2;
+        // REQ: DSC-918 (ADR-1131 point 2, T38.10) — update topology_feed on every reload before the
+        // `r.section == cfg.discovery` early return so toggling `[cmdb_feed] enabled` takes effect
+        // without restarting the inventory thread.
+        self.topology_feed
+            .store(want && cfg.cmdb_feed.enabled, Ordering::Relaxed);
         let designated = gate::designated(&cfg.discovery, me);
         self.header.store(Arc::new(Header {
             enabled: cfg.discovery.enabled,
@@ -323,6 +337,9 @@ impl Runtime {
         let snmp = (!ctx.agents.is_empty()).then(|| SnmpSetup {
             ctx: Arc::clone(&ctx),
             board: Arc::clone(&self.agents),
+            topology_feed: Arc::clone(&self.topology_feed),
+            wifi_macs: Arc::clone(&self.wifi_macs),
+            unifi_infra_macs: Arc::clone(&self.unifi_infra_macs),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let providers = Providers {
@@ -343,6 +360,7 @@ impl Runtime {
             workers_stop: Arc::clone(&stop),
             snmp,
             cmdb: (**self.cmdb.load()).clone(),
+            wifi_macs: Some(Arc::clone(&self.wifi_macs)),
             local_names: Some(Arc::clone(&self.local_names)),
             cache: (**self.cache.load()).clone(),
             reads: shared.map(|share| super::reads::ReadsInput {
@@ -351,6 +369,9 @@ impl Runtime {
                 cfg: super::reads::ReadsConfig::of(&cfg.discovery),
                 status: Arc::clone(&self.reads),
                 resolver: None,
+                topology_feed: Some(Arc::clone(&self.topology_feed)),
+                wifi_macs: Some(Arc::clone(&self.wifi_macs)),
+                unifi_infra_macs: Some(Arc::clone(&self.unifi_infra_macs)),
             }),
         };
         match thread::spawn(data_dir.to_path_buf(), providers) {
@@ -372,6 +393,7 @@ impl Runtime {
 
     /// Stops the inventory, if it runs (shutdown).
     pub(crate) fn stop(&self) {
+        self.topology_feed.store(false, Ordering::Relaxed);
         self.inventory.store(Arc::new(None));
         self.agents.clear();
         self.test_ctx.store(Arc::new(None));

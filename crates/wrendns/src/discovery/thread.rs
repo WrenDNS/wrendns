@@ -6,6 +6,7 @@
 //!
 //! `[discovery]` is the switch that starts this thread on the designated node, and it is off by default.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use crate::devices::Leases;
 use super::inventory::{Inventory, Source};
 use super::poller::{self, AgentsBoard, PollOutput, PollerCtx};
 use super::reads::{Reader, ReadsInput};
+use super::snmp_tables::Mac;
 use super::sources::{Ipv4Subnet, ifindex_names, lease_observations, neighbour_observations};
 use super::store;
 use super::supervisor::{self, Board, Requests, Spec};
@@ -40,6 +42,9 @@ pub(crate) const SYS_NET: &str = "/sys/class/net";
 pub(crate) struct SnmpSetup {
     pub(crate) ctx: Arc<PollerCtx>,
     pub(crate) board: Arc<AgentsBoard>,
+    pub(crate) topology_feed: Arc<AtomicBool>,
+    pub(crate) wifi_macs: Arc<ArcSwap<HashSet<Mac>>>,
+    pub(crate) unifi_infra_macs: Arc<ArcSwap<HashSet<Mac>>>,
 }
 
 /// The sources the thread reads. A `None` view is not read.
@@ -72,6 +77,8 @@ pub(crate) struct Providers {
     pub(crate) reads: Option<ReadsInput>,
     /// REQ: DSC-902 (T31.2) — the CMDB sink: each SNMP poll is pushed there as a batch.
     pub(crate) cmdb: Option<Arc<crate::cmdb::inbox::SinkSlot>>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — shared Wi-Fi client MAC set refreshed from inventory.
+    pub(crate) wifi_macs: Option<Arc<ArcSwap<HashSet<Mac>>>>,
     /// REQ: DSC-925 (T44.0) - the configured local names by address, refreshed at each reload
     /// (`None`: not read).
     pub(crate) local_names: Option<Arc<ArcSwap<super::local_names::LocalNames>>>,
@@ -177,11 +184,25 @@ async fn run(
                 Arc::clone(board),
                 tx,
                 Arc::clone(&providers.workers_stop),
+                Arc::clone(&snmp.topology_feed),
+                Arc::clone(&snmp.wifi_macs),
+                Arc::clone(&snmp.unifi_infra_macs),
             ));
             Some(rx)
         }
         _ => None,
     };
+    let refresh_wifi = |inv: &Inventory| {
+        if let Some(slot) = &providers.wifi_macs {
+            let wifi: HashSet<Mac> = inv
+                .entries()
+                .filter(|e| e.ap.is_some())
+                .filter_map(|e| e.mac().map(Mac))
+                .collect();
+            slot.store(Arc::new(wifi));
+        }
+    };
+    refresh_wifi(&inv);
     let mut next_poll = 0u64;
     let mut last_write = unix_now();
     // REQ: DSC-009 - the extra reads run as tasks of this thread's runtime; none runs on the
@@ -194,13 +215,16 @@ async fn run(
             while let Ok(out) = rx.try_recv() {
                 let report = inv.apply(&out.observations, now);
                 tracing::debug!(agent = %out.agent, merged = report.merged, "inventory: SNMP poll merged");
-                // REQ: DSC-902 (T31.2) — the same poll, as the CMDB snmp:<agent> source.
+                // REQ: DSC-902 (T31.2), DSC-918 (T38.10) — the same poll, as the CMDB snmp:<agent> source.
                 if let Some(s) = providers.cmdb.as_ref().filter(|s| s.listening()) {
-                    s.push(crate::cmdb::adapters::batch_from_observations(
-                        &out.observations,
-                        crate::cmdb::model::SourceId::named("snmp", &out.agent),
-                        i64::try_from(now).unwrap_or(i64::MAX),
-                    ));
+                    s.push(
+                        crate::cmdb::adapters::batch_from_observations_with_topology(
+                            &out.observations,
+                            out.topology.as_ref(),
+                            crate::cmdb::model::SourceId::named("snmp", &out.agent),
+                            i64::try_from(now).unwrap_or(i64::MAX),
+                        ),
+                    );
                 }
                 publish |= report.merged > 0;
             }
@@ -220,6 +244,7 @@ async fn run(
         }
         // Readers get a copy only when something changed; an unchanged poll publishes nothing.
         if publish && inv.is_dirty() {
+            refresh_wifi(&inv);
             shared.store(Arc::new(inv.clone()));
         }
         // The fast-write request stays until a save has cleared the dirty flag, so a request

@@ -40,6 +40,7 @@ test.afterEach(() => {
 });
 
 test.afterAll(async () => {
+  await page.request.delete('/api/v1/discovery-settings/default', { headers: h() }).catch(() => {});
   await page.request.delete('/api/v1/cmdb-feed-settings/default', { headers: h() }).catch(() => {});
   await page.request.delete('/api/v1/cmdb-settings/default', { headers: h() }).catch(() => {});
   await page.request.delete(`/api/v1/users/${OPERATOR.user}`, { headers: h() }).catch(() => {});
@@ -224,5 +225,99 @@ test('dsc_918 the companion card exports the CMDB; the route serves an admin and
     await asCompanion.close();
     const tokens = (await (await page.request.get('/api/v1/tokens')).json()).items as { id: string; name: string }[];
     for (const t of tokens.filter((x) => x.name.startsWith('cmdb-export'))) await page.request.delete(`/api/v1/tokens/${t.id}`, { headers: h() });
+  }
+});
+
+// REQ: DSC-918 (T38.10, ADR-1131 points 2-3) — the "What the topology sends" help topic opens from
+// the feed card's topology indicator and states the numeric port IDs and 4 MiB default ring.
+test('dsc_918 topology help topic opens from the companion card', async () => {
+  await page.goto('/#/');
+  await page.goto('/#/settings?tab=companions');
+  await expect(card().getByTestId('cmdb-feed-topology')).toBeVisible({ timeout: 30_000 });
+  await card().getByTestId('cmdb-feed-topology').getByRole('button', { name: 'Help: What the topology sends' }).click();
+  const panel = page.getByTestId('help-panel');
+  await expect(panel).toContainText('if<index>');
+  await expect(panel).toContainText('port<idx>');
+  await expect(panel).toContainText('4 MiB');
+  await page.keyboard.press('Escape');
+});
+
+// REQ: DSC-918 (T38.10) — with topology on in status and ring_mib unset, the card shows port
+// counts, room/cap left-out counts, expandable last complete batches, and the 4 MiB default.
+test('dsc_918 topology status shows port counts, room/cap counts, batches, and 4 MiB default', async () => {
+  const putFeed = await page.request.put('/api/v1/cmdb-feed-settings/default', { headers: h(), data: { enabled: true } });
+  expect(putFeed.status(), await putFeed.text()).toBeLessThan(300);
+  await page.route('**/api/v1/observations/status', (route) =>
+    route.fulfill({
+      json: {
+        enabled: true, running: true, producer: 'node-a', epoch: '0123456789abcdef',
+        floor: 0, head: 42, ring_bytes: 1024, ring_capacity_bytes: 4 << 20, ring_entries: 12,
+        dropped: 0, records: 40, snapshot_bytes: 2048, snapshot_capacity_bytes: 8 << 20,
+        refused: 0, untracked: 3, schemas: ['wrendns.observation/1'], window_secs: 3600,
+        started_unix_ms: 1800000000000, last_pull_unix_ms: null, pulls: 0, pullers: [],
+        privacy_level: 0, refused_here: false,
+        topology: true, default_ring_mib: 4, port_records: 12, max_tracked: 20480,
+        left_out_room: 2, left_out_tracked: 1,
+        batches: [{ source: 'snmp:sw1', batch_seq: 4, end_cursor: '0123456789abcdef.42', at_unix_ms: 1800000000000 }],
+      },
+    }),
+  );
+  try {
+    await page.goto('/#/');
+    await page.goto('/#/settings?tab=companions');
+    const status = card().getByTestId('cmdb-feed-status');
+    await expect(status).toContainText('12 ports', { timeout: 30_000 });
+    await expect(status).toContainText('room: 2, cap: 1');
+    await expect(card().getByTestId('cmdb-feed-topology')).toContainText('Topology on');
+    const batches = card().getByTestId('cmdb-feed-batches');
+    await expect(batches).toBeVisible();
+    await batches.locator('summary').click();
+    await expect(batches).toContainText('snmp:sw1');
+    await expect(batches).toContainText('#4');
+    await expect(batches).toContainText('0123456789abcdef.42');
+    const editor = card().getByTestId('editor-cmdb_feed');
+    await expect(editor.getByTestId('entry-row')).toContainText('4 MiB');
+    await editor.getByRole('button', { name: 'Edit' }).click();
+    await expect(page.getByRole('spinbutton', { name: 'Memory for unread observations (MiB)', exact: true })).toHaveAttribute('placeholder', '4');
+    await page.keyboard.press('Escape');
+  } finally {
+    await page.unroute('**/api/v1/observations/status');
+  }
+});
+
+// REQ: DSC-918 (T38.10, A1 AC 6) — enabling discovery and the feed together switches topology on
+// live with the 4 MiB ring, 8 MiB snapshot floor, and 20,480 tracked record cap.
+test('dsc_918 enabling discovery and feed together turns topology on with 4 MiB defaults', async () => {
+  const putDisc = await page.request.put('/api/v1/discovery-settings/default', { headers: h(), data: { enabled: true } });
+  expect(putDisc.status(), await putDisc.text()).toBeLessThan(300);
+  const putFeed = await page.request.put('/api/v1/cmdb-feed-settings/default', { headers: h(), data: { enabled: true } });
+  expect(putFeed.status(), await putFeed.text()).toBeLessThan(300);
+  try {
+    await expect
+      .poll(
+        async () => {
+          const st = (await (await page.request.get('/api/v1/observations/status')).json()) as { topology?: boolean };
+          return st.topology === true;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+    const st = (await (await page.request.get('/api/v1/observations/status')).json()) as {
+      topology: boolean;
+      default_ring_mib: number;
+      ring_capacity_bytes: number;
+      snapshot_capacity_bytes: number;
+      max_tracked: number;
+    };
+    expect(st.default_ring_mib).toBe(4);
+    expect(st.ring_capacity_bytes).toBe(4 << 20);
+    expect(st.snapshot_capacity_bytes).toBe(8 << 20);
+    expect(st.max_tracked).toBe(20480);
+    await page.goto('/#/');
+    await page.goto('/#/settings?tab=companions');
+    await expect(card().getByTestId('cmdb-feed-topology')).toContainText('Topology on', { timeout: 30_000 });
+    await expect(card().getByTestId('cmdb-feed-status')).toContainText('4.0 MiB');
+  } finally {
+    await page.request.delete('/api/v1/discovery-settings/default', { headers: h() }).catch(() => {});
   }
 });

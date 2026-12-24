@@ -9,7 +9,7 @@
 //! record. A table the agent did not answer when probed is skipped until the next test.
 //! Everything here runs off the DNS path, and a failure only shows on the board and in the logs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +33,7 @@ use super::snmp_job::{
 use super::snmp_tables::{self, Context, InfraSet, Interpreted, Mac, PARTS, parts_of};
 use super::sources::Ipv4Subnet;
 use super::supervisor::{Board as WorkerBoard, Reply, Request, Requests};
+use super::topology::TopologyFacts;
 use super::worker::Job;
 
 /// Polls that failed in a row before an agent is `failing` (degraded health).
@@ -207,6 +208,8 @@ fn cred_error_text(e: &CredError) -> String {
 pub(crate) struct PollOutput {
     pub(crate) agent: String,
     pub(crate) observations: Vec<Observation>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — bounded topology facts when collected.
+    pub(crate) topology: Option<TopologyFacts>,
 }
 
 /// The capability record, as kept.
@@ -250,6 +253,8 @@ struct Inner {
     agents: BTreeMap<String, AgentState>,
     /// The MACs of each agent's own interfaces (for the uplink rule).
     own_macs: BTreeMap<String, Vec<Mac>>,
+    /// The SNMP sysName reported by each agent (lowercased, for the uplink rule).
+    sys_names: BTreeMap<String, String>,
 }
 
 /// The agents' board: the poller and the Test button write it, and the API and the metrics read it.
@@ -281,6 +286,7 @@ impl AgentsBoard {
         let mut g = self.lock();
         let old = std::mem::take(&mut g.agents);
         g.own_macs.clear();
+        g.sys_names.clear();
         for a in agents {
             let name = a.name.as_str().to_owned();
             let last_test = old.get(&name).and_then(|o| o.last_test);
@@ -304,6 +310,7 @@ impl AgentsBoard {
         let mut g = self.lock();
         g.agents.clear();
         g.own_macs.clear();
+        g.sys_names.clear();
         self.publish(&g);
     }
 
@@ -405,10 +412,16 @@ impl AgentsBoard {
         result: &SnmpResult,
         counts: Interpreted,
         own_macs: Vec<Mac>,
+        sys_name: Option<String>,
         now: u64,
     ) {
         let mut g = self.lock();
         g.own_macs.insert(name.to_owned(), own_macs);
+        if let Some(sn) = sys_name {
+            g.sys_names.insert(name.to_owned(), sn.to_ascii_lowercase());
+        } else {
+            g.sys_names.remove(name);
+        }
         let Some(s) = g.agents.get_mut(name) else {
             return;
         };
@@ -452,13 +465,15 @@ impl AgentsBoard {
         self.publish(&g);
     }
 
-    /// What the uplink rule counts as infrastructure: the agents' own MACs and names.
+    /// What the uplink rule counts as infrastructure: the agents' own MACs, names, and sysNames.
     pub(crate) fn infra(&self) -> InfraSet {
         let g = self.lock();
+        let mut names: HashSet<String> = g.agents.keys().map(|n| n.to_ascii_lowercase()).collect();
+        names.extend(g.sys_names.values().cloned());
         InfraSet {
             macs: g.own_macs.values().flatten().copied().collect(),
-            names: g.agents.keys().map(|n| n.to_ascii_lowercase()).collect(),
-            unifi_macs: std::collections::HashSet::default(),
+            names,
+            unifi_macs: HashSet::default(),
         }
     }
 }
@@ -649,12 +664,16 @@ pub(crate) async fn run_job(
 }
 
 /// One poll of one agent, end to end. The observations go to `out`; the board is updated.
+#[allow(clippy::too_many_arguments)]
 async fn poll_agent(
     ctx: &PollerCtx,
     agent: &SnmpAgent,
     board: &AgentsBoard,
     requests: &Requests,
     out: &mpsc::Sender<PollOutput>,
+    topology_feed: Option<&AtomicBool>,
+    wifi_macs: Option<&ArcSwap<HashSet<Mac>>>,
+    unifi_infra_macs: Option<&ArcSwap<HashSet<Mac>>>,
 ) {
     let name = agent.name.as_str();
     let now = unix_now();
@@ -700,12 +719,25 @@ async fn poll_agent(
         board.record_failure(name, &why, false, at);
         return;
     }
-    let infra = board.infra();
+    let mut infra = board.infra();
+    if let Some(slot) = unifi_infra_macs {
+        infra.unifi_macs.clone_from(&slot.load());
+    }
+    let collect_topology = topology_feed.is_some_and(|f| f.load(Ordering::Relaxed));
+    let wifi_set = if collect_topology {
+        wifi_macs
+            .map(|slot| (**slot.load()).clone())
+            .unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
     let cx = Context {
         agent: name,
         subnets: &ctx.subnets,
         infra: &infra,
         now: at,
+        collect_topology,
+        wifi_macs: &wifi_set,
     };
     let interpreted = snmp_tables::interpret(&reply.rows, &cx);
     board.record_success(
@@ -713,12 +745,14 @@ async fn poll_agent(
         &result,
         interpreted.counts.clone(),
         interpreted.own_macs,
+        interpreted.sys_name,
         at,
     );
     let _ = out
         .send(PollOutput {
             agent: name.to_owned(),
             observations: interpreted.observations,
+            topology: interpreted.topology,
         })
         .await;
 }
@@ -726,6 +760,7 @@ async fn poll_agent(
 /// REQ: DSC-004 - runs the poller until `stop` is set: each agent when it is due, one at a time
 /// (the worker takes one job at a time), the first polls staggered so the agents don't all start
 /// at once. While the SNMP worker is down an agent waits and no failure is counted.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     ctx: Arc<PollerCtx>,
     board: Arc<AgentsBoard>,
@@ -733,6 +768,9 @@ pub(crate) async fn run(
     workers: WorkerBoard,
     out: mpsc::Sender<PollOutput>,
     stop: Arc<AtomicBool>,
+    topology_feed: Arc<AtomicBool>,
+    wifi_macs: Arc<ArcSwap<HashSet<Mac>>>,
+    unifi_infra_macs: Arc<ArcSwap<HashSet<Mac>>>,
 ) {
     let start = unix_now();
     let mut due: BTreeMap<String, u64> = BTreeMap::new();
@@ -760,7 +798,17 @@ pub(crate) async fn run(
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         }
-        poll_agent(&ctx, agent, &board, &requests, &out).await;
+        poll_agent(
+            &ctx,
+            agent,
+            &board,
+            &requests,
+            &out,
+            Some(&topology_feed),
+            Some(&wifi_macs),
+            Some(&unifi_infra_macs),
+        )
+        .await;
         due.insert(
             agent.name.as_str().to_owned(),
             unix_now().saturating_add(u64::from(agent.interval_secs)),

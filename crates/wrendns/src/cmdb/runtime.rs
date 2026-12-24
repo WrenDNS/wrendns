@@ -46,8 +46,8 @@ struct Running {
     section: CmdbConfig,
     /// The CMDB itself runs (not only the feed).
     cmdb: bool,
-    /// The feed's section and privacy level while the producer runs.
-    feed: Option<(CmdbFeedConfig, u8)>,
+    /// The feed's section, privacy level, and topology flag while the producer runs.
+    feed: Option<(CmdbFeedConfig, u8, bool)>,
 }
 
 /// The CMDB's runtime on this node.
@@ -68,6 +68,8 @@ pub(crate) struct Runtime {
     feed: Arc<Feed>,
     /// `[cmdb_feed] enabled`, for the status of a node that does not produce.
     feed_enabled: std::sync::atomic::AtomicBool,
+    /// `[discovery] enabled`, for `default_ring_mib` in the feed status.
+    discovery_enabled: std::sync::atomic::AtomicBool,
     /// REQ: DSC-918 (T31.9c) - the export's identity prefix and whether it is the node's name: the
     /// feed's, so the companion's crosswalk matches what it pulls (set with each apply).
     export_node: ArcSwap<(String, bool)>,
@@ -93,6 +95,7 @@ impl Default for Runtime {
             running: Mutex::new(None),
             feed: Arc::new(Feed::default()),
             feed_enabled: std::sync::atomic::AtomicBool::new(false),
+            discovery_enabled: std::sync::atomic::AtomicBool::new(false),
             export_node: ArcSwap::from_pointee((String::new(), false)),
             generation: AtomicU64::new(0),
             applied: Mutex::new(0),
@@ -169,11 +172,14 @@ impl Runtime {
         // REQ: DSC-918 (ADR-1005 section 12) - never at privacy level 2 and above (a validation
         // error, so a loaded configuration cannot ask for it; checked again here).
         let level = cfg.telemetry.qlog.privacy_level;
+        let topology = cfg.discovery.enabled && cfg.cmdb_feed.enabled && level < 2;
         let want_feed = (cfg.cmdb_feed.enabled && designated && level < 2)
-            .then(|| (cfg.cmdb_feed.clone(), level));
+            .then(|| (cfg.cmdb_feed.clone(), level, topology));
         let want = want_cmdb || want_feed.is_some();
         self.feed_enabled
             .store(cfg.cmdb_feed.enabled, Ordering::Relaxed);
+        self.discovery_enabled
+            .store(cfg.discovery.enabled, Ordering::Relaxed);
         self.header.store(Arc::new(Header {
             enabled: cfg.cmdb.enabled,
             designated,
@@ -204,10 +210,15 @@ impl Runtime {
         }
         let inbox = Arc::new(Inbox::default());
         let node = crate::http::node_name(cfg);
-        let feed_args = want_feed.as_ref().map(|(f, level)| {
+        let feed_args = want_feed.as_ref().map(|(f, level, topology)| {
             // A new epoch: the companion's cursor of the old one answers 410 and it takes a
             // snapshot (design section 3.3).
-            self.feed.start(&own.node_id, f.ring_mib, *level);
+            self.feed.start_with_topology(
+                &own.node_id,
+                f.effective_ring_mib(*topology),
+                *level,
+                *topology,
+            );
             thread::FeedArgs {
                 feed: Arc::clone(&self.feed),
                 prefix: feeds.prefix.clone().unwrap_or_else(|| node.clone()),
@@ -313,8 +324,11 @@ impl Runtime {
     /// REQ: DSC-918 - the feed's status as this node sees it.
     pub(crate) fn feed_status(&self) -> wrendns_api::observations_api::ObservationStatus {
         let level = u8::try_from(self.level.load(Ordering::Relaxed)).unwrap_or(u8::MAX);
-        self.feed
-            .status(self.feed_enabled.load(Ordering::Relaxed), level)
+        self.feed.status_with_discovery(
+            self.feed_enabled.load(Ordering::Relaxed),
+            level,
+            self.discovery_enabled.load(Ordering::Relaxed),
+        )
     }
 
     /// The privacy level names are shown at.

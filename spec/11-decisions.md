@@ -8092,3 +8092,17 @@ REQ: DSC-918, DSC-920, DSC-004, DSC-015.
 **Consequences.** Closes ADR-977 point 5's residual against a compromised CA-holding replica forging guarded assertions or relayed confirms. Zero new runtime dependencies, zero hot-path changes, N−1 rolling upgrade compatibility, and a small Cluster-page fingerprint line with help topic `cluster-assertion-key`.
 
 REQ: API-902, CLU-001, CLU-010.
+
+## ADR-1164 — Observation-feed `ring_mib` optionality, bulk port `raw` omission, and `sysName` uplink matching (Proposed 2026-12-24; DSC-918, DSC-004, DSC-001, DSC-015, API-901; GitHub issue 259; M38, T38.10; implements ADR-1131 points 1–3)
+
+**Context.** Implementing T38.10 (network topology facts on the observation feed, `docs/design/network-topology.md` milestone A1) surfaced three conservative implementation choices not fixed verbatim by ADR-1131: (1) changing `[cmdb_feed] ring_mib` from a static default `2` to `4` while `[discovery]` and `[cmdb_feed]` are both on without breaking N−1 rolling upgrades (`CLU-010`), (2) fitting 4,096 changed port records inside the default 4 MiB ring between two 60 s pulls (A1 AC 9), and (3) identifying SNMP-polled infrastructure peers by `sysName` and marking `is_infra` in `port_macs`.
+
+**Decision (Proposed).**
+1. **`CmdbFeedConfig::ring_mib` is `Option<u32>`.** Omitted from serialized configuration when `None` (`skip_serializing_if = "Option::is_none"`), so older cluster members keep their existing default `2`. `effective_ring_mib(topology)` returns `4` when discovery and the feed are both on (`privacy_level < 2`) and `2` otherwise; `ObservationStatus.default_ring_mib` reports the active default to the Settings UI. Explicit values remain bounded to `1..=16`.
+2. **Bulk port attributes live in `attrs` only.** On `RecKind::Port` observations, `port_macs` and `neighbours` are omitted from `o.raw` (they remain in `o.attrs`, validated identically at privacy level 1). This removes duplication inside the encoded JSON so 4,096 changed port records fit within the 4 MiB ring and 8 MiB snapshot floor without drops or 410s (A1 AC 9).
+3. **`is_infra` validation, `sysName` matching, and `scoped_port_key`.** `port_macs[].is_infra` is added to `CLEAR_ATTRS` with boolean validation. `AgentsBoard` retains each agent's `sysName` (lowercased) alongside configured agent names and UniFi infrastructure MACs for uplink/infra checks. Port record IDs (`source_record_id`) and `ConnectedTo` `parent.source_record_id` pass through `scoped_port_key`, which keeps the trailing port segment clear at level 1 only when `is_port_id` matches `if<u32>` or `port<u32>`.
+
+**Consequences.** Zero new runtime dependencies, zero hot-path changes, N−1 rolling-upgrade compatibility preserved when `ring_mib` is unset, A1 AC 1–9 and A3 Node AC 4–5 pass cleanly. Note: the `wrendns` binary and `ui/dist` deltas are reported on the PR; full memory-gate profiling with discovery on remains T38.16.
+
+REQ: DSC-918, DSC-004, DSC-001, DSC-015, API-901.
+

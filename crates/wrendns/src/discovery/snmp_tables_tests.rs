@@ -53,12 +53,17 @@ fn subnets() -> Vec<Ipv4Subnet> {
         .collect()
 }
 
+static EMPTY_WIFI: std::sync::LazyLock<std::collections::HashSet<Mac>> =
+    std::sync::LazyLock::new(std::collections::HashSet::new);
+
 fn cx<'a>(agent: &'a str, subnets: &'a [Ipv4Subnet], infra: &'a InfraSet) -> Context<'a> {
     Context {
         agent,
         subnets,
         infra,
         now: NOW,
+        collect_topology: false,
+        wifi_macs: &EMPTY_WIFI,
     }
 }
 
@@ -75,8 +80,8 @@ fn find<'a>(o: &'a Outcome, mac: &str) -> Vec<&'a Observation> {
 
 /// REQ: DSC-004 (`dsc_004_bridge_ports_per_vlan`) — a forwarding entry's FDB ID is mapped to a VLAN
 /// ID through the VLAN table (here FDB 2 is VLAN 10 and FDB 3 is VLAN 20: an FDB ID is not a VLAN
-/// ID), and its bridge port is mapped to an interface and its name. Without the VLAN table the VLAN
-/// is left unknown, never guessed from the FDB ID.
+/// ID), and its bridge port is mapped to an interface index (`if<index>`). Without the VLAN table
+/// the VLAN is left unknown, never guessed from the FDB ID.
 #[test]
 fn dsc_004_bridge_ports_per_vlan() {
     let rows = rows_of(SWITCH, &ALL);
@@ -88,12 +93,12 @@ fn dsc_004_bridge_ports_per_vlan() {
     assert_eq!(a[0].vlan, Some(10), "FDB 2 is VLAN 10");
     assert_eq!(
         a[0].port.as_deref(),
-        Some("sw1 3"),
-        "port 3, named by ifName"
+        Some("sw1 if3"),
+        "port 3, identified by ifIndex"
     );
     let b = find(&o, "3c:22:fb:01:00:3c");
     assert_eq!(b[0].vlan, Some(20), "FDB 3 is VLAN 20");
-    assert_eq!(b[0].port.as_deref(), Some("sw1 9"));
+    assert_eq!(b[0].port.as_deref(), Some("sw1 if9"));
     assert_eq!(
         o.counts.fdb_located,
         4 + 2,
@@ -108,7 +113,7 @@ fn dsc_004_bridge_ports_per_vlan() {
         .collect();
     let o = interpret(&no_vlans, &cx("sw1", &sn, &infra));
     assert_eq!(find(&o, "3c:22:fb:01:00:01")[0].vlan, None);
-    // Without dot1dBasePortIfIndex the port is named by its number.
+    // Without dot1dBasePortIfIndex the port is named by its bridge port number (`port<idx>`).
     let no_ports: Vec<Row> = rows
         .iter()
         .filter(|r| !matches!(r, Row::PortIf { .. }))
@@ -117,7 +122,7 @@ fn dsc_004_bridge_ports_per_vlan() {
     let o = interpret(&no_ports, &cx("sw1", &sn, &infra));
     assert_eq!(
         find(&o, "3c:22:fb:01:00:01")[0].port.as_deref(),
-        Some("sw1 port 3")
+        Some("sw1 port3")
     );
 }
 
@@ -230,9 +235,13 @@ fn dsc_004_lldp_neighbors() {
         .map(|i| Row::Lldp {
             port: 7,
             chassis: Some(Mac([0x02 + 8, 0, 0, 0, 0, i])),
+            chassis_addr: None,
+            chassis_name: String::new(),
             port_id: "x".into(),
+            port_id_subtype: None,
             port_desc: String::new(),
             sys_name: format!("n{i}"),
+            man_addr: None,
         })
         .collect();
     let o = interpret(&many, &cx("sw", &[], &infra));
@@ -331,7 +340,7 @@ fn dsc_004_gateway_and_switch_merge_into_one_device() {
     assert_eq!(cur.source, Source::SnmpArp);
     assert!(e.snmp_eligible());
     assert_eq!(e.vlan, Some(10));
-    assert_eq!(e.port.as_deref(), Some("sw1 3"));
+    assert_eq!(e.port.as_deref(), Some("sw1 if3"));
     assert!(e.sources & Source::SnmpArp.bit() != 0);
     assert!(
         e.sources & Source::Snmp.bit() != 0,
@@ -484,8 +493,10 @@ fn dsc_920_stack_without_serial_falls_back_to_lldp_local_chassis_mac() {
                 index: 1,
                 name: "gi1/0/1".into(),
                 descr: String::new(),
+                alias: String::new(),
                 oper: Some(1),
                 mac: Some(chassis_mac),
+                speed_mbps: None,
             },
             Row::Own {
                 ip: "10.0.10.20".parse().unwrap(),
@@ -496,12 +507,14 @@ fn dsc_920_stack_without_serial_falls_back_to_lldp_local_chassis_mac() {
                 class: 11,
                 contained_in: 0,
                 serial: stack_serial.into(),
+                model: String::new(),
             },
             Row::Entity {
                 index: 2,
                 class: 3,
                 contained_in: 1,
                 serial: "MEM2410A001".into(),
+                model: String::new(),
             },
             Row::LldpLocChassis { mac: chassis_mac },
         ]
@@ -562,12 +575,14 @@ fn dsc_920_multi_chassis_without_stack_entity_and_cycles_are_safe() {
             class: 3,
             contained_in: 2,
             serial: "CHASSIS0001".into(),
+            model: String::new(),
         },
         Row::Entity {
             index: 2,
             class: 3,
             contained_in: 1,
             serial: "CHASSIS0002".into(),
+            model: String::new(),
         },
         Row::LldpLocChassis {
             mac: Mac([0x94, 0x60, 0xd5, 0xee, 0x00, 0x01]),

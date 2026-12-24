@@ -126,6 +126,10 @@ pub(crate) struct Record {
     /// REQ: DSC-918, DSC-920 (T31.9d) - ranked serials (e.g. SNMP ENTITY-MIB). Only the observation
     /// feed reads it; `cmdb.db` stores no copy (keeping `clean()` string-array rules unchanged).
     pub(crate) serials: Vec<wrendns_observation::Serial>,
+    /// REQ: DSC-918 (T38.10, ADR-1131 point 2) - all MACs owned by an infrastructure device (feed-only).
+    pub(crate) macs: Vec<String>,
+    /// REQ: DSC-918 (T38.10, A1 AC 7) - marks an infrastructure device so it never gets a client `parent`.
+    pub(crate) is_infra: bool,
 }
 
 impl Record {
@@ -138,6 +142,8 @@ impl Record {
             seen,
             name_kind: None,
             serials: Vec::new(),
+            macs: Vec::new(),
+            is_infra: false,
         }
     }
 
@@ -159,6 +165,18 @@ impl Record {
     /// Sets a number attribute.
     pub(crate) fn num(&mut self, name: &str, value: i64) -> &mut Self {
         self.attrs.insert(name.to_owned(), Value::from(value));
+        self
+    }
+
+    /// Sets a boolean attribute.
+    pub(crate) fn bool_val(&mut self, name: &str, value: bool) -> &mut Self {
+        self.attrs.insert(name.to_owned(), Value::Bool(value));
+        self
+    }
+
+    /// Sets an arbitrary JSON attribute value (feed-only structured attributes like `port_macs`).
+    pub(crate) fn val(&mut self, name: &str, value: Value) -> &mut Self {
+        self.attrs.insert(name.to_owned(), value);
         self
     }
 

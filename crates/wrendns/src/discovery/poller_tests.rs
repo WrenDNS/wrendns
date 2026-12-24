@@ -147,6 +147,7 @@ fn dsc_014_agent_state_follows_its_polls() {
         &SnmpResult::default(),
         Interpreted::default(),
         vec![],
+        None,
         300,
     );
     let a = state(&board);
@@ -276,7 +277,7 @@ async fn dsc_004_a_poll_goes_from_queue_to_board_to_inventory() {
     // The gateway first, so its interface MACs are known when the switch's uplinks are decided.
     for name in ["gateway", "sw1"] {
         let agent = ctx.agent(name).unwrap();
-        poll_agent(&ctx, agent, &board, &requests, &tx).await;
+        poll_agent(&ctx, agent, &board, &requests, &tx, None, None, None).await;
     }
     worker.abort();
     let gw = rx.recv().await.unwrap();
@@ -345,7 +346,7 @@ async fn dsc_004_failed_polls_merge_nothing() {
     let (tx, mut rx) = mpsc::channel::<PollOutput>(8);
     let agent = ctx.agent("gateway").unwrap();
     std::fs::remove_file(dir.path().join("comm")).unwrap();
-    poll_agent(&ctx, agent, &board, &requests, &tx).await;
+    poll_agent(&ctx, agent, &board, &requests, &tx, None, None, None).await;
     assert_eq!(board.snapshot()[0].state, "skipped");
     assert!(requests.lock().unwrap().is_empty(), "nothing was queued");
     // The worker answers that the poll could not finish.
@@ -360,7 +361,7 @@ async fn dsc_004_failed_polls_merge_nothing() {
         },
         rows: Vec::new(),
     });
-    poll_agent(&ctx, agent, &board, &requests, &tx).await;
+    poll_agent(&ctx, agent, &board, &requests, &tx, None, None, None).await;
     worker.abort();
     let a = &board.snapshot()[0];
     assert_eq!(a.state, "error");
@@ -509,6 +510,9 @@ fn dsc_004_arp_bindings_expire_after_twice_the_interval() {
         snmp: Some(SnmpSetup {
             ctx,
             board: Arc::new(AgentsBoard::default()),
+            topology_feed: Arc::new(AtomicBool::new(false)),
+            wifi_macs: Arc::new(ArcSwap::from_pointee(HashSet::new())),
+            unifi_infra_macs: Arc::new(ArcSwap::from_pointee(HashSet::new())),
         }),
         ..Providers::default()
     };
@@ -574,6 +578,7 @@ fn dsc_014_agent_metrics_name_each_agent_and_table() {
         &result,
         Interpreted::default(),
         vec![],
+        None,
         1_800_000_000,
     );
     let mut w = wrendns_telemetry::prom::PromWriter::new();

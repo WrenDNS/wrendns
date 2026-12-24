@@ -170,6 +170,16 @@ pub(crate) fn records_from_observations(
             if let Some(hn) = &h.hostname {
                 r.text("hostname", hn.clone());
             }
+            // REQ: DSC-918 (T38.10, ADR-1131 point 2) — transient Wi-Fi and ARP location hints.
+            r.opt_text("ap_mac", h.ap_mac.clone());
+            r.opt_text("ssid", h.ssid.clone());
+            r.opt_text("band", h.band.clone());
+            if let Some(owner) = &h.arp_owner {
+                r.text("arp_owner", scoped(source, owner));
+            }
+            if let Some(ifi) = h.arp_if_index {
+                r.num("arp_if_index", i64::from(ifi));
+            }
             if let Some((owner, raw)) = &h.port_ref {
                 let owner = scoped(source, owner);
                 r.text("attached_owner", owner.clone());
@@ -269,7 +279,184 @@ pub(crate) fn batch_from_observations(
     origin: SourceId,
     now: i64,
 ) -> SourceBatch {
-    let records = records_from_observations(obs, &origin.key(), now);
+    batch_from_observations_with_topology(obs, None, origin, now)
+}
+
+/// REQ: DSC-918 (T38.10, ADR-1131 points 2-3) — observations plus bounded topology facts
+/// (`DeviceFact` and `PortFact`) as one complete batch under `origin`.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn batch_from_observations_with_topology(
+    obs: &[Observation],
+    topology: Option<&crate::discovery::topology::TopologyFacts>,
+    origin: SourceId,
+    now: i64,
+) -> SourceBatch {
+    let source = origin.key();
+    let mut records = records_from_observations(obs, &source, now);
+    if let Some(topo) = topology {
+        use crate::discovery::topology::fmt_mac;
+        use serde_json::{Map, Value};
+
+        let mut devices: BTreeMap<String, Record> = BTreeMap::new();
+        let mut ports: BTreeMap<String, Record> = BTreeMap::new();
+        let mut dev_key_to_rec_key: HashMap<String, String> = HashMap::new();
+        for r in records.drain(..) {
+            match r.kind {
+                RecKind::Port => {
+                    ports.insert(r.key.clone(), r);
+                }
+                RecKind::Device => {
+                    if let Some(dk) = r.attrs.get("device_key").and_then(Value::as_str) {
+                        dev_key_to_rec_key.insert(dk.to_owned(), r.key.clone());
+                    }
+                    devices.insert(r.key.clone(), r);
+                }
+                _ => {
+                    devices.insert(r.key.clone(), r);
+                }
+            }
+        }
+        for d in &topo.devices {
+            let scoped_dk = scoped(&source, &d.device_key);
+            let rec_key = dev_key_to_rec_key
+                .get(&scoped_dk)
+                .cloned()
+                .or_else(|| {
+                    d.primary_mac
+                        .map(fmt_mac)
+                        .filter(|k| devices.contains_key(k))
+                })
+                .unwrap_or_else(|| {
+                    d.primary_mac
+                        .map_or_else(|| format!("dev:{}", d.device_key), fmt_mac)
+                });
+            let r = devices
+                .entry(rec_key.clone())
+                .or_insert_with(|| Record::new(&source, &rec_key, RecKind::Device, now));
+            // REQ: DSC-918 (A1 AC 7) — infrastructure devices never carry a client `parent`.
+            r.is_infra = true;
+            r.attrs.remove("attached_owner");
+            r.attrs.remove("attached_port");
+            r.text("device_key", scoped_dk.clone());
+            dev_key_to_rec_key.insert(scoped_dk, rec_key);
+            if let Some(pm) = d.primary_mac {
+                let pm_str = fmt_mac(pm);
+                r.text("mac", pm_str.clone());
+                if !r.macs.contains(&pm_str) {
+                    r.macs.push(pm_str);
+                }
+            }
+            for m in &d.macs {
+                let ms = fmt_mac(*m);
+                if !r.macs.contains(&ms) {
+                    r.macs.push(ms);
+                }
+            }
+            r.macs.sort();
+            r.macs.dedup();
+            r.opt_text("sys_name", d.sys_name.clone());
+            if !d.bssids.is_empty() {
+                let mut bssids: Vec<String> = d.bssids.iter().copied().map(fmt_mac).collect();
+                bssids.sort();
+                bssids.dedup();
+                r.list("bssids", bssids);
+            }
+            r.opt_text("model", d.model.clone());
+            r.opt_text("role", d.role.clone());
+            if !d.addresses.is_empty() {
+                let mut have: Vec<String> = match r.attrs.get("addresses") {
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let extra: Vec<String> = d.addresses.iter().map(ToString::to_string).collect();
+                merge_list(&mut have, &extra);
+                have.sort();
+                r.list("addresses", have);
+            }
+        }
+        // Drop any stub client-location port record only if replaced; overwrite with full PortFact.
+        for p in &topo.ports {
+            let owner = scoped(&source, &p.device_key);
+            let norm = norm_port(&p.port_id).unwrap_or_else(|| p.port_id.clone());
+            let pk = format!("{owner}|{norm}");
+            let mut rec = Record::new(&source, &pk, RecKind::Port, now);
+            rec.text("owner", owner)
+                .text("port_id", p.port_id.clone())
+                .bool_val("wan", p.wan)
+                .bool_val("uplink", p.uplink)
+                .num("mac_count", i64::from(p.mac_count))
+                .num("wifi_mac_count", i64::from(p.wifi_mac_count));
+            if let Some(ifi) = p.if_index {
+                rec.num("if_index", i64::from(ifi));
+            }
+            rec.opt_text("if_name", p.if_name.clone());
+            rec.opt_text("alias", p.alias.clone());
+            rec.opt_text("mac", p.mac.map(fmt_mac));
+            rec.opt_text("oper", p.oper.map(str::to_owned));
+            if let Some(sp) = p.speed_mbps {
+                rec.num("speed_mbps", i64::try_from(sp).unwrap_or(i64::MAX));
+            }
+            rec.opt_text("uplink_reason", p.uplink_reason.map(str::to_owned));
+            if !p.port_macs.is_empty() {
+                let items: Vec<Value> = p
+                    .port_macs
+                    .iter()
+                    .map(|pm| {
+                        let mut m = Map::new();
+                        m.insert("mac".to_owned(), Value::String(fmt_mac(pm.mac)));
+                        if !pm.vlans.is_empty() {
+                            m.insert(
+                                "vlans".to_owned(),
+                                Value::Array(pm.vlans.iter().copied().map(Value::from).collect()),
+                            );
+                        }
+                        m.insert("randomised".to_owned(), Value::Bool(pm.randomised));
+                        m.insert("is_infra".to_owned(), Value::Bool(pm.is_infra));
+                        Value::Object(m)
+                    })
+                    .collect();
+                rec.val("port_macs", Value::Array(items));
+            }
+            if !p.neighbours.is_empty() {
+                let items: Vec<Value> = p
+                    .neighbours
+                    .iter()
+                    .map(|nf| {
+                        let mut m = Map::new();
+                        if let Some(mac) = nf.mac {
+                            m.insert("mac".to_owned(), Value::String(fmt_mac(mac)));
+                        }
+                        if let Some(ip) = nf.address {
+                            m.insert("address".to_owned(), Value::String(ip.to_string()));
+                        }
+                        if let Some(cn) = &nf.chassis_name {
+                            m.insert("chassis_name".to_owned(), Value::String(cn.clone()));
+                        }
+                        if let Some(sn) = &nf.sys_name {
+                            m.insert("sys_name".to_owned(), Value::String(sn.clone()));
+                        }
+                        if let Some(rp) = &nf.remote_port {
+                            m.insert("remote_port".to_owned(), Value::String(rp.clone()));
+                        }
+                        if let Some(sub) = nf.remote_port_subtype {
+                            m.insert("remote_port_subtype".to_owned(), Value::from(sub));
+                        }
+                        if let Some(al) = &nf.alias {
+                            m.insert("alias".to_owned(), Value::String(al.clone()));
+                        }
+                        Value::Object(m)
+                    })
+                    .collect();
+                rec.val("neighbours", Value::Array(items));
+            }
+            ports.insert(pk, rec);
+        }
+        records = devices.into_values().collect();
+        records.extend(ports.into_values());
+    }
     SourceBatch::new(origin, records, true, now)
 }
 

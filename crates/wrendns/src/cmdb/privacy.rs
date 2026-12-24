@@ -90,6 +90,11 @@ pub(crate) const NAME_ATTRS: &[&str] = &[
     "network",
     "domain",
     "hostName",
+    // REQ: DSC-918 (T38.10, design section 2.5) — device- and user-supplied topology names.
+    "sys_name",
+    "if_name",
+    "chassis_name",
+    "ssid",
 ];
 
 /// The attribute keys that are not a name, exactly as written: identifiers a device, a router or
@@ -138,6 +143,26 @@ pub(crate) const CLEAR_ATTRS: &[&str] = &[
     "raw_truncated",
     "serial_refused",
     "app_version",
+    // REQ: DSC-918 (T38.10, design section 2.5) — validated topology facts.
+    "bssids",
+    "if_index",
+    "oper",
+    "speed_mbps",
+    "wan",
+    "uplink",
+    "uplink_reason",
+    "mac_count",
+    "wifi_mac_count",
+    "port_macs",
+    "vlans",
+    "is_infra",
+    "neighbours",
+    "remote_port",
+    "remote_port_subtype",
+    "ap_mac",
+    "band",
+    "arp_owner",
+    "arp_if_index",
 ];
 
 /// Raw-record keys that are not secret though their name holds `key`: the ones the adapters emit
@@ -288,6 +313,36 @@ pub(crate) fn scoped_value(own: &SourceId, value: &str, level: u8) -> String {
     match own_tail(own, value) {
         Some(t) => format!("{}|{t}", source_label(own, level)),
         None => super::view::shown(value, level),
+    }
+}
+
+/// REQ: DSC-918 (T38.10, ADR-1131 point 3, design section 2.5) — numeric-only port identifier:
+/// `if<u32>` or `port<u32>`, ASCII digits only, 1..=10 digits, parsing as `u32`.
+pub(crate) fn is_port_id(s: &str) -> bool {
+    let Some(digits) = s.strip_prefix("if").or_else(|| s.strip_prefix("port")) else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.len() <= 10
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u32>().is_ok()
+}
+
+/// REQ: DSC-918 (T38.10, A3 Node AC 5) — scopes a port record key (`<source>|<device>|<port>`)
+/// at level 1: the source label is shown, the device id stays, and the port segment stays clear
+/// only when [`is_port_id`] accepts it (otherwise the port segment is hashed).
+pub(crate) fn scoped_port_key(own: &SourceId, value: &str, level: u8) -> String {
+    if level == 0 {
+        return value.to_owned();
+    }
+    let Some(rest) = own_tail(own, value) else {
+        return super::view::shown(value, level);
+    };
+    let label = source_label(own, level);
+    match rest.rsplit_once('|') {
+        Some((dev, port)) if is_port_id(port) => format!("{label}|{dev}|{port}"),
+        Some((dev, port)) => format!("{label}|{dev}|{}", super::view::shown(port, level)),
+        None => format!("{label}|{rest}"),
     }
 }
 
@@ -607,10 +662,48 @@ fn only(v: &mut Value, ok: fn(&str) -> bool, rec: &Rec<'_>, level: u8) {
     }
 }
 
-/// REQ: DSC-906, DSC-918 (T31.9b fifth and sixth reviews) - a clear key's value: the record rules,
-/// and only what its class allows (an address, a gateway or a CIDR must be one, at any depth; a
-/// VLAN a number; a device key, an owner or an attached owner a value scoped by the record's own
-/// source); anything else is hashed.
+fn is_oper(s: &str) -> bool {
+    matches!(
+        s,
+        "up" | "down" | "testing" | "unknown" | "dormant" | "not_present" | "lower_layer_down"
+    )
+}
+
+fn is_uplink_reason(s: &str) -> bool {
+    matches!(s, "mac_count" | "lldp_infra" | "unifi_uplink")
+}
+
+fn is_band(s: &str) -> bool {
+    matches!(s, "2.4ghz" | "5ghz" | "6ghz")
+}
+
+fn only_numbers(v: &mut Value, rec: &Rec<'_>, level: u8) {
+    match v {
+        Value::Number(_) => {}
+        Value::Array(a) => a.iter_mut().for_each(|x| only_numbers(x, rec, level)),
+        Value::Object(o) => hide_in(o, rec, false, level),
+        _ => hash_all(v, level),
+    }
+}
+
+fn only_remote_port(v: &mut Value, rec: &Rec<'_>, level: u8) {
+    match v {
+        Value::String(s) => {
+            if !(is_mac(s) || is_ip(s)) {
+                *s = super::view::shown(&s.trim().to_ascii_lowercase(), level);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| only_remote_port(x, rec, level)),
+        Value::Object(o) => hide_in(o, rec, false, level),
+        _ => {}
+    }
+}
+
+/// REQ: DSC-906, DSC-918 (T31.9b fifth and sixth reviews, T38.10) - a clear key's value: the record
+/// rules, and only what its class allows (an address, a gateway, a CIDR, a MAC or a port ID must
+/// match its shape, at any depth; numbers, booleans and closed word lists likewise; a device key,
+/// an owner, an attached owner or an arp owner a value scoped by the record's own source); anything
+/// else is hashed.
 fn clear_value(k: &str, v: &mut Value, rec: &Rec<'_>, top: bool, level: u8) {
     match (k, &mut *v) {
         ("key", Value::String(s)) if top => *s = super::view::shown_key(rec.own, s, level),
@@ -620,21 +713,44 @@ fn clear_value(k: &str, v: &mut Value, rec: &Rec<'_>, top: bool, level: u8) {
         ("address", x) => only(x, is_address, rec, level),
         ("addresses" | "gateway", x) => only(x, is_ip, rec, level),
         ("cidr", x) => only(x, is_cidr, rec, level),
-        // REQ: DSC-918 (T31.9b seventh review) - a MAC must be one, at any depth.
-        ("mac", x) => only(x, is_mac, rec, level),
-        ("vlan" | "vlan_id", x) => {
+        // REQ: DSC-918 (T31.9b seventh review, T38.10) - a MAC (or BSSID / AP MAC) must be one.
+        ("mac" | "bssids" | "ap_mac", x) => only(x, is_mac, rec, level),
+        ("port_id" | "attached_port", x) => only(x, is_port_id, rec, level),
+        (
+            "vlan"
+            | "vlan_id"
+            | "if_index"
+            | "speed_mbps"
+            | "mac_count"
+            | "wifi_mac_count"
+            | "arp_if_index"
+            | "remote_port_subtype",
+            x,
+        ) => {
             if !x.is_number() {
                 hash_all(x, level);
             }
         }
-        ("device_key" | "owner" | "attached_owner", Value::String(s)) => {
+        ("vlans", x) => only_numbers(x, rec, level),
+        ("wan" | "uplink" | "randomised" | "is_infra", x) => {
+            if !x.is_boolean() {
+                hash_all(x, level);
+            }
+        }
+        ("oper", x) => only(x, is_oper, rec, level),
+        ("uplink_reason", x) => only(x, is_uplink_reason, rec, level),
+        ("band", x) => only(x, is_band, rec, level),
+        ("remote_port", x) => only_remote_port(x, rec, level),
+        ("device_key" | "owner" | "attached_owner" | "arp_owner", Value::String(s)) => {
             *s = scoped_value(rec.own, s, level);
         }
         // REQ: DSC-918 (owner decision 2026-12-01; T31.9b ninth review) - a listener's node is the
         // node's configured name: shown as every place shows it ([`node_label`]); a `node` that is
         // not text is hashed whole.
         ("node", Value::String(s)) => *s = node_label(s, level),
-        ("device_key" | "owner" | "attached_owner" | "node", x) => hash_all(x, level),
+        ("device_key" | "owner" | "attached_owner" | "arp_owner" | "node", x) => {
+            hash_all(x, level);
+        }
         _ => hide_inside(v, rec, level),
     }
 }

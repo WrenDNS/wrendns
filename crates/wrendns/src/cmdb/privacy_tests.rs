@@ -14,8 +14,9 @@ use wrendns_config::SnmpTable;
 
 use super::*;
 use crate::cmdb::adapters::{
-    NetRow, NodeRow, WorkloadRow, batch_from_observations, from_cluster, from_config,
-    from_dhcp_leases, from_lease_view, from_networks, from_queries, from_workloads,
+    NetRow, NodeRow, WorkloadRow, batch_from_observations, batch_from_observations_with_topology,
+    from_cluster, from_config, from_dhcp_leases, from_lease_view, from_networks, from_queries,
+    from_workloads,
 };
 use crate::cmdb::feed::{Ctx, Feed, Producer};
 use crate::cmdb::model::{Record, SourceBatch, SourceId, kind_of};
@@ -40,17 +41,19 @@ fn keys_in(v: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// The SNMP poller's observations of the two walk fixtures (a switch with LLDP and a gateway).
-fn snmp_observations() -> Vec<InvObs> {
+/// The SNMP poller's observations and topology facts of the walk fixtures (switch, stack, gateway).
+fn snmp_observations() -> (Vec<InvObs>, Vec<crate::discovery::topology::TopologyFacts>) {
     use crate::discovery::snmp_fixtures::{Clock, FakeMib, GATEWAY, STACKED_SWITCH, SWITCH};
     use crate::discovery::snmp_job::{AuthSpec, Secret, SnmpRequest};
-    use crate::discovery::snmp_tables::{Context, InfraSet, interpret};
+    use crate::discovery::snmp_tables::{Context, InfraSet, Mac, interpret};
     let subnets: Vec<crate::discovery::sources::Ipv4Subnet> = ["10.0.10.0/24", "192.168.20.0/24"]
         .iter()
         .filter_map(|s| crate::discovery::sources::Ipv4Subnet::parse(s))
         .collect();
     let infra = InfraSet::default();
+    let wifi: std::collections::HashSet<Mac> = std::collections::HashSet::new();
     let mut out = Vec::new();
+    let mut topos = Vec::new();
     for (agent, walk) in [
         ("core-switch", SWITCH),
         ("stack-switch", STACKED_SWITCH),
@@ -80,41 +83,66 @@ fn snmp_observations() -> Vec<InvObs> {
             subnets: &subnets,
             infra: &infra,
             now: NOW,
+            collect_topology: true,
+            wifi_macs: &wifi,
         };
-        out.extend(interpret(&rows, &cx).observations);
+        let interpreted = interpret(&rows, &cx);
+        out.extend(interpreted.observations);
+        if let Some(t) = interpreted.topology {
+            topos.push(t);
+        }
     }
-    out
+    (out, topos)
 }
 
-/// UniFi's three reads: its own devices (with ports, LLDP and a serial), the clients' fields
-/// (a wired port, an access point, a VLAN and the network's name) and the history.
-fn unifi_observations() -> (Vec<InvObs>, Vec<InvObs>, Vec<InvObs>) {
-    use crate::discovery::reads::{all_users, client_fields, devices};
+/// UniFi's three reads with topology enabled: its own devices (with ports, LLDP, serial, BSSIDs),
+/// the clients' fields (wired port, AP, AP MAC, SSID, band, VLAN, network) and the history.
+fn unifi_observations() -> (
+    Vec<InvObs>,
+    Option<crate::discovery::topology::TopologyFacts>,
+    Vec<InvObs>,
+    Vec<InvObs>,
+) {
+    use crate::discovery::reads::{all_users, client_fields_with_topology, devices_with_topology};
     let answer = json!({ "data": [
         {
             "_id": "64ab", "mac": "aa:bb:cc:00:00:01", "ip": "192.168.1.2", "name": "office-switch",
             "type": "usw", "serial": "SN-12345678", "model": "USW-24", "version": "7.1.2",
+            "ethernet_table": [ { "mac": "aa:bb:cc:00:00:11" } ],
             "uplink": { "port_idx": 24 },
-            "lldp_table": [ { "chassis_id": "aa:bb:cc:00:00:09", "chassis_name": "gateway", "port_id": "eth3", "local_port_idx": 24 } ],
-            "port_table": [ { "port_idx": 3, "mac_table": [ { "mac": "02:00:00:00:00:01", "vlan": 20, "age": 30 } ] } ],
+            "lldp_table": [ { "chassis_id": "aa:bb:cc:00:00:09", "chassis_name": "gateway", "port_id": "eth3", "port_descr": "uplink-desc", "local_port_idx": 24 } ],
+            "port_table": [
+                { "port_idx": 3, "ifname": "eth2", "name": "Desk", "up": true, "speed": 1000, "mac": "aa:bb:cc:00:00:13", "mac_table": [ { "mac": "02:00:00:00:00:01", "vlan": 20, "age": 30 } ] },
+                { "port_idx": 1, "is_wan": true, "up": true, "speed": 2500 },
+            ],
         },
-        { "mac": "aa:bb:cc:00:00:02", "ip": "192.168.1.3", "name": "lounge-ap", "type": "uap" },
+        {
+            "mac": "aa:bb:cc:00:00:02", "ip": "192.168.1.3", "name": "lounge-ap", "type": "uap",
+            "vap_table": [ { "bssid": "aa:bb:cc:00:00:22" } ],
+        },
     ]});
-    let dev = devices(&answer, "udm", NOW);
+    let empty_infra = std::collections::HashSet::new();
+    let empty_wifi = std::collections::HashSet::new();
+    let dev = devices_with_topology(&answer, "udm", NOW, true, &empty_infra, &empty_wifi);
     let sta = json!({ "data": [
         { "mac": "02:00:00:00:00:01", "is_wired": true, "sw_mac": "aa:bb:cc:00:00:01", "sw_port": 4, "vlan": 20, "network": "IoT" },
-        { "mac": "02:00:00:00:00:02", "is_wired": false, "ap_mac": "aa:bb:cc:00:00:02", "network": "Default" },
+        { "mac": "02:00:00:00:00:02", "is_wired": false, "ap_mac": "aa:bb:cc:00:00:02", "essid": "HomeWiFi", "radio": "na", "network": "Default" },
     ]});
     let users = json!({ "data": [
         { "mac": "02:00:00:00:00:02", "first_seen": 1234, "last_ip": "192.168.1.40", "last_seen": NOW, "name": "tablet" },
     ]});
-    let fields = client_fields(&sta, Some(&users), &dev.device_names, NOW);
+    let fields = client_fields_with_topology(&sta, Some(&users), &dev.device_names, NOW, true);
     let history = all_users(&users, "udm", NOW, 720);
-    (dev.observations, fields.observations, history.observations)
+    (
+        dev.observations,
+        dev.topology,
+        fields.observations,
+        history.observations,
+    )
 }
 
 /// An inventory observation with every field the adapter reads set, for the fields no parser
-/// sets today (a hint's host name).
+/// sets today (a hint's host name and transient topology hints).
 fn every_field() -> InvObs {
     let mut o = InvObs::new(Source::Router, NOW);
     o.mac = Some([0xaa, 0xbb, 0xcc, 0, 0, 0x42]);
@@ -136,6 +164,11 @@ fn every_field() -> InvObs {
         firmware: Some("f".into()),
         hostname: Some("h".into()),
         port_ref: Some(("k".into(), "port1".into())),
+        ap_mac: Some("aa:bb:cc:00:00:02".into()),
+        ssid: Some("HomeWiFi".into()),
+        band: Some("5ghz".into()),
+        arp_owner: Some("gw".into()),
+        arp_if_index: Some(1),
     }));
     o
 }
@@ -146,14 +179,22 @@ fn every_field() -> InvObs {
 /// queries and the workloads.
 fn every_batch() -> Vec<SourceBatch> {
     let mut out = Vec::new();
-    out.push(batch_from_observations(
-        &snmp_observations(),
+    let (snmp_obs, snmp_topos) = snmp_observations();
+    let mut merged_snmp = crate::discovery::topology::TopologyFacts::default();
+    for t in snmp_topos {
+        merged_snmp.devices.extend(t.devices);
+        merged_snmp.ports.extend(t.ports);
+    }
+    out.push(batch_from_observations_with_topology(
+        &snmp_obs,
+        Some(&merged_snmp),
         SourceId::named("snmp", "core"),
         AT,
     ));
-    let (dev, fields, history) = unifi_observations();
-    out.push(batch_from_observations(
+    let (dev, dev_topo, fields, history) = unifi_observations();
+    out.push(batch_from_observations_with_topology(
         &dev,
+        dev_topo.as_ref(),
         SourceId::test("unifi:udm#devices"),
         AT,
     ));
@@ -524,6 +565,8 @@ fn literals_in(code: &str) -> BTreeSet<String> {
         ".text(",
         ".list(",
         ".num(",
+        ".bool_val(",
+        ".val(",
         ".opt_text(",
         "attrs.insert(",
         "attrs.entry(",
@@ -548,6 +591,7 @@ const FIXTURE_ADAPTERS: &[&str] = &[
     "from_lease_view",
     "from_dhcp_leases",
     "batch_from_observations",
+    "batch_from_observations_with_topology",
     "from_config",
     "from_cluster",
     "from_networks",
@@ -1239,4 +1283,116 @@ fn dsc_918_ops_008_dhcp_feed_source_privacy_levels() {
         p1_text.contains("192.0.2.111"),
         "address stays clear at level 1: {p1_text}"
     );
+}
+
+/// REQ: DSC-918 (T38.10, design section 2.5) — every topology validator keeps only exact
+/// legal shapes clear at level 1 and hashes malformed values (plus drops nested secrets).
+#[test]
+fn dsc_918_topology_validators_hash_bad_shapes() {
+    let _key = crate::privacy::test_key_lock();
+    let snmp = SourceId::named("snmp", "sw1");
+    assert!(is_port_id("if1"));
+    assert!(is_port_id("if4294967295"));
+    assert!(is_port_id("port12"));
+    for bad in [
+        "",
+        "if",
+        "port",
+        "if01a",
+        "if4294967296",
+        "Gi1/0/1",
+        "port 3",
+        "CANARY-PORT",
+        "3",
+    ] {
+        assert!(!is_port_id(bad), "{bad}");
+    }
+    assert_eq!(
+        scoped_port_key(&snmp, "snmp:sw1|sw1|if3", 1),
+        format!("snmp:{}|sw1|if3", crate::cmdb::view::shown("sw1", 1))
+    );
+    let hashed_port = scoped_port_key(&snmp, "snmp:sw1|sw1|CANARY-PORT", 1);
+    assert!(!hashed_port.contains("CANARY-PORT"), "{hashed_port}");
+    assert_eq!(
+        hashed_port,
+        format!(
+            "snmp:{}|sw1|{}",
+            crate::cmdb::view::shown("sw1", 1),
+            crate::cmdb::view::shown("CANARY-PORT", 1)
+        )
+    );
+
+    let mut m = json!({
+        "port_id": "CANARY-Gi1/0/3",
+        "attached_port": "port3",
+        "bssids": ["aa:bb:cc:00:00:01", "CANARY-BSSID"],
+        "ap_mac": "CANARY-APMAC",
+        "if_index": "CANARY-IF",
+        "speed_mbps": "CANARY-SPEED",
+        "mac_count": 3,
+        "wifi_mac_count": "CANARY-WIFI",
+        "vlans": [10, "CANARY-VLAN"],
+        "wan": "CANARY-WAN",
+        "uplink": true,
+        "randomised": "CANARY-RAND",
+        "is_infra": "CANARY-INFRA",
+        "oper": ["up", "CANARY-OPER"],
+        "uplink_reason": ["lldp_infra", "CANARY-REASON"],
+        "band": ["5ghz", "CANARY-BAND"],
+        "arp_owner": "snmp:sw1|sw1",
+        "arp_if_index": "CANARY-ARPIF",
+        "remote_port_subtype": "CANARY-SUB",
+        "sys_name": "CANARY-SYS",
+        "if_name": "CANARY-IFNAME",
+        "chassis_name": "CANARY-CHASSIS",
+        "alias": "CANARY-ALIAS",
+        "ssid": "CANARY-SSID",
+        "port_macs": [{
+            "mac": "02:00:00:00:00:09",
+            "vlans": [20, "CANARY-PVLAN"],
+            "randomised": true,
+            "is_infra": false,
+            "CANARY-EXTRA": "CANARY-VAL",
+            "secret_token": "CANARY-SECRET"
+        }],
+        "neighbours": [{
+            "mac": "aa:bb:cc:00:00:02",
+            "address": "192.0.2.5",
+            "chassis_name": "CANARY-N-CH",
+            "sys_name": "CANARY-N-SYS",
+            "alias": "CANARY-N-AL",
+            "remote_port": "  CANARY-RP  ",
+            "remote_port_subtype": 5
+        }, {
+            "remote_port": "aa:bb:cc:00:00:03"
+        }, {
+            "remote_port": "192.0.2.9"
+        }],
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    hide(&mut m, &snmp, "snmp:sw1|sw1|if3", 1);
+    let dumped = Value::Object(m.clone()).to_string();
+    assert!(!dumped.contains("CANARY"), "{dumped}");
+    assert_eq!(m["attached_port"], "port3");
+    assert_eq!(m["bssids"][0], "aa:bb:cc:00:00:01");
+    assert_eq!(m["mac_count"], 3);
+    assert_eq!(m["vlans"][0], 10);
+    assert_eq!(m["uplink"], true);
+    assert_eq!(m["oper"][0], "up");
+    assert_eq!(m["uplink_reason"][0], "lldp_infra");
+    assert_eq!(m["band"][0], "5ghz");
+    assert_eq!(
+        m["arp_owner"],
+        format!("snmp:{}|sw1", crate::cmdb::view::shown("sw1", 1)).as_str()
+    );
+    assert_eq!(
+        m["neighbours"][0]["remote_port"],
+        crate::cmdb::view::shown("canary-rp", 1).as_str(),
+        "non-MAC/IP remote_port is trimmed and lower-cased before hashing"
+    );
+    assert_eq!(m["neighbours"][1]["remote_port"], "aa:bb:cc:00:00:03");
+    assert_eq!(m["neighbours"][2]["remote_port"], "192.0.2.9");
+    assert!(m["port_macs"][0].get("secret_token").is_none());
 }

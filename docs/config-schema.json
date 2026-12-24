@@ -1919,10 +1919,12 @@
           "default": false
         },
         "ring_mib": {
-          "description": "The memory the producer keeps unread observations in, in MiB (1 to 16). When it is full\nthe oldest go and the companion takes a snapshot. Nothing is written to disk.",
-          "type": "integer",
+          "description": "The memory the producer keeps unread observations in, in MiB (1 to 16). When omitted, it\ndefaults to 4 MiB while discovery and the feed are both on (ADR-1131 point 2) and 2 MiB\notherwise. When it is full the oldest go and the companion takes a snapshot. Nothing is\nwritten to disk.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint32",
-          "default": 2,
           "minimum": 0
         }
       },

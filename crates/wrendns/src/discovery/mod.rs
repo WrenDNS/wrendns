@@ -37,4 +37,5 @@ pub(crate) mod sources;
 pub(crate) mod store;
 pub(crate) mod supervisor;
 pub(crate) mod thread;
+pub(crate) mod topology;
 pub(crate) mod worker;
