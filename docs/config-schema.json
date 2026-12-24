@@ -834,6 +834,15 @@
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
+        "quiet_after_hours": {
+          "description": "REQ: DSC-919 (T31.10b, ADR-1118 point 2) — `device_quiet`: hours without seeing any\nmatcher or key of a configured device before alerting (default 24, 1 to 720).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "threshold": {
           "description": "`servfail_rate`: the percentage of queries (default 5).",
           "type": [
@@ -1004,6 +1013,11 @@
           "description": "REQ: OBS-020 (T47.1, ADR-1161) — a private network DNS server answered externally but failed\nits local-name query twice in a row (one alert per node and server).",
           "type": "string",
           "const": "dns_local"
+        },
+        {
+          "description": "REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — a configured registry device none\nof whose matchers or keys has been seen for `quiet_after_hours` (default 24, 1 to 720).\nOff at privacy level 1 and above; runs on the primary with no companion required.",
+          "type": "string",
+          "const": "device_quiet"
         }
       ]
     },

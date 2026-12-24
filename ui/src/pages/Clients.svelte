@@ -446,6 +446,8 @@
                     <div class="muted small" data-testid="name-origin">
                       {nameOriginLine(c)}<HelpButton id="device-name-origin" />
                     </div>
+                    <!-- REQ: DSC-919 (T31.10b) — when any matcher or key of this device was last seen (omitted at privacy level 1+). -->
+                    {#if c.lastSeenAt}<div class="muted small" data-testid="device-last-seen">Last seen {ago(c.lastSeenAt)}</div>{/if}
                     <!-- REQ: DSC-919 (T42.1) — the device's ID, with a copy button; a file device without `id` gets the line that keeps it. -->
                     {#if c.id}
                       <div class="muted small" data-testid="device-id">

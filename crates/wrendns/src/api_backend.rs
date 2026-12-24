@@ -2930,6 +2930,16 @@ impl Backend for ApiBackend {
                         .as_str()
                         .to_owned(),
                 );
+                // REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — last seen on the
+                // primary/standalone node, omitted at privacy level 1 and above.
+                info.last_seen_at = if level == 0 {
+                    self.src
+                        .device_last_seen
+                        .merged_last_seen(&crate::device_last_seen::device_key(c))
+                        .and_then(|t| i64::try_from(t).ok())
+                } else {
+                    None
+                };
                 // ADR-050 — a device without its own groups takes its network's.
                 let (effective, from) = effective_groups(clients, c);
                 info.effective_groups = effective;
@@ -2946,6 +2956,11 @@ impl Backend for ApiBackend {
                 info
             })
             .collect()
+    }
+
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — strictly this node's own observations.
+    fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
+        self.src.device_last_seen.local_snapshot()
     }
 
     // REQ: DSC-919, API-909 (T42.1) - the device a registry ID names, from the configuration in
@@ -6875,6 +6890,7 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String], level: u8) 
         }),
         owner_hidden: level > 0 && c.owner.is_some(),
         cmdb_hint: None,
+        last_seen_at: None,
     }
 }
 
@@ -9671,6 +9687,14 @@ pub(crate) fn plan_override(
                 "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
             )
         })?;
+        // REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — device_quiet rules wait until
+        // every cluster member announces `device_quiet`.
+        crate::upgrade_gate::enforce_device_quiet(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+                )
+            })?;
     }
     let after = match w.kind {
         ManagedKind::Upstream => named_json(&merged.upstream, &name),

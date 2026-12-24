@@ -141,11 +141,15 @@ pub enum Feature {
     /// (`if_counters`, `etherlike`, `host_resources`, `entity_sensor`) in
     /// `[[discovery.snmp_agent]].tables`: older members reject unknown `SnmpTable` variants.
     SnmpHealthTables,
+    /// REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — the `device_quiet` alert rule
+    /// condition and `quiet_after_hours` field: older members reject unknown `AlertWhen` variants
+    /// and fields.
+    DeviceQuiet,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 32] = [
+    pub const ALL: [Feature; 33] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -178,6 +182,7 @@ impl Feature {
         Self::NetworkDnsChecks,
         Self::PerNodeAssertionKeys,
         Self::SnmpHealthTables,
+        Self::DeviceQuiet,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -215,6 +220,7 @@ impl Feature {
             Self::NetworkDnsChecks => "network_dns_checks",
             Self::PerNodeAssertionKeys => "per_node_assertion_keys",
             Self::SnmpHealthTables => "snmp_health_tables",
+            Self::DeviceQuiet => "device_quiet",
         }
     }
 
@@ -261,6 +267,7 @@ impl Feature {
             Self::SnmpHealthTables => {
                 "opt-in SNMP health tables (if_counters, etherlike, host_resources, entity_sensor)"
             }
+            Self::DeviceQuiet => "the device_quiet alert condition and quiet_after_hours setting",
         }
     }
 }
@@ -275,7 +282,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 32] = [
+const ANNOUNCED: [Feature; 33] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -308,6 +315,7 @@ const ANNOUNCED: [Feature; 32] = [
     Feature::NetworkDnsChecks,
     Feature::PerNodeAssertionKeys,
     Feature::SnmpHealthTables,
+    Feature::DeviceQuiet,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -466,7 +474,8 @@ mod tests {
                 "siem_sinks".to_owned(),
                 "network_dns_checks".to_owned(),
                 "per_node_assertion_keys".to_owned(),
-                "snmp_health_tables".to_owned()
+                "snmp_health_tables".to_owned(),
+                "device_quiet".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -758,6 +767,26 @@ mod tests {
         assert_eq!(
             r.to_string(),
             "node pi-b runs version 1.6.0, which does not know opt-in SNMP health tables (if_counters, etherlike, host_resources, entity_sensor); upgrade it first"
+        );
+    }
+
+    // REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — this build announces `device_quiet`, and
+    // a member without it blocks adding or editing a `device_quiet` alert rule.
+    #[test]
+    fn clu_010_device_quiet_gate() {
+        assert!(knows(&own_features(), Feature::DeviceQuiet));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::SnmpHealthTables]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::DeviceQuiet).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know the device_quiet alert condition and quiet_after_hours setting; upgrade it first"
         );
     }
 }

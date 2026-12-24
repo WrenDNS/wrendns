@@ -28,6 +28,8 @@ x-wrendns: &wrendns
     # REQ: FLT-901 (T24.29): the image is built with the `e2e` feature, which lets this fake stand in
     # for the hosts the category lists come from, so the test can see which node fetched what.
     WRENDNS_E2E_CATALOG_BASE: "http://fake-source:8080/"
+    # REQ: DSC-919 (T31.10b): shorten the primary's last-seen merge interval from 300 s to 2 s.
+    WRENDNS_E2E_LAST_SEEN_MERGE_SECS: "2"
   depends_on:
     fake-source:
       condition: service_started

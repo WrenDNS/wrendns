@@ -130,6 +130,8 @@ pub(crate) struct Sources {
     pub(crate) probes: Arc<crate::probes::Probes>,
     /// REQ: OBS-020 (T47.1, ADR-1161) — opt-in network DNS server checks.
     pub(crate) network_dns: Arc<crate::network_dns::NetworkDns>,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last-seen tracking.
+    pub(crate) device_last_seen: Arc<crate::device_last_seen::DeviceLastSeen>,
     /// REQ: OBS-018 (T11.5) — shadow lists' would-be blocks and over-blocking suspects.
     pub(crate) shadow: Arc<crate::shadow::Shadow>,
     /// REQ: OBS-017 (T11.6) — latency exemplars and the queries waiting to go out as traces.

@@ -15,6 +15,8 @@
 #       (ONLY=routers stops after it);
 #   f. queries sent to each node show up in the primary's query log, labelled by node, and in
 #      the per-node top clients;
+#   f2. (DSC-919, T31.10b) a configured client seen only on replica-a shows lastSeenAt on the
+#       primary within one merge round (WRENDNS_E2E_LAST_SEEN_MERGE_SECS=2 under the e2e feature);
 #   g. upstream #7 on the 2-CPU replica: with the primary paused, 20 concurrent reads each return
 #      within 15 s, and /livez, /metrics and DNS keep answering; replica-a's runtime starts with
 #      two workers; the primary is unpaused after;
@@ -569,6 +571,36 @@ call primary GET "/api/v1/stats/summary?scope=node:replica-a"
 own=$(jget 'd["queries"]')
 [ "$both" -gt "$own" ] || bad "cluster totals ($both) don't exceed replica-a's ($own)"
 pass "queries from all three nodes; cluster $both, replica-a $own"
+
+step "f2. a device seen only on replica-a reaches the primary's lastSeenAt (DSC-919, T31.10b)"
+call primary GET "/api/v1/queries?name=ok.cluster3.test&limit=100"
+c3_client_ip=$(jget 'next((r["client"] for r in d["items"] if r.get("node") == "replica-a" and r.get("client")), "")')
+[ -n "$c3_client_ip" ] || bad "could not determine client IP seen by replica-a from step f"
+put_json c3-member-seen.json "{\"match\":[\"$c3_client_ip\"]}"
+call primary PUT /api/v1/clients/c3-member-seen "$E/c3-member-seen.json"
+[ "$RS" = 200 ] || bad "creating c3-member-seen answered $RS: $RB"
+ok=
+for _ in $(seq 40); do
+  call replica-a GET /api/v1/clients
+  [ "$(jget 'next((c["name"] for c in d["items"] if c["name"] == "c3-member-seen"), "")')" = c3-member-seen ] && { ok=1; break; }
+  sleep 0.5
+done
+[ -n "$ok" ] || bad "replica-a never received c3-member-seen"
+call primary GET /api/v1/clients
+before_seen=$(jget 'next((c.get("lastSeenAt") for c in d["items"] if c["name"] == "c3-member-seen"), None)')
+[ "$before_seen" = None ] || bad "primary already had lastSeenAt=$before_seen for c3-member-seen before replica-a queries"
+for _ in 1 2 3; do dnsans replica-a ok.cluster3.test >/dev/null; done
+merged_seen=None
+for _ in $(seq 60); do
+  call primary GET /api/v1/clients
+  merged_seen=$(jget 'next((c.get("lastSeenAt") for c in d["items"] if c["name"] == "c3-member-seen"), None)')
+  [ "$merged_seen" != None ] && break
+  sleep 0.5
+done
+[ "$merged_seen" != None ] || bad "primary never showed lastSeenAt for c3-member-seen seen only on replica-a"
+call primary DELETE /api/v1/clients/c3-member-seen
+[ "$RS" = 200 ] || [ "$RS" = 204 ] || bad "deleting c3-member-seen answered $RS: $RB"
+pass "c3-member-seen ($c3_client_ip) seen only on replica-a reached primary lastSeenAt=$merged_seen"
 
 step "g. upstream #7: the 2-CPU replica answers while the primary is paused"
 R_CID=$(container replica-a)

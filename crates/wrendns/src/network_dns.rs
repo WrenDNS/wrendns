@@ -658,6 +658,7 @@ mod tests {
             when,
             for_secs: 0,
             threshold,
+            quiet_after_hours: None,
             to: vec![wrendns_config::SafeString::from("d")],
             enabled: true,
         }

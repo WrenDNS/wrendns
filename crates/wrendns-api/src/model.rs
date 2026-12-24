@@ -1851,6 +1851,26 @@ pub struct ClientInfo {
     /// a matcher, a group or a policy. The configured name always comes first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmdb_hint: Option<crate::cmdb_hint_api::CmdbHintInfo>,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this
+    /// device was last seen (Unix seconds), merged across cluster members on the primary.
+    /// Absent when never seen or at privacy level 1 and above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 1_764_460_800)]
+    pub last_seen_at: Option<i64>,
+}
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device and per-matcher last-seen Unix
+/// seconds for one configured registry device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLastSeenRecord {
+    /// Registry device ID (`dev_...` / `ci_...`), or `name:<name>` when unassigned.
+    pub device: String,
+    /// Most recent Unix timestamp (seconds) any matcher or key of this device was seen.
+    pub last_seen: u64,
+    /// Per-matcher / per-key most recent Unix timestamp (seconds).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub matchers: std::collections::BTreeMap<String, u64>,
 }
 
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,

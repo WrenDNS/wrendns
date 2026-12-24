@@ -1790,3 +1790,77 @@ fn clu_002_replica_rules_are_the_primarys() {
         "a replica without its primary answers its own rules"
     );
 }
+
+/// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — AC 3: a device seen only on a cluster member
+/// reaches the primary (and `GET /api/v1/clients` `lastSeenAt`) within a single merge round.
+#[test]
+fn dsc_919_device_seen_on_member_reaches_primary_in_one_merge() {
+    finish_within(|| {
+        let rt = multi_thread_runtime(2);
+        let cfg = "[[client]]\nname = \"tablet\"\nid = \"dev_00000000000000000000000000000042\"\nmatch = [\"10.0.0.42\"]\n";
+        let member_local = Arc::new(crate::device_last_seen::DeviceLastSeen::default());
+        let seen_ts = 1_764_460_800_u64;
+        member_local.note_local(
+            "dev_00000000000000000000000000000042",
+            Some("10.0.0.42"),
+            seen_ts,
+        );
+        let member_for_rpc = Arc::clone(&member_local);
+        let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+            let asked = String::from_utf8_lossy(&body).contains("\"device_last_seen\"");
+            let snap = member_for_rpc.local_snapshot();
+            Box::pin(async move {
+                if !asked {
+                    return Err("unknown read".to_owned());
+                }
+                serde_json::to_vec(&snap).map_err(|e| e.to_string())
+            })
+        });
+        let (replica_cluster, primary_cluster, stop, dirs) = rt.block_on(replica_of(rpc));
+        let h = rt.block_on(async { harness_in(cfg, Some(Arc::clone(&replica_cluster))) });
+        assert_eq!(
+            h.src
+                .device_last_seen
+                .merged_last_seen("dev_00000000000000000000000000000042"),
+            None
+        );
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let fed = crate::federated::Federated::new(
+            local,
+            Arc::clone(&replica_cluster),
+            Arc::clone(&h.src.cmdb),
+        );
+        // Run exactly one merge round off the runtime worker, matching device_last_seen::run.
+        rt.block_on(async {
+            let src = Arc::clone(&h.src);
+            tokio::task::spawn_blocking(move || {
+                crate::device_last_seen::merge_once(&src, &fed, seen_ts + 60);
+            })
+            .await
+            .unwrap();
+        });
+        let rec = h
+            .src
+            .device_last_seen
+            .merged_record("dev_00000000000000000000000000000042")
+            .expect("merged record present after one merge");
+        assert_eq!(rec.last_seen, seen_ts);
+        assert_eq!(rec.matchers.get("10.0.0.42"), Some(&seen_ts));
+        let api_clients = crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        }
+        .clients();
+        assert_eq!(
+            api_clients
+                .iter()
+                .find(|c| c.name == "tablet")
+                .and_then(|c| c.last_seen_at),
+            Some(i64::try_from(seen_ts).unwrap())
+        );
+        let _ = stop.send(true);
+        rt.shutdown_background();
+        drop((h, replica_cluster, primary_cluster, dirs));
+    });
+}

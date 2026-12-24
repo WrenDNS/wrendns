@@ -1705,12 +1705,21 @@ pub struct AlertRule {
     /// `servfail_rate`: the percentage of queries (default 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threshold: Option<f64>,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — `device_quiet`: hours without seeing any
+    /// matcher or key of a configured device before alerting (default 24, 1 to 720).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_after_hours: Option<u32>,
     /// Destination names.
     pub to: Vec<SafeString>,
     /// Off: the rule is kept but not checked.
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
+
+/// REQ: DSC-919 (T31.10b) — default and valid bounds (hours) for `device_quiet`.
+pub const DEVICE_QUIET_DEFAULT_HOURS: u32 = 24;
+pub const DEVICE_QUIET_MIN_HOURS: u32 = 1;
+pub const DEVICE_QUIET_MAX_HOURS: u32 = 720;
 
 const fn default_alert_for() -> u32 {
     60
@@ -1812,6 +1821,10 @@ pub enum AlertWhen {
     /// REQ: OBS-020 (T47.1, ADR-1161) — a private network DNS server answered externally but failed
     /// its local-name query twice in a row (one alert per node and server).
     DnsLocal,
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — a configured registry device none
+    /// of whose matchers or keys has been seen for `quiet_after_hours` (default 24, 1 to 720).
+    /// Off at privacy level 1 and above; runs on the primary with no companion required.
+    DeviceQuiet,
 }
 
 /// REQ: FLT-014 (T7.20) — one rewrite.

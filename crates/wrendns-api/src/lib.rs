@@ -615,6 +615,12 @@ pub trait Backend: Send + Sync + 'static {
     fn network_dns_checks(&self) -> Vec<model::NetworkDnsCheck> {
         Vec::new()
     }
+    /// REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — per-device and per-matcher last-seen
+    /// timestamps (local node's observations on `ApiBackend`; cluster-merged on `Federated`).
+    /// Empty at privacy level 1 and above.
+    fn device_last_seen(&self) -> Vec<model::DeviceLastSeenRecord> {
+        Vec::new()
+    }
     /// REQ: OBS-033 (ADR-133) — change markers in `f`'s window, newest first, at most
     /// `f.limit` (every node's, each with its `node`, in a cluster).
     fn annotations(&self, f: &model::AnnotationFilter) -> Vec<model::Annotation> {

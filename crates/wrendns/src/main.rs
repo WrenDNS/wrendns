@@ -57,6 +57,7 @@ mod ctl;
 mod datadir;
 mod device_backups;
 mod device_dns;
+mod device_last_seen;
 mod devices;
 mod dhcp;
 mod discovery;

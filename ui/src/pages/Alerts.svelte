@@ -59,6 +59,7 @@
       when: { options: alertConditions },
       to: { options: destinations },
       threshold: { visibleWhen: (v) => thresholdConditions.includes(String(v.when)) },
+      quiet_after_hours: { showIf: (v) => v.when === 'device_quiet' },
     }),
   );
   const test = {

@@ -9051,6 +9051,14 @@ export interface components {
              */
             kind?: string | null;
             /**
+             * Format: int64
+             * @description REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this
+             *     device was last seen (Unix seconds), merged across cluster members on the primary.
+             *     Absent when never seen or at privacy level 1 and above.
+             * @example 1764460800
+             */
+            lastSeenAt?: number | null;
+            /**
              * @description REQ: DSC-910 (T36.10a) - the location in effect: the one it is pinned to (`[[client]]
              *     location`), else the one whose networks hold its address; absent when it is on no
              *     location's network.
@@ -14162,6 +14170,14 @@ export interface components {
                  * @example camera
                  */
                 kind?: string | null;
+                /**
+                 * Format: int64
+                 * @description REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — when any matcher or key of this
+                 *     device was last seen (Unix seconds), merged across cluster members on the primary.
+                 *     Absent when never seen or at privacy level 1 and above.
+                 * @example 1764460800
+                 */
+                lastSeenAt?: number | null;
                 /**
                  * @description REQ: DSC-910 (T36.10a) - the location in effect: the one it is pinned to (`[[client]]
                  *     location`), else the one whose networks hold its address; absent when it is on no

@@ -1269,6 +1269,20 @@ fn alerts(cfg: &Config, r: &mut Report<'_>) {
         {
             r.err(format!("{p}.threshold"), "a percentage from 0 to 100");
         }
+        if x.when == crate::schema::AlertWhen::DeviceQuiet {
+            // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — quiet threshold in hours (1..=720).
+            if let Some(h) = x.quiet_after_hours
+                && !(crate::schema::DEVICE_QUIET_MIN_HOURS..=crate::schema::DEVICE_QUIET_MAX_HOURS)
+                    .contains(&h)
+            {
+                r.err(format!("{p}.quiet_after_hours"), "hours from 1 to 720");
+            }
+        } else if x.quiet_after_hours.is_some() {
+            r.err(
+                format!("{p}.quiet_after_hours"),
+                "only valid for when = \"device_quiet\"",
+            );
+        }
     }
 }
 

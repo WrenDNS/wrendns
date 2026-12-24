@@ -1548,9 +1548,15 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     let traces = Arc::new(crate::traces::Traces::default());
     let trace_sink = Box::new(crate::traces::TraceSink::new(Arc::clone(&traces), &cfg))
         as Box<dyn wrendns_telemetry::ring::Sink>;
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last seen off the query path.
+    let device_last_seen = Arc::new(crate::device_last_seen::DeviceLastSeen::new(&cfg));
+    let last_seen_sink = Box::new(crate::device_last_seen::DeviceSeenSink::new(
+        Arc::clone(&device_last_seen),
+        Arc::clone(&pipeline),
+    )) as Box<dyn wrendns_telemetry::ring::Sink>;
     let extra: Vec<Box<dyn wrendns_telemetry::ring::Sink>> = anomaly_sink
         .into_iter()
-        .chain([events, shadow_sink, trace_sink])
+        .chain([events, shadow_sink, trace_sink, last_seen_sink])
         .collect();
     let extra =
         Some(Box::new(crate::tail::Fanout(extra)) as Box<dyn wrendns_telemetry::ring::Sink>);
@@ -1694,6 +1700,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         config_writes: tokio::sync::Mutex::new(()),
         probes: Arc::default(),
         network_dns: Arc::default(),
+        device_last_seen,
         shadow,
         traces,
         secrets,
@@ -1865,6 +1872,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — merge member last-seen snapshots on the primary.
+    tokio::spawn(crate::device_last_seen::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: API-016 (T23.11) — event sinks follow the configuration without a restart.
     tokio::spawn(crate::sinks::run(
         Arc::clone(&sources),
@@ -1960,6 +1972,17 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
             .unwrap_or_else(|e| Err(e.to_string()))
         {
             warn!("platform: failed to load persisted state: {why}");
+        }
+        // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — load persisted device last-seen state.
+        if sources.cluster.as_ref().is_none_or(|c| c.is_primary()) {
+            let src = Arc::clone(&sources);
+            let cfg_snap = cfg.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(a) = src.auth.get() {
+                    src.device_last_seen.load_from_state(a.state(), &cfg_snap);
+                }
+            })
+            .await;
         }
     }
     Arc::clone(&sources.platform).spawn_hourly_refresh(Arc::clone(&sources), http_stopped.clone());
@@ -2061,6 +2084,14 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     readiness.set_stopping();
     // REQ: OBS-025 — keep the device identities across the restart.
     sources.identify.save();
+    // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — flush pending device last-seen timestamps.
+    {
+        let src = Arc::clone(&sources);
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::device_last_seen::flush_on_shutdown(&src);
+        })
+        .await;
+    }
     // REQ: DSC-002 (T25.3) — the network inventory and its workers stop, and the inventory is saved.
     let discovery = Arc::clone(&sources.discovery);
     let _ = tokio::task::spawn_blocking(move || discovery.stop()).await;
@@ -2234,6 +2265,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
         crate::upgrade_gate::enforce_network_dns_checks(cluster, current, new),
         crate::upgrade_gate::enforce_snmp_health_tables(cluster, current, new),
+        crate::upgrade_gate::enforce_device_quiet(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -2388,6 +2420,15 @@ async fn reload(
     }
     if let Some(a) = &sources.anomalies {
         a.reconfigure(&new);
+    }
+    // REQ: DSC-919, ADR-102 (T31.10b) — update device slots and clear state if privacy rises >= 1.
+    {
+        let (src, cfg) = (Arc::clone(sources), new.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            src.device_last_seen
+                .reconfigure(&cfg, src.auth.get().map(|a| a.state().as_ref()));
+        })
+        .await;
     }
     // REQ: OPS-014 (ADR-903 §2–3) — new key settings are read at the next use; a reference to a
     // secret this node doesn't store is a warning (DNS never depends on the store).
