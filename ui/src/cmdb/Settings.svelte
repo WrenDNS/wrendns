@@ -5,17 +5,37 @@
   // the same as `wrendns-cmdb skip-node-import [--undo]`; Operator). Below it, what the companion
   // runs with: each value is set where the companion starts (environment or flag) and is shown
   // with that name; it changes at the next start.
-  import { ApiError, postJson, type Status } from './api';
+  import { ApiError, postJson, putJson, type Status } from './api';
   import HelpButton from './HelpButton.svelte';
 
   let { status, onchange }: { status: Status; onchange: () => void } = $props();
   const s = $derived(status.settings);
   const canChange = $derived(status.you.role === 'operator' || status.you.role === 'admin');
+  const isAdmin = $derived(status.you.role === 'admin');
   const skipped = $derived(status.node_import.skipped_ms !== null);
   const imported = $derived(status.node_import.last_ms !== null);
   let busy = $state(false);
   let message = $state('');
   let failed = $state(false);
+
+  let linkStrength = $state('0.5');
+  let reviewStrength = $state('0.2');
+  let reviewCap = $state('2000');
+  let windowMinutes = $state('60');
+  let matchDirty = $state(false);
+  let matchBusy = $state(false);
+  let matchMsg = $state('');
+  let matchFailed = $state(false);
+
+  $effect(() => {
+    const m = status.matching;
+    if (!matchDirty && m) {
+      linkStrength = String(m.link_strength);
+      reviewStrength = String(m.review_strength);
+      reviewCap = String(m.review_cap);
+      windowMinutes = String(m.window_minutes);
+    }
+  });
 
   async function skip(undo: boolean) {
     busy = true;
@@ -32,6 +52,29 @@
       message = e instanceof ApiError ? e.message : String(e);
     } finally {
       busy = false;
+    }
+  }
+
+  async function saveMatching(ev: SubmitEvent) {
+    ev.preventDefault();
+    matchBusy = true;
+    matchMsg = '';
+    matchFailed = false;
+    try {
+      await putJson('/api/v1/settings', {
+        link_strength: Number(linkStrength),
+        review_strength: Number(reviewStrength),
+        review_cap: Number(reviewCap),
+        window_minutes: Number(windowMinutes),
+      });
+      matchDirty = false;
+      matchMsg = 'Saved. New matching thresholds apply to subsequent observations and rebuilds.';
+      onchange();
+    } catch (e) {
+      matchFailed = true;
+      matchMsg = e instanceof ApiError ? `${e.message}${e.hint ? ` (${e.hint})` : ''}` : String(e);
+    } finally {
+      matchBusy = false;
     }
   }
 
@@ -121,6 +164,84 @@
       <p class="notice bad" role="alert">The certificate has ended: renew it. The companion re-reads the files within 30 seconds.</p>
     {:else if h.certificate?.expiring_soon}
       <p class="notice warn" role="status" data-testid="cmdb-https-expiring">The certificate ends in {h.certificate.days_left} days: renew it. The companion re-reads the files within 30 seconds.</p>
+    {/if}
+  </div>
+
+  <div class="card" data-testid="cmdb-matching-settings">
+    <div class="title-row">
+      <h2>Matching &amp; queue thresholds</h2>
+      <HelpButton id="cmdb-companion-matching-settings" />
+    </div>
+    <form onsubmit={saveMatching}>
+      <div class="filters">
+        <div class="field">
+          <label for="cmdb-link-strength">Auto-link MAC strength (0.3–0.9)</label>
+          <input
+            id="cmdb-link-strength"
+            type="number"
+            step="0.05"
+            min="0.3"
+            max="0.9"
+            bind:value={linkStrength}
+            oninput={() => (matchDirty = true)}
+            disabled={!isAdmin || matchBusy}
+            data-testid="cmdb-setting-link-strength"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-review-strength">Review MAC strength (0.05–&lt;link)</label>
+          <input
+            id="cmdb-review-strength"
+            type="number"
+            step="0.05"
+            min="0.05"
+            max="0.89"
+            bind:value={reviewStrength}
+            oninput={() => (matchDirty = true)}
+            disabled={!isAdmin || matchBusy}
+            data-testid="cmdb-setting-review-strength"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-review-cap">Review queue cap (200–20000)</label>
+          <input
+            id="cmdb-review-cap"
+            type="number"
+            step="50"
+            min="200"
+            max="20000"
+            bind:value={reviewCap}
+            oninput={() => (matchDirty = true)}
+            disabled={!isAdmin || matchBusy}
+            data-testid="cmdb-setting-review-cap"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-window-minutes">Co-occurrence window (min, 15–1440)</label>
+          <input
+            id="cmdb-window-minutes"
+            type="number"
+            step="5"
+            min="15"
+            max="1440"
+            bind:value={windowMinutes}
+            oninput={() => (matchDirty = true)}
+            disabled={!isAdmin || matchBusy}
+            data-testid="cmdb-setting-window-minutes"
+          />
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit" disabled={!isAdmin || matchBusy} data-testid="cmdb-setting-save">
+          Save thresholds
+        </button>
+        {#if !isAdmin}
+          <span class="muted">This needs the admin role.</span>
+        {/if}
+      </div>
+    </form>
+    {#if matchMsg}
+      <p class={matchFailed ? 'notice bad' : 'notice ok'} role={matchFailed ? 'alert' : 'status'} data-testid="cmdb-setting-result">{matchMsg}</p>
     {/if}
   </div>
 

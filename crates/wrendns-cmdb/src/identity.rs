@@ -117,8 +117,50 @@ pub fn decide(
     Ok(tx.c.last_insert_rowid())
 }
 
+/// Whether the source is authoritative for the CI's identity after applying `source_config`
+/// overrides (`wren_app` is never authoritative, section 4.2).
+pub fn effective_authoritative(tx: &Tx<'_>, obs: &Observation) -> Result<bool> {
+    if obs.source_system.is_wren_app() {
+        return Ok(false);
+    }
+    let ov: Option<Option<i64>> = tx
+        .c
+        .query_row(
+            "SELECT authoritative FROM source_config WHERE source_system = ?1 AND source_instance = ?2",
+            params![obs.source_system.as_str(), obs.source_instance],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match ov.flatten() {
+        Some(v) => v != 0,
+        None => default_authoritative(obs),
+    })
+}
+
+/// Whether `source_config` raises this source's non-member/non-module serials to identity rank
+/// (`wren_app` can never be raised, section 5.3).
+pub fn effective_identity_serials(tx: &Tx<'_>, obs: &Observation) -> Result<bool> {
+    if obs.source_system.is_wren_app() {
+        return Ok(false);
+    }
+    let ov: Option<Option<i64>> = tx
+        .c
+        .query_row(
+            "SELECT identity_serials FROM source_config WHERE source_system = ?1 AND source_instance = ?2",
+            params![obs.source_system.as_str(), obs.source_instance],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(ov.flatten().is_some_and(|v| v != 0))
+}
+
 /// The uid the decision log gave a source record the first time (a rebuild's source of uids).
-fn decided_uid(tx: &Tx<'_>, system: &str, instance: &str, record: &str) -> Result<Option<String>> {
+pub(crate) fn decided_uid(
+    tx: &Tx<'_>,
+    system: &str,
+    instance: &str,
+    record: &str,
+) -> Result<Option<String>> {
     Ok(tx
         .c
         .query_row(
@@ -151,7 +193,7 @@ pub enum Linked {
     /// A person's "never match": the row stays unlinked.
     Unlinked,
     /// No row, and nothing to mint a CI from (a `seen` or `gone` of an unknown record, a record
-    /// with no key, a `wren_app` report, which T31.12 links through its registry device ID).
+    /// with no key, a `wren_app` report, which links through its registry device ID).
     None,
 }
 
@@ -165,7 +207,7 @@ pub fn link(tx: &Tx<'_>, obs: &Observation, now_ms: i64, room: &mut i64) -> Resu
         obs.source_record_id.as_str(),
     );
     if let Some(hit) = lookup(tx, s, i, r)? {
-        if hit.state == "unlinked" {
+        if hit.state == "unlinked" || hit.state == "muted" {
             return Ok(Linked::Unlinked);
         }
         let state = if obs.kind == Kind::Gone {
@@ -232,7 +274,7 @@ pub fn link(tx: &Tx<'_>, obs: &Observation, now_ms: i64, room: &mut i64) -> Resu
     Ok(Linked::Minted(uid))
 }
 
-fn category_str(c: wrendns_observation::CiCategory) -> &'static str {
+pub(crate) fn category_str(c: wrendns_observation::CiCategory) -> &'static str {
     use wrendns_observation::CiCategory as C;
     match c {
         C::Device => "device",
@@ -334,8 +376,324 @@ pub(crate) fn move_rows(tx: &Tx<'_>, a: &str, b: &str) -> Result<()> {
         params![a, b],
     )?;
     tx.c.execute("DELETE FROM ci_ident WHERE uid = ?1", [b])?;
+    tx.c.execute(
+        "INSERT OR IGNORE INTO ci_member_serial (uid, serial, last_window)
+         SELECT ?1, serial, last_window FROM ci_member_serial WHERE uid = ?2",
+        params![a, b],
+    )?;
+    tx.c.execute("DELETE FROM ci_member_serial WHERE uid = ?1", [b])?;
+    tx.c.execute(
+        "UPDATE quarantine SET uid = ?1 WHERE uid = ?2",
+        params![a, b],
+    )?;
     tx.c.execute("UPDATE ci SET state = 'retired' WHERE uid = ?1", [b])?;
     Ok(())
+}
+
+/// Rebuilds a single CI's derived identity index (`ci_ident`, `ci_member_serial`) and summary
+/// attributes cleanly from its active non-held non-`wren_app` crosswalk rows.
+pub fn reindex_ci(tx: &Tx<'_>, uid: &str) -> Result<()> {
+    tx.c.execute("DELETE FROM ci_ident WHERE uid = ?1", [uid])?;
+    tx.c.execute("DELETE FROM ci_member_serial WHERE uid = ?1", [uid])?;
+    tx.c.execute(
+        "UPDATE ci SET manufacturer = NULL, model = NULL, location = NULL, last_window = 0 WHERE uid = ?1",
+        [uid],
+    )?;
+    let rows: Vec<(String, String, String, bool, String, i64)> = {
+        let mut st = tx.c.prepare(
+            "SELECT x.source_system, x.source_instance, x.source_record_id, x.authoritative, s.body, s.last_window
+             FROM xwalk x
+             JOIN source_record s ON s.source_system = x.source_system
+               AND s.source_instance = x.source_instance
+               AND s.source_record_id = x.source_record_id
+             WHERE x.uid = ?1 AND x.state = 'active' AND x.source_system <> 'wren_app'
+               AND s.body IS NOT NULL
+             ORDER BY x.authoritative DESC, x.first_seen ASC, x.source_system ASC, x.source_instance ASC, x.source_record_id ASC",
+        )?;
+        st.query_map([uid], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get::<_, i64>(3)? != 0,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for (_sys, _inst, _rec, auth, body_key, _lw) in rows {
+        if let Some((obs, _)) = crate::ingest::read_body(tx, &body_key)? {
+            let raise = effective_identity_serials(tx, &obs)?;
+            let ev = crate::matching::IdentityEvidence::from_observation(&obs, raise);
+            let site_id = site_of(&obs);
+            let ctx = crate::matching::RecordCtx::from_obs(
+                &obs,
+                &body_key,
+                &site_id,
+                auth,
+                obs.observed_at,
+            );
+            let loc: Option<String> =
+                tx.c.query_row(
+                    "SELECT location FROM site_xwalk
+                     WHERE source_system = ?1 AND source_instance = ?2 AND source_site_id = ?3",
+                    params![ctx.source_system, ctx.source_instance, ctx.site_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .or_else(|| obs.location.clone());
+            crate::matching::index_evidence(tx, uid, &ev, &ctx, loc.as_deref())?;
+        }
+    }
+    Ok(())
+}
+
+/// Manually links a source record to `uid` (method `manual` or `review`), writing a decision row
+/// and reindexing the source's previous CI (if any) and target CI.
+#[allow(clippy::too_many_arguments)]
+pub fn manual_link(
+    tx: &Tx<'_>,
+    uid: &str,
+    system: &str,
+    instance: &str,
+    record: &str,
+    method: &str,
+    by: &str,
+    reason: &str,
+    now_ms: i64,
+) -> Result<()> {
+    let target = resolve(tx, uid)?;
+    let prev: Option<String> = tx
+        .c
+        .query_row(
+            "SELECT uid FROM xwalk WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3",
+            params![system, instance, record],
+            |r| r.get(0),
+        )
+        .optional()?;
+    tx.c.execute(
+        "DELETE FROM ci_reject WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3 AND (uid = ?4 OR uid = '*')",
+        params![system, instance, record, target],
+    )?;
+    tx.c.execute(
+        "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                            method, first_seen, last_seen, state)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?6, 'active')
+         ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+           uid = excluded.uid, method = excluded.method, state = 'active', last_seen = MAX(last_seen, excluded.last_seen)",
+        params![target, system, instance, record, method, now_ms],
+    )?;
+    decide(
+        tx,
+        now_ms,
+        "link",
+        Some(&target),
+        Some((system, instance, record)),
+        Some(method),
+        by,
+        Some(&serde_json::json!({"reason": reason}).to_string()),
+    )?;
+    if let Some(old) = prev
+        && old != target
+    {
+        reindex_ci(tx, &old)?;
+    }
+    reindex_ci(tx, &target)?;
+    crate::review::withdraw_for_record(tx, system, instance, record, now_ms)?;
+    Ok(())
+}
+
+/// Unlinks a source record from `uid` so it never re-links automatically to that CI.
+#[allow(clippy::too_many_arguments)]
+pub fn unlink(
+    tx: &Tx<'_>,
+    uid: &str,
+    system: &str,
+    instance: &str,
+    record: &str,
+    by: &str,
+    reason: &str,
+    now_ms: i64,
+) -> Result<()> {
+    let target = resolve(tx, uid)?;
+    tx.c.execute(
+        "INSERT OR REPLACE INTO ci_reject (source_system, source_instance, source_record_id, uid, at_ms, by_who)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![system, instance, record, target, now_ms, by],
+    )?;
+    tx.c.execute(
+        "UPDATE xwalk SET state = 'unlinked', method = 'manual', last_seen = MAX(last_seen, ?4)
+         WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3 AND uid = ?5",
+        params![system, instance, record, now_ms, target],
+    )?;
+    decide(
+        tx,
+        now_ms,
+        "unlink",
+        Some(&target),
+        Some((system, instance, record)),
+        Some("manual"),
+        by,
+        Some(&serde_json::json!({"reason": reason}).to_string()),
+    )?;
+    reindex_ci(tx, &target)?;
+    Ok(())
+}
+
+/// Marks a source record as "not a device" (muted crosswalk row; kept visible on Sources).
+pub fn mark_muted(
+    tx: &Tx<'_>,
+    system: &str,
+    instance: &str,
+    record: &str,
+    by: &str,
+    reason: &str,
+    now_ms: i64,
+) -> Result<()> {
+    let existing: Option<String> = tx
+        .c
+        .query_row(
+            "SELECT uid FROM xwalk WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3",
+            params![system, instance, record],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let holder = existing.clone().unwrap_or_default();
+    tx.c.execute(
+        "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                            method, first_seen, last_seen, state)
+         VALUES (?1, ?2, ?3, ?4, 0, 'review', ?5, ?5, 'muted')
+         ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+           state = 'muted', method = 'review', last_seen = MAX(last_seen, excluded.last_seen)",
+        params![holder, system, instance, record, now_ms],
+    )?;
+    tx.c.execute(
+        "INSERT OR REPLACE INTO ci_reject (source_system, source_instance, source_record_id, uid, at_ms, by_who)
+         VALUES (?1, ?2, ?3, '*', ?4, ?5)",
+        params![system, instance, record, now_ms, by],
+    )?;
+    decide(
+        tx,
+        now_ms,
+        "mute",
+        if holder.is_empty() {
+            None
+        } else {
+            Some(&holder)
+        },
+        Some((system, instance, record)),
+        Some("review"),
+        by,
+        Some(&serde_json::json!({"reason": reason}).to_string()),
+    )?;
+    if let Some(old) = existing
+        && !old.is_empty()
+    {
+        reindex_ci(tx, &old)?;
+    }
+    Ok(())
+}
+
+/// Splits selected source records off `uid` onto a brand-new CI (design section 4.1). Never
+/// reuses an alias.
+pub fn split(
+    tx: &Tx<'_>,
+    uid: &str,
+    records: &[(String, String, String)],
+    by: &str,
+    reason: &str,
+    now_ms: i64,
+) -> Result<std::result::Result<String, String>> {
+    let orig = resolve(tx, uid)?;
+    if records.is_empty() {
+        return Ok(Err("split needs at least one source record".into()));
+    }
+    let exists: bool =
+        tx.c.query_row("SELECT 1 FROM ci WHERE uid = ?1", [&orig], |_| Ok(true))
+            .optional()?
+            .unwrap_or(false);
+    if !exists {
+        return Ok(Err(format!("no CI `{orig}`")));
+    }
+    let new_uid = mint_uid();
+    tx.c.execute(
+        "INSERT INTO ci (uid, state, created) VALUES (?1, 'active', ?2)",
+        params![new_uid, now_ms],
+    )?;
+    let refs_json: Vec<serde_json::Value> = records
+        .iter()
+        .map(|(s, i, r)| {
+            serde_json::json!({"source_system": s, "source_instance": i, "source_record_id": r})
+        })
+        .collect();
+    decide(
+        tx,
+        now_ms,
+        "split",
+        Some(&orig),
+        None,
+        Some("manual"),
+        by,
+        Some(
+            &serde_json::json!({"new_uid": new_uid, "records": refs_json, "reason": reason})
+                .to_string(),
+        ),
+    )?;
+    for (s, i, r) in records {
+        tx.c.execute(
+            "INSERT OR REPLACE INTO ci_reject (source_system, source_instance, source_record_id, uid, at_ms, by_who)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![s, i, r, orig, now_ms, by],
+        )?;
+        tx.c.execute(
+            "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                                method, first_seen, last_seen, state)
+             VALUES (?1, ?2, ?3, ?4, 1, 'manual', ?5, ?5, 'active')
+             ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+               uid = excluded.uid, method = 'manual', state = 'active', last_seen = MAX(last_seen, excluded.last_seen)",
+            params![new_uid, s, i, r, now_ms],
+        )?;
+    }
+    reindex_ci(tx, &orig)?;
+    reindex_ci(tx, &new_uid)?;
+    Ok(Ok(new_uid))
+}
+
+/// Undoes a merge by marking the alias row `reverted` and reviving `alias` as an active CI
+/// (design section 4.1).
+pub fn revert_alias(
+    tx: &Tx<'_>,
+    alias: &str,
+    by: &str,
+    reason: &str,
+    now_ms: i64,
+) -> Result<std::result::Result<String, String>> {
+    let target: Option<String> =
+        tx.c.query_row(
+            "SELECT uid FROM ci_alias WHERE alias = ?1 AND reverted = 0",
+            [alias],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(target) = target else {
+        return Ok(Err(format!("no active alias `{alias}`")));
+    };
+    tx.c.execute("UPDATE ci_alias SET reverted = 1 WHERE alias = ?1", [alias])?;
+    tx.c.execute("UPDATE ci SET state = 'active' WHERE uid = ?1", [alias])?;
+    decide(
+        tx,
+        now_ms,
+        "revert_merge",
+        Some(&target),
+        None,
+        Some("manual"),
+        by,
+        Some(&serde_json::json!({"alias": alias, "reason": reason}).to_string()),
+    )?;
+    reindex_ci(tx, &target)?;
+    reindex_ci(tx, alias)?;
+    Ok(Ok(target))
 }
 
 // -- the location crosswalk (section 4.3) -----------------------------------------------------------

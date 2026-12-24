@@ -201,4 +201,249 @@ test.describe('signed in', () => {
     expect(plain.status()).toBe(404);
     expect((await plain.json()).code).toBe('https_required');
   });
+
+  // REQ: DSC-920, DSC-921 (T31.12) - seed observations after the empty-store checks above and
+  // exercise CIs, CI detail, Review queue, Quarantine, Sources, matching Settings, help topics,
+  // and 320 px / 1280 px viewport checks (AC 10).
+  let switchUid = '';
+  let pcUid = '';
+
+  test('dsc_920 t31_12 CIs list, filters, IP search, and CI detail', async ({ page, request }) => {
+    const nowMs = Date.now();
+    const win = Math.floor(nowMs / 3600000) * 3600;
+    const obsBase = (sys: string, inst: string, id: string, off: number) => ({
+      schema: 'wrendns.observation/1',
+      source_system: sys,
+      source_instance: inst,
+      collector: 'e2e',
+      source_record_id: id,
+      observed_at: nowMs + off,
+      window: win,
+      kind: 'full',
+    });
+
+    const seed = await request.post('/api/v1/observations', {
+      data: {
+        items: [
+          {
+            ...obsBase('external_cmms', 'cmms-1', 'sw-1', 0),
+            location: 'site-a',
+            ci_category: 'device',
+            ci_class: 'network',
+            name: 'core-switch-cmms',
+            macs: ['00:53:00:00:01:01'],
+            manufacturer: 'Acme',
+            model: 'SW-24',
+            raw: { source: 'cmms', ports: 24 },
+          },
+          {
+            ...obsBase('import', 'imp-1', 'sw-2', 100),
+            location: 'site-a',
+            ci_category: 'device',
+            ci_class: 'network',
+            name: 'core-switch-inv',
+            macs: ['00:53:00:00:01:01'],
+            manufacturer: 'Acme',
+            model: 'SW-24',
+            raw: { source: 'inventory', rack: 'r1' },
+          },
+          {
+            ...obsBase('import', 'imp-2', 'sw-3', 200),
+            location: 'site-a',
+            ci_category: 'device',
+            ci_class: 'network',
+            name: 'core-switch-conflict',
+            macs: ['00:53:00:00:01:01'],
+            model: 'SW-48',
+          },
+          {
+            ...obsBase('external_cmms', 'cmms-1', 'pc-1', 300),
+            location: 'site-a',
+            ci_category: 'device',
+            ci_class: 'computer',
+            name: 'lab-workstation',
+            macs: ['00:53:00:00:01:02'],
+          },
+          {
+            ...obsBase('import', 'imp-1', 'kl-1', 400),
+            location: 'site-a',
+            name: 'addr-only-1',
+            addresses: [{ ip: '198.51.100.10', class: 1 }],
+          },
+          {
+            ...obsBase('import', 'imp-1', 'kl-2', 500),
+            location: 'site-a',
+            name: 'addr-only-2',
+            addresses: [{ ip: '198.51.100.10', class: 1 }],
+          },
+        ],
+      },
+    });
+    expect(seed.status()).toBe(200);
+
+    const cisRes = await (await request.get('/api/v1/cis?sort=name&dir=asc')).json();
+    expect(cisRes.total).toBe(2);
+    switchUid = cisRes.items.find((c: { class: string }) => c.class === 'network').uid;
+    pcUid = cisRes.items.find((c: { class: string }) => c.class === 'computer').uid;
+
+    // CIs list renders, shows Quarantine badge, filters, and separates IP search results.
+    await page.goto('/#/cis');
+    await expect(page.getByTestId('cmdb-cis-page')).toBeVisible();
+    await expect(page.getByTestId('cmdb-ci-row')).toHaveCount(2);
+    await expect(page.getByTestId('cmdb-ci-list')).toContainText('Quarantine');
+    await page.locator('[data-help="cmdb-companion-cis"]').click();
+    await expect(page.getByTestId('help-panel')).toContainText('Browse and search configuration items');
+    await page.keyboard.press('Escape');
+
+    await page.getByTestId('cmdb-ci-search').fill('198.51.100.10');
+    await page.getByTestId('cmdb-ci-apply').click();
+    await expect(page.getByTestId('cmdb-address-matches')).toBeVisible();
+    await expect(page.getByTestId('cmdb-address-matches')).toContainText('addr-only-1');
+    await expect(page.getByTestId('cmdb-ci-row')).toHaveCount(0);
+
+    // CI detail: side-by-side sources, diff highlight, raw JSON toggle, confirm, dry-run preview.
+    await page.goto(`/#/ci/${switchUid}`);
+    await expect(page.getByTestId('cmdb-ci-detail')).toBeVisible();
+    await expect(page.getByTestId('cmdb-source-col').first()).toBeVisible();
+    await expect(page.locator('.attr-row.diff[data-diff="name"]').first()).toBeVisible();
+    await page.getByTestId('cmdb-toggle-raw').first().click();
+    await expect(page.getByTestId('cmdb-raw-json').first()).toBeVisible();
+
+    for (const id of ['cmdb-companion-ci-sources', 'cmdb-companion-ci-actions']) {
+      await page.locator(`[data-help="${id}"]`).click();
+      await expect(page.getByTestId('help-panel')).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
+
+    await page.getByTestId('cmdb-confirm-name').fill('Core Switch 1');
+    await page.getByTestId('cmdb-confirm-class').selectOption('network');
+    await page.locator('#confirm-wb').uncheck();
+    await page.getByTestId('cmdb-confirm-btn').click();
+    await expect(page.getByTestId('cmdb-ci-msg')).toContainText('Confirmed');
+    await expect(page.getByTestId('cmdb-ci-name')).toHaveText('Core Switch 1');
+
+    await page.getByTestId('cmdb-merge-from').fill(pcUid);
+    await page.getByTestId('cmdb-merge-preview').click();
+    await expect(page.getByTestId('cmdb-action-preview')).toContainText('merge');
+    await page.getByTestId('cmdb-action-preview').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByTestId('cmdb-action-preview')).toHaveCount(0);
+  });
+
+  test('dsc_921 t31_12 review queue grouping, quarantine resolution, and status counts', async ({ page }) => {
+    await page.goto('/#/status');
+    await expect(page.getByTestId('cmdb-review-open')).toContainText('1 open');
+    await expect(page.getByTestId('cmdb-quarantine-open')).toContainText('1 open');
+
+    // Review queue: expand grouped address_group members and dismiss.
+    await page.goto('/#/review');
+    await expect(page.getByTestId('cmdb-review-page')).toBeVisible();
+    await expect(page.getByTestId('cmdb-review-item')).toHaveCount(1);
+    await page.getByText('Members (2)').click();
+    await expect(page.getByTestId('cmdb-review-list')).toContainText('addr-only-1');
+    await expect(page.getByTestId('cmdb-review-list')).toContainText('addr-only-2');
+    await page.locator('[data-help="cmdb-companion-review"]').click();
+    await expect(page.getByTestId('help-panel')).toContainText('Resolve items waiting for review');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('cmdb-review-item').getByRole('button', { name: 'Dismiss' }).click();
+    await expect(page.getByTestId('cmdb-review-msg')).toContainText('Applied dismiss');
+    await expect(page.getByTestId('cmdb-review-empty')).toBeVisible();
+
+    // Quarantine: resolve model conflict with Reject record.
+    await page.goto('/#/quarantine');
+    await expect(page.getByTestId('cmdb-quarantine-page')).toBeVisible();
+    await expect(page.getByTestId('cmdb-quarantine-item')).toHaveCount(1);
+    await expect(page.getByTestId('cmdb-quarantine-list')).toContainText('model');
+    await page.locator('[data-help="cmdb-companion-quarantine"]').click();
+    await expect(page.getByTestId('help-panel')).toContainText('Resolve conflicting hardware facts');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('cmdb-quarantine-item').getByRole('button', { name: 'Reject record' }).click();
+    await expect(page.getByTestId('cmdb-quarantine-msg')).toContainText('reject');
+    await expect(page.getByTestId('cmdb-quarantine-empty')).toBeVisible();
+  });
+
+  test('dsc_920 t31_12 sources location crosswalk, JSONL import, and matching settings', async ({ page }) => {
+    await page.goto('/#/sources');
+    await expect(page.getByTestId('cmdb-sources-page')).toBeVisible();
+    for (const id of ['cmdb-companion-sources', 'cmdb-companion-location-crosswalk']) {
+      await page.locator(`[data-help="${id}"]`).click();
+      await expect(page.getByTestId('help-panel')).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
+
+    await page.getByTestId('cmdb-loc-slug').fill('lab-east');
+    await page.getByTestId('cmdb-loc-sys').fill('external_cmms');
+    await page.getByTestId('cmdb-loc-inst').fill('cmms-1');
+    await page.getByTestId('cmdb-loc-site').fill('rack-2');
+    await page.getByTestId('cmdb-loc-save').click();
+    await expect(page.getByTestId('cmdb-sources-msg')).toContainText('lab-east');
+    await page.getByTestId('cmdb-location-crosswalk').getByRole('button', { name: 'Remove' }).first().click();
+    await expect(page.getByTestId('cmdb-sources-msg')).toContainText('Removed');
+
+    const nowMs = Date.now();
+    const win = Math.floor(nowMs / 3600000) * 3600;
+    const line = JSON.stringify({
+      schema: 'wrendns.observation/1',
+      source_system: 'import',
+      source_instance: 'manual',
+      collector: 'ui',
+      source_record_id: 'imp-ui-1',
+      observed_at: nowMs,
+      window: win,
+      kind: 'full',
+      location: 'site-a',
+      ci_category: 'device',
+      ci_class: 'printer',
+      name: 'ui-imported-printer',
+      macs: ['00:53:00:00:01:09'],
+    });
+    await page.getByTestId('cmdb-import-text').fill(line);
+    await page.getByTestId('cmdb-import-submit').click();
+    await expect(page.getByTestId('cmdb-sources-msg')).toContainText('Imported 1 record(s)');
+
+    // Editable matching thresholds on Settings persist across reload.
+    await page.goto('/#/settings');
+    await expect(page.getByTestId('cmdb-matching-settings')).toBeVisible();
+    await page.locator('[data-help="cmdb-companion-matching-settings"]').click();
+    await expect(page.getByTestId('help-panel')).toContainText('Tune matching and review queue thresholds');
+    await page.keyboard.press('Escape');
+
+    await page.getByTestId('cmdb-setting-link-strength').fill('0.6');
+    await page.getByTestId('cmdb-setting-review-strength').fill('0.25');
+    await page.getByTestId('cmdb-setting-review-cap').fill('1500');
+    await page.getByTestId('cmdb-setting-window-minutes').fill('30');
+    await page.getByTestId('cmdb-setting-save').click();
+    await expect(page.getByTestId('cmdb-setting-result')).toContainText('Saved');
+    await page.reload();
+    await expect(page.getByTestId('cmdb-setting-link-strength')).toHaveValue('0.6');
+    await expect(page.getByTestId('cmdb-setting-review-strength')).toHaveValue('0.25');
+    await expect(page.getByTestId('cmdb-setting-review-cap')).toHaveValue('1500');
+    await expect(page.getByTestId('cmdb-setting-window-minutes')).toHaveValue('30');
+
+    // Restore defaults.
+    await page.getByTestId('cmdb-setting-link-strength').fill('0.5');
+    await page.getByTestId('cmdb-setting-review-strength').fill('0.2');
+    await page.getByTestId('cmdb-setting-review-cap').fill('2000');
+    await page.getByTestId('cmdb-setting-window-minutes').fill('60');
+    await page.getByTestId('cmdb-setting-save').click();
+    await expect(page.getByTestId('cmdb-setting-result')).toContainText('Saved');
+  });
+
+  test('dsc_918 t31_12 all pages have no horizontal scroll at 320px and 1280px', async ({ page }) => {
+    const routes = ['#/cis', `#/ci/${switchUid}`, '#/review', '#/quarantine', '#/sources', '#/status', '#/settings'];
+    for (const vp of [{ width: 320, height: 700 }, { width: 1280, height: 800 }]) {
+      await page.setViewportSize(vp);
+      for (const route of routes) {
+        await page.goto(`/${route}`);
+        await page.waitForLoadState('networkidle');
+        const overflow = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        expect(
+          overflow.scrollWidth <= overflow.innerWidth,
+          `${route} at ${vp.width}x${vp.height}: scrollWidth=${overflow.scrollWidth} > innerWidth=${overflow.innerWidth}`,
+        ).toBeTruthy();
+      }
+    }
+  });
 });

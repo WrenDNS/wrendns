@@ -26,6 +26,20 @@
       <dt>Configuration items</dt><dd data-testid="cmdb-cis">{status.cis}</dd>
       <dt>Source records</dt><dd data-testid="cmdb-records">{status.source_records}</dd>
       <dt>Records not linked to an item</dt><dd>{status.unlinked_records}</dd>
+      <dt>Review queue</dt>
+      <dd data-testid="cmdb-review-open">
+        <a href="#/review">{status.review_open} open</a>
+        {#if status.review_overflow > 0}
+          <span class="badge warn" data-testid="cmdb-review-overflow">{status.review_overflow} dropped (queue full)</span>
+        {/if}
+      </dd>
+      <dt>Quarantine</dt>
+      <dd data-testid="cmdb-quarantine-open">
+        <a href="#/quarantine">{status.quarantine_open} open</a>
+        {#if status.quarantine_overflow > 0}
+          <span class="badge bad" data-testid="cmdb-quarantine-overflow">{status.quarantine_overflow} dropped (queue full)</span>
+        {/if}
+      </dd>
     </dl>
   </div>
 

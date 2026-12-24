@@ -452,6 +452,7 @@ async fn serve(db: Db, cfg: Config) {
         max_disk_mib: cfg.max_disk_mib,
         signin: signin.clone(),
         settings: Arc::new(settings),
+        feed: feed.clone(),
     };
     // REQ: DSC-918 (T31.11c) - a missing or unreadable token file is said once, here and in the
     // status; the companion still starts (a first start comes before the token exists). A paired

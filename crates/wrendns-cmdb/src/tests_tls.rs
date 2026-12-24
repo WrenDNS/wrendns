@@ -56,6 +56,7 @@ fn app(settings: Settings) -> crate::api::App {
         max_disk_mib: 1024,
         signin: None,
         settings: Arc::new(settings),
+        feed: None,
     }
 }
 

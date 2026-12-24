@@ -202,6 +202,64 @@ impl HttpFeed {
         self.get(path_and_query).await
     }
 
+    /// REQ: DSC-919 (T31.12) - sends a JSON PUT to the node (`PUT /api/v1/clients/{id}/cmdb-hint`)
+    /// using the companion's configured credential (paired token or token file).
+    pub async fn put_json(
+        &self,
+        path_and_query: &str,
+        body: &[u8],
+    ) -> Result<(StatusCode, bytes::Bytes), FeedError> {
+        let token = match &self.auth {
+            Auth::Token(t) => t.clone(),
+            Auth::Paired { signin, only } => {
+                return signin
+                    .node_put(
+                        only.as_deref(),
+                        &format!("{}{}", self.base_path, path_and_query),
+                        body.to_vec(),
+                    )
+                    .await
+                    .map_err(|e| FeedError::Transport(e.to_string()));
+            }
+        };
+        let t = |e: &dyn std::fmt::Display| FeedError::Transport(e.to_string());
+        let body_bytes = bytes::Bytes::copy_from_slice(body);
+        let work = async {
+            let tcp = TcpStream::connect((self.host.as_str(), self.port))
+                .await
+                .map_err(|e| t(&e))?;
+            let req = Request::builder()
+                .method("PUT")
+                .uri(format!("{}{}", self.base_path, path_and_query))
+                .header(http::header::HOST, &self.host)
+                .header(
+                    http::header::AUTHORIZATION,
+                    format!("Bearer {}", token.as_str()),
+                )
+                .header(http::header::CONTENT_TYPE, "application/json")
+                .header(http::header::ACCEPT, "application/json")
+                .header(
+                    http::header::USER_AGENT,
+                    concat!("wrendns-cmdb/", env!("CARGO_PKG_VERSION")),
+                )
+                .body(http_body_util::Full::new(body_bytes))
+                .map_err(|e| t(&e))?;
+            if self.scheme_tls {
+                let name = ServerName::try_from(self.host.clone()).map_err(|e| t(&e))?;
+                let s = TlsConnector::from(self.tls.clone())
+                    .connect(name, tcp)
+                    .await
+                    .map_err(|e| t(&e))?;
+                send_full(TokioIo::new(s), req).await
+            } else {
+                send_full(TokioIo::new(tcp), req).await
+            }
+        };
+        tokio::time::timeout(TIMEOUT, work)
+            .await
+            .map_err(|_| FeedError::Transport("the node did not answer in time".into()))?
+    }
+
     async fn get(&self, path_and_query: &str) -> Result<(StatusCode, bytes::Bytes), FeedError> {
         let token = match &self.auth {
             Auth::Token(t) => t.clone(),
@@ -273,6 +331,29 @@ impl HttpFeed {
             .collect::<String>();
         Err(FeedError::Status(status.as_u16(), detail))
     }
+}
+
+async fn send_full<I>(
+    io: I,
+    req: Request<http_body_util::Full<bytes::Bytes>>,
+) -> Result<(StatusCode, bytes::Bytes), FeedError>
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let t = |e: &dyn std::fmt::Display| FeedError::Transport(e.to_string());
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+        .await
+        .map_err(|e| t(&e))?;
+    let driver = tokio::spawn(conn);
+    let resp = sender.send_request(req).await.map_err(|e| t(&e))?;
+    let status = resp.status();
+    let body = Limited::new(resp.into_body(), MAX_BODY)
+        .collect()
+        .await
+        .map_err(|e| t(&e))?
+        .to_bytes();
+    driver.abort();
+    Ok((status, body))
 }
 
 async fn send<I>(

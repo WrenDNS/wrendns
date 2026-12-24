@@ -1088,6 +1088,7 @@ async fn dsc_918_the_api_takes_observations_and_refuses_outbound() {
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),
+        feed: None,
     };
     let addr = serve(crate::api::router(app)).await;
     let ext = rec(
@@ -1592,6 +1593,7 @@ async fn dsc_918_the_body_is_read_only_after_the_sign_in() {
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),
+        feed: None,
     };
     let addr = serve(crate::api::router(app)).await;
     let big = "x".repeat(crate::api::MAX_BODY + 1);

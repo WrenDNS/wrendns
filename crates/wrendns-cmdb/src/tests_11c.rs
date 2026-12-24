@@ -22,6 +22,7 @@ pub(crate) fn app_with(settings: crate::config::Settings, dev: Option<&str>) -> 
         max_disk_mib: 1024,
         signin: None,
         settings: Arc::new(settings),
+        feed: None,
     }
 }
 

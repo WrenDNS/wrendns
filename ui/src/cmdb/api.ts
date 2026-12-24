@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: DSC-918 (T31.11c) - the companion's pages call only their own server: the API under
-// /api/v1/ (problems are `{status, code, detail, hint}`) and the sign-in endpoints under the
-// contract prefix (refusals are `{error, code}`). Cookies are the companion's own (same origin).
+// REQ: DSC-918, DSC-920, DSC-921 (T31.11c, T31.12) - the companion's pages call only their own
+// server: the API under /api/v1/ (problems are `{status, code, detail, hint}`) and the sign-in
+// endpoints under the contract prefix (refusals are `{error, code}`). Cookies are the companion's
+// own (same origin).
 
 export const WELL_KNOWN = '/.well-known/wrendns-companion/v1';
 
@@ -42,16 +43,45 @@ export function getJson<T>(path: string): Promise<T> {
   return call<T>(path);
 }
 
-export function postJson<T>(path: string, body: unknown): Promise<T> {
+export function postJson<T>(path: string, body: unknown, idempotencyKey?: string): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+  return call<T>(path, { method: 'POST', headers, body: JSON.stringify(body) });
+}
+
+export function putJson<T>(path: string, body: unknown): Promise<T> {
   return call<T>(path, {
-    method: 'POST',
+    method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
 }
 
+export function deleteJson<T>(path: string, body: unknown): Promise<T> {
+  return call<T>(path, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export function postText<T>(path: string, text: string, contentType = 'text/plain'): Promise<T> {
+  return call<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': contentType },
+    body: text,
+  });
+}
+
 export type Role = 'viewer' | 'operator' | 'admin';
 export type TokenState = 'none' | 'set' | 'missing' | 'unreadable';
+
+export interface MatchingSettings {
+  link_strength: number;
+  review_strength: number;
+  review_cap: number;
+  window_minutes: number;
+}
 
 export interface Settings {
   listen: string;
@@ -82,7 +112,6 @@ export type HttpsMode = 'tls' | 'behind_tls_proxy' | 'none';
 
 export interface HttpsState {
   mode: HttpsMode;
-  /** The sign-in endpoints answer (over HTTPS) at all. */
   signin: boolean;
   hsts: boolean;
   signin_off_reason?: string;
@@ -98,6 +127,11 @@ export interface Status {
   runs: number;
   bodies: number;
   unlinked_records: number;
+  review_open: number;
+  review_overflow: number;
+  quarantine_open: number;
+  quarantine_overflow: number;
+  matching: MatchingSettings;
   outbound_capped: number;
   used_bytes: number;
   max_disk_mib: number;
@@ -122,15 +156,267 @@ export interface Status {
   you: { role: Role; name: string; source: string };
 }
 
-/** A time in Unix milliseconds, or a dash. */
+export interface CiSummary {
+  uid: string;
+  category: string;
+  class: string;
+  name: string;
+  confirmed_name: string | null;
+  confirmed_class: string | null;
+  location: string | null;
+  manufacturer: string | null;
+  model: string | null;
+  state: string;
+  randomised: boolean;
+  created: number;
+  last_seen: number | null;
+  source_count: number;
+  sources: string[];
+  quarantine_open: number;
+  review_open: number;
+  held_count: number;
+  aliases: string[];
+}
+
+export interface AddressMatch {
+  rid: number;
+  source_system: string;
+  source_instance: string;
+  source_record_id: string;
+  name: string | null;
+  redacted: boolean;
+  location: string | null;
+  last_seen: number;
+  ip: string;
+  address_class: number;
+  uid: string | null;
+  xwalk_state: string | null;
+}
+
+export interface CiListResponse {
+  items: CiSummary[];
+  next_cursor: number | null;
+  total: number;
+  address_query: string | null;
+  address_matches: AddressMatch[];
+  facets: {
+    categories: string[];
+    classes: string[];
+    locations: string[];
+    sources: string[];
+  };
+}
+
+export interface CiSourceView {
+  rid: number | null;
+  source_system: string;
+  source_instance: string;
+  source_record_id: string;
+  authoritative: boolean;
+  method: string;
+  state: string;
+  first_seen: number;
+  last_seen: number;
+  claimed_by_app: boolean;
+  redacted: boolean;
+  attrs: Record<string, unknown>;
+  parent: { source_record_id: string; relation: string } | null;
+  raw_available: boolean;
+}
+
+export interface QuarantineItem {
+  id: number;
+  uid: string;
+  ci_name?: string | null;
+  ci_class?: string | null;
+  source_system: string;
+  source_instance: string;
+  source_record_id: string;
+  conflict_kind: string;
+  existing_value: string;
+  incoming_value: string;
+  detail: string | null;
+  state: string;
+  first_seen: number;
+  last_seen: number;
+  resolved_at?: number | null;
+  resolved_by?: string | null;
+}
+
+export interface ReviewMember {
+  source_system: string;
+  source_instance: string;
+  source_record_id: string;
+  name: string | null;
+  first_seen: number;
+  last_seen: number;
+  state: string;
+}
+
+export interface ReviewItem {
+  id: number;
+  kind: 'single' | 'address_group';
+  reason: string;
+  source_system: string;
+  source_instance: string;
+  source_record_id: string;
+  location: string | null;
+  candidates: string[];
+  detail: string | null;
+  redacted: boolean;
+  state: string;
+  first_seen: number;
+  last_seen: number;
+  resolved_at?: number | null;
+  resolved_by?: string | null;
+  resolution?: string | null;
+  member_count: number;
+  members: ReviewMember[];
+}
+
+export interface CiDetailResponse {
+  ci: {
+    uid: string;
+    requested_uid: string;
+    aliased: boolean;
+    category: string;
+    class: string;
+    name: string;
+    observed_name: string | null;
+    confirmed_name: string | null;
+    confirmed_class: string | null;
+    location: string | null;
+    manufacturer: string | null;
+    model: string | null;
+    state: string;
+    randomised: boolean;
+    created: number;
+    last_window: number;
+    last_seen: number | null;
+    registry_device_id: string | null;
+    aliases: { alias: string; at_ms: number; by_who: string; reverted: boolean }[];
+    idents: { kind: string; value: string }[];
+  };
+  sources: CiSourceView[];
+  diff_fields: string[];
+  timeline: {
+    type: 'window' | 'run';
+    source_system: string;
+    source_record_id: string;
+    window?: number;
+    first_window?: number;
+    last_window?: number;
+    kind?: string;
+    outbound?: boolean;
+    observed_at?: number;
+    count?: number;
+    gone?: boolean;
+  }[];
+  quarantine: QuarantineItem[];
+  review: {
+    id: number;
+    reason: string;
+    source_system: string;
+    source_record_id: string;
+    detail: string | null;
+    redacted: boolean;
+    state: string;
+    last_seen: number;
+  }[];
+  decisions: {
+    id: number;
+    at_ms: number;
+    kind: string;
+    source_system: string | null;
+    source_record_id: string | null;
+    method: string | null;
+    by_who: string;
+    detail: string | null;
+  }[];
+}
+
+export interface ReviewListResponse {
+  items: ReviewItem[];
+  next_cursor: number | null;
+  total: number;
+  total_open: number;
+  overflow: number;
+  cap: number;
+  reasons: string[];
+  locations: string[];
+}
+
+export interface QuarantineListResponse {
+  items: QuarantineItem[];
+  total_open: number;
+  overflow: number;
+  cap: number;
+}
+
+export interface SourceSummary {
+  source_system: string;
+  source_instance: string;
+  records: number;
+  present: number;
+  gone: number;
+  last_seen: number | null;
+  linked: number;
+  held: number;
+  muted: number;
+  authoritative_override: boolean | null;
+  identity_serials_override: boolean | null;
+  locked_non_auth: boolean;
+}
+
+export interface LocationMapping {
+  location: string;
+  source_system: string;
+  source_instance: string;
+  source_site_id: string;
+  method: string;
+  confidence: number;
+  first_seen: number;
+  last_seen: number;
+}
+
+export interface SourcesResponse {
+  sources: SourceSummary[];
+  locations: LocationMapping[];
+}
+
+export const DEVICE_CLASSES = [
+  'computer',
+  'phone',
+  'tablet',
+  'tv',
+  'iot',
+  'camera',
+  'printer',
+  'server',
+  'hypervisor_host',
+  'virtual_machine',
+  'workload',
+  'network',
+  'unknown',
+] as const;
+
 export function when(ms: number | null | undefined): string {
   return ms ? new Date(ms).toLocaleString() : '-';
 }
 
-/** Bytes as KiB, MiB or GiB. */
+export function whenSec(sec: number | null | undefined): string {
+  return sec ? new Date(sec * 1000).toLocaleString() : '-';
+}
+
 export function bytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
   if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MiB`;
   return `${(n / 1024 / 1024 / 1024).toFixed(2)} GiB`;
+}
+
+export function newIdemKey(): string {
+  const b = new Uint8Array(12);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }

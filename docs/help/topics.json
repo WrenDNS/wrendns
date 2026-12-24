@@ -2864,6 +2864,78 @@
       "caution": "Behind a proxy, list only the proxy's own address: X-Forwarded-Proto and X-Forwarded-For are believed from the listed addresses only, and the sign-in's limits count the client the proxy reports. HSTS holds for the name on every port, so do not serve plain HTTP on the companion's name anywhere else. Renew the certificate before it ends; the status warns 14 days ahead."
     },
     {
+      "id": "cmdb-companion-cis",
+      "title": "Browse and search configuration items",
+      "term": "Configuration items",
+      "summary": "Every matched device, virtual machine, service or network item tracked by the companion, with search, category/class/location/source filters and badges for open quarantine conflicts, review items and held records.",
+      "when": "Use this list to inspect what the companion knows, filter to a single location or source, or search by name, alias, serial number, MAC address or IP address.",
+      "example": "Searching for an IP address such as 192.0.2.10 lists the source records that reported that address separately below the CI table; addresses are never used as identity keys.",
+      "caution": "Records from WrenDNS's own app isolation stay redacted for viewers and never merge automatically with other sources."
+    },
+    {
+      "id": "cmdb-companion-ci-sources",
+      "title": "Compare source records side by side",
+      "term": "Source comparison",
+      "summary": "Each source record linked to an item appears in its own column with its link method, link state, first/last seen times and attributes. Fields that disagree across sources are highlighted.",
+      "when": "Open an item when two sources disagree on its name, class, location, serial, manufacturer or model, or to inspect a source's stored raw JSON on demand.",
+      "example": "A switch record reports class switch while a scanner reports host; the differing class row is highlighted so an operator can confirm the right class or split the record off.",
+      "caution": "Viewers cannot open raw JSON for records claimed by WrenDNS's app isolation source."
+    },
+    {
+      "id": "cmdb-companion-ci-actions",
+      "title": "Confirm identity or change links",
+      "term": "CI actions",
+      "summary": "Operators can confirm an item's name and class (optionally writing a hint back to WrenDNS), manually link or unlink a source record, merge another item into this one, split selected records into a new item, or revert a previous alias merge.",
+      "when": "Use manual actions only when automated matching held a decision for review or a real-world replacement changed which records belong together.",
+      "example": "Merging two CIs first shows a dry-run preview of the records, conflicts and alias that will move; applying uses an idempotency key so retries are safe.",
+      "caution": "Automated agents can preview actions with dry_run, but applying changes requires a signed-in human operator or admin."
+    },
+    {
+      "id": "cmdb-companion-review",
+      "title": "Resolve items waiting for review",
+      "term": "Review queue",
+      "summary": "Ambiguous matches that the companion refused to apply automatically: weak MAC links, name-and-location matches, stack member churn, FQDN proposals, keyless records, WrenDNS app claims and grouped address-only records.",
+      "when": "Check this queue when the Status page shows open review items or a review_queue_full notice.",
+      "example": "Keyless records from the same source and location are grouped into one address_group item so you can link, keep separate or dismiss them together.",
+      "caution": "Dismissed items stay dismissed unless their underlying evidence changes. Open items expire after 30 days, and the queue stops accepting new entries at the configured cap (default 2,000)."
+    },
+    {
+      "id": "cmdb-companion-quarantine",
+      "title": "Resolve conflicting hardware facts",
+      "term": "Quarantine",
+      "summary": "Incoming records whose serial number, manufacturer or model disagrees with the item they matched are held in quarantine instead of overwriting the item's facts.",
+      "when": "Review quarantine whenever a source reports unexpected hardware attributes for an existing item, such as after an RMA or a misconfigured asset import.",
+      "example": "Choose Accept to update the item with the incoming value, Keep existing to reject the incoming value, or Split to move the conflicting record into a separate CI.",
+      "caution": "Quarantine holds at most 1,000 open conflicts; further conflicts increment the dropped counter on Status until existing ones are resolved."
+    },
+    {
+      "id": "cmdb-companion-sources",
+      "title": "Configure sources and import records",
+      "term": "Sources and import",
+      "summary": "Shows every source system reporting to the companion, lets admins mark a source as authoritative and set its link mode, and lets operators upload JSONL observation files.",
+      "when": "Use this page to verify which systems feed the CMDB, promote a trusted registry source, or import an offline inventory snapshot.",
+      "example": "Upload a JSONL file where each line is an observation object; the companion ingests it through the same matching engine as live records.",
+      "caution": "WrenDNS's app source (wren_app) cannot be marked authoritative or changed to auto-link."
+    },
+    {
+      "id": "cmdb-companion-location-crosswalk",
+      "title": "Map source location names to canonical locations",
+      "term": "Location crosswalk",
+      "summary": "Maps each source's raw location label (such as a site code, subnet tag or room name) to a shared canonical location used by MAC scoping and move detection.",
+      "when": "Add mappings when two sources describe the same site or network segment with different labels so MAC links stay scoped accurately.",
+      "example": "Mapping external_cmms location \"HQ-Core\" and import location \"core-rack\" both to \"hq\" lets the matching engine recognize that both records refer to the same place.",
+      "caution": "Location crosswalk mappings are saved as authored data and preserved across backups and rebuilds."
+    },
+    {
+      "id": "cmdb-companion-matching-settings",
+      "title": "Tune matching and review queue thresholds",
+      "term": "Matching thresholds",
+      "summary": "Controls the MAC match strength required to link automatically, the lower threshold that opens a review item, the open review queue cap and the co-occurrence window length.",
+      "when": "Adjust only when you see too many false review items or want stricter automatic MAC linking. Changes require the admin role.",
+      "example": "Raising link strength from 0.5 to 0.7 sends weaker MAC-only matches to the review queue instead of linking them automatically.",
+      "caution": "review_strength must stay strictly lower than link_strength. Settings apply to new observations and rebuilds and are stored in the companion database."
+    },
+    {
       "id": "cmdb-export",
       "title": "Export the CMDB for the companion",
       "term": "CMDB export",
