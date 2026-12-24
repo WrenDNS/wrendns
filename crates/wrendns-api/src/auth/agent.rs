@@ -663,6 +663,10 @@ pub fn required(method: &Method, path: &str) -> Need {
         if under("/api/v1/discovery") {
             return Need::Forbidden;
         }
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]` has no agent scope: admin-only.
+        if under("/api/v1/identify-settings") {
+            return Need::Forbidden;
+        }
         // REQ: DNS-019 (T24.12) — `/clients-settings` has no scope: no agent writes `mdns`.
         if under("/api/v1/special-names") {
             return Need::Scope("config:write:special");
@@ -1593,6 +1597,12 @@ mod tests {
             // REQ: DSC-901 (T31.2) — no agent scope reaches `[cmdb]` either (ADR-1005 section 9).
             assert_eq!(
                 required(&m, "/api/v1/cmdb-settings/default"),
+                Forbidden,
+                "{m}"
+            );
+            // REQ: API-016, OBS-025 (T23.13) — no agent scope reaches `[identify]`.
+            assert_eq!(
+                required(&m, "/api/v1/identify-settings/default"),
                 Forbidden,
                 "{m}"
             );

@@ -82,6 +82,8 @@ pub(crate) const DISCOVERY: &str = "discovery";
 pub(crate) const CMDB: &str = "cmdb";
 /// REQ: DSC-918 (T31.9b, ADR-1118) — `[cmdb_feed]`: the observation feed's settings, one entry.
 pub(crate) const CMDB_FEED: &str = "cmdb_feed";
+/// REQ: API-016, OBS-025 (T23.13) — `[identify]`: device identification settings, one entry.
+pub(crate) const IDENTIFY: &str = "identify";
 /// REQ: DNS-006 (T27.2, ADR-1006) — `[cache]` for one node, named by the node (node-managed).
 pub(crate) const CACHE: &str = "cache";
 /// REQ: OPS-011 (T27.11, ADR-1006) — `[support] persist_logs` for one node (node-managed).
@@ -308,6 +310,8 @@ pub(crate) struct Entries {
     pub(crate) cmdb: Option<serde_json::Value>,
     /// REQ: DSC-918 (T31.9b) — the stored `[cmdb_feed]` section, likewise.
     pub(crate) cmdb_feed: Option<serde_json::Value>,
+    /// REQ: API-016, OBS-025 (T23.13) — the stored `[identify]` section, likewise.
+    pub(crate) identify: Option<serde_json::Value>,
     /// REQ: DNS-006, OPS-011, OPS-012 (T27.2, T27.11, ADR-1006) — the per-node sections stored
     /// through the API or UI: (kind, node, body) for every node. A node applies its own rows.
     pub(crate) node_settings: Vec<(String, String, serde_json::Value)>,
@@ -578,6 +582,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         discovery: single(state, DISCOVERY),
         cmdb: single(state, CMDB),
         cmdb_feed: single(state, CMDB_FEED),
+        identify: single(state, IDENTIFY),
         node_settings: [CACHE, SUPPORT, UPDATES]
             .into_iter()
             .flat_map(|k| {

@@ -370,7 +370,7 @@
   </section>
   <div id="manage-groups">
   <ConfigEditor kind="group" path="groups" title="Manage groups" noun="group" fields={groupFields} draft={networkDraft}
-    summary={(d) => `${((d.networks as string[]) ?? []).join(', ') || 'named devices only'} · ${d.lists ? `${(d.lists as string[]).length} lists` : 'every enabled list'}`}
+    summary={(d) => `${((d.networks as string[]) ?? []).join(', ') || 'named devices only'}${(d.device_classes as string[] | undefined)?.length ? ` · ${(d.device_classes as string[]).join(', ')}` : ''} · ${d.lists ? `${(d.lists as string[]).length} lists` : 'every enabled list'}`}
     onchanged={load} />
   </div>
   <!-- REQ: FLT-010 (T9.7) — schedules made here; groups follow them through `schedules`. -->

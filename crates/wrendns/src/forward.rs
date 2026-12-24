@@ -365,6 +365,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Discovery => "discovery",
                 ManagedKind::Cmdb => "cmdb",
                 ManagedKind::CmdbFeed => "cmdb_feed",
+                ManagedKind::Identify => "identify",
                 ManagedKind::Cache => "cache",
                 ManagedKind::Support => "support",
                 ManagedKind::Updates => "updates",
@@ -819,6 +820,7 @@ fn settings_kinds_understood(
             | ManagedKind::Discovery
             | ManagedKind::Cmdb
             | ManagedKind::CmdbFeed
+            | ManagedKind::Identify
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck

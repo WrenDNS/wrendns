@@ -2095,15 +2095,16 @@ WrenDNS guesses what each address is, so a new one isn't just a number. It uses 
 These are scored against a catalog of common home devices that ships with WrenDNS (phones, TVs and streamers, speakers, cameras, plugs, consoles, printers, NAS boxes, network gear, and more). The Clients page then says, under the device: "Looks like a **Roku player** (likely) · Roku". **Likely** and **possibly** say how sure it is; when nothing fits, only the maker is shown. **Why?** lists the evidence: the domains that matched, the vendor and MAC prefix, the name, and a close second guess if there is one.
 
 - **Naming:** "Name this device…" fills in the guess ("Roku player") when the device hasn't told your router a name, so you only add "living room". A guess never becomes a name by itself.
-- **Groups:** give a group the kinds of device that belong in it, and devices of that kind that aren't in it yet get it suggested ("iot suggested"); "Add to group…" pre-selects it. Nothing moves on its own.
+- **Groups:** give a group the kinds of device that belong in it under **Groups → Manage groups → Device classes** (or in the config file), and devices of that kind that aren't in it yet get it suggested ("iot suggested"); "Add to group…" pre-selects it. Nothing moves on its own.
   ```toml
   [[group]]
   name = "iot"
   device_classes = ["camera", "doorbell", "plug", "bulb", "hub", "thermostat", "vacuum"]
   ```
-  A kind belongs to one group at most.
+  A kind belongs to one group at most (saving a duplicate is refused with HTTP 422 naming the field), and `unknown` cannot be claimed.
+- **Settings:** admins can turn identification on or off and change the per-node cap (`enabled` and `max_clients`, 1 to 65,536, default 1,024) under **Clients → Device identification** (or `PUT /api/v1/identify-settings/default` and `DELETE /api/v1/identify-settings/default`). Operators see the card read-only, and agents cannot change it. Changes apply on every node on reload without a restart; fields set in the config file always win.
 - **Wrong guess?** Name the device and set **What it is** (`[[client]] kind = "camera"`, or `"unknown"` to stop guessing). That always wins and shows as set rather than guessed.
-- **More devices:** `[identify] signatures_file = "/etc/wrendns/devices.toml"` adds signatures in the catalog's own shape (`presets/devices.toml` in the source): an `id` the catalog uses replaces that signature, and `enabled = false` on it removes it.
+- **More devices:** `[identify] signatures_file = "/etc/wrendns/devices.toml"` stays file-only (shown read-only under **Clients → Device identification**) and adds signatures in the catalog's own shape (`presets/devices.toml` in the source): an `id` the catalog uses replaces that signature, and `enabled = false` on it removes it.
   ```toml
   [[device]]
   id = "our-bike"
@@ -2118,7 +2119,7 @@ How it works: every 10 minutes, on a thread of its own at background priority, e
 
 Limits: phones use private Wi-Fi addresses, so their maker is unknown and the domains and name decide. Behind a router or proxy that hides client addresses, many devices look like one. It's off at query-log privacy level 1 and above, where names are hashed, and with `[identify] enabled = false`.
 
-Through the API: `identity` on each device of `GET /api/v1/clients`, `GET /api/v1/clients/identities` for every device seen, and `GET /api/v1/clients/{address or name}/identity` with the evidence. Agents: `identify_device`, and `identity` in `get_client_profile`. New-device alerts and anomaly findings say what the device looks like. Metrics: `wrendns_devices_by_class{class}`.
+Through the API: `identity` on each device of `GET /api/v1/clients`, `GET /api/v1/clients/identities` for every device seen, `GET /api/v1/clients/{address or name}/identity` with the evidence, and `PUT`/`DELETE /api/v1/identify-settings/default` (admin only, no agent scope) for `enabled` and `max_clients`. Agents: `identify_device`, and `identity` in `get_client_profile`. New-device alerts and anomaly findings say what the device looks like. Metrics: `wrendns_devices_by_class{class}`.
 
 The MAC vendor table is built from the IEEE Registration Authority's public registry by `presets/build-oui.py`.
 

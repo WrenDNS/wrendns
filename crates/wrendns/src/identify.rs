@@ -442,6 +442,71 @@ impl Identifier {
         }
     }
 
+    /// REQ: API-016, OBS-025 (T23.13) — applies `[identify]` changes on reload: disables at once
+    /// when off (or privacy level >= 1), or trims `seen` to `max_clients` and wakes the thread for
+    /// a fresh pass.
+    pub(crate) fn reconfigure(&self, cfg: &Config) {
+        if let Some(r) = off_reason(cfg) {
+            self.current.store(Arc::new(Snapshot {
+                reason: Some(r),
+                by_client: BTreeMap::new(),
+                at: Some(Instant::now()),
+            }));
+            return;
+        }
+        let max = usize::try_from(cfg.identify.max_clients).unwrap_or(1024);
+        {
+            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            if seen.len() > max {
+                let mut by_age: Vec<(u64, String)> =
+                    seen.iter().map(|(k, s)| (s.last_s, k.clone())).collect();
+                by_age.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                for (_, k) in by_age.into_iter().skip(max) {
+                    seen.remove(&k);
+                }
+            }
+        }
+        let prev = self.current.load_full();
+        self.current.store(Arc::new(Snapshot {
+            reason: None,
+            by_client: prev.by_client.clone(),
+            at: None,
+        }));
+        if let Some(tx) = self
+            .wake
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = tx.send(());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_seen(&self, items: impl IntoIterator<Item = (&'static str, u64)>) {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        for (k, last_s) in items {
+            seen.insert(
+                k.to_owned(),
+                Seen {
+                    last_s,
+                    domains: vec!["roku.com".to_owned()],
+                    domains_s: last_s,
+                    changed_s: None,
+                    previous: None,
+                },
+            );
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seen_len(&self) -> usize {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
     /// Starts the identifier's thread (background priority).
     pub(crate) fn spawn(self: &Arc<Self>, src: Arc<crate::http::Sources>) {
         match catalog::check_shipped() {

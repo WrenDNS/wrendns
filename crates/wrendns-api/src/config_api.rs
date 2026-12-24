@@ -259,6 +259,11 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             "/api/v1/cmdb-feed-settings/default",
             put(put_cmdb_feed_settings).delete(delete_cmdb_feed_settings),
         )
+        // REQ: API-016, OBS-025 (T23.13) — `[identify]`: admin-only, no agent scope.
+        .route(
+            "/api/v1/identify-settings/default",
+            put(put_identify_settings).delete(delete_identify_settings),
+        )
         .with_state((backend, auth))
 }
 
@@ -2767,6 +2772,70 @@ pub(crate) async fn delete_discovery_settings(
     .await
 }
 
+/// Set device identification's settings (API-016, OBS-025, T23.13): whether identification runs
+/// (`enabled`) and how many devices each node tracks (`max_clients`, 1 to 65,536).
+///
+/// Admin only: an operator's change is 403, and no agent can change it. `signatures_file` stays
+/// file-only and is shown read-only on the Clients page. The configuration files win field by
+/// field (`set_by_file`). Changes apply on every node on reload with no restart.
+#[utoipa::path(put, path = "/api/v1/identify-settings/default", tag = "config",
+    params(DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin may change device identification; agents never."),
+        (status = 409, body = Problem, description = "`set_by_file`: the configuration files set that field, and they win."),
+        (status = 422, body = Problem, description = "A field is unknown (`signatures_file` is file-only) or out of range."),
+    ))]
+pub(crate) async fn put_identify_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    put_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        b,
+        ManagedKind::Identify,
+        "/identify-settings/default",
+    )
+    .await
+}
+
+/// Go back to the config file's `[identify]` section (API-016, OBS-025, T23.13).
+///
+/// Removes what the API stored, so the file's settings (or the defaults: on, up to 1,024 devices)
+/// apply again on every node on reload. Admin only; no agent.
+#[utoipa::path(delete, path = "/api/v1/identify-settings/default", tag = "config",
+    params(DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin may change device identification; agents never."),
+        (status = 404, body = Problem, description = "Nothing was changed through the API: the file's settings are in effect already."),
+    ))]
+pub(crate) async fn delete_identify_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    delete_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        ManagedKind::Identify,
+        "DELETE /identify-settings/default",
+    )
+    .await
+}
+
 /// Set the CMDB's settings (DSC-901, DSC-906, T31.2, ADR-1005): whether it runs, how long a device
 /// must be gone before a delete is raised, the settle time, the alert and plan times, and how long
 /// history and change records are kept.
@@ -4166,6 +4235,7 @@ impl Op {
             Self::Managed(ManagedKind::Discovery, _) => "discovery",
             Self::Managed(ManagedKind::Cmdb, _) => "cmdb",
             Self::Managed(ManagedKind::CmdbFeed, _) => "cmdb_feed",
+            Self::Managed(ManagedKind::Identify, _) => "identify",
             Self::Managed(ManagedKind::Cache, _) => "cache",
             Self::Managed(ManagedKind::Support, _) => "support",
             Self::Managed(ManagedKind::Updates, _) => "updates",

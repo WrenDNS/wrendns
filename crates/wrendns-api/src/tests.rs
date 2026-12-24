@@ -3031,7 +3031,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 291 with AGT-901/AGT-903/API-913's /assistant/conversations, /conversations/{id},
     // /conversations/{id}/messages, /conversations/{id}/answers, and /conversations/{id}/sent (T59.3).
     // 293 with AGT-902/API-913's /assistant/proposals/{id}/approve and /reject (T59.4).
-    assert_eq!(paths.len(), 293);
+    // 294 with API-016/OBS-025's /identify-settings/default (T23.13).
+    assert_eq!(paths.len(), 294);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

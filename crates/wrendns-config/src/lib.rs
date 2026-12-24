@@ -237,6 +237,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "discovery",
         "cmdb",
         "cmdb_feed",
+        "identify",
         "cache",
         "support",
         "updates",

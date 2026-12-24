@@ -89,8 +89,8 @@
     guardedId,
     validate,
   }: {
-    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings' | 'cmdb_feed';
-    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings' | 'cmdb-feed-settings';
+    kind: 'upstream' | 'upstream_group' | 'list' | 'group' | 'alert_destination' | 'alert_rule' | 'schedule' | 'ratelimit' | 'exclusions' | 'simulate' | 'rollout' | 'special' | 'local' | 'clients' | 'sink' | 'map' | 'slo' | 'probe' | 'upstream_check' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings' | 'cmdb_feed' | 'identify';
+    path: 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'sinks' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings' | 'cmdb-feed-settings' | 'identify-settings';
     title: string;
     noun: string;
     fields: Field[];
@@ -525,8 +525,8 @@
           {:else if f.type === 'multi'}
             <!-- REQ: UI-901 (T24.34) — choose from the list with the searchable picker. Values chosen
                  earlier that aren't offered now (a node gone) stay visible as chips. -->
-            <div class="mfield">
-              <span class="mlabel">{f.label}</span>
+            <div class="mfield" data-setting={`${kind}.${f.key}`}>
+              <span class="mlabel">{f.label}{#if f.helpTopic} <HelpButton id={f.helpTopic} />{/if}</span>
               <Picker
                 label={f.label}
                 items={[...new Set([...(f.options ?? []), ...(((editing.values[f.key] as string[] | undefined) ?? []))])].map((o) => ({ value: o, label: f.optionLabels?.[o] ?? o }))}
@@ -535,6 +535,7 @@
                 onchange={(v) => (editing!.values[f.key] = v)}
                 maxChips={4}
               />
+              {#if f.help}<span class="help">{f.help}</span>{/if}
             </div>
           {:else if f.type === 'checks'}
             {@const chosen = (editing.values[f.key] as string[] | undefined) ?? []}
