@@ -36,4 +36,15 @@ export const alertConditions: string[] = [
   'dns_local',
   // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — configured device unseen for quiet_after_hours.
   'device_quiet',
+  // REQ: DSC-919 (T46.1, ADR-1131 point 11) — M46 node alert rules.
+  'infra_offline',
+  'half_duplex',
+  'interface_errors',
+  'link_flapping',
+  'infra_cpu',
+  'infra_memory',
+  'infra_temperature',
+  'ip_conflict',
+  'new_devices_burst',
+  'dhcp_pool_full',
 ];

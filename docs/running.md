@@ -4115,6 +4115,16 @@ Rules watch:
 | `dns_slow` | a [network DNS check](#network-dns-checks) answered externally slower than `slow_ms` (default 500 ms, or `threshold` in ms, 50 to 10000) twice in a row | node and server |
 | `dns_local` | a private [network DNS check](#network-dns-checks) answered externally but failed its local-name lookup twice in a row | node and server |
 | `device_quiet` | a configured device has not been seen on any of its matchers or keys for `quiet_after_hours` hours (default 24, 1 to 720); off at privacy level 1 and above (ADR-102); never fires before a device is seen once; works with no companion | device |
+| `infra_offline` | an infrastructure device in the health store missed two consecutive poll rounds; off at privacy level 2 and above | device |
+| `half_duplex` | an active port in the health store is running at half duplex; off at privacy level 2 and above | device and port |
+| `interface_errors` | a port recorded at least `threshold` new receive + transmit errors in the latest poll round (default 1, 1 to 1000000; backwards counters contribute 0); off at privacy level 2 and above | device and port |
+| `link_flapping` | a port changed operational state at least `threshold` times in the last hour (default 3, 2 to 16); off at privacy level 2 and above | device and port |
+| `infra_cpu` | an infrastructure device's CPU usage is at or above `threshold` % (default 90, 1 to 100); off at privacy level 2 and above | device |
+| `infra_memory` | an infrastructure device's memory usage is at or above `threshold` % (default 90, 1 to 100); off at privacy level 2 and above | device |
+| `infra_temperature` | an infrastructure device's temperature is at or above `threshold` °C (default 80, 20 to 150); off at privacy level 2 and above | device |
+| `ip_conflict` | two MAC entries claimed the same IP address in the inventory (unmuted finding; no device names at level 1; off at level 2 and above) | address |
+| `new_devices_burst` | at least `threshold` unmuted new devices joined the inventory in 10 minutes (default 5, 2 to 1000; count only; off at privacy level 2 and above) | inventory |
+| `dhcp_pool_full` | a DHCP address pool (WrenDNS DHCP server when active, else router-reported `dhcp_start`–`dhcp_end`) is at or above `threshold` % full (default 85, 1 to 100; CIDR and counts only at privacy level 1 and above) | subnet |
 | `cert_expiring` | a DoT/DoH/DoQ listener's certificate expires within `threshold` days (default 14), on any node | node and listener |
 | `maintenance` | a node is in [maintenance](#taking-a-node-down-for-maintenance) (resolves when it leaves; use `for_secs = 0` to hear at once) | node |
 | `rollout_failed` | a [staged rollout](#rolling-a-change-out-in-stages)'s guard failed a version and pinned the cluster to the one before, with the reason | version |

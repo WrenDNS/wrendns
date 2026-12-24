@@ -145,11 +145,16 @@ pub enum Feature {
     /// condition and `quiet_after_hours` field: older members reject unknown `AlertWhen` variants
     /// and fields.
     DeviceQuiet,
+    /// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — the 10 M46 node alert rule conditions
+    /// (`infra_offline`, `half_duplex`, `interface_errors`, `link_flapping`, `infra_cpu`,
+    /// `infra_memory`, `infra_temperature`, `ip_conflict`, `new_devices_burst`, `dhcp_pool_full`):
+    /// older members reject unknown `AlertWhen` variants.
+    NetworkAlertRules,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 33] = [
+    pub const ALL: [Feature; 34] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -183,6 +188,7 @@ impl Feature {
         Self::PerNodeAssertionKeys,
         Self::SnmpHealthTables,
         Self::DeviceQuiet,
+        Self::NetworkAlertRules,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -221,6 +227,7 @@ impl Feature {
             Self::PerNodeAssertionKeys => "per_node_assertion_keys",
             Self::SnmpHealthTables => "snmp_health_tables",
             Self::DeviceQuiet => "device_quiet",
+            Self::NetworkAlertRules => "network_alert_rules",
         }
     }
 
@@ -268,6 +275,9 @@ impl Feature {
                 "opt-in SNMP health tables (if_counters, etherlike, host_resources, entity_sensor)"
             }
             Self::DeviceQuiet => "the device_quiet alert condition and quiet_after_hours setting",
+            Self::NetworkAlertRules => {
+                "the network, health, inventory and DHCP pool alert conditions"
+            }
         }
     }
 }
@@ -282,7 +292,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 33] = [
+const ANNOUNCED: [Feature; 34] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -316,6 +326,7 @@ const ANNOUNCED: [Feature; 33] = [
     Feature::PerNodeAssertionKeys,
     Feature::SnmpHealthTables,
     Feature::DeviceQuiet,
+    Feature::NetworkAlertRules,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -475,7 +486,8 @@ mod tests {
                 "network_dns_checks".to_owned(),
                 "per_node_assertion_keys".to_owned(),
                 "snmp_health_tables".to_owned(),
-                "device_quiet".to_owned()
+                "device_quiet".to_owned(),
+                "network_alert_rules".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -787,6 +799,27 @@ mod tests {
         assert_eq!(
             r.to_string(),
             "node pi-b runs version 1.6.0, which does not know the device_quiet alert condition and quiet_after_hours setting; upgrade it first"
+        );
+    }
+
+    // REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — this build announces
+    // `network_alert_rules`, and a member without it blocks adding or editing any M46 node alert
+    // rule.
+    #[test]
+    fn clu_010_network_alert_rules_gate() {
+        assert!(knows(&own_features(), Feature::NetworkAlertRules));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::DeviceQuiet]);
+        let ms = [
+            ("pi-a", "1.7.0", all.as_slice()),
+            ("pi-b", "1.6.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::NetworkAlertRules).unwrap_err();
+        assert_eq!(r.blockers.len(), 1);
+        assert_eq!(r.blockers[0].node, "pi-b");
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.6.0, which does not know the network, health, inventory and DHCP pool alert conditions; upgrade it first"
         );
     }
 }

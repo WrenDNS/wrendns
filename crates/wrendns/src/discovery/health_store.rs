@@ -615,6 +615,7 @@ fn port_to_live(
         tx_bps,
         rx_errors,
         tx_errors,
+        error_delta: pe.err_delta,
         poe_watts,
         state_changes_1h: u16::try_from(changes).unwrap_or(u16::MAX),
         flapping,

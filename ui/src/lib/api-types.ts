@@ -15897,6 +15897,12 @@ export interface components {
         LivePortHealth: {
             /** @description Scoped device key (`<source>|device`: source part hashed at level 1). */
             device_key: string;
+            /**
+             * Format: int32
+             * @description REQ: DSC-919 (T46.1) — new receive + transmit interface errors recorded in the latest poll
+             *     round; backwards counters contribute 0.
+             */
+            error_delta?: number;
             /** @description True when `state_changes_1h >= 3`. */
             flapping: boolean;
             /** @description True for full duplex, false for half duplex, when reported. */

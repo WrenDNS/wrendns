@@ -1018,6 +1018,56 @@
           "description": "REQ: DSC-919 (T31.10b, ADR-1118 point 2, ADR-102) — a configured registry device none\nof whose matchers or keys has been seen for `quiet_after_hours` (default 24, 1 to 720).\nOff at privacy level 1 and above; runs on the primary with no companion required.",
           "type": "string",
           "const": "device_quiet"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device in the health store was\nmissing for two consecutive poll rounds (off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_offline"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an active port in the health store is running at\nhalf duplex (off at privacy level 2 and above).",
+          "type": "string",
+          "const": "half_duplex"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store recorded at least\n`threshold` new receive+transmit errors in the latest poll round (default 1, 1 to 1000000;\noff at privacy level 2 and above).",
+          "type": "string",
+          "const": "interface_errors"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store changed operational\nstate at least `threshold` times in the last hour (default 3, 2 to 16; off at privacy\nlevel 2 and above).",
+          "type": "string",
+          "const": "link_flapping"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's CPU usage is at or\nabove `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_cpu"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's memory usage is at or\nabove `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_memory"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's temperature is at or\nabove `threshold` degrees Celsius (default 80, 20 to 150; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "infra_temperature"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — two MAC entries claimed the same IP address in\nthe inventory (unmuted finding; no device names at level 1; off at level 2 and above).",
+          "type": "string",
+          "const": "ip_conflict"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — at least `threshold` unmuted new devices joined\nthe inventory within 10 minutes (default 5, 2 to 1000; off at privacy level 2 and above).",
+          "type": "string",
+          "const": "new_devices_burst"
+        },
+        {
+          "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a DHCP address pool (WrenDNS DHCP server or\nrouter range) is at or above `threshold` percent full (default 85, 1 to 100; CIDR only at\nprivacy level 1 and above).",
+          "type": "string",
+          "const": "dhcp_pool_full"
         }
       ]
     },

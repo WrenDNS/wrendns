@@ -195,16 +195,18 @@ impl Engine {
             for (subject, summary) in seen {
                 let key = (i, subject.clone());
                 let since = *self.since.entry(key.clone()).or_insert(now);
-                if now.saturating_sub(since) >= u64::from(rule.for_secs)
-                    && !self.firing.contains_key(&key)
-                {
-                    self.firing.insert(key, summary.clone());
-                    out.push(Notice {
-                        rule: i,
-                        subject: subject.clone(),
-                        summary: summary.clone(),
-                        firing: true,
-                    });
+                if now.saturating_sub(since) >= u64::from(rule.for_secs) {
+                    if let Some(existing) = self.firing.get_mut(&key) {
+                        existing.clone_from(summary);
+                    } else {
+                        self.firing.insert(key, summary.clone());
+                        out.push(Notice {
+                            rule: i,
+                            subject: subject.clone(),
+                            summary: summary.clone(),
+                            firing: true,
+                        });
+                    }
                 }
             }
             // Cleared: not seen any more.
@@ -744,6 +746,35 @@ fn observe(
                 observe_device_quiet(&b.clients(), privacy, rule, now)
             }
         }
+        // REQ: DSC-919 (T46.1, ADR-1131 point 11) — M46 node rules over their single node store.
+        AlertWhen::InfraOffline => crate::network_alerts::observe_infra_offline(&b.discovery_health()),
+        AlertWhen::HalfDuplex => crate::network_alerts::observe_half_duplex(&b.discovery_health()),
+        AlertWhen::InterfaceErrors => {
+            crate::network_alerts::observe_interface_errors(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::LinkFlapping => {
+            crate::network_alerts::observe_link_flapping(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::InfraCpu => {
+            crate::network_alerts::observe_infra_cpu(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::InfraMemory => {
+            crate::network_alerts::observe_infra_memory(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::InfraTemperature => {
+            crate::network_alerts::observe_infra_temperature(&b.discovery_health(), rule.threshold)
+        }
+        AlertWhen::IpConflict => {
+            crate::network_alerts::observe_ip_conflict(&b.inventory_alerts(now))
+        }
+        AlertWhen::NewDevicesBurst => {
+            crate::network_alerts::observe_new_devices_burst(&b.inventory_alerts(now), rule.threshold)
+        }
+        AlertWhen::DhcpPoolFull => crate::network_alerts::observe_dhcp_pool_full(
+            &b.networks(),
+            b.privacy_level(),
+            rule.threshold,
+        ),
     }
 }
 

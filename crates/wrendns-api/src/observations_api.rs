@@ -284,6 +284,10 @@ pub struct LivePortHealth {
     /// Transmit error count (populated by milestone B counter reads).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx_errors: Option<u64>,
+    /// REQ: DSC-919 (T46.1) — new receive + transmit interface errors recorded in the latest poll
+    /// round; backwards counters contribute 0.
+    #[serde(default)]
+    pub error_delta: u16,
     /// Power over Ethernet draw in watts when reported by the device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poe_watts: Option<f32>,
@@ -1037,6 +1041,7 @@ mod tests {
                 tx_bps: None,
                 rx_errors: None,
                 tx_errors: None,
+                error_delta: 0,
                 poe_watts: Some(4.5),
                 state_changes_1h: 3,
                 flapping: true,

@@ -43495,6 +43495,12 @@
             "type": "string",
             "description": "Scoped device key (`<source>|device`: source part hashed at level 1)."
           },
+          "error_delta": {
+            "type": "integer",
+            "format": "int32",
+            "description": "REQ: DSC-919 (T46.1) — new receive + transmit interface errors recorded in the latest poll\nround; backwards counters contribute 0.",
+            "minimum": 0
+          },
           "flapping": {
             "type": "boolean",
             "description": "True when `state_changes_1h >= 3`."

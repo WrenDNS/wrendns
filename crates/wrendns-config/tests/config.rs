@@ -3680,3 +3680,60 @@ fn dsc_919_device_quiet_rule_validation() {
         );
     }
 }
+
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — all 10 M46 node alert conditions parse and validate
+/// their threshold bounds (plus reject `quiet_after_hours`).
+#[test]
+fn dsc_919_t46_1_network_alert_rule_validation() {
+    let base = "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n";
+    for when in [
+        "infra_offline",
+        "half_duplex",
+        "interface_errors",
+        "link_flapping",
+        "infra_cpu",
+        "infra_memory",
+        "infra_temperature",
+        "ip_conflict",
+        "new_devices_burst",
+        "dhcp_pool_full",
+    ] {
+        let ok = format!("{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nto = [\"d\"]\n");
+        assert!(load_str(&ok).is_ok(), "{when}: {ok}");
+        let bad_quiet = format!(
+            "{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nquiet_after_hours = 24\nto = [\"d\"]\n"
+        );
+        let errs = load_str(&bad_quiet).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.path == "alerts.rule[0].quiet_after_hours"),
+            "{when}: {errs:?}"
+        );
+    }
+    for (when, good_lo, good_hi, bad_lo, bad_hi) in [
+        ("interface_errors", 1, 1_000_000, 0, 1_000_001),
+        ("link_flapping", 2, 16, 1, 17),
+        ("infra_cpu", 1, 100, 0, 101),
+        ("infra_memory", 1, 100, 0, 101),
+        ("infra_temperature", 20, 150, 19, 151),
+        ("new_devices_burst", 2, 1000, 1, 1001),
+        ("dhcp_pool_full", 1, 100, 0, 101),
+    ] {
+        for v in [good_lo, good_hi] {
+            let ok = format!(
+                "{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nthreshold = {v}\nto = [\"d\"]\n"
+            );
+            assert!(load_str(&ok).is_ok(), "{when}={v}: {ok}");
+        }
+        for v in [bad_lo, bad_hi] {
+            let bad = format!(
+                "{base}[[alerts.rule]]\nname = \"n\"\nwhen = \"{when}\"\nthreshold = {v}\nto = [\"d\"]\n"
+            );
+            let errs = load_str(&bad).unwrap_err();
+            assert!(
+                errs.iter().any(|e| e.path == "alerts.rule[0].threshold"),
+                "{when}={v}: {errs:?}"
+            );
+        }
+    }
+}

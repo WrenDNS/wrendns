@@ -177,6 +177,63 @@ impl Default for Runtime {
     }
 }
 
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — builds a privacy-filtered snapshot of unmuted
+/// active `ip_conflict` findings and the count of unmuted `new_device` entries raised within
+/// the last 10 minutes (`NEW_DEVICES_BURST_WINDOW_SECS`). Kept in `runtime.rs` so `inventory.rs`
+/// stays standalone for the `inventory_merge` fuzz target.
+pub(crate) fn inventory_alerts_snapshot(
+    inv: &super::inventory::Inventory,
+    level: u8,
+    now: u64,
+) -> wrendns_api::model::InventoryAlertsSnapshot {
+    use super::inventory::{FindingKind, Key, NEW_DEVICES_BURST_WINDOW_SECS};
+    if level >= 2 {
+        return wrendns_api::model::InventoryAlertsSnapshot {
+            enabled: false,
+            privacy_level: level,
+            ..wrendns_api::model::InventoryAlertsSnapshot::default()
+        };
+    }
+    let mut ip_conflicts = Vec::new();
+    let mut new_devices_10m: u32 = 0;
+    for e in inv.entries() {
+        if e.conflict
+            && (e.conflict_until == 0 || e.conflict_until >= now)
+            && !inv.muted(&e.key, FindingKind::IpConflict, now)
+        {
+            let key = match e.key {
+                Key::Mac(m) => super::topology::fmt_mac(m),
+                Key::Ip(ip) => ip.to_string(),
+            };
+            let address = e
+                .conflict_ip
+                .or_else(|| e.current().map(|b| b.ip))
+                .map(|ip| ip.to_string());
+            let name = (level == 0)
+                .then(|| e.display_name().map(|n| n.label.clone()))
+                .flatten();
+            ip_conflicts.push(wrendns_api::model::InventoryConflictEntry { key, address, name });
+        }
+        if e.new_device && !inv.muted(&e.key, FindingKind::NewDevice, now) {
+            let at = if e.new_device_at > 0 {
+                e.new_device_at
+            } else {
+                e.first_seen
+            };
+            if at > 0 && now.saturating_sub(at) <= NEW_DEVICES_BURST_WINDOW_SECS {
+                new_devices_10m = new_devices_10m.saturating_add(1);
+            }
+        }
+    }
+    ip_conflicts.sort_by(|a, b| a.address.cmp(&b.address).then_with(|| a.key.cmp(&b.key)));
+    wrendns_api::model::InventoryAlertsSnapshot {
+        enabled: true,
+        privacy_level: level,
+        ip_conflicts,
+        new_devices_10m,
+    }
+}
+
 impl Runtime {
     /// REQ: DSC-902 (T31.2) — tells the inventory where the CMDB sink is (once, at start).
     pub(crate) fn set_cmdb_sink(&self, slot: Arc<crate::cmdb::inbox::SinkSlot>) {
@@ -244,6 +301,32 @@ impl Runtime {
         let node = Some(crate::cmdb::privacy::node_label(node_clear, level));
         let enabled = h.enabled && h.designated && h.level < 2;
         self.health.snapshot_discovery(enabled, node, level, now)
+    }
+
+    /// REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — builds the privacy-filtered local
+    /// `InventoryAlertsSnapshot` read model for the primary's alert engine.
+    pub(crate) fn inventory_alerts(
+        &self,
+        min_level: u8,
+        now: u64,
+    ) -> wrendns_api::model::InventoryAlertsSnapshot {
+        let h = self.header.load();
+        let level = h.level.max(min_level);
+        if !h.enabled || !h.designated || level >= 2 {
+            return wrendns_api::model::InventoryAlertsSnapshot {
+                enabled: false,
+                privacy_level: level,
+                ..wrendns_api::model::InventoryAlertsSnapshot::default()
+            };
+        }
+        self.inventory().map_or_else(
+            || wrendns_api::model::InventoryAlertsSnapshot {
+                enabled: true,
+                privacy_level: level,
+                ..wrendns_api::model::InventoryAlertsSnapshot::default()
+            },
+            |inv| inventory_alerts_snapshot(&inv, level, now),
+        )
     }
 
     /// The worker board, for tests.

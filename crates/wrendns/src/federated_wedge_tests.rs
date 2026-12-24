@@ -1864,3 +1864,173 @@ fn dsc_919_device_seen_on_member_reaches_primary_in_one_merge() {
         drop((h, replica_cluster, primary_cluster, dirs));
     });
 }
+
+/// REQ: DSC-919, API-901 (T46.1 AC 4) — over a real loopback mTLS cluster channel, the evaluating
+/// node fetches both `DiscoveryHealth` and `InventoryAlerts` from the node `[discovery]`
+/// designates, firing `infra_offline`, `infra_cpu`, `ip_conflict`, and `new_devices_burst`.
+#[test]
+#[allow(clippy::too_many_lines)] // builds peer health store + inventory + loopback mTLS cluster
+fn dsc_919_t46_1_primary_reads_designated_discovery_health_and_inventory() {
+    use crate::discovery::health_store::{HealthDeviceSample, HealthStore};
+    use crate::discovery::inventory::{Inventory, NameKind, Observation, Source};
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let cfg = "[discovery]\nenabled = true\nnode = \"other-node\"\n";
+    let now = 1_700_005_000u64;
+
+    // Populate designated peer's HealthStore (one offline device, one high-CPU device).
+    let store = Arc::new(HealthStore::default());
+    let src_id = crate::cmdb::model::SourceId {
+        kind: "snmp".to_owned(),
+        instance: Some("sw1".to_owned()),
+        feed: None,
+    };
+    store.record_source_poll(
+        &src_id,
+        &[
+            HealthDeviceSample {
+                device_id: "d-off".to_owned(),
+                cpu_pct: None,
+                mem_pct: None,
+                storage_pct: None,
+                temp_c: None,
+            },
+            HealthDeviceSample {
+                device_id: "d-hot".to_owned(),
+                cpu_pct: Some(95.0),
+                mem_pct: None,
+                storage_pct: None,
+                temp_c: None,
+            },
+        ],
+        &[],
+        now - 600,
+    );
+    store.record_source_poll(
+        &src_id,
+        &[HealthDeviceSample {
+            device_id: "d-hot".to_owned(),
+            cpu_pct: Some(95.0),
+            mem_pct: None,
+            storage_pct: None,
+            temp_c: None,
+        }],
+        &[],
+        now - 300,
+    );
+    store.record_source_poll(
+        &src_id,
+        &[HealthDeviceSample {
+            device_id: "d-hot".to_owned(),
+            cpu_pct: Some(95.0),
+            mem_pct: None,
+            storage_pct: None,
+            temp_c: None,
+        }],
+        &[],
+        now,
+    );
+
+    // Populate designated peer's Inventory (IP conflict + 5 new devices within 10 minutes).
+    let mut inv = Inventory::new(now - 200_000);
+    let mut o1 = Observation::new(Source::Router, now - 100);
+    o1.mac = Some([0x00, 0x11, 0x22, 0x33, 0x44, 0x01]);
+    o1.ip = Some("198.51.100.42".parse().unwrap());
+    o1.name = Some((NameKind::RouterAlias, "printer".to_owned()));
+    let mut o2 = Observation::new(Source::Router, now - 90);
+    o2.mac = Some([0x00, 0x11, 0x22, 0x33, 0x44, 0x02]);
+    o2.ip = Some("198.51.100.42".parse().unwrap());
+    let mut batch = vec![o1, o2];
+    for i in 3..=5u8 {
+        let mut o = Observation::new(Source::Router, now - 60);
+        o.mac = Some([0x00, 0x11, 0x22, 0x33, 0x44, i]);
+        o.ip = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            198, 51, 100, i,
+        )));
+        batch.push(o);
+    }
+    inv.apply(&batch, now - 60);
+    let inv = Arc::new(inv);
+
+    let store_rpc = Arc::clone(&store);
+    let inv_rpc = Arc::clone(&inv);
+    let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&body);
+        let store_rpc = Arc::clone(&store_rpc);
+        let inv_rpc = Arc::clone(&inv_rpc);
+        Box::pin(async move {
+            let v = parsed.map_err(|e| e.to_string())?;
+            let min_level = u8::try_from(v["min_level"].as_u64().unwrap_or(0)).unwrap_or(0);
+            match v["read"].as_str() {
+                Some("discovery_health") => {
+                    let resp =
+                        store_rpc.snapshot_discovery(true, Some("peer".to_owned()), min_level, now);
+                    serde_json::to_vec(&resp).map_err(|e| e.to_string())
+                }
+                Some("inventory_alerts") => {
+                    let qnow = v["now"].as_u64().unwrap_or(now);
+                    let resp = crate::discovery::runtime::inventory_alerts_snapshot(
+                        &inv_rpc, min_level, qnow,
+                    );
+                    serde_json::to_vec(&resp).map_err(|e| e.to_string())
+                }
+                _ => Err("unknown read".to_owned()),
+            }
+        })
+    });
+
+    let (replica_cluster, primary_cluster, stop, dirs) = rt.block_on(replica_of(rpc));
+    let h = rt.block_on(async { harness_in(cfg, Some(Arc::clone(&replica_cluster))) });
+    // Ensure this node treats itself as non-designated while discovery is enabled (so it asks peer).
+    let loaded_cfg = h.src.config.load_full();
+    let own = crate::discovery::runtime::own_of(Some(&replica_cluster), &loaded_cfg);
+    let dg = h.src.discovery.next_generation();
+    h.src
+        .discovery
+        .reconcile(dg, &loaded_cfg, dirs.0.path(), &own, None, None, None);
+    let g = h.src.cmdb.next_generation();
+    h.src.cmdb.reconcile(
+        g,
+        &loaded_cfg,
+        dirs.0.path(),
+        &own,
+        crate::cmdb::thread::Feeds::default(),
+    );
+    let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+        src: Arc::clone(&h.src),
+    });
+    let fed = crate::federated::Federated::new(
+        local,
+        Arc::clone(&replica_cluster),
+        Arc::clone(&h.src.cmdb),
+    );
+    let (health_got, inv_got) =
+        rt.block_on(async { (fed.discovery_health(), fed.inventory_alerts(now)) });
+    assert!(health_got.enabled);
+    assert_eq!(
+        crate::network_alerts::observe_infra_offline(&health_got).len(),
+        1
+    );
+    assert_eq!(
+        crate::network_alerts::observe_infra_cpu(&health_got, None).len(),
+        1
+    );
+
+    assert!(inv_got.enabled);
+    assert_eq!(
+        crate::network_alerts::observe_ip_conflict(&inv_got).len(),
+        1
+    );
+    assert_eq!(
+        crate::network_alerts::observe_new_devices_burst(&inv_got, None).len(),
+        1
+    );
+
+    let _ = stop.send(true);
+    rt.shutdown_background();
+    drop((h, replica_cluster, primary_cluster, dirs));
+}

@@ -28,6 +28,8 @@ pub(crate) const MAX_ADDRS: usize = 4;
 /// How long a conflict holds after the last competing current claim (ADR-923). Above two poll
 /// intervals, so one missed poll does not clear it.
 pub(crate) const CONFLICT_HOLD_SECS: u64 = 900;
+/// REQ: DSC-919 (T46.1) — rolling window (10 minutes) for `new_devices_burst`.
+pub(crate) const NEW_DEVICES_BURST_WINDOW_SECS: u64 = 600;
 /// Display names per entry.
 pub(crate) const MAX_NAMES: usize = 4;
 /// Open TCP ports per entry, from imports (ADR-910).
@@ -340,9 +342,16 @@ pub(crate) struct Entry {
     /// claim and cleared only after this time, so a flag survives the polls in between (ADR-923).
     #[serde(default)]
     pub(crate) conflict_until: u64,
+    /// REQ: DSC-919 (T46.1) — the IP address involved in the active `ip_conflict`, cleared when
+    /// the conflict expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) conflict_ip: Option<IpAddr>,
     /// The `new_device` finding has been raised for this entry.
     #[serde(default)]
     pub(crate) new_device: bool,
+    /// REQ: DSC-919 (T46.1) — Unix seconds when `new_device` was raised (0 for legacy entries).
+    #[serde(default)]
+    pub(crate) new_device_at: u64,
 }
 
 impl Entry {
@@ -367,7 +376,9 @@ impl Entry {
             last_seen: seen,
             conflict: false,
             conflict_until: 0,
+            conflict_ip: None,
             new_device: false,
+            new_device_at: 0,
         }
     }
 
@@ -546,7 +557,11 @@ impl Entry {
         self.last_seen = self.last_seen.max(other.last_seen);
         self.conflict |= other.conflict;
         self.conflict_until = self.conflict_until.max(other.conflict_until);
+        if self.conflict_ip.is_none() {
+            self.conflict_ip = other.conflict_ip;
+        }
         self.new_device |= other.new_device;
+        self.new_device_at = self.new_device_at.max(other.new_device_at);
         self.randomized |= other.randomized;
         self.normalize();
     }
@@ -990,6 +1005,7 @@ impl Inventory {
             if e.conflict && e.conflict_until < now {
                 e.conflict = false;
                 e.conflict_until = 0;
+                e.conflict_ip = None;
                 changed = true;
             }
         }
@@ -1133,7 +1149,7 @@ impl Inventory {
         out
     }
 
-    fn muted(&self, key: &Key, kind: FindingKind, now: u64) -> bool {
+    pub(crate) fn muted(&self, key: &Key, kind: FindingKind, now: u64) -> bool {
         self.mutes
             .iter()
             .any(|m| m.key == *key && m.kind == kind && m.until.is_none_or(|u| u > now))
@@ -1259,6 +1275,7 @@ impl Inventory {
             && o.source != Source::History
         {
             entry.new_device = true;
+            entry.new_device_at = now;
             report.new_devices.push(key);
         }
         self.fold(&mut entry, o, import_bit, ip);
@@ -1386,8 +1403,10 @@ impl Inventory {
             };
             entry.conflict = true;
             entry.conflict_until = entry.conflict_until.max(hold);
+            entry.conflict_ip = Some(a);
             other.conflict = true;
             other.conflict_until = other.conflict_until.max(hold);
+            other.conflict_ip = Some(a);
             if o.seen >= other_seen {
                 other.addrs.retain(|b| !(b.ip == a && b.is_current()));
                 other.normalize();

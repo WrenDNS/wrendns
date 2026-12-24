@@ -122,6 +122,7 @@ mod names;
 mod names_repair;
 #[cfg(test)]
 mod names_repair_tests;
+mod network_alerts;
 mod network_dns;
 mod node_managed;
 #[cfg(test)]

@@ -846,3 +846,56 @@ async fn clu_010_t31_10b_device_quiet_upgrade_gate() {
     let _ = old.stop.send(true);
     crate::upgrade_gate::forget_held();
 }
+
+/// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — a cluster member without
+/// `network_alert_rules` blocks saving any of the 10 M46 node alert conditions while allowing
+/// unrelated alert rules.
+#[tokio::test]
+async fn clu_010_t46_1_network_alert_rules_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::NetworkAlertRules)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/alerts/rules/up",
+            Some(&json!({ "when": "upstream_down", "to": ["hook"] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    for when in [
+        "infra_offline",
+        "half_duplex",
+        "interface_errors",
+        "link_flapping",
+        "infra_cpu",
+        "infra_memory",
+        "infra_temperature",
+        "ip_conflict",
+        "new_devices_burst",
+        "dhcp_pool_full",
+    ] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                "/api/v1/alerts/rules/net",
+                Some(&json!({ "when": when, "to": ["hook"] })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{when}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{when}: {v}");
+    }
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}

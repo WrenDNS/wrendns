@@ -621,6 +621,17 @@ pub trait Backend: Send + Sync + 'static {
     fn device_last_seen(&self) -> Vec<model::DeviceLastSeenRecord> {
         Vec::new()
     }
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot
+    /// (`ip_conflict`, `new_devices_burst`) from the node `[discovery]` designates.
+    fn inventory_alerts(&self, now: u64) -> model::InventoryAlertsSnapshot {
+        self.inventory_alerts_at(0, now)
+    }
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — local inventory alert snapshot filtered at
+    /// `min_level` (or higher if this node's privacy level is higher).
+    fn inventory_alerts_at(&self, min_level: u8, now: u64) -> model::InventoryAlertsSnapshot {
+        let _ = (min_level, now);
+        model::InventoryAlertsSnapshot::default()
+    }
     /// REQ: OBS-033 (ADR-133) — change markers in `f`'s window, newest first, at most
     /// `f.limit` (every node's, each with its `node`, in a cluster).
     fn annotations(&self, f: &model::AnnotationFilter) -> Vec<model::Annotation> {

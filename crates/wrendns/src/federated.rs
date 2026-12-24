@@ -372,6 +372,12 @@ enum Read {
     /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — the peer's own per-device/matcher last-seen
     /// timestamps (empty at privacy level 1 and above).
     DeviceLastSeen,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot read
+    /// from the designated node.
+    InventoryAlerts {
+        min_level: u8,
+        now: u64,
+    },
 }
 
 /// REQ: CLU-004 (upstream #7) — runs a federated read's future to completion on `rt` from
@@ -617,6 +623,10 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         }
         // REQ: DSC-919 (T31.10b, ADR-1118 point 2) - this node's own device last-seen snapshot.
         Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
+        // REQ: DSC-919 (T46.1, ADR-1131 point 11) - this node's privacy-filtered inventory alerts.
+        Read::InventoryAlerts { min_level, now } => {
+            serde_json::to_vec(&b.inventory_alerts_at(min_level, now))
+        }
     }
     .map_err(|e| e.to_string())
 }
@@ -3551,6 +3561,17 @@ impl Backend for Federated {
         min_level: u8,
     ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
         self.local.discovery_health_at(min_level)
+    }
+    // REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — inventory alerts from designated node.
+    fn inventory_alerts(&self, now: u64) -> wrendns_api::model::InventoryAlertsSnapshot {
+        self.inventory_alerts_federated(now)
+    }
+    fn inventory_alerts_at(
+        &self,
+        min_level: u8,
+        now: u64,
+    ) -> wrendns_api::model::InventoryAlertsSnapshot {
+        self.local.inventory_alerts_at(min_level, now)
     }
     fn alert_test(
         &self,

@@ -1721,6 +1721,25 @@ pub const DEVICE_QUIET_DEFAULT_HOURS: u32 = 24;
 pub const DEVICE_QUIET_MIN_HOURS: u32 = 1;
 pub const DEVICE_QUIET_MAX_HOURS: u32 = 720;
 
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — defaults and valid bounds for M46 node alert rules.
+pub const INTERFACE_ERRORS_DEFAULT: f64 = 1.0;
+pub const INTERFACE_ERRORS_MIN: f64 = 1.0;
+pub const INTERFACE_ERRORS_MAX: f64 = 1_000_000.0;
+pub const LINK_FLAPPING_DEFAULT: f64 = 3.0;
+pub const LINK_FLAPPING_MIN: f64 = 2.0;
+pub const LINK_FLAPPING_MAX: f64 = 16.0;
+pub const INFRA_CPU_DEFAULT: f64 = 90.0;
+pub const INFRA_MEMORY_DEFAULT: f64 = 90.0;
+pub const INFRA_PCT_MIN: f64 = 1.0;
+pub const INFRA_PCT_MAX: f64 = 100.0;
+pub const INFRA_TEMPERATURE_DEFAULT: f64 = 80.0;
+pub const INFRA_TEMPERATURE_MIN: f64 = 20.0;
+pub const INFRA_TEMPERATURE_MAX: f64 = 150.0;
+pub const NEW_DEVICES_BURST_DEFAULT: f64 = 5.0;
+pub const NEW_DEVICES_BURST_MIN: f64 = 2.0;
+pub const NEW_DEVICES_BURST_MAX: f64 = 1000.0;
+pub const DHCP_POOL_FULL_DEFAULT: f64 = 85.0;
+
 const fn default_alert_for() -> u32 {
     60
 }
@@ -1825,6 +1844,59 @@ pub enum AlertWhen {
     /// of whose matchers or keys has been seen for `quiet_after_hours` (default 24, 1 to 720).
     /// Off at privacy level 1 and above; runs on the primary with no companion required.
     DeviceQuiet,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device in the health store was
+    /// missing for two consecutive poll rounds (off at privacy level 2 and above).
+    InfraOffline,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an active port in the health store is running at
+    /// half duplex (off at privacy level 2 and above).
+    HalfDuplex,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store recorded at least
+    /// `threshold` new receive+transmit errors in the latest poll round (default 1, 1 to 1000000;
+    /// off at privacy level 2 and above).
+    InterfaceErrors,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — a port in the health store changed operational
+    /// state at least `threshold` times in the last hour (default 3, 2 to 16; off at privacy
+    /// level 2 and above).
+    LinkFlapping,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's CPU usage is at or
+    /// above `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).
+    InfraCpu,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's memory usage is at or
+    /// above `threshold` percent (default 90, 1 to 100; off at privacy level 2 and above).
+    InfraMemory,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — an infrastructure device's temperature is at or
+    /// above `threshold` degrees Celsius (default 80, 20 to 150; off at privacy level 2 and above).
+    InfraTemperature,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — two MAC entries claimed the same IP address in
+    /// the inventory (unmuted finding; no device names at level 1; off at level 2 and above).
+    IpConflict,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — at least `threshold` unmuted new devices joined
+    /// the inventory within 10 minutes (default 5, 2 to 1000; off at privacy level 2 and above).
+    NewDevicesBurst,
+    /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — a DHCP address pool (WrenDNS DHCP server or
+    /// router range) is at or above `threshold` percent full (default 85, 1 to 100; CIDR only at
+    /// privacy level 1 and above).
+    DhcpPoolFull,
+}
+
+impl AlertWhen {
+    /// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — whether this condition is one of the 10
+    /// M46 node alert rules gated by `Feature::NetworkAlertRules`.
+    pub const fn is_network_alert_rule(self) -> bool {
+        matches!(
+            self,
+            Self::InfraOffline
+                | Self::HalfDuplex
+                | Self::InterfaceErrors
+                | Self::LinkFlapping
+                | Self::InfraCpu
+                | Self::InfraMemory
+                | Self::InfraTemperature
+                | Self::IpConflict
+                | Self::NewDevicesBurst
+                | Self::DhcpPoolFull
+        )
+    }
 }
 
 /// REQ: FLT-014 (T7.20) — one rewrite.
