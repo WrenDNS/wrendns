@@ -263,6 +263,11 @@ const TABLE: &[(&str, Class)] = &[
     ("node.secret_file_dirs[]", Scan),
     ("node.secrets_key_file", Scan),
     ("node.secrets_previous_key_file", Scan),
+    // REQ: OBS-020, OPS-011 (T47.1) - network DNS check domains omitted at strict / redacted
+    // otherwise (matching record[].name); target IP/IP:port entries scanned (matching probe.targets[]).
+    ("probe.network_dns.external_name", Free),
+    ("probe.network_dns.local_name", Free),
+    ("probe.network_dns.targets[]", Scan),
     ("probe.targets[]", Scan),
     ("ratelimit.exempt[]", Scan),
     ("record[].name", Free),
