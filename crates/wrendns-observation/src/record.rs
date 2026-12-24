@@ -1070,8 +1070,11 @@ fn is_raw_identity_key(k: &str) -> bool {
     RAW_IDENTITY_KEYS.contains(&n.as_str())
 }
 
-/// `attrs`: keys `[a-z0-9_]{1,32}`; values text (cut to 255 bytes), numbers, booleans or lists of
-/// text; anything else (an object, `null`) dropped; at most `max` entries.
+/// `attrs`: keys `[a-z0-9_]{1,32}`; values text (cut to 255 bytes), numbers, booleans, or lists
+/// (at most [`MAX_ATTR_LIST`] items) of text, numbers, or bounded flat objects whose keys pass
+/// [`is_token`] and whose values are text, numbers, booleans, or lists of text/numbers (for
+/// topology facts such as `port_macs` and `neighbours`, ADR-1131 point 2). A top-level object,
+/// `null`, or deeply nested object is dropped; at most `max` entries.
 fn clean_attrs(attrs: BTreeMap<String, Value>, max: usize) -> BTreeMap<String, Value> {
     attrs
         .into_iter()
@@ -1082,7 +1085,7 @@ fn clean_attrs(attrs: BTreeMap<String, Value>, max: usize) -> BTreeMap<String, V
                 Value::Number(_) | Value::Bool(_) => v,
                 Value::Array(a) => Value::Array(
                     a.iter()
-                        .filter_map(|x| x.as_str().map(|s| Value::String(clean_text(s, TEXT_MAX))))
+                        .filter_map(clean_attr_elem)
                         .take(MAX_ATTR_LIST)
                         .collect(),
                 ),
@@ -1092,6 +1095,45 @@ fn clean_attrs(attrs: BTreeMap<String, Value>, max: usize) -> BTreeMap<String, V
         })
         .take(max)
         .collect()
+}
+
+/// Cleans one element of a top-level `attrs` list: text, number, or a flat token-keyed object.
+fn clean_attr_elem(v: &Value) -> Option<Value> {
+    match v {
+        Value::String(s) => Some(Value::String(clean_text(s, TEXT_MAX))),
+        Value::Number(n) => Some(Value::Number(n.clone())),
+        Value::Object(o) => {
+            let mut clean = Map::new();
+            for (k, inner) in o {
+                if !is_token(k) {
+                    continue;
+                }
+                if clean.len() >= MAX_ATTRS {
+                    break;
+                }
+                let cleaned = match inner {
+                    Value::String(s) => Value::String(clean_text(s, TEXT_MAX)),
+                    Value::Number(n) => Value::Number(n.clone()),
+                    Value::Bool(b) => Value::Bool(*b),
+                    Value::Array(items) => Value::Array(
+                        items
+                            .iter()
+                            .filter_map(|x| match x {
+                                Value::String(s) => Some(Value::String(clean_text(s, TEXT_MAX))),
+                                Value::Number(n) => Some(Value::Number(n.clone())),
+                                _ => None,
+                            })
+                            .take(MAX_ATTR_LIST)
+                            .collect(),
+                    ),
+                    _ => continue,
+                };
+                clean.insert(k.clone(), cleaned);
+            }
+            (!clean.is_empty()).then_some(Value::Object(clean))
+        }
+        _ => None,
+    }
 }
 
 /// The fields `body_hash` covers, in a fixed order.

@@ -131,8 +131,24 @@ pub struct Puller {
     pub pulls: u64,
 }
 
+/// REQ: DSC-918 (ADR-1131 point 2, T38.10) — the last complete batch one source applied to the
+/// observation feed, and the ring cursor where it ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SourceBatchStatus {
+    /// The source's label (`privacy::source_label`: configured names are hashed at level 1).
+    pub source: String,
+    /// Monotonic sequence number of the last complete batch in this epoch (starting at 1).
+    pub batch_seq: u64,
+    /// The ring cursor `<epoch>.<seq>` at which the last complete batch ended.
+    #[schema(example = "9f86d081884c7d65.1042")]
+    pub end_cursor: String,
+    /// When the batch was applied (Unix ms).
+    pub at_unix_ms: i64,
+}
+
 /// `GET /api/v1/observations/status`: the producer and its ring, and the node's privacy level.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[allow(clippy::struct_excessive_bools)] // flat JSON status wire format
 pub struct ObservationStatus {
     /// `[cmdb_feed] enabled`.
     pub enabled: bool,
@@ -153,8 +169,8 @@ pub struct ObservationStatus {
     /// Present source records (what a snapshot carries).
     pub records: u64,
     /// What the snapshot store holds in memory, in bytes (the latest body of every present record,
-    /// with its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not
-    /// sent (`untracked`).
+    /// with its key), and its cap: `ring_mib`, at least 4 MiB (8 MiB while topology is on,
+    /// ADR-1131 point 2). Past the cap a new record is not sent (`untracked`).
     #[serde(default)]
     pub snapshot_bytes: u64,
     #[serde(default)]
@@ -162,7 +178,7 @@ pub struct ObservationStatus {
     /// Source records the normaliser refused.
     pub refused: u64,
     /// Source records not sent because the producer tracks the most it keeps (16,384 records, or
-    /// the snapshot store's cap).
+    /// 20,480 while topology is on, or the snapshot store's cap).
     pub untracked: u64,
     /// The schema versions served (`wrendns.observation/1`).
     pub schemas: Vec<String>,
@@ -184,6 +200,27 @@ pub struct ObservationStatus {
     /// pass on names the producer sends less hidden than its own level allows.
     #[serde(default)]
     pub refused_here: bool,
+    /// Whether topology facts are being collected and sent (discovery and feed both on, level < 2).
+    #[serde(default)]
+    pub topology: bool,
+    /// Default `ring_mib` when unset (4 with discovery on, 2 otherwise; ADR-1131 point 2).
+    #[serde(default)]
+    pub default_ring_mib: u32,
+    /// Present port records held in the snapshot store.
+    #[serde(default)]
+    pub port_records: u64,
+    /// Effective tracked record limit (20,480 while topology is on, 16,384 otherwise).
+    #[serde(default)]
+    pub max_tracked: u64,
+    /// Records the latest batch of each source left out for want of snapshot-store room.
+    #[serde(default)]
+    pub left_out_room: u64,
+    /// Records the latest batch of each source left out at the tracked/port record cap.
+    #[serde(default)]
+    pub left_out_tracked: u64,
+    /// Per-source last complete batch marker and ring end cursor (ADR-1131 point 2).
+    #[serde(default)]
+    pub batches: Vec<SourceBatchStatus>,
 }
 
 /// What the producer answers a forwarded read with.

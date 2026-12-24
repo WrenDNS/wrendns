@@ -45455,6 +45455,19 @@
           "privacy_level"
         ],
         "properties": {
+          "batches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceBatchStatus"
+            },
+            "description": "Per-source last complete batch marker and ring end cursor (ADR-1131 point 2)."
+          },
+          "default_ring_mib": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Default `ring_mib` when unset (4 with discovery on, 2 otherwise; ADR-1131 point 2).",
+            "minimum": 0
+          },
           "dropped": {
             "type": "integer",
             "format": "int64",
@@ -45489,6 +45502,30 @@
             ],
             "format": "int64",
             "description": "The last pull of observations or a snapshot (Unix ms); none since the producer's process\nstarted."
+          },
+          "left_out_room": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Records the latest batch of each source left out for want of snapshot-store room.",
+            "minimum": 0
+          },
+          "left_out_tracked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Records the latest batch of each source left out at the tracked/port record cap.",
+            "minimum": 0
+          },
+          "max_tracked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Effective tracked record limit (20,480 while topology is on, 16,384 otherwise).",
+            "minimum": 0
+          },
+          "port_records": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Present port records held in the snapshot store.",
+            "minimum": 0
           },
           "privacy_level": {
             "type": "integer",
@@ -45561,7 +45598,7 @@
           "snapshot_bytes": {
             "type": "integer",
             "format": "int64",
-            "description": "What the snapshot store holds in memory, in bytes (the latest body of every present record,\nwith its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not\nsent (`untracked`).",
+            "description": "What the snapshot store holds in memory, in bytes (the latest body of every present record,\nwith its key), and its cap: `ring_mib`, at least 4 MiB (8 MiB while topology is on,\nADR-1131 point 2). Past the cap a new record is not sent (`untracked`).",
             "minimum": 0
           },
           "snapshot_capacity_bytes": {
@@ -45577,10 +45614,14 @@
             "format": "int64",
             "description": "When the producer started (Unix ms)."
           },
+          "topology": {
+            "type": "boolean",
+            "description": "Whether topology facts are being collected and sent (discovery and feed both on, level < 2)."
+          },
           "untracked": {
             "type": "integer",
             "format": "int64",
-            "description": "Source records not sent because the producer tracks the most it keeps (16,384 records, or\nthe snapshot store's cap).",
+            "description": "Source records not sent because the producer tracks the most it keeps (16,384 records, or\n20,480 while topology is on, or the snapshot store's cap).",
             "minimum": 0
           },
           "window_secs": {
@@ -49614,6 +49655,38 @@
           "ok": {
             "type": "boolean",
             "description": "Whether the agent answered (a dry run is always `true`)."
+          }
+        }
+      },
+      "SourceBatchStatus": {
+        "type": "object",
+        "description": "REQ: DSC-918 (ADR-1131 point 2, T38.10) — the last complete batch one source applied to the\nobservation feed, and the ring cursor where it ended.",
+        "required": [
+          "source",
+          "batch_seq",
+          "end_cursor",
+          "at_unix_ms"
+        ],
+        "properties": {
+          "at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the batch was applied (Unix ms)."
+          },
+          "batch_seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Monotonic sequence number of the last complete batch in this epoch (starting at 1).",
+            "minimum": 0
+          },
+          "end_cursor": {
+            "type": "string",
+            "description": "The ring cursor `<epoch>.<seq>` at which the last complete batch ended.",
+            "example": "9f86d081884c7d65.1042"
+          },
+          "source": {
+            "type": "string",
+            "description": "The source's label (`privacy::source_label`: configured names are hashed at level 1)."
           }
         }
       },

@@ -32,7 +32,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 use wrendns_api::observations_api::{
-    FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, Puller, privacy_refused,
+    FeedRequest, ObservationPage, ObservationSnapshot, ObservationStatus, Puller,
+    SourceBatchStatus, privacy_refused,
 };
 use wrendns_api::problem::Problem;
 use wrendns_observation::{
@@ -57,6 +58,10 @@ pub(crate) const WINDOW_SECS: i64 = 3_600;
 /// a body per record in memory, so it stays near the CMDB's CI cap). Past it a new record is not
 /// sent and is counted (`untracked`).
 pub(crate) const MAX_TRACKED: usize = 16_384;
+/// REQ: DSC-918 (T38.10, ADR-1131 point 2) — the most port records tracked when topology is on.
+pub(crate) const TOPOLOGY_MAX_PORTS: usize = 4_096;
+/// REQ: DSC-918 (T38.10) — total tracked-record cap when topology is on (`16,384 + 4,096`).
+pub(crate) const MAX_TRACKED_TOPOLOGY: usize = MAX_TRACKED + TOPOLOGY_MAX_PORTS;
 /// What one ring entry costs besides its bytes (its sequence number and handle), counted against
 /// `ring_mib`.
 pub(crate) const ENTRY_OVERHEAD: usize = 48;
@@ -64,6 +69,8 @@ pub(crate) const ENTRY_OVERHEAD: usize = 48;
 /// present record, its key and its tracking entry. The cap is `ring_mib`, and at least this, so a
 /// small ring still holds a household's records.
 pub(crate) const SNAPSHOT_MIN_BYTES: usize = 4 << 20;
+/// REQ: DSC-918 (T38.10, design section 2.4) — snapshot store floor when topology is on (8 MiB).
+pub(crate) const SNAPSHOT_MIN_BYTES_TOPOLOGY: usize = 8 << 20;
 /// What one tracked record costs besides its body and its key's copies (the map slots and the
 /// tracking entry), counted against the snapshot store's cap.
 pub(crate) const RECORD_OVERHEAD: usize = 256;
@@ -214,6 +221,14 @@ pub(crate) fn parse_cursor(s: &str) -> Option<(u64, u64)> {
 
 // -- the shared state --------------------------------------------------------------------------
 
+#[derive(Debug, Clone)]
+struct BatchMarker {
+    origin: SourceId,
+    batch_seq: u64,
+    end_seq: u64,
+    at_unix_ms: i64,
+}
+
 /// What the producer publishes and the API reads, while the producer runs.
 #[derive(Debug)]
 struct Live {
@@ -227,6 +242,10 @@ struct Live {
     /// What the snapshot store costs (the producer counts it: bodies, keys, tracking), and its cap.
     snapshot_bytes: usize,
     snapshot_cap: usize,
+    topology: bool,
+    max_tracked: usize,
+    port_records: u64,
+    batches: BTreeMap<String, BatchMarker>,
     level: u8,
     refused: u64,
     untracked: u64,
@@ -299,10 +318,32 @@ impl Feed {
     }
 
     /// Starts a new epoch (a start, a restart, a resize, a failover): an empty ring of `ring_mib`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn start(&self, producer: &str, ring_mib: u32, level: u8) {
+        self.start_with_topology(producer, ring_mib, level, false);
+    }
+
+    /// REQ: DSC-918 (T38.10) — starts a new epoch with topology limits enabled or disabled.
+    pub(crate) fn start_with_topology(
+        &self,
+        producer: &str,
+        ring_mib: u32,
+        level: u8,
+        topology: bool,
+    ) {
         let cap = usize::try_from(ring_mib)
             .unwrap_or(1)
             .saturating_mul(1 << 20);
+        let floor = if topology {
+            SNAPSHOT_MIN_BYTES_TOPOLOGY
+        } else {
+            SNAPSHOT_MIN_BYTES
+        };
+        let max_tracked = if topology {
+            MAX_TRACKED_TOPOLOGY
+        } else {
+            MAX_TRACKED
+        };
         let epoch = rand::random::<u64>();
         *self.lock() = Some(Live {
             ring: Ring::new(epoch, cap),
@@ -310,7 +351,11 @@ impl Feed {
             started_ms: now_ms(),
             latest: BTreeMap::new(),
             snapshot_bytes: 0,
-            snapshot_cap: cap.max(SNAPSHOT_MIN_BYTES),
+            snapshot_cap: cap.max(floor),
+            topology,
+            max_tracked,
+            port_records: 0,
+            batches: BTreeMap::new(),
             level,
             refused: 0,
             untracked: 0,
@@ -333,6 +378,8 @@ impl Feed {
             live.ring = Ring::new(epoch, live.ring.capacity());
             live.latest.clear();
             live.snapshot_bytes = 0;
+            live.port_records = 0;
+            live.batches.clear();
             live.left_out = LeftOut::default();
             live.level = level;
         }
@@ -378,16 +425,35 @@ impl Feed {
         self.lock().as_ref().map_or(0, |l| l.snapshot_cap)
     }
 
+    /// Active snapshot floor in MiB (8 with topology on, 4 otherwise).
+    pub(crate) fn snapshot_floor_mib(&self) -> u32 {
+        self.lock()
+            .as_ref()
+            .map_or(4, |l| if l.topology { 8 } else { 4 })
+    }
+
+    /// Active tracked-record cap (20,480 with topology on, 16,384 otherwise).
+    pub(crate) fn max_tracked(&self) -> usize {
+        self.lock().as_ref().map_or(MAX_TRACKED, |l| l.max_tracked)
+    }
+
+    fn is_topology(&self) -> bool {
+        self.lock().as_ref().is_some_and(|l| l.topology)
+    }
+
     /// Applies the producer's changes for one batch under one short lock; `snapshot_bytes` is what
     /// the snapshot store costs after them, `left_out` the records the latest batch of each feed
     /// left out for want of room.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply(
         &self,
         ops: Vec<Op>,
         refused: u64,
         untracked: u64,
         snapshot_bytes: usize,
+        port_records: u64,
         left_out: LeftOut,
+        batch_complete: Option<(String, SourceId, i64)>,
     ) {
         let mut g = self.lock();
         let Some(live) = g.as_mut() else {
@@ -396,6 +462,7 @@ impl Feed {
         live.refused = live.refused.saturating_add(refused);
         live.untracked = live.untracked.saturating_add(untracked);
         live.snapshot_bytes = snapshot_bytes;
+        live.port_records = port_records;
         live.left_out = left_out;
         for op in ops {
             match op {
@@ -412,6 +479,19 @@ impl Feed {
                     live.latest.remove(&key);
                 }
             }
+        }
+        if let Some((feed_key, origin, at_unix_ms)) = batch_complete {
+            let end_seq = live.ring.head();
+            let entry = live.batches.entry(feed_key).or_insert(BatchMarker {
+                origin: origin.clone(),
+                batch_seq: 0,
+                end_seq,
+                at_unix_ms,
+            });
+            entry.origin = origin;
+            entry.batch_seq = entry.batch_seq.saturating_add(1);
+            entry.end_seq = end_seq;
+            entry.at_unix_ms = at_unix_ms;
         }
     }
 
@@ -577,7 +657,19 @@ impl Feed {
 
     /// REQ: DSC-918 (owner decision 2026-11-30) - the producer's state, with the node's privacy
     /// level. Not a pull.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn status(&self, enabled: bool, privacy_level: u8) -> ObservationStatus {
+        self.status_with_discovery(enabled, privacy_level, false)
+    }
+
+    /// REQ: DSC-918 (T38.10) — [`Self::status`] knowing whether `[discovery] enabled` is on so
+    /// `default_ring_mib` reflects 4 MiB (discovery + feed) or 2 MiB otherwise.
+    pub(crate) fn status_with_discovery(
+        &self,
+        enabled: bool,
+        privacy_level: u8,
+        discovery_enabled: bool,
+    ) -> ObservationStatus {
         let last = self.last_pull_ms.load(Ordering::Relaxed);
         let pullers = self
             .pullers
@@ -592,6 +684,11 @@ impl Feed {
                 pulls: *pulls,
             })
             .collect();
+        let default_ring_mib = if enabled && discovery_enabled {
+            wrendns_config::cmdb_feed::RING_TOPOLOGY_DEFAULT_MIB
+        } else {
+            wrendns_config::cmdb_feed::RING_DEFAULT_MIB
+        };
         let mut s = ObservationStatus {
             enabled,
             running: false,
@@ -616,17 +713,23 @@ impl Feed {
             pullers,
             privacy_level,
             refused_here: privacy_level >= 2,
+            topology: false,
+            default_ring_mib,
+            port_records: 0,
+            max_tracked: u64::try_from(MAX_TRACKED).unwrap_or(u64::MAX),
+            left_out_room: 0,
+            left_out_tracked: 0,
+            batches: Vec::new(),
         };
         if let Some(live) = self.lock().as_ref() {
+            let shown_level = live.level.max(privacy_level);
+            let epoch = live.ring.epoch();
             s.running = true;
             // REQ: DSC-918 (ADR-1118 note (m) item (60)) - while a change of level is under way
             // the epoch still runs at the old level: the name is shown at the higher of the two,
             // as `privacy_level` below is, so a level raised to 1 never shows a clear name here.
-            s.producer = Some(super::privacy::node_label(
-                &live.producer,
-                live.level.max(privacy_level),
-            ));
-            s.epoch = Some(format!("{:016x}", live.ring.epoch()));
+            s.producer = Some(super::privacy::node_label(&live.producer, shown_level));
+            s.epoch = Some(format!("{epoch:016x}"));
             s.floor = live.ring.floor();
             s.head = live.ring.head();
             s.ring_bytes = u64::try_from(live.ring.used()).unwrap_or(u64::MAX);
@@ -639,7 +742,22 @@ impl Feed {
             s.refused = live.refused;
             s.untracked = live.untracked;
             s.started_unix_ms = Some(live.started_ms);
-            s.privacy_level = live.level.max(privacy_level);
+            s.privacy_level = shown_level;
+            s.topology = live.topology;
+            s.port_records = live.port_records;
+            s.max_tracked = u64::try_from(live.max_tracked).unwrap_or(u64::MAX);
+            s.left_out_room = live.left_out.room;
+            s.left_out_tracked = live.left_out.tracked;
+            s.batches = live
+                .batches
+                .values()
+                .map(|m| SourceBatchStatus {
+                    source: super::privacy::source_label(&m.origin, shown_level),
+                    batch_seq: m.batch_seq,
+                    end_cursor: cursor(epoch, m.end_seq),
+                    at_unix_ms: m.at_unix_ms,
+                })
+                .collect();
         }
         s
     }
@@ -674,7 +792,7 @@ impl Feed {
     /// REQ: DSC-918 - the Prometheus series (`wrendns_cmdb_feed_*`). Nothing while the producer
     /// does not run here.
     pub(crate) fn render_metrics(&self, w: &mut wrendns_telemetry::prom::PromWriter) {
-        let (used, cap, entries, dropped, records, refused, snap, snap_cap) = {
+        let (used, cap, entries, dropped, records, port_records, refused, snap, snap_cap) = {
             let g = self.lock();
             let Some(l) = g.as_ref() else {
                 return;
@@ -685,6 +803,7 @@ impl Feed {
                 l.ring.len(),
                 l.ring.dropped(),
                 l.latest.len(),
+                l.port_records,
                 l.refused,
                 l.snapshot_bytes,
                 l.snapshot_cap,
@@ -722,6 +841,12 @@ impl Feed {
         );
         w.sample("wrendns_cmdb_feed_records", &[], n(records));
         w.family(
+            "wrendns_cmdb_feed_port_records",
+            "gauge",
+            "Present port records the producer tracks (subset of wrendns_cmdb_feed_records).",
+        );
+        w.sample("wrendns_cmdb_feed_port_records", &[], port_records);
+        w.family(
             "wrendns_cmdb_feed_snapshot_bytes",
             "gauge",
             "Bytes the snapshot store holds (the latest body of every present record, with its key).",
@@ -730,7 +855,7 @@ impl Feed {
         w.family(
             "wrendns_cmdb_feed_snapshot_capacity_bytes",
             "gauge",
-            "The snapshot store's cap (ring_mib, at least 4 MiB).",
+            "The snapshot store's cap (ring_mib, at least 4 MiB or 8 MiB with topology).",
         );
         w.sample(
             "wrendns_cmdb_feed_snapshot_capacity_bytes",
@@ -811,6 +936,8 @@ struct Track {
     /// room is still tracked without it (its key only), so it is sent `gone` when it really goes
     /// and `full` again once there is room (ADR-1118 note (m)).
     stored: bool,
+    /// Whether this record is a port (`RecKind::Port`), counted against `TOPOLOGY_MAX_PORTS`.
+    is_port: bool,
 }
 
 /// What one tracked record costs the snapshot store: its latest body, its key (in the snapshot's
@@ -964,13 +1091,24 @@ pub(crate) fn apply_privacy(o: &mut Observation, origin: &SourceId, level: u8) {
     }
     let hash = |s: &str| super::view::shown(s, level);
     let record_key = o.source_record_id.clone();
-    o.source_record_id = super::view::shown_key(origin, &record_key, level);
-    // REQ: DSC-918 (owner decision 2026-12-01; T31.9b sixth review) - a device's parent (a port's
-    // `<source>|<device>|<port>`) shows the source's label, the same as the port's own record id,
-    // so a child still joins its port; a parent not scoped by the record's own source is hashed
-    // whole.
+    o.source_record_id = if o.ci_category == Some(CiCategory::Interface) {
+        super::privacy::scoped_port_key(origin, &record_key, level)
+    } else {
+        super::view::shown_key(origin, &record_key, level)
+    };
+    // REQ: DSC-918 (owner decision 2026-12-01; T31.9b sixth review, T38.10) - a device's parent
+    // (a port's `<source>|<device>|<port>`) shows the source's label and validates numeric port IDs.
     if let Some(p) = o.parent.as_mut() {
-        p.source_record_id = super::privacy::scoped_value(origin, &p.source_record_id, level);
+        p.source_record_id = if p.relation == Relation::ConnectedTo {
+            super::privacy::scoped_port_key(origin, &p.source_record_id, level)
+        } else {
+            super::privacy::scoped_value(origin, &p.source_record_id, level)
+        };
+    }
+    if let Some(port) = o.port.as_mut()
+        && !super::privacy::is_port_id(port)
+    {
+        *port = hash(port);
     }
     o.name = o.name.take().map(|n| hash(&n));
     o.fqdn = None;
@@ -1123,6 +1261,13 @@ impl Producer {
         if let Some(m) = text(r, "mac").and_then(|m| Mac::normalise(m).ok()) {
             o.macs.push(m);
         }
+        for extra in &r.macs {
+            if let Ok(m) = Mac::normalise(extra)
+                && !o.macs.contains(&m)
+            {
+                o.macs.push(m);
+            }
+        }
         let class = match class_of(&r.source) {
             c @ 1..=4 => c,
             _ => 5,
@@ -1181,10 +1326,12 @@ impl Producer {
         }
         if r.kind == RecKind::Port {
             o.port = text(r, "port_id").and_then(norm_port);
-        } else if let (Some(owner), Some(port)) = (
-            text(r, "attached_owner"),
-            text(r, "attached_port").and_then(norm_port),
-        ) {
+        } else if !r.is_infra
+            && let (Some(owner), Some(port)) = (
+                text(r, "attached_owner"),
+                text(r, "attached_port").and_then(norm_port),
+            )
+        {
             o.parent = Some(Parent {
                 source_record_id: format!("{owner}|{port}"),
                 relation: Relation::ConnectedTo,
@@ -1212,7 +1359,16 @@ impl Producer {
             }
             o.location = if several { None } else { found };
         }
-        let raw: Map<String, Value> = r.attrs.clone().into_iter().collect();
+        // REQ: DSC-918 (T38.10, A1 AC 9) — exclude bulk `port_macs` and `neighbours` from `o.raw`
+        // on port records (already carried in `o.attrs`) so 4,096 changed ports fit in the 4 MiB ring.
+        let raw: Map<String, Value> = r
+            .attrs
+            .iter()
+            .filter(|(k, _)| {
+                !(r.kind == RecKind::Port && matches!(k.as_str(), "port_macs" | "neighbours"))
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         o.raw = Some(redact(&raw));
         apply_privacy(&mut o, origin, ctx.level);
         o.finish()
@@ -1240,7 +1396,11 @@ impl Producer {
         // `gone` means absent from two complete batches (section 3.1, ADR-924). Both are counted
         // `untracked`, and the batch's count raises `cmdb_feed_full`.
         let cap = self.feed.snapshot_cap();
+        let max_tracked = self.feed.max_tracked();
+        let topology = self.feed.is_topology();
+        let mut port_tracked = self.track.values().filter(|t| t.is_port).count();
         for r in &batch.records {
+            let is_port = r.kind == RecKind::Port;
             let o = match self.observation(r, &batch.origin, at_ms, ctx) {
                 Ok(o) => o,
                 Err(e) => {
@@ -1296,7 +1456,9 @@ impl Producer {
                     ops.push(Op::Full(key, body));
                 }
                 None => {
-                    if self.track.len() >= MAX_TRACKED {
+                    if self.track.len() >= max_tracked
+                        || (topology && is_port && port_tracked >= TOPOLOGY_MAX_PORTS)
+                    {
                         left.tracked = left.tracked.saturating_add(1);
                         continue;
                     }
@@ -1309,6 +1471,9 @@ impl Producer {
                         continue;
                     }
                     self.snapshot_bytes = self.snapshot_bytes.saturating_add(cost);
+                    if is_port {
+                        port_tracked = port_tracked.saturating_add(1);
+                    }
                     self.track.insert(
                         key.clone(),
                         Track {
@@ -1321,6 +1486,7 @@ impl Producer {
                             missed: 0,
                             cost,
                             stored: true,
+                            is_port,
                         },
                     );
                     ops.push(Op::Full(key, body));
@@ -1379,14 +1545,36 @@ impl Producer {
                 }
             }
         }
+        let port_records = u64::try_from(
+            self.track
+                .values()
+                .filter(|t| t.is_port && t.stored)
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
+        let batch_complete = batch.complete.then(|| {
+            let marker_origin = if feed == "cluster#networks" {
+                batch.origin.clone().with_feed("networks")
+            } else {
+                batch.origin.clone()
+            };
+            (feed.clone(), marker_origin, at_ms)
+        });
         self.left_out.insert(feed, left);
         self.left_out.retain(|_, n| n.total() > 0);
         let left_out = self
             .left_out
             .values()
             .fold(LeftOut::default(), |a, n| a.add(*n));
-        self.feed
-            .apply(ops, refused, left.total(), self.snapshot_bytes, left_out);
+        self.feed.apply(
+            ops,
+            refused,
+            left.total(),
+            self.snapshot_bytes,
+            port_records,
+            left_out,
+            batch_complete,
+        );
     }
 
     /// REQ: DSC-918 (T31.9b third review; ADR-1118 note (m)) - the configuration changed (a

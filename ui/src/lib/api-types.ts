@@ -16723,6 +16723,13 @@ export interface components {
         };
         /** @description `GET /api/v1/observations/status`: the producer and its ring, and the node's privacy level. */
         ObservationStatus: {
+            /** @description Per-source last complete batch marker and ring end cursor (ADR-1131 point 2). */
+            batches?: components["schemas"]["SourceBatchStatus"][];
+            /**
+             * Format: int32
+             * @description Default `ring_mib` when unset (4 with discovery on, 2 otherwise; ADR-1131 point 2).
+             */
+            default_ring_mib?: number;
             /**
              * Format: int64
              * @description Observations the full ring dropped before they were read.
@@ -16744,6 +16751,26 @@ export interface components {
              *     started.
              */
             last_pull_unix_ms?: number | null;
+            /**
+             * Format: int64
+             * @description Records the latest batch of each source left out for want of snapshot-store room.
+             */
+            left_out_room?: number;
+            /**
+             * Format: int64
+             * @description Records the latest batch of each source left out at the tracked/port record cap.
+             */
+            left_out_tracked?: number;
+            /**
+             * Format: int64
+             * @description Effective tracked record limit (20,480 while topology is on, 16,384 otherwise).
+             */
+            max_tracked?: number;
+            /**
+             * Format: int64
+             * @description Present port records held in the snapshot store.
+             */
+            port_records?: number;
             /**
              * Format: int32
              * @description `telemetry.qlog.privacy_level`, 0 to 3: at 1 names are hashed; the feed cannot be on at 2
@@ -16788,8 +16815,8 @@ export interface components {
             /**
              * Format: int64
              * @description What the snapshot store holds in memory, in bytes (the latest body of every present record,
-             *     with its key), and its cap: `ring_mib`, at least 4 MiB. Past the cap a new record is not
-             *     sent (`untracked`).
+             *     with its key), and its cap: `ring_mib`, at least 4 MiB (8 MiB while topology is on,
+             *     ADR-1131 point 2). Past the cap a new record is not sent (`untracked`).
              */
             snapshot_bytes?: number;
             /** Format: int64 */
@@ -16799,10 +16826,12 @@ export interface components {
              * @description When the producer started (Unix ms).
              */
             started_unix_ms?: number | null;
+            /** @description Whether topology facts are being collected and sent (discovery and feed both on, level < 2). */
+            topology?: boolean;
             /**
              * Format: int64
              * @description Source records not sent because the producer tracks the most it keeps (16,384 records, or
-             *     the snapshot store's cap).
+             *     20,480 while topology is on, or the snapshot store's cap).
              */
             untracked: number;
             /**
@@ -18504,6 +18533,29 @@ export interface components {
             oids: components["schemas"]["SnmpTestOid"][];
             /** @description Whether the agent answered (a dry run is always `true`). */
             ok: boolean;
+        };
+        /**
+         * @description REQ: DSC-918 (ADR-1131 point 2, T38.10) — the last complete batch one source applied to the
+         *     observation feed, and the ring cursor where it ended.
+         */
+        SourceBatchStatus: {
+            /**
+             * Format: int64
+             * @description When the batch was applied (Unix ms).
+             */
+            at_unix_ms: number;
+            /**
+             * Format: int64
+             * @description Monotonic sequence number of the last complete batch in this epoch (starting at 1).
+             */
+            batch_seq: number;
+            /**
+             * @description The ring cursor `<epoch>.<seq>` at which the last complete batch ended.
+             * @example 9f86d081884c7d65.1042
+             */
+            end_cursor: string;
+            /** @description The source's label (`privacy::source_label`: configured names are hashed at level 1). */
+            source: string;
         };
         /** @description Where a source stands on this node. */
         SourceState: {

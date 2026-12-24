@@ -2891,7 +2891,9 @@ fn cmdb(cfg: &Config, r: &mut Report<'_>) {
 fn cmdb_feed(cfg: &Config, r: &mut Report<'_>) {
     use crate::cmdb_feed as f;
     let d = &cfg.cmdb_feed;
-    if !(f::RING_MIN_MIB..=f::RING_MAX_MIB).contains(&d.ring_mib) {
+    if let Some(m) = d.ring_mib
+        && !(f::RING_MIN_MIB..=f::RING_MAX_MIB).contains(&m)
+    {
         r.err("cmdb_feed.ring_mib", "from 1 to 16 (MiB)");
     }
     if d.enabled && cfg.telemetry.qlog.privacy_level >= 2 {

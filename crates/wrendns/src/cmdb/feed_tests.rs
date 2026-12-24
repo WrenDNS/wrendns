@@ -539,15 +539,15 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
         d
     };
     let agent_port = || {
-        let mut p = Record::new(snmp, &format!("{snmp}|device|3"), RecKind::Port, AT);
+        let mut p = Record::new(snmp, &format!("{snmp}|device|if3"), RecKind::Port, AT);
         p.text("owner", format!("{snmp}|device"))
-            .text("port_id", "3");
+            .text("port_id", "if3");
         p
     };
     let on_port = || {
         let mut d = device(snmp, 31, "annas-printer");
         d.text("attached_owner", format!("{snmp}|device"))
-            .text("attached_port", "3");
+            .text("attached_port", "if3");
         d
     };
     // An import named by a person.
@@ -752,7 +752,7 @@ fn dsc_918_level_1_hides_every_name_the_view_hides() {
     );
     assert_eq!(
         agent_port["source_record_id"],
-        format!("snmp:{label}|device|3").as_str()
+        format!("snmp:{label}|device|if3").as_str()
     );
     assert_eq!(agent_port["raw"]["owner"], agent["raw"]["device_key"]);
     assert_eq!(
@@ -825,11 +825,12 @@ fn odd_source_names_are_hashed_whole() {
         let key = origin.key();
         let mut d = device(&key, n, "annas-device");
         d.text("device_key", format!("{key}|dk"));
-        let mut port = Record::new(&key, &format!("{key}|dk|3"), RecKind::Port, AT);
-        port.text("owner", format!("{key}|dk")).text("port_id", "3");
+        let mut port = Record::new(&key, &format!("{key}|dk|if3"), RecKind::Port, AT);
+        port.text("owner", format!("{key}|dk"))
+            .text("port_id", "if3");
         let mut on = device(&key, n + 1, "annas-client");
         on.text("attached_owner", format!("{key}|dk"))
-            .text("attached_port", "3");
+            .text("attached_port", "if3");
         n += 2;
         p.observe(
             &SourceBatch::new(origin.clone(), vec![d, port, on], true, AT),
@@ -886,7 +887,7 @@ fn odd_source_names_are_hashed_whole() {
             "{name:?}"
         );
         assert_eq!(dev["stable_keys"][0]["value"], "dk", "{name:?}");
-        assert_eq!(port["source_record_id"], format!("{label}|dk|3").as_str());
+        assert_eq!(port["source_record_id"], format!("{label}|dk|if3").as_str());
         assert_eq!(port["raw"]["owner"], dev["raw"]["device_key"], "{name:?}");
         assert_eq!(
             client["parent"]["source_record_id"], port["source_record_id"],
@@ -912,9 +913,9 @@ fn dsc_918_a_change_of_level_is_a_new_epoch() {
     let agent_batch = |t: i64| {
         let mut d = device(snmp, 1, "annas-switch");
         d.text("device_key", format!("{snmp}|device"));
-        let mut port = Record::new(snmp, &format!("{snmp}|device|3"), RecKind::Port, t);
+        let mut port = Record::new(snmp, &format!("{snmp}|device|if3"), RecKind::Port, t);
         port.text("owner", format!("{snmp}|device"))
-            .text("port_id", "3");
+            .text("port_id", "if3");
         batch(snmp, vec![d, port], t)
     };
     let client_batch = |t: i64| {
@@ -967,7 +968,7 @@ fn dsc_918_a_change_of_level_is_a_new_epoch() {
         .collect();
     let label = crate::cmdb::view::shown("annas-switch", 1);
     let client = format!("client:{}", crate::cmdb::view::shown("annas-phone", 1));
-    let port = format!("snmp:{label}|device|3");
+    let port = format!("snmp:{label}|device|if3");
     assert_eq!(
         ids,
         ["aa:bb:cc:00:00:01", client.as_str(), port.as_str()]
@@ -1064,7 +1065,7 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
         let (feed, mut p) = running(2, level);
         let mut r = device("unifi:home", 4, "x");
         r.attrs.insert(
-            "neighbours".into(),
+            "extra_items".into(),
             json!([
                 {"name": "annas-switch", "password": "pw-1", "x_passphrase": "pp-1", "community": "cm-1"},
                 [{"wpa_key": "wk-1", "bearer": "bt-1", "pin": "pn-1", "private": "pv-1"}],
@@ -1115,11 +1116,8 @@ fn dsc_918_raw_redaction_and_names_reach_into_lists() {
             "level {level}: {text}"
         );
         // A top-level key in no list is hashed itself at level 1 (T31.9b sixth review).
-        let neighbours = crate::cmdb::view::shown("neighbours", level);
-        assert!(
-            o["raw"][neighbours.as_str()][0].get("name").is_some(),
-            "{text}"
-        );
+        let extra = crate::cmdb::view::shown("extra_items", level);
+        assert!(o["raw"][extra.as_str()][0].get("name").is_some(), "{text}");
     }
 }
 
@@ -1575,11 +1573,14 @@ fn dsc_918_t31_9d_snmp_serials_and_stack_id_reach_the_feed() {
             known: None,
         };
         let rows = crate::discovery::snmp_poll::run(&mut mib, &mut clock.clone(), &req, false).rows;
+        let empty_wifi = std::collections::HashSet::new();
         let cx = Context {
             agent,
             subnets: &subnets,
             infra: &infra,
             now: u64::try_from(AT).unwrap(),
+            collect_topology: false,
+            wifi_macs: &empty_wifi,
         };
         interpret(&rows, &cx).observations
     };

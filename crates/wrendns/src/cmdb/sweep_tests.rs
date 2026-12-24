@@ -179,13 +179,13 @@ fn source_batches(now: i64) -> Vec<SourceBatch> {
                 .text("network", "zqmark-net")
                 .text("note", "zqmark-note")
                 .text("attached_owner", format!("{src}|sw-{i}"))
-                .text("attached_port", "port 3");
+                .text("attached_port", "port3");
             d.list("lldp", vec!["zqmark-lldp".into()]);
             records.push(d);
         }
-        let mut p = Record::new(&src, &format!("{src}|sw-{i}|3"), RecKind::Port, now);
+        let mut p = Record::new(&src, &format!("{src}|sw-{i}|if3"), RecKind::Port, now);
         p.text("owner", format!("{src}|sw-{i}"))
-            .text("port_id", "3")
+            .text("port_id", "if3")
             .text("name", "zqmark-desk-port");
         records.push(p);
         out.push(SourceBatch::new(origin, records, true, now));

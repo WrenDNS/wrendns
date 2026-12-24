@@ -604,6 +604,14 @@ pub(crate) struct Hint {
     /// Where a client plugs in: the switch's device key (as `device_key`) and the port as the source
     /// names it.
     pub(crate) port_ref: Option<(String, String)>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — transient Wi-Fi association facts (feed only).
+    pub(crate) ap_mac: Option<String>,
+    pub(crate) ssid: Option<String>,
+    pub(crate) band: Option<String>,
+    /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — transient SNMP ARP router device key and ifIndex
+    /// (feed only).
+    pub(crate) arp_owner: Option<String>,
+    pub(crate) arp_if_index: Option<u32>,
 }
 
 /// One claim from a source, ready to merge.

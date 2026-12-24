@@ -2736,6 +2736,16 @@
       "docs": "the-cmdb-companions-observation-feed"
     },
     {
+      "id": "topology-feed",
+      "title": "What the topology sends",
+      "term": "Topology facts",
+      "summary": "When network discovery and the observation feed are both on, the feed also sends switch and access point port records, uplink verdicts, MAC counts, bounded MAC-to-port and LLDP neighbour lists, device BSSIDs, and transient Wi-Fi association hints so the CMDB companion can build the wiring map.",
+      "when": "Automatic while both [discovery] enabled and [cmdb_feed] enabled are on (at privacy level 0 or 1). Turn off either switch to stop collecting topology facts.",
+      "example": "A switch port with 12 learned MACs is marked as an uplink (reason mac_count) with its count and Wi-Fi count, while a port with 3 devices lists their MACs and VLANs. Non-MAC LLDP neighbours stay with their remote port ID subtype.",
+      "caution": "Port identifiers are numeric only (if<index> or port<idx>); interface names, aliases, sysName, chassis_name, SSIDs, and non-MAC/IP remote port IDs are hashed at privacy level 1. With topology on, ring_mib defaults to 4 MiB (unless set explicitly), the snapshot store holds at least 8 MiB, and the producer tracks up to 20,480 records (at most 4,096 ports). Nothing is written to disk and DNS never depends on it.",
+      "docs": "the-cmdb-companions-observation-feed"
+    },
+    {
       "id": "cmdb-companion-signin",
       "title": "Sign in to the CMDB through WrenDNS",
       "term": "Companion sign-in (handoff)",

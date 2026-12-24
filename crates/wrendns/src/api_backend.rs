@@ -3828,8 +3828,11 @@ impl Backend for ApiBackend {
         ));
         // REQ: DSC-918 (ADR-1118 note (m)) — a feed whose latest batches left records out for
         // want of room: degraded, DNS unaffected.
-        reasons.extend(crate::health::feed_full_reasons(
-            self.src.cmdb.feed().left_out(),
+        let feed = self.src.cmdb.feed();
+        reasons.extend(crate::health::feed_full_reasons_with(
+            feed.left_out(),
+            feed.snapshot_floor_mib(),
+            feed.max_tracked(),
         ));
         // REQ: OPS-014 (ADR-903 §3) — a locked store, or secrets on a data directory that isn't
         // kept: degraded, DNS unaffected.
