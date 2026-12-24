@@ -245,7 +245,7 @@ impl Federated {
     pub(super) fn discovery_health_federated(
         &self,
     ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
-        let min_level = self.cmdb.level();
+        let min_level = self.cmdb.level().max(self.local.privacy_level());
         if min_level >= 2 {
             return self.local.discovery_health_at(min_level);
         }
@@ -265,6 +265,34 @@ impl Federated {
             }
         }
         self.local.discovery_health_at(min_level)
+    }
+
+    /// REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert
+    /// snapshot: local when designated, disabled, or privacy >= 2; otherwise asks candidate
+    /// designated peers (`[discovery] node`, else primary) with graceful local fallback.
+    pub(super) fn inventory_alerts_federated(
+        &self,
+        now: u64,
+    ) -> wrendns_api::model::InventoryAlertsSnapshot {
+        let min_level = self.cmdb.level().max(self.local.privacy_level());
+        if min_level >= 2 {
+            return self.local.inventory_alerts_at(min_level, now);
+        }
+        let st = self.local.discovery_status();
+        if !st.enabled || st.designated {
+            return self.local.inventory_alerts_at(min_level, now);
+        }
+        let read = Read::InventoryAlerts { min_level, now };
+        for peer in self.feed_candidates() {
+            if let Some(Ok(body)) = self.call_one(&peer, &read, DEADLINE)
+                && let Ok(resp) =
+                    serde_json::from_slice::<wrendns_api::model::InventoryAlertsSnapshot>(&body)
+                && resp.enabled
+            {
+                return resp;
+            }
+        }
+        self.local.inventory_alerts_at(min_level, now)
     }
 }
 

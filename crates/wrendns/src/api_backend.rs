@@ -4796,6 +4796,21 @@ impl Backend for ApiBackend {
         self.src.discovery.discovery_health(min_level, &node)
     }
 
+    /// REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — inventory alert snapshot on this node.
+    fn inventory_alerts(&self, now: u64) -> wrendns_api::model::InventoryAlertsSnapshot {
+        self.inventory_alerts_at(0, now)
+    }
+
+    /// REQ: DSC-919, API-901 (T46.1, ADR-1131 point 11) — inventory alert snapshot at `min_level`.
+    fn inventory_alerts_at(
+        &self,
+        min_level: u8,
+        now: u64,
+    ) -> wrendns_api::model::InventoryAlertsSnapshot {
+        let level = min_level.max(self.privacy_level());
+        self.src.discovery.inventory_alerts(level, now)
+    }
+
     // REQ: DSC-004 (T25.6, ADR-1002) - **Test** of one SNMP agent, run by this node's poller.
     fn snmp_test(
         &self,
@@ -9695,6 +9710,18 @@ pub(crate) fn plan_override(
                     "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
                 )
             })?;
+        // REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — M46 node alert rules wait until
+        // every cluster member announces `network_alert_rules`.
+        crate::upgrade_gate::enforce_network_alert_rules(
+            src.cluster.as_deref(),
+            &before_cfg,
+            &merged,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+            )
+        })?;
     }
     let after = match w.kind {
         ManagedKind::Upstream => named_json(&merged.upstream, &name),

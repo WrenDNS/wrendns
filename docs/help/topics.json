@@ -1782,6 +1782,46 @@
         {
           "name": "device_quiet",
           "line": "a configured device has not been seen on any of its matchers or keys for quiet_after_hours hours (default 24, 1 to 720); off at privacy level 1 and above."
+        },
+        {
+          "name": "infra_offline",
+          "line": "an infrastructure device in the health store missed two consecutive poll rounds (off at privacy level 2 and above)."
+        },
+        {
+          "name": "half_duplex",
+          "line": "an active port in the health store is running at half duplex (off at privacy level 2 and above)."
+        },
+        {
+          "name": "interface_errors",
+          "line": "a port recorded at least threshold new receive + transmit errors in the latest poll round (default 1, 1 to 1000000; backwards counters contribute 0; off at privacy level 2 and above)."
+        },
+        {
+          "name": "link_flapping",
+          "line": "a port changed operational state at least threshold times in the last hour (default 3, 2 to 16; off at privacy level 2 and above)."
+        },
+        {
+          "name": "infra_cpu",
+          "line": "an infrastructure device's CPU usage is at or above threshold percent (default 90, 1 to 100; off at privacy level 2 and above)."
+        },
+        {
+          "name": "infra_memory",
+          "line": "an infrastructure device's memory usage is at or above threshold percent (default 90, 1 to 100; off at privacy level 2 and above)."
+        },
+        {
+          "name": "infra_temperature",
+          "line": "an infrastructure device's temperature is at or above threshold degrees C (default 80, 20 to 150; off at privacy level 2 and above)."
+        },
+        {
+          "name": "ip_conflict",
+          "line": "two MAC entries claimed the same IP address in the inventory (unmuted finding; no device names at level 1; off at level 2 and above)."
+        },
+        {
+          "name": "new_devices_burst",
+          "line": "at least threshold unmuted new devices joined the inventory in 10 minutes (default 5, 2 to 1000; count only; off at privacy level 2 and above)."
+        },
+        {
+          "name": "dhcp_pool_full",
+          "line": "a DHCP pool (WrenDNS DHCP server or router range) is at or above threshold percent full (default 85, 1 to 100; CIDR and counts only at privacy level 1 and above)."
         }
       ]
     },
@@ -1883,6 +1923,16 @@
       "when": "You want to know when a critical configured device such as a camera, server, or sensor stops sending DNS queries, and hear a Resolved message once it comes back.",
       "example": "A rule with when = \"device_quiet\" and quiet_after_hours = 48 alerts once a configured device has been unseen for 48 hours, and resolves when any of its matchers or keys is seen again.",
       "caution": "Off at privacy level 1 and above (ADR-102): raising privacy clears stored last-seen timestamps and suppresses device_quiet alerts. A device never fires before it has been seen at least once.",
+      "docs": "alerts"
+    },
+    {
+      "id": "network-alert-rules",
+      "title": "Network alert rules",
+      "term": "Thresholds — M46 node alert rules",
+      "summary": "Ten node-side rules watch your network without needing the CMDB companion. Seven read the designated node's health store (infra_offline, half_duplex, interface_errors default 1 error/round [1–1000000], link_flapping default 3 changes/h [2–16], infra_cpu default 90% [1–100], infra_memory default 90% [1–100], infra_temperature default 80 °C [20–150]), two read its inventory (ip_conflict, new_devices_burst default 5 devices/10 min [2–1000]), and dhcp_pool_full reads WrenDNS DHCP or router ranges (default 85% [1–100]).",
+      "when": "You want alerts when switches/APs go offline, run hot or overloaded, drop to half duplex, flap or record errors, when two devices share an IP, when a burst of new devices joins, or when a DHCP pool nears full.",
+      "example": "Set when = \"infra_cpu\" with threshold = 85 to alert once a switch or AP stays at or above 85% CPU, updating the firing summary as values change and resolving automatically when it recovers.",
+      "caution": "Each rule opens once per subject, refreshes its firing summary in place, and resolves once when cleared. At privacy level 1, device and network names are omitted (MAC/IP or CIDR and counts only). At privacy level 2 and above, all nine discovery and inventory rules emit nothing while dhcp_pool_full stays CIDR and counts only.",
       "docs": "alerts"
     },
     {

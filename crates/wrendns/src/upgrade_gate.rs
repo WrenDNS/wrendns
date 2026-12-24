@@ -355,6 +355,26 @@ pub(crate) fn enforce_device_quiet(
     enforce(cluster, Feature::DeviceQuiet)
 }
 
+/// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — `Ok` unless `after` adds or modifies any M46
+/// node alert rule (`is_network_alert_rule()`) not identically present in `before` while a cluster
+/// member does not announce `network_alert_rules`.
+pub(crate) fn enforce_network_alert_rules(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| r.when.is_network_alert_rule())
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::NetworkAlertRules)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
 /// them its configuration uses.

@@ -53,7 +53,20 @@
     ),
   );
   // REQ: OBS-010 (T27.1) — every condition the server accepts; the list is checked against the enum.
-  const thresholdConditions = ['servfail_rate', 'disk_full', 'cert_expiring', 'primary_unreachable', 'dns_slow'];
+  const thresholdConditions = [
+    'servfail_rate',
+    'disk_full',
+    'cert_expiring',
+    'primary_unreachable',
+    'dns_slow',
+    'interface_errors',
+    'link_flapping',
+    'infra_cpu',
+    'infra_memory',
+    'infra_temperature',
+    'new_devices_burst',
+    'dhcp_pool_full',
+  ];
   const ruleFields = $derived<Field[]>(
     patchFields(uiData.pageFields.alertRule, {
       when: { options: alertConditions },

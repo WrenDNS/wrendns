@@ -1178,6 +1178,7 @@ fn pushover_url_ok(u: &str) -> bool {
 
 // REQ: OBS-010 (T7.12) — alerts: unique names, rules sent to destinations that exist,
 // http(s) URLs, a sane interval and threshold.
+#[allow(clippy::too_many_lines)] // one branch per alert condition's threshold bounds
 fn alerts(cfg: &Config, r: &mut Report<'_>) {
     let a = &cfg.alerts;
     if a.interval_secs < 5 {
@@ -1263,6 +1264,59 @@ fn alerts(cfg: &Config, r: &mut Report<'_>) {
                 && !(50.0..=10_000.0).contains(&t)
             {
                 r.err(format!("{p}.threshold"), "milliseconds from 50 to 10000");
+            }
+        } else if x.when == crate::schema::AlertWhen::InterfaceErrors {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — new interface errors per poll round.
+            if let Some(t) = x.threshold
+                && !(crate::schema::INTERFACE_ERRORS_MIN..=crate::schema::INTERFACE_ERRORS_MAX)
+                    .contains(&t)
+            {
+                r.err(
+                    format!("{p}.threshold"),
+                    "errors per round from 1 to 1000000",
+                );
+            }
+        } else if x.when == crate::schema::AlertWhen::LinkFlapping {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — port state changes in 1 hour.
+            if let Some(t) = x.threshold
+                && !(crate::schema::LINK_FLAPPING_MIN..=crate::schema::LINK_FLAPPING_MAX)
+                    .contains(&t)
+            {
+                r.err(
+                    format!("{p}.threshold"),
+                    "state changes in an hour from 2 to 16",
+                );
+            }
+        } else if matches!(
+            x.when,
+            crate::schema::AlertWhen::InfraCpu
+                | crate::schema::AlertWhen::InfraMemory
+                | crate::schema::AlertWhen::DhcpPoolFull
+        ) {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — percentage threshold 1..=100.
+            if let Some(t) = x.threshold
+                && !(crate::schema::INFRA_PCT_MIN..=crate::schema::INFRA_PCT_MAX).contains(&t)
+            {
+                r.err(format!("{p}.threshold"), "a percentage from 1 to 100");
+            }
+        } else if x.when == crate::schema::AlertWhen::InfraTemperature {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — temperature in degrees Celsius.
+            if let Some(t) = x.threshold
+                && !(crate::schema::INFRA_TEMPERATURE_MIN..=crate::schema::INFRA_TEMPERATURE_MAX)
+                    .contains(&t)
+            {
+                r.err(format!("{p}.threshold"), "degrees Celsius from 20 to 150");
+            }
+        } else if x.when == crate::schema::AlertWhen::NewDevicesBurst {
+            // REQ: DSC-919 (T46.1, ADR-1131 point 11) — new devices observed in 10 minutes.
+            if let Some(t) = x.threshold
+                && !(crate::schema::NEW_DEVICES_BURST_MIN..=crate::schema::NEW_DEVICES_BURST_MAX)
+                    .contains(&t)
+            {
+                r.err(
+                    format!("{p}.threshold"),
+                    "devices in 10 minutes from 2 to 1000",
+                );
             }
         } else if let Some(t) = x.threshold
             && !(0.0..=100.0).contains(&t)

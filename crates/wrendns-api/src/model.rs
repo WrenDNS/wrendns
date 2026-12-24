@@ -1873,6 +1873,37 @@ pub struct DeviceLastSeenRecord {
     pub matchers: std::collections::BTreeMap<String, u64>,
 }
 
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — one unmuted `ip_conflict` finding from the
+/// designated node's inventory, shaped for the node's privacy level.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryConflictEntry {
+    /// Entry identifier (MAC address, or IP for an IP-only key).
+    pub key: String,
+    /// Conflicted IP address, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// Display name (populated at privacy level 0 only; omitted at level 1 and above).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot served
+/// internally from the node `[discovery]` designates to the primary's alert engine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryAlertsSnapshot {
+    /// True when discovery is enabled, designated, and privacy level is below 2.
+    pub enabled: bool,
+    /// Privacy level this snapshot was filtered at.
+    pub privacy_level: u8,
+    /// Unmuted active `ip_conflict` findings (empty at privacy level 2 and above).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_conflicts: Vec<InventoryConflictEntry>,
+    /// Unmuted `new_device` entries first flagged within the last 10 minutes (600 s).
+    pub new_devices_10m: u32,
+}
+
 /// REQ: OBS-025 (T13.3, ADR-117) — what a device looks like: a guess from its MAC vendor,
 /// the names it announces, and the domains it talks to, or what it was set to be.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
