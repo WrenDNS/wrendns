@@ -152,6 +152,7 @@
           <tr><th scope="row"><code>shadow_lists</code>, <code>overblocking_suspects</code></th><td>what a list would block before it does; blocked names someone seems to want</td></tr>
           <tr><th scope="row"><code>upstream_checks</code></th><td>whether upstreams filter, fail DNSSEC, or answer differently from a second opinion</td></tr>
           <tr><th scope="row"><code>probe_status</code></th><td>whether every listener answers its own probe, and when certificates expire</td></tr>
+          <tr><th scope="row"><code>network_dns_status</code></th><td>opt-in checks of router/DHCP gateways, DHCP DNS servers, and configured targets (external and private-only local lookup)</td></tr>
           <tr><th scope="row"><code>list_annotations</code></th><td>what changed and when, on every node: configuration versions and who made them, restarts, list refreshes, rollouts, pauses, and notes (<code>get_overview</code> includes the latest three)</td></tr>
           <tr><th scope="row"><code>trace_recursion</code></th><td><span class="pill planned">Coming in 1.1</span> how the built-in resolver walks to the answer for a name: where it began and every server it asked, with the outcome and the time</td></tr>
           <tr><th scope="row"><code>list_locations</code>, <code>get_location</code></th><td><span class="pill planned">Coming in 1.1</span> the <a href="guide-devices.html#locations">locations</a>: networks as resolved now, the devices and the names they answer as, and any name clashes</td></tr>

@@ -323,6 +323,7 @@ targets = ["udp://10.50.5.112:53"]     # extra: by IP, e.g. a load balancer's ad
     <li>Probe queries stay out of the query log, top lists, device analytics, and event sinks.</li>
   </ul>
   <p class="muted">Details: <a href="https://github.com/nbacheller/wrendns/blob/main/docs/running.md#listener-checks">Listener checks</a>.</p>
+  <p><b>Network DNS checks (opt-in):</b> turn on <code>[probe.network_dns] enabled = true</code> (or under <b>Settings → System → Listener checks</b>) to check the DNS servers your routers and WrenDNS DHCP hand out, gateways, and extra IPs. Each round sends a timed external query and (to private addresses only) a local-name lookup; results appear at <code>GET /api/v1/system/network-dns</code> and the MCP tool <code>network_dns_status</code>, with alerts <code>dns_down</code>, <code>dns_slow</code>, and <code>dns_local</code>.</p>
 </section>
 
 <section id="which">

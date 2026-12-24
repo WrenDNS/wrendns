@@ -21216,6 +21216,28 @@
         }
       }
     },
+    "/api/v1/system/network-dns": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Active DNS checks of the network's DNS servers (OBS-020, T47.1, ADR-1161).",
+        "description": "When `[probe.network_dns] enabled = true`, each node checks every DNS server routers and\nWrenDNS DHCP hand out, each gateway, and any configured `[probe.network_dns] targets` entry\nwith an external UDP `A` query (`external_name`, default `example.com`) and, for private,\nloopback, link-local, CGNAT, or ULA addresses only, a local-name query (`local_name` or the\nfirst non-wildcard `[[record]]` `A`/`AAAA`). Two consecutive external failures raise\n`dns_down`; two slow external answers raise `dns_slow`; two local failures while external\nsucceeds raise `dns_local`. Failures never degrade WrenDNS's own health or `/readyz`.",
+        "operationId": "system_network_dns",
+        "responses": {
+          "200": {
+            "description": "Every network DNS server check, by node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Items_NetworkDnsCheck"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/notices/{id}/dismiss": {
       "post": {
         "tags": [
@@ -40452,6 +40474,165 @@
           }
         }
       },
+      "Items_NetworkDnsCheck": {
+        "type": "object",
+        "description": "A list wrapper used by every collection endpoint.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "REQ: OBS-020 (T47.1, ADR-1161) — one network DNS server check: a router/DHCP gateway, DHCP DNS\nserver, or `[probe.network_dns] targets` entry tested with an external UDP `A` query and (for\nprivate/loopback/link-local/CGNAT/ULA addresses only) a local-name query.",
+              "required": [
+                "server",
+                "role",
+                "externalName",
+                "ok",
+                "consecutiveFailures",
+                "consecutiveSlow",
+                "localConsecutiveFailures",
+                "checkedUnixSeconds"
+              ],
+              "properties": {
+                "checkedUnixSeconds": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "consecutiveFailures": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Consecutive external check failures (2 or more raise `dns_down`).",
+                  "minimum": 0
+                },
+                "consecutiveSlow": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).",
+                  "minimum": 0
+                },
+                "error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the external check failed."
+                },
+                "externalName": {
+                  "type": "string",
+                  "description": "The external domain asked.",
+                  "example": "example.com"
+                },
+                "lastOkUnixSeconds": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "When the external check last succeeded, and when it was last run (Unix seconds).",
+                  "minimum": 0
+                },
+                "latencyMs": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "External check round-trip time in milliseconds."
+                },
+                "localConsecutiveFailures": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).",
+                  "minimum": 0
+                },
+                "localError": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the local-name check failed."
+                },
+                "localLatencyMs": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "Local-name check round-trip time in milliseconds."
+                },
+                "localName": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The local name asked (absent when no local name is configured or derived from `[[record]]`)."
+                },
+                "localOk": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Whether the last local-name check succeeded (`None` when skipped)."
+                },
+                "localSkipped": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why the local-name check was skipped (e.g. public server address or no local name)."
+                },
+                "networks": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Router or DHCP pool names that advertised this server (at most 8)."
+                },
+                "node": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The node that ran the check (cluster nodes only)."
+                },
+                "ok": {
+                  "type": "boolean",
+                  "description": "Whether the last external check returned `NOERROR` with at least 1 answer record."
+                },
+                "prevLatencyMs": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double",
+                  "description": "Previous round's external check round-trip time in milliseconds (if the previous round succeeded)."
+                },
+                "role": {
+                  "type": "string",
+                  "description": "Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).",
+                  "example": "gateway"
+                },
+                "server": {
+                  "type": "string",
+                  "description": "The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).",
+                  "example": "192.168.1.1:53"
+                }
+              }
+            }
+          },
+          "missingNodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cluster nodes that couldn't be read, for federated reads (CLU-002)."
+          }
+        }
+      },
       "Items_NetworkInfo": {
         "type": "object",
         "description": "A list wrapper used by every collection endpoint.",
@@ -40509,6 +40690,13 @@
                     "null"
                   ],
                   "description": "The DHCP pool, when the router serves DHCP on it."
+                },
+                "dnsServers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi\n`dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true)."
                 },
                 "domain": {
                   "type": [
@@ -44158,6 +44346,146 @@
           }
         }
       },
+      "NetworkDnsCheck": {
+        "type": "object",
+        "description": "REQ: OBS-020 (T47.1, ADR-1161) — one network DNS server check: a router/DHCP gateway, DHCP DNS\nserver, or `[probe.network_dns] targets` entry tested with an external UDP `A` query and (for\nprivate/loopback/link-local/CGNAT/ULA addresses only) a local-name query.",
+        "required": [
+          "server",
+          "role",
+          "externalName",
+          "ok",
+          "consecutiveFailures",
+          "consecutiveSlow",
+          "localConsecutiveFailures",
+          "checkedUnixSeconds"
+        ],
+        "properties": {
+          "checkedUnixSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "consecutiveFailures": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive external check failures (2 or more raise `dns_down`).",
+            "minimum": 0
+          },
+          "consecutiveSlow": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).",
+            "minimum": 0
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the external check failed."
+          },
+          "externalName": {
+            "type": "string",
+            "description": "The external domain asked.",
+            "example": "example.com"
+          },
+          "lastOkUnixSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the external check last succeeded, and when it was last run (Unix seconds).",
+            "minimum": 0
+          },
+          "latencyMs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "External check round-trip time in milliseconds."
+          },
+          "localConsecutiveFailures": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).",
+            "minimum": 0
+          },
+          "localError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the local-name check failed."
+          },
+          "localLatencyMs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Local-name check round-trip time in milliseconds."
+          },
+          "localName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The local name asked (absent when no local name is configured or derived from `[[record]]`)."
+          },
+          "localOk": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the last local-name check succeeded (`None` when skipped)."
+          },
+          "localSkipped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the local-name check was skipped (e.g. public server address or no local name)."
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Router or DHCP pool names that advertised this server (at most 8)."
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The node that ran the check (cluster nodes only)."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the last external check returned `NOERROR` with at least 1 answer record."
+          },
+          "prevLatencyMs": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Previous round's external check round-trip time in milliseconds (if the previous round succeeded)."
+          },
+          "role": {
+            "type": "string",
+            "description": "Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).",
+            "example": "gateway"
+          },
+          "server": {
+            "type": "string",
+            "description": "The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).",
+            "example": "192.168.1.1:53"
+          }
+        }
+      },
       "NetworkHealth": {
         "type": "object",
         "description": "`GET /api/v1/map/health`: counts by health, what is red or yellow and why, and the busiest\nflows. Device names are left out at privacy level 2 and above (they are not in the map then).",
@@ -44265,6 +44593,13 @@
               "null"
             ],
             "description": "The DHCP pool, when the router serves DHCP on it."
+          },
+          "dnsServers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi\n`dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true)."
           },
           "domain": {
             "type": [

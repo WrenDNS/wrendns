@@ -629,6 +629,8 @@ export const api = {
   annotate: (b: S['NoteRequest']) => post<S['Annotation']>('/annotations', b),
   // REQ: OBS-020 — the synthetic probes of every node's listeners.
   probes: () => get<S['Items_ProbeResult']>('/system/probes'),
+  // REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers.
+  networkDns: () => get<S['Items_NetworkDnsCheck']>('/system/network-dns'),
   // REQ: OBS-009 (T7.14)
   newDomains: (since = '-24h', limit = 200) =>
     get<S['Items_NewDomain']>('/analytics/new-domains', { since, limit: String(limit) }),

@@ -273,6 +273,36 @@ pub(crate) fn enforce_match_kinds(
     enforce(cluster, Feature::MatchKinds)
 }
 
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — `Ok` unless `after` adds or changes non-default
+/// `[probe.network_dns]` or a `dns_down` / `dns_slow` / `dns_local` alert rule while a cluster
+/// member does not announce `network_dns_checks`.
+pub(crate) fn enforce_network_dns_checks(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed_probe = !after.probe.network_dns.is_default()
+        && after.probe.network_dns != before.probe.network_dns;
+    let is_net_dns_rule = |r: &wrendns_config::AlertRule| {
+        matches!(
+            r.when,
+            wrendns_config::AlertWhen::DnsDown
+                | wrendns_config::AlertWhen::DnsSlow
+                | wrendns_config::AlertWhen::DnsLocal
+        )
+    };
+    let changed_rule = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| is_net_dns_rule(r))
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed_probe && !changed_rule {
+        return Ok(());
+    }
+    enforce(cluster, Feature::NetworkDnsChecks)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
 /// them its configuration uses.

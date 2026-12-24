@@ -954,6 +954,21 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. Are the network's DNS servers answering? When [probe.network_dns] is on, each node checks the DNS servers routers and WrenDNS DHCP hand out, gateways, and configured targets with an external UDP A query and (for private addresses only) a local-name query: per server, external status, latency, consecutive failures and slow answers, and local-name check status. Use it when devices on the LAN fail to resolve external or local names through another DNS server.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "network_dns_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. What changed, and when: change markers from every node, newest first. Configuration versions applied (seq, source: ui, api, agent, gitops, file, or cluster on a replica; actor when known), new builds, restarts (uncleanShutdown), list refreshes that changed the rules, rollout stages, maintenance, blocking paused or resumed, cache flushes, upstream circuit breakers, and the notes people and agents left (annotate). One change applied on four nodes is four markers with the same seq. Use it to line up a change with a graph ('did SERVFAILs start after the rollout?').",
     "inputSchema": {
       "additionalProperties": false,

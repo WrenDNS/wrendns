@@ -5587,7 +5587,7 @@ test('obs_020 change probe interval', async () => {
   const row = editor.getByTestId('entry-row');
   await expect(row).toContainText('Every 30 s');
   await row.getByRole('button', { name: 'Edit' }).click();
-  await page.getByRole('spinbutton', { name: 'Seconds between rounds' }).fill('45');
+  await page.getByRole('spinbutton', { name: 'Seconds between rounds', exact: true }).fill('45');
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await page.getByRole('button', { name: 'Apply' }).click();
   await expect(row).toContainText('Every 45 s');
@@ -5678,7 +5678,7 @@ test('obs_020 form refuses a timeout longer than the interval', async () => {
   const row = page.getByTestId('editor-probe').getByTestId('entry-row');
   await expect(row).toContainText('Every 30 s');
   await row.getByRole('button', { name: 'Edit' }).click();
-  await page.getByRole('spinbutton', { name: 'Seconds between rounds' }).fill('5');
+  await page.getByRole('spinbutton', { name: 'Seconds between rounds', exact: true }).fill('5');
   await page.getByRole('spinbutton', { name: 'Timeout per check (ms)' }).fill('6000');
   await page.getByRole('button', { name: 'Check', exact: true }).click();
   await expect(page.getByText('The timeout must be shorter than the interval')).toBeVisible();

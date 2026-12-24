@@ -176,8 +176,11 @@
   let dirtyFields = $state<Record<string, boolean>>({});
   const anyDirty = $derived(Object.values(dirtyFields).some(Boolean));
   const isAdmin = $derived(can('admin'));
+  function keyFileSet(key: string): boolean {
+    return fileSet.includes(key) || (key.includes('.') && fileSet.includes(key.split('.')[0]));
+  }
   function locked(f: Field): boolean {
-    if (fileSet.includes(f.key)) return true;
+    if (keyFileSet(f.key)) return true;
     if (isAdmin || !f.admin) return false;
     return typeof f.admin === 'function' ? f.admin(original, originalRedacted) : true;
   }
@@ -601,7 +604,7 @@
                 <datalist id={`sg-${f.key}`}>{#each f.suggest as o (o)}<option value={o}></option>{/each}</datalist>
               {/if}
             {/if}
-            {#if fileSet.includes(f.key)}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{:else if locked(f)}<span class="muted small" data-testid="admin-only">Only an admin can change this.</span> <HelpButton id="credentials-in-forms" />{/if}
+            {#if keyFileSet(f.key)}<span class="muted small" data-testid="set-by-file">Set by the configuration file: change it there.</span>{:else if locked(f)}<span class="muted small" data-testid="admin-only">Only an admin can change this.</span> <HelpButton id="credentials-in-forms" />{/if}
             {#if f.help}<span class="muted small">{f.help}</span>{/if}
             {#if f.helpTopic}<HelpButton id={f.helpTopic} />{/if}
           </label>

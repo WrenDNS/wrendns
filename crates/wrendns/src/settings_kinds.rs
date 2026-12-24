@@ -203,6 +203,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "timeout_ms",
             "targets",
             "cert_warn_days",
+            "network_dns",
         ],
         ManagedKind::UpstreamCheck => &["sample_every", "reference", "keep"],
         // REQ: AGT-904 (T59.2) - `[assistant]`; `api_base` is a test build's and the files' only.
@@ -292,6 +293,10 @@ pub(crate) fn section_json(kind: ManagedKind, cfg: &Config) -> Value {
         } else if *k == "own_fetches_bypass_lists" {
             // REQ: UPS-009 (T26.8) - left out of a serialization while on (the default).
             Value::Bool(true)
+        } else if *k == "network_dns" {
+            // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) - omitted when at defaults; show defaults.
+            serde_json::to_value(wrendns_config::NetworkDnsProbeConfig::default())
+                .unwrap_or(Value::Null)
         } else {
             Value::Null
         };
@@ -647,6 +652,16 @@ pub(crate) fn prepare(
     {
         obj.remove("signatures_file");
     }
+    // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — treat blank `network_dns.local_name` as unset.
+    if kind == ManagedKind::Probe
+        && let Some(Value::Object(nd)) = obj.get_mut("network_dns")
+        && nd
+            .get("local_name")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().is_empty())
+    {
+        nd.remove("local_name");
+    }
     for k in keys(kind) {
         if file_set(kind, own, k) && !obj.contains_key(*k) {
             obj.insert(
@@ -656,6 +671,19 @@ pub(crate) fn prepare(
         }
     }
     let mut stored = normalize(kind, &Value::Object(obj))?;
+    // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — omit default `network_dns` from stored `[probe]`
+    // entries so older cluster members still parse routine `[probe]` saves.
+    if kind == ManagedKind::Probe
+        && !file_set(kind, own, "network_dns")
+        && own.probe.network_dns.is_default()
+        && stored.get("network_dns").is_some_and(|v| {
+            serde_json::from_value::<wrendns_config::NetworkDnsProbeConfig>(v.clone())
+                .is_ok_and(|nd| nd.is_default())
+        })
+        && let Value::Object(o) = &mut stored
+    {
+        o.remove("network_dns");
+    }
     // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers` is stored only when it is
     // off (it is on by default): a member from before the field refuses a stored entry that names
     // it (`deny_unknown_fields`), so every other save of these settings stays readable by it, and

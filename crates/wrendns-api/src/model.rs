@@ -3342,6 +3342,10 @@ pub struct NetworkInfo {
     /// REQ: OPS-008 (T51.3 stage 2) — WrenDNS's own DHCP pool on this network, when configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dhcp_pool: Option<NetworkDhcpPool>,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi
+    /// `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_servers: Vec<String>,
 }
 
 /// Names a list shares with another (OBS-009).
@@ -3930,6 +3934,65 @@ pub struct ProbeResult {
     /// doesn't expire.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cert_self_signed: bool,
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — one network DNS server check: a router/DHCP gateway, DHCP DNS
+/// server, or `[probe.network_dns] targets` entry tested with an external UDP `A` query and (for
+/// private/loopback/link-local/CGNAT/ULA addresses only) a local-name query.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDnsCheck {
+    /// The node that ran the check (cluster nodes only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).
+    #[schema(example = "192.168.1.1:53")]
+    pub server: String,
+    /// Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).
+    #[schema(example = "gateway")]
+    pub role: String,
+    /// Router or DHCP pool names that advertised this server (at most 8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<String>,
+    /// The external domain asked.
+    #[schema(example = "example.com")]
+    pub external_name: String,
+    /// Whether the last external check returned `NOERROR` with at least 1 answer record.
+    pub ok: bool,
+    /// External check round-trip time in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<f64>,
+    /// Previous round's external check round-trip time in milliseconds (if the previous round succeeded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_latency_ms: Option<f64>,
+    /// Why the external check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Consecutive external check failures (2 or more raise `dns_down`).
+    pub consecutive_failures: u32,
+    /// Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).
+    pub consecutive_slow: u32,
+    /// The local name asked (absent when no local name is configured or derived from `[[record]]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_name: Option<String>,
+    /// Whether the last local-name check succeeded (`None` when skipped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_ok: Option<bool>,
+    /// Local-name check round-trip time in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_latency_ms: Option<f64>,
+    /// Why the local-name check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_error: Option<String>,
+    /// Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).
+    pub local_consecutive_failures: u32,
+    /// Why the local-name check was skipped (e.g. public server address or no local name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_skipped: Option<String>,
+    /// When the external check last succeeded, and when it was last run (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok_unix_seconds: Option<u64>,
+    pub checked_unix_seconds: u64,
 }
 
 impl ProbeResult {

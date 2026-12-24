@@ -30,4 +30,8 @@ export const alertConditions: string[] = [
   // start, Retry and Continue the primary performed (sent to every destination without a rule).
   'update_failed',
   'update_action',
+  // REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network DNS servers.
+  'dns_down',
+  'dns_slow',
+  'dns_local',
 ];

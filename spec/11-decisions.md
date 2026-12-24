@@ -8030,4 +8030,24 @@ REQ: CLU-001, CLU-005, CLU-006.
 
 REQ: OBS-905, OBS-906, CLU-010.
 
+## ADR-1161 — Active DNS checks of the network's DNS servers (`[probe.network_dns]`, `dns_down`, `dns_slow`, `dns_local`) (Proposed 2026-12-24; OBS-020, API-901, CLU-010; GitHub issue 259; M47, T47.1; design `docs/design/network-topology.md` §6 D, §8; follows ADR-107 and ADR-1131 point 13)
 
+**Context.** `docs/design/network-topology.md` §6 D and `ADR-1131` point 13 schedule DNS checks of the network's own DNS servers (milestone M47, task T47.1): each DNS server the routers hand out, and the gateway, receive a timed external query and a local-name query each round, feeding the alert rules `dns_down`, `dns_slow` (over 500 ms twice), and `dns_local`. Unlike OBS-020's existing listener probes (ADR-107), these queries are sent to DNS servers that are not WrenDNS's own, so §8 requires a record before code.
+
+**Decision (Proposed).**
+1. **Opt-in (`[probe.network_dns] enabled = false` by default).** Because queries go to servers WrenDNS does not own, checks stay off until an operator enables them. They live under `[probe.network_dns]` (editable via `PUT /api/v1/probe-settings/default` by operators, consistent with `[probe] targets`, ADR-1007).
+2. **Targets (capped at 64).** Each round deduplicates targets by `SocketAddr` from: (a) `router_networks` gateways (port 53) and UniFi `rest/networkconf` DHCP DNS servers (`dhcpd_dns_1`..`4` and `dhcpd_dnss` strings, only when `dhcpd_dns_enabled == true`), (b) WrenDNS `[dhcp]` pool `router` and `dns` entries when `[dhcp] enabled = true`, and (c) operator-configured `[probe.network_dns] targets` (`IP` or `IP:port`, UDP, default port 53, max 32). Unspecified (`0.0.0.0`, `::`) and multicast addresses are rejected.
+3. **Queries per round** (off query path, concurrent `JoinSet`, bounded by `timeout_ms` default 2000, `interval_secs` default 60, `slow_ms` default 500):
+   - *External query:* UDP `A` for `external_name` (default `example.com`); succeeds on a well-formed `NOERROR` response with at least 1 answer record.
+   - *Local-name query:* UDP `A`/`AAAA` for `local_name` (when explicitly set, else auto-derived from the alphabetically first non-wildcard `[[record]]` `A`/`AAAA` entry with a non-loopback, non-unspecified IP). **Never sent to public IPs** (only loopback, RFC 1918, CGNAT `100.64/10`, link-local, and IPv6 ULA), so internal names never leak off-LAN; skipped with an explanatory note for public IPs or when no local name exists. Succeeds on a well-formed `NOERROR` response with at least 1 answer record (and matching at least one expected IP when known from `[[record]]`).
+4. **Alerts (`dns_down`, `dns_slow`, `dns_local`).**
+   - `dns_down`: fires after 2 consecutive external failures (`consecutive_failures >= 2`); clears on success.
+   - `dns_slow`: fires when external checks succeed with latency `> slow_ms` (default 500 ms; or a rule's optional `threshold` in ms `50..=10000` checking both latest and previous external latency) twice in a row; resets on a fast answer or failure (no double-alert with `dns_down`).
+   - `dns_local`: fires when the external check succeeded (`ok == true`), the local check was not skipped, and `local_consecutive_failures >= 2`.
+   - Subject `<node>|<server>` honours maintenance windows (`Paused`). Failures **never** degrade WrenDNS's own `health.rs`, `/readyz`, or staged rollouts (`CLU-004`).
+5. **API, MCP, Metrics & Cluster Gate (`CLU-010`).** Served on a separate route `GET /api/v1/system/network-dns` (federated via `Read::NetworkDnsChecks`, `analytics:read` agent scope, `Analytics:Read` RBAC), exposed as read-only MCP tool `network_dns_status`, exported on `/metrics` as `wrendns_network_dns_{up,duration_seconds,local_ok,failures_total}` (`server`, `role`), and gated by `Feature::NetworkDnsChecks` (`"network_dns_checks"`), which holds non-default `[probe.network_dns]` settings and `dns_down`/`dns_slow`/`dns_local` alert rules until all cluster members announce it. Default `[probe]` saves omit `network_dns` to remain N−1 compatible.
+6. **Privacy (ADR-102).** Never uses per-device DHCP or mDNS hostnames; only infrastructure IPs, router network names, and explicit `local_name` or static `[[record]]` entries.
+
+**Consequences.** Zero new runtime dependencies, zero hot-path changes, N−1 safe cluster rollout, and clear separation between WrenDNS's own listener health and third-party network DNS servers.
+
+REQ: OBS-020, API-901, CLU-010.

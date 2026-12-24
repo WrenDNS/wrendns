@@ -72,7 +72,14 @@
         { "key": "interval_secs", "label": "Seconds between rounds", "type": "number", "min": 5, "max": 86400, "initial": 30 },
         { "key": "timeout_ms", "label": "Timeout per check (ms)", "type": "number", "min": 100, "max": 10000, "initial": 2000 },
         { "key": "cert_warn_days", "label": "Warn when a certificate expires within (days)", "type": "number", "min": 1, "max": 365, "initial": 14 },
-        { "key": "targets", "label": "Extra addresses to check", "type": "lines", "placeholder": "udp://10.50.5.112:53\ntls://10.50.5.112:853", "help": "A load balancer or another address, one per line. Certificates aren’t verified for these." }
+        { "key": "targets", "label": "Extra addresses to check", "type": "lines", "placeholder": "udp://10.50.5.112:53\ntls://10.50.5.112:853", "help": "A load balancer or another address, one per line. Certificates aren’t verified for these." },
+        { "key": "network_dns.enabled", "label": "Check the network’s DNS servers", "type": "bool", "initial": false, "helpTopic": "network-dns-checks", "help": "Off by default. Checks gateways, DHCP DNS servers, and the extra IPs below." },
+        { "key": "network_dns.interval_secs", "label": "Network DNS: seconds between rounds", "type": "number", "min": 5, "max": 3600, "initial": 60, "advanced": true },
+        { "key": "network_dns.timeout_ms", "label": "Network DNS: timeout per query (ms)", "type": "number", "min": 100, "max": 10000, "initial": 2000, "advanced": true },
+        { "key": "network_dns.slow_ms", "label": "Network DNS: slow threshold (ms)", "type": "number", "min": 50, "max": 10000, "initial": 500, "advanced": true },
+        { "key": "network_dns.external_name", "label": "Network DNS: external domain", "type": "text", "placeholder": "example.com", "advanced": true },
+        { "key": "network_dns.local_name", "label": "Network DNS: local domain (private servers only)", "type": "text", "placeholder": "nas.home.arpa", "advanced": true, "help": "Leave blank to use the first static [[record]] A/AAAA entry. Never sent to public IPs." },
+        { "key": "network_dns.targets", "label": "Network DNS: extra server IPs (IP or IP:port)", "type": "lines", "placeholder": "192.168.1.1\n192.168.1.2:53", "advanced": true }
       ]
     },
     "upstream_check": {
@@ -266,7 +273,7 @@
       { "key": "when", "label": "When", "type": "select", "initial": "upstream_down", "help": "What the rule watches. The ? above the Rules list explains each condition." },
       { "key": "to", "label": "Send to", "type": "multi" },
       { "key": "for_secs", "label": "For at least (seconds)", "type": "number", "placeholder": "60", "help": "How long the condition must hold before the alert goes out, so short blips stay quiet." },
-      { "key": "threshold", "label": "Threshold", "type": "number", "placeholder": "5 (servfail_rate), 90 (disk_full), 14 days (cert_expiring), 60 s (primary_unreachable)", "advanced": true, "help": "The unit depends on the condition: a percentage for servfail_rate (default 5, from 0 to 100) and disk_full (default 90), days for cert_expiring (default 14, from 1 to 365), and seconds for primary_unreachable (default 60, from 15 to 86400): how long a replica may go without reaching its primary before the alert. Other conditions ignore it." },
+      { "key": "threshold", "label": "Threshold", "type": "number", "placeholder": "5 (servfail_rate), 90 (disk_full), 14 days (cert_expiring), 60 s (primary_unreachable), 500 ms (dns_slow)", "advanced": true, "help": "The unit depends on the condition: a percentage for servfail_rate (default 5, from 0 to 100) and disk_full (default 90), days for cert_expiring (default 14, from 1 to 365), seconds for primary_unreachable (default 60, from 15 to 86400): how long a replica may go without reaching its primary before the alert, and milliseconds for dns_slow (default from [probe.network_dns] slow_ms, from 50 to 10000). Other conditions ignore it." },
       { "key": "enabled", "label": "On", "type": "bool", "initial": true }
     ],
     "sink": [
