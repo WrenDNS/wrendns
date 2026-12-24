@@ -3593,6 +3593,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/discovery/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Network health store snapshot (DSC-004, API-901).
+         * @description REQ: DSC-004, DSC-918, API-901 (T38.11; ADR-1131 point 2). Returns latest in-memory
+         *     infrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi
+         *     signal, channel, and 24-hour roam counts (no place) from the node `[discovery]` designates.
+         *     Populated whenever discovery is enabled, even with `[cmdb_feed]` off; empty at privacy level
+         *     2 or 3.
+         */
+        get: operations["discovery_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery/snmp/test": {
         parameters: {
             query?: never;
@@ -5381,6 +5405,30 @@ export interface paths {
          *     token is 403. Any node answers by asking the producer.
          */
         get: operations["observations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/observations/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live network health snapshot from the producer's in-memory health store.
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 point 2; design section 2.5). Returns latest
+         *     infrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi
+         *     signal, channel, and 24-hour roam counts (no place). Follows the feed's scope (`cmdb:observe`,
+         *     agent or paired companion token only; session and user tokens are 403) and privacy level rule
+         *     (refused with 422 `privacy_level` at levels 2 and 3). Any node answers by asking the producer.
+         */
+        get: operations["observations_live"];
         put?: never;
         post?: never;
         delete?: never;
@@ -12048,6 +12096,60 @@ export interface components {
             table: string;
         };
         /**
+         * @description REQ: DSC-004, API-901 (T38.11; ADR-1131 point 2) — `GET /api/v1/discovery/health`: the node's
+         *     in-memory health store read model for the UI, device pages, and primary alert engine.
+         */
+        DiscoveryHealthResponse: {
+            /**
+             * Format: int64
+             * @description When this snapshot was taken (Unix seconds).
+             */
+            at_unix: number;
+            /**
+             * Format: int32
+             * @description Summary counts for KPI tiles and overview strips.
+             */
+            device_count: number;
+            /** @description Per-device entries (empty when discovery is off or privacy level >= 2). */
+            devices: components["schemas"]["LiveDeviceHealth"][];
+            /** @description Whether discovery is enabled on the designated node. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Estimated heap footprint of the health store in bytes.
+             */
+            estimated_bytes: number;
+            /** Format: int32 */
+            flapping_ports: number;
+            /** @description Node that answered with the health store (if known). */
+            node?: string | null;
+            /** Format: int32 */
+            offline_devices: number;
+            /** Format: int32 */
+            port_count: number;
+            /** @description Per-port entries (empty when discovery is off or privacy level >= 2). */
+            ports: components["schemas"]["LivePortHealth"][];
+            /**
+             * Format: int32
+             * @description Effective privacy level (`telemetry.qlog.privacy_level`, 0 to 3). Empty at level 2 or 3.
+             */
+            privacy_level: number;
+            /**
+             * Format: int32
+             * @description Wi-Fi clients with `roams_24h > 0`.
+             */
+            roaming_wifi_count: number;
+            /**
+             * Format: int32
+             * @description Wi-Fi clients with `signal_dbm <= -75`.
+             */
+            weak_signal_count: number;
+            /** @description Per-Wi-Fi-client entries (empty when discovery is off or privacy level >= 2). */
+            wifi: components["schemas"]["LiveWifiHealth"][];
+            /** Format: int32 */
+            wifi_count: number;
+        };
+        /**
          * @description REQ: DSC-009 (T25.10, ADR-912) - one extra read of one router, as the inventory thread last saw
          *     it. Read-only: nothing here changes a console.
          */
@@ -15728,6 +15830,126 @@ export interface components {
             /** @description Named lists left out, and why. */
             skipped: components["schemas"]["ListRefreshSkip"][];
         };
+        /**
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one infrastructure device's health
+         *     and two-round presence from the node's in-memory health store.
+         */
+        LiveDeviceHealth: {
+            /**
+             * Format: float
+             * @description CPU utilisation percentage when reported by the device.
+             */
+            cpu_pct?: number | null;
+            /** @description Scoped device key (`<source>|device`: source part hashed at level 1). */
+            device_key: string;
+            /**
+             * Format: int64
+             * @description When this device was last polled (Unix seconds).
+             */
+            last_seen_unix: number;
+            /**
+             * Format: float
+             * @description Memory utilisation percentage when reported by the device.
+             */
+            mem_pct?: number | null;
+            /** @description True once at least two rounds were recorded and both missed. */
+            offline: boolean;
+            /** @description Presence in the last two poll rounds (`[previous, latest]`). */
+            present_rounds: boolean[];
+            /**
+             * Format: int32
+             * @description How many rounds have been recorded for this device (saturating at 2).
+             */
+            rounds_seen: number;
+            /** @description The source's label (`privacy::source_label`: configured names are hashed at level 1). */
+            source: string;
+            /**
+             * Format: float
+             * @description Temperature in degrees Celsius when reported by the device.
+             */
+            temp_c?: number | null;
+        };
+        /**
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one port's latest state and 1-hour
+         *     state-change count from the node's in-memory health store.
+         */
+        LivePortHealth: {
+            /** @description Scoped device key (`<source>|device`: source part hashed at level 1). */
+            device_key: string;
+            /** @description True when `state_changes_1h >= 3`. */
+            flapping: boolean;
+            /** @description True for full duplex, false for half duplex, when reported. */
+            full_duplex?: boolean | null;
+            /**
+             * Format: int64
+             * @description When this port was last polled (Unix seconds).
+             */
+            last_seen_unix: number;
+            /** @description Operational state word (`up`, `down`, ...), if reported. */
+            oper?: string | null;
+            /** @description Numeric port identifier (`if<index>` or `port<idx>`; hashed if another shape appears). */
+            port_id: string;
+            /**
+             * Format: int64
+             * @description Receive rate in bits per second (populated by milestone B counter reads).
+             */
+            rx_bps?: number | null;
+            /**
+             * Format: int64
+             * @description Receive error count (populated by milestone B counter reads).
+             */
+            rx_errors?: number | null;
+            /** @description The source's label (`privacy::source_label`: configured names are hashed at level 1). */
+            source: string;
+            /**
+             * Format: int64
+             * @description Link speed in Mbit/s, if reported.
+             */
+            speed_mbps?: number | null;
+            /**
+             * Format: int32
+             * @description Operational state changes observed in the last 3,600 seconds (capped at 16).
+             */
+            state_changes_1h: number;
+            /**
+             * Format: int64
+             * @description Transmit rate in bits per second (populated by milestone B counter reads).
+             */
+            tx_bps?: number | null;
+            /**
+             * Format: int64
+             * @description Transmit error count (populated by milestone B counter reads).
+             */
+            tx_errors?: number | null;
+        };
+        /**
+         * @description REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one Wi-Fi client's latest radio
+         *     health and 24-hour roam count. Holds no access point MAC, access point name, SSID, or place.
+         */
+        LiveWifiHealth: {
+            /**
+             * Format: int32
+             * @description Latest Wi-Fi channel number, if reported.
+             */
+            channel?: number | null;
+            /**
+             * Format: int64
+             * @description When this client was last seen (Unix seconds).
+             */
+            last_seen_unix: number;
+            /** @description Client MAC address (`aa:bb:cc:dd:ee:ff`). */
+            mac: string;
+            /**
+             * Format: int32
+             * @description Access point changes observed in the last 24 hours (capped at 16).
+             */
+            roams_24h: number;
+            /**
+             * Format: int32
+             * @description Latest received signal strength in dBm, if reported.
+             */
+            signal_dbm?: number | null;
+        };
         /** @description A name WrenDNS answers itself. */
         LocalName: {
             /**
@@ -16682,6 +16904,32 @@ export interface components {
          * @enum {string}
          */
         ObjectKind: "clients" | "records" | "zones" | "forwards" | "locations" | "rules" | "upstreams" | "lists" | "groups" | "schedules" | "alerts" | "anomalies" | "ratelimit" | "exclusions" | "simulate" | "map" | "special" | "local" | "kubernetes" | "cmdb" | "tuning" | "analytics" | "querylog" | "blocking" | "cache" | "annotations" | "maintenance" | "drills" | "plans" | "roles" | "guarded" | "secrets" | "routers" | "dns_providers" | "dhcp" | "companions" | "cloud" | "dnstap" | "telemetry" | "oidc_providers" | "discovery" | "cluster" | "updates" | "access" | "users" | "audit" | "pihole" | "backup";
+        /**
+         * @description REQ: DSC-918 (T38.11; ADR-1131 point 2; design section 2.5) — `GET /api/v1/observations/live`:
+         *     latest health snapshot served directly from the producer's in-memory health store.
+         */
+        ObservationLive: {
+            /**
+             * Format: int64
+             * @description When this live snapshot was taken (Unix seconds).
+             */
+            at_unix: number;
+            /** @description Infrastructure device health and two-round presence. */
+            devices: components["schemas"]["LiveDeviceHealth"][];
+            /** @description The feed producer's epoch (16 hexadecimal digits). */
+            epoch: string;
+            /** @description Port state, speed, duplex, counters (when read), and 1-hour state changes. */
+            ports: components["schemas"]["LivePortHealth"][];
+            /**
+             * Format: int32
+             * @description The producer's privacy level (0 or 1; refused at 2 or 3).
+             */
+            privacy_level: number;
+            /** @description The producer's node ID (label hashed at level 1 if needed, matching the feed status). */
+            producer: string;
+            /** @description Wi-Fi client radio health and 24-hour roam counts (no place). */
+            wifi: components["schemas"]["LiveWifiHealth"][];
+        };
         /** @description A page of observations. */
         ObservationPage: {
             /**
@@ -27459,6 +27707,26 @@ export interface operations {
             };
         };
     };
+    discovery_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The health store snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryHealthResponse"];
+                };
+            };
+        };
+    };
     snmp_test: {
         parameters: {
             query?: {
@@ -31902,6 +32170,53 @@ export interface operations {
             };
             /** @description `snapshot_required`: take a snapshot. */
             410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    observations_live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The live health snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObservationLive"];
+                };
+            };
+            /** @description Not an API token with the scope `cmdb:observe`. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

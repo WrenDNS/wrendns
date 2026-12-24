@@ -793,6 +793,7 @@ export const api = {
   },
   // REQ: DSC-014 (T25.3) — the network inventory's status and its discovery workers.
   discoveryStatus: () => get<S['DiscoveryStatus']>('/discovery/status'),
+  discoveryHealth: () => get<S['DiscoveryHealthResponse']>('/discovery/health'),
   // REQ: DSC-906, DSC-902, DSC-903 (T31.2) — the CMDB: its status, a page of CIs, one CI with its records
   // side by side, the merge proposals, and the manual link, unlink, merge and split (each with a dry
   // run that previews the records that would move).

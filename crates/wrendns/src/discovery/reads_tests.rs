@@ -415,6 +415,7 @@ fn input(shared: Shared, cfg: ReadsConfig) -> (ReadsInput, Arc<ArcSwap<Shared>>)
             topology_feed: None,
             wifi_macs: None,
             unifi_infra_macs: None,
+            health: None,
         },
         share,
     )

@@ -45,6 +45,7 @@ pub(crate) struct SnmpSetup {
     pub(crate) topology_feed: Arc<AtomicBool>,
     pub(crate) wifi_macs: Arc<ArcSwap<HashSet<Mac>>>,
     pub(crate) unifi_infra_macs: Arc<ArcSwap<HashSet<Mac>>>,
+    pub(crate) health: Option<Arc<super::health_store::HealthStore>>,
 }
 
 /// The sources the thread reads. A `None` view is not read.
@@ -187,6 +188,7 @@ async fn run(
                 Arc::clone(&snmp.topology_feed),
                 Arc::clone(&snmp.wifi_macs),
                 Arc::clone(&snmp.unifi_infra_macs),
+                snmp.health.clone(),
             ));
             Some(rx)
         }

@@ -223,12 +223,150 @@ pub struct ObservationStatus {
     pub batches: Vec<SourceBatchStatus>,
 }
 
+/// REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one infrastructure device's health
+/// and two-round presence from the node's in-memory health store.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct LiveDeviceHealth {
+    /// The source's label (`privacy::source_label`: configured names are hashed at level 1).
+    pub source: String,
+    /// Scoped device key (`<source>|device`: source part hashed at level 1).
+    pub device_key: String,
+    /// When this device was last polled (Unix seconds).
+    pub last_seen_unix: u64,
+    /// Presence in the last two poll rounds (`[previous, latest]`).
+    pub present_rounds: [bool; 2],
+    /// How many rounds have been recorded for this device (saturating at 2).
+    pub rounds_seen: u8,
+    /// True once at least two rounds were recorded and both missed.
+    pub offline: bool,
+    /// CPU utilisation percentage when reported by the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_pct: Option<f32>,
+    /// Memory utilisation percentage when reported by the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_pct: Option<f32>,
+    /// Temperature in degrees Celsius when reported by the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f32>,
+}
+
+/// REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one port's latest state and 1-hour
+/// state-change count from the node's in-memory health store.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LivePortHealth {
+    /// The source's label (`privacy::source_label`: configured names are hashed at level 1).
+    pub source: String,
+    /// Scoped device key (`<source>|device`: source part hashed at level 1).
+    pub device_key: String,
+    /// Numeric port identifier (`if<index>` or `port<idx>`; hashed if another shape appears).
+    pub port_id: String,
+    /// Operational state word (`up`, `down`, ...), if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oper: Option<String>,
+    /// Link speed in Mbit/s, if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mbps: Option<u64>,
+    /// True for full duplex, false for half duplex, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_duplex: Option<bool>,
+    /// Receive rate in bits per second (populated by milestone B counter reads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_bps: Option<u64>,
+    /// Transmit rate in bits per second (populated by milestone B counter reads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_bps: Option<u64>,
+    /// Receive error count (populated by milestone B counter reads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rx_errors: Option<u64>,
+    /// Transmit error count (populated by milestone B counter reads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tx_errors: Option<u64>,
+    /// Operational state changes observed in the last 3,600 seconds (capped at 16).
+    pub state_changes_1h: u16,
+    /// True when `state_changes_1h >= 3`.
+    pub flapping: bool,
+    /// When this port was last polled (Unix seconds).
+    pub last_seen_unix: u64,
+}
+
+/// REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one Wi-Fi client's latest radio
+/// health and 24-hour roam count. Holds no access point MAC, access point name, SSID, or place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct LiveWifiHealth {
+    /// Client MAC address (`aa:bb:cc:dd:ee:ff`).
+    pub mac: String,
+    /// Latest received signal strength in dBm, if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal_dbm: Option<i16>,
+    /// Latest Wi-Fi channel number, if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u16>,
+    /// Access point changes observed in the last 24 hours (capped at 16).
+    pub roams_24h: u16,
+    /// When this client was last seen (Unix seconds).
+    pub last_seen_unix: u64,
+}
+
+/// REQ: DSC-918 (T38.11; ADR-1131 point 2; design section 2.5) — `GET /api/v1/observations/live`:
+/// latest health snapshot served directly from the producer's in-memory health store.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ObservationLive {
+    /// The producer's node ID (label hashed at level 1 if needed, matching the feed status).
+    pub producer: String,
+    /// The feed producer's epoch (16 hexadecimal digits).
+    pub epoch: String,
+    /// The producer's privacy level (0 or 1; refused at 2 or 3).
+    pub privacy_level: u8,
+    /// When this live snapshot was taken (Unix seconds).
+    pub at_unix: u64,
+    /// Infrastructure device health and two-round presence.
+    pub devices: Vec<LiveDeviceHealth>,
+    /// Port state, speed, duplex, counters (when read), and 1-hour state changes.
+    pub ports: Vec<LivePortHealth>,
+    /// Wi-Fi client radio health and 24-hour roam counts (no place).
+    pub wifi: Vec<LiveWifiHealth>,
+}
+
+/// REQ: DSC-004, API-901 (T38.11; ADR-1131 point 2) — `GET /api/v1/discovery/health`: the node's
+/// in-memory health store read model for the UI, device pages, and primary alert engine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct DiscoveryHealthResponse {
+    /// Whether discovery is enabled on the designated node.
+    pub enabled: bool,
+    /// Effective privacy level (`telemetry.qlog.privacy_level`, 0 to 3). Empty at level 2 or 3.
+    pub privacy_level: u8,
+    /// Node that answered with the health store (if known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// When this snapshot was taken (Unix seconds).
+    pub at_unix: u64,
+    /// Estimated heap footprint of the health store in bytes.
+    pub estimated_bytes: u64,
+    /// Summary counts for KPI tiles and overview strips.
+    pub device_count: u32,
+    pub offline_devices: u32,
+    pub port_count: u32,
+    pub flapping_ports: u32,
+    pub wifi_count: u32,
+    /// Wi-Fi clients with `signal_dbm <= -75`.
+    pub weak_signal_count: u32,
+    /// Wi-Fi clients with `roams_24h > 0`.
+    pub roaming_wifi_count: u32,
+    /// Per-device entries (empty when discovery is off or privacy level >= 2).
+    pub devices: Vec<LiveDeviceHealth>,
+    /// Per-port entries (empty when discovery is off or privacy level >= 2).
+    pub ports: Vec<LivePortHealth>,
+    /// Per-Wi-Fi-client entries (empty when discovery is off or privacy level >= 2).
+    pub wifi: Vec<LiveWifiHealth>,
+}
+
 /// What the producer answers a forwarded read with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FeedReply {
     Page(Box<ObservationPage>),
     Snapshot(Box<ObservationSnapshot>),
     Status(Box<ObservationStatus>),
+    Live(Box<ObservationLive>),
     /// The producer refused the read (a gap, a bad cursor): its problem's code and words.
     Refused {
         code: Code,
@@ -333,6 +471,7 @@ pub(crate) fn routes(backend: Shared) -> Router {
     Router::new()
         .route("/api/v1/observations", get(observations))
         .route("/api/v1/observations/snapshot", get(observations_snapshot))
+        .route("/api/v1/observations/live", get(observations_live))
         .route("/api/v1/observations/status", get(observations_status))
         .with_state(FeedState {
             b: backend,
@@ -422,6 +561,42 @@ pub(crate) async fn observations_snapshot(
         Ok((_permit, Ok(p))) => Json(p).into_response(),
         Ok((_permit, Err(p))) => p.into_response(),
         Err(_) => Problem::internal("the snapshot read failed").into_response(),
+    }
+}
+
+/// Live network health snapshot from the producer's in-memory health store.
+///
+/// REQ: DSC-918, DSC-004 (T38.11; ADR-1131 point 2; design section 2.5). Returns latest
+/// infrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi
+/// signal, channel, and 24-hour roam counts (no place). Follows the feed's scope (`cmdb:observe`,
+/// agent or paired companion token only; session and user tokens are 403) and privacy level rule
+/// (refused with 422 `privacy_level` at levels 2 and 3). Any node answers by asking the producer.
+#[utoipa::path(get, path = "/api/v1/observations/live", tag = "stats",
+    responses(
+        (status = 200, body = ObservationLive, description = "The live health snapshot."),
+        (status = 403, body = Problem, description = "Not an API token with the scope `cmdb:observe`."),
+        (status = 422, body = Problem, description = "`privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's."),
+        (status = 503, body = Problem, description = "The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads."),
+    ))]
+pub(crate) async fn observations_live(
+    State(st): State<FeedState>,
+    ext: axum::http::Extensions,
+) -> Response {
+    let by = match feed_reader(&ext) {
+        Ok(by) => by,
+        Err(p) => return p.into_response(),
+    };
+    let permit = match read_permit(&st.reads) {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let b = st.b;
+    let req = FeedRequest::from_query(FeedQuery::default(), by);
+    let read = move || (permit, b.observations_live(&req));
+    match tokio::task::spawn_blocking(read).await {
+        Ok((_permit, Ok(live))) => Json(live).into_response(),
+        Ok((_permit, Err(p))) => p.into_response(),
+        Err(_) => Problem::internal("the live health read failed").into_response(),
     }
 }
 
@@ -563,6 +738,10 @@ mod tests {
         fn observations_snapshot(&self, _: &FeedRequest) -> Result<ObservationSnapshot, Problem> {
             self.read();
             Ok(ObservationSnapshot::default())
+        }
+        fn observations_live(&self, _: &FeedRequest) -> Result<ObservationLive, Problem> {
+            self.read();
+            Ok(ObservationLive::default())
         }
     }
 
@@ -729,5 +908,142 @@ mod tests {
             String::new(),
         );
         assert_eq!(r.limit, 1);
+    }
+
+    /// REQ: DSC-918, DSC-004 (T38.11) - `/api/v1/observations/live` enforces `cmdb:observe`,
+    /// rejects session/user tokens with 403, shares the 2-read concurrency limit, and `FeedReply::Live`
+    /// round-trips cleanly over JSON.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn dsc_918_t38_11_live_route_auth_and_reply() {
+        use tower::ServiceExt;
+        let held = std::sync::Arc::new(Held::default());
+        *held.open.lock().unwrap() = true;
+        let app = routes(held as crate::Shared);
+
+        // Session principal (no agent / companion grant) -> 403
+        let mut req = axum::http::Request::builder()
+            .uri("/api/v1/observations/live")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(crate::auth::Principal {
+            user_id: 1,
+            username: "admin".into(),
+            role: crate::auth::Role::Admin,
+            role_name: crate::auth::Role::Admin.as_str().into(),
+            permissions: crate::auth::PermissionSet::preset(crate::auth::Role::Admin),
+            is_custom_role: false,
+            via: crate::auth::Via::Session {
+                id_hash: "s".into(),
+                csrf: "c".into(),
+            },
+            agent: None,
+            display: None,
+            relay: None,
+            session: None,
+            companion: None,
+        });
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 403);
+
+        // User token (no agent / companion grant) -> 403
+        let mut req = axum::http::Request::builder()
+            .uri("/api/v1/observations/live")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(crate::auth::Principal {
+            user_id: 2,
+            username: "op".into(),
+            role: crate::auth::Role::Operator,
+            role_name: crate::auth::Role::Operator.as_str().into(),
+            permissions: crate::auth::PermissionSet::preset(crate::auth::Role::Operator),
+            is_custom_role: false,
+            via: crate::auth::Via::Token { id: "u".into() },
+            agent: None,
+            display: None,
+            relay: None,
+            session: None,
+            companion: None,
+        });
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 403);
+
+        // Agent token with cmdb:observe -> 200
+        let mut req = axum::http::Request::builder()
+            .uri("/api/v1/observations/live")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(crate::auth::Principal {
+            user_id: 1,
+            username: "companion".into(),
+            role: crate::auth::Role::Operator,
+            role_name: crate::auth::Role::Operator.as_str().into(),
+            permissions: crate::auth::PermissionSet::preset(crate::auth::Role::Operator),
+            is_custom_role: false,
+            via: crate::auth::Via::Token { id: "t".into() },
+            agent: Some(crate::auth::AgentGrant {
+                token_name: "companion".into(),
+                scopes: std::iter::once("cmdb:observe".to_owned()).collect(),
+                group: None,
+                rate_per_minute: None,
+                client: None,
+            }),
+            display: None,
+            relay: None,
+            session: None,
+            companion: None,
+        });
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 200);
+
+        // Companion token with cmdb:observe -> 200
+        let mut req = axum::http::Request::builder()
+            .uri("/api/v1/observations/live")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(companion_principal(&["cmdb:observe"]));
+        assert_eq!(app.oneshot(req).await.unwrap().status(), 200);
+
+        // FeedReply::Live round-trip
+        let live = ObservationLive {
+            producer: "node-1".into(),
+            epoch: "0000000000000001".into(),
+            privacy_level: 1,
+            at_unix: 1_700_000_000,
+            devices: vec![LiveDeviceHealth {
+                source: "snmp:h1".into(),
+                device_key: "snmp:h1|device".into(),
+                last_seen_unix: 1_700_000_000,
+                present_rounds: [true, true],
+                rounds_seen: 2,
+                offline: false,
+                cpu_pct: Some(12.5),
+                mem_pct: Some(40.0),
+                temp_c: Some(48.0),
+            }],
+            ports: vec![LivePortHealth {
+                source: "snmp:h1".into(),
+                device_key: "snmp:h1|device".into(),
+                port_id: "if1".into(),
+                oper: Some("up".into()),
+                speed_mbps: Some(1000),
+                full_duplex: Some(true),
+                rx_bps: None,
+                tx_bps: None,
+                rx_errors: None,
+                tx_errors: None,
+                state_changes_1h: 3,
+                flapping: true,
+                last_seen_unix: 1_700_000_000,
+            }],
+            wifi: vec![LiveWifiHealth {
+                mac: "02:00:00:00:00:01".into(),
+                signal_dbm: Some(-78),
+                channel: Some(36),
+                roams_24h: 2,
+                last_seen_unix: 1_700_000_000,
+            }],
+        };
+        let encoded = serde_json::to_vec(&FeedReply::Live(Box::new(live.clone()))).unwrap();
+        let decoded: FeedReply = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, FeedReply::Live(Box::new(live)));
     }
 }

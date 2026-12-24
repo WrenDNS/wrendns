@@ -72,6 +72,7 @@ const SWEPT: &[&str] = &[
     "POST /api/v1/cmdb/cis/{id}/split",
     "GET /api/v1/observations",
     "GET /api/v1/observations/snapshot",
+    "GET /api/v1/observations/live",
     "GET /api/v1/observations/status",
     // REQ: DSC-918 (T31.9c) - the CMDB export: every page of it, read with the export's scope.
     "GET /api/v1/cmdb/export",
@@ -778,6 +779,27 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     let (s, t) = call(&h, &companion, "GET", "/api/v1/observations/status", None).await;
     assert_eq!(s, StatusCode::OK, "{t}");
     keep("feed status", t);
+    // REQ: DSC-918, DSC-004 (T38.11) - live health route holds no clear marker name at level 1.
+    h.src.discovery.health().record_source_poll(
+        &SourceId::named("snmp", "zqmark-home"),
+        &[crate::discovery::health_store::HealthDeviceSample {
+            device_id: "device".to_owned(),
+            cpu_pct: Some(10.0),
+            mem_pct: Some(20.0),
+            temp_c: Some(40.0),
+        }],
+        &[crate::discovery::health_store::HealthPortSample {
+            device_id: "device".to_owned(),
+            port_id: "if1".to_owned(),
+            oper: Some("up"),
+            speed_mbps: Some(1_000),
+            full_duplex: Some(true),
+        }],
+        1_700_000_000,
+    );
+    let (s, t) = call(&h, &companion, "GET", "/api/v1/observations/live", None).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    keep("live health", t);
     // REQ: DSC-918 (T31.9c, ADR-1118 point 10) - the CMDB export, every page of it, with the scope
     // `ops:cmdb_export`: at level 1 no name the store holds reaches a page.
     let exporter = bearer_for(&h, h.admin_id, "admin", Some("ops:cmdb_export"));
@@ -806,6 +828,7 @@ async fn dsc_918_nothing_named_leaves_at_level_1() {
     for read in [
         json!({"read": "observations", "req": req}),
         json!({"read": "observations_snapshot", "req": req}),
+        json!({"read": "observations_live", "req": req}),
         json!({"read": "observations_status"}),
     ] {
         let t = crate::federated::answer_wire(&backend, &read);

@@ -8106,3 +8106,17 @@ REQ: API-902, CLU-001, CLU-010.
 
 REQ: DSC-918, DSC-004, DSC-001, DSC-015, API-901.
 
+## ADR-1165 — Node health store read model, live route, and ephemeral AP tagging (Proposed 2026-12-24; DSC-918, DSC-004, API-901; GitHub issue 259; M38, T38.11; implements ADR-1131 points 2 and 11)
+
+**Context.** Implementing T38.11 (the bounded in-memory health store and `/api/v1/observations/live`, `docs/design/network-topology.md` §§2.1, 2.5) required three conservative implementation choices not fixed verbatim by ADR-1131: (1) exposing the health store to the node UI, future device pages (T38.7), and primary alert engine even when `[cmdb_feed]` is off, (2) counting 24-hour Wi-Fi AP changes without storing any place (`ap_mac`, AP name, or SSID), and (3) keeping the worst-case footprint under 1 MiB (`< 1 << 20` B) across full caps.
+
+**Decision (Proposed).**
+1. **`GET /api/v1/discovery/health` read model.** Added beside `/api/v1/discovery/status` under `ObjectKind::Discovery, Verb::Read` (not agent-accessible). Returns summary counts (`device_count`, `offline_devices`, `port_count`, `flapping_ports`, `wifi_count`, `weak_signal_count`, `roaming_wifi_count`), `estimated_bytes`, and the latest device/port/Wi-Fi entries from the node `[discovery]` designates (federated over `Read::DiscoveryHealth { min_level }` with graceful local fallback). Filled whenever discovery is on, even with `[cmdb_feed]` off; empty when discovery is off or privacy level >= 2.
+2. **`GET /api/v1/observations/live` route.** Follows the observation feed's exact authentication (`cmdb:observe` agent or paired companion token only; 403 for session/Basic/user token), 2-read concurrency permit (503 when saturated), pull counter, and privacy level checks (422 `privacy_level` at levels 2 and 3 even when stopped; 503 when feed is off or restarting). Configured source names in `source` and `device_key` are hashed at level 1; port IDs stay clear only when matching `if<u32>` or `port<u32>`.
+3. **Ephemeral keyed AP tagging and compact rings.** `HealthStore` never stores `ap_mac`, AP names, SSIDs, or port labels. To detect Wi-Fi AP changes for `roams_24h`, it compares an opaque 64-bit `blake3::keyed_hash` under a random per-store 32-byte key re-randomized on `clear()`. Compact `BTreeMap` storage, `PortKey::{If(u32), Port(u32), Other(Box<str>)}`, 16-slot relative-age rings (`Ring16U16` for 1-hour port changes, `Ring16U24` for 24-hour Wi-Fi roams), and `Option<Box<...>>` allocation only when events occur keep full-cap `estimated_bytes()` comfortably below 1 MiB.
+
+**Consequences.** Zero new runtime dependencies, zero hot-path changes, N−1 rolling upgrade compatibility (`Read::DiscoveryHealth` and `Read::ObservationsLive` degrade cleanly on older peers). T38.7 device pages will read `GET /api/v1/discovery/health` once built; full process RSS profiling remains T38.16.
+
+REQ: DSC-918, DSC-004, API-901.
+
+
