@@ -147,6 +147,8 @@
     }
   }
 
+  let health = $state<S['DiscoveryHealthResponse'] | null>(null);
+
   function load() {
     api
       .clients()
@@ -186,6 +188,10 @@
       .identities()
       .then((r) => (identities = Object.fromEntries(r.items.map((i) => [i.client, i]))))
       .catch(() => (identities = {}));
+    api
+      .discoveryHealth()
+      .then((h) => (health = h))
+      .catch(() => (health = null));
     void loadWorkloads(true);
   }
 
@@ -353,6 +359,11 @@
 <div class="page">
   <h1>Clients<HelpButton id="devices" /></h1>
   <ErrorNote {error} />
+  {#if health?.enabled && health.privacy_level < 2}
+    <p class="card small" data-testid="clients-health-strip">
+      Wi-Fi health: <strong>{health.wifi_count}</strong> tracked · <strong>{health.weak_signal_count}</strong> weak · <strong>{health.roaming_wifi_count}</strong> roaming (24h)<HelpButton id="health-store" />
+    </p>
+  {/if}
   <Tabs {tabs} active={tab} label="Clients" />
   <LocationFilter bind:value={locFilter} />
   <TabPanel active={tab}>

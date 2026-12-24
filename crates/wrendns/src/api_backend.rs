@@ -4733,6 +4733,27 @@ impl Backend for ApiBackend {
         self.src.cmdb.feed().snapshot(req, self.src.cmdb.level())
     }
 
+    /// REQ: DSC-918, DSC-004 (T38.11) — live health snapshot from this node's health store under
+    /// the feed's privacy level and pull rules (422 at level >= 2, 503 unless producing).
+    fn observations_live(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationLive, Problem> {
+        let (producer, epoch, level) = self
+            .src
+            .cmdb
+            .feed()
+            .check_live(req, self.src.cmdb.level())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Ok(self
+            .src
+            .discovery
+            .health()
+            .snapshot_live(producer, epoch, level, now))
+    }
+
     /// REQ: DSC-918 (T31.9b) — the feed's status on this node, with its privacy level.
     fn observations_status(
         &self,
@@ -4744,6 +4765,20 @@ impl Backend for ApiBackend {
     /// REQ: DSC-014 (T25.3) — the network inventory's status on this node.
     fn discovery_status(&self) -> wrendns_api::model::DiscoveryStatus {
         self.src.discovery.status()
+    }
+
+    /// REQ: DSC-004, API-901 (T38.11) — the network health store snapshot on this node.
+    fn discovery_health(&self) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        self.discovery_health_at(0)
+    }
+
+    /// REQ: DSC-004, API-901 (T38.11) — the network health store snapshot at `min_level`.
+    fn discovery_health_at(
+        &self,
+        min_level: u8,
+    ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        let node = crate::http::node_name(&self.src.config.load());
+        self.src.discovery.discovery_health(min_level, &node)
     }
 
     // REQ: DSC-004 (T25.6, ADR-1002) - **Test** of one SNMP agent, run by this node's poller.

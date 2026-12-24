@@ -361,7 +361,14 @@ enum Read {
     ObservationsSnapshot {
         req: wrendns_api::observations_api::FeedRequest,
     },
+    ObservationsLive {
+        req: wrendns_api::observations_api::FeedRequest,
+    },
     ObservationsStatus,
+    /// REQ: DSC-004, API-901 (T38.11) — health store snapshot read from the designated node.
+    DiscoveryHealth {
+        min_level: u8,
+    },
 }
 
 /// REQ: CLU-004 (upstream #7) — runs a federated read's future to completion on `rt` from
@@ -596,10 +603,15 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::RouterView => serde_json::to_vec(&routers_view::own_view(b)),
         // REQ: OPS-011 (ADR-172) — already compressed bytes, not a JSON value.
         Read::SupportCollect { req } => return b.support_part(&req).map_err(text),
-        // REQ: DSC-918 (T31.9b) - this node's own feed, or "not the producer".
+        // REQ: DSC-918 (T31.9b, T38.11) - this node's own feed, or "not the producer".
         r @ (Read::Observations { .. }
         | Read::ObservationsSnapshot { .. }
+        | Read::ObservationsLive { .. }
         | Read::ObservationsStatus) => serde_json::to_vec(&feed_reads::answer(b, r)),
+        // REQ: DSC-004, API-901 (T38.11) - this node's health store snapshot capped at min_level.
+        Read::DiscoveryHealth { min_level } => {
+            serde_json::to_vec(&b.discovery_health_at(min_level))
+        }
     }
     .map_err(|e| e.to_string())
 }
@@ -3510,6 +3522,12 @@ impl Backend for Federated {
     ) -> Result<wrendns_api::observations_api::ObservationSnapshot, Problem> {
         self.feed_snapshot(req)
     }
+    fn observations_live(
+        &self,
+        req: &wrendns_api::observations_api::FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationLive, Problem> {
+        self.feed_live(req)
+    }
     fn observations_status(
         &self,
     ) -> Result<wrendns_api::observations_api::ObservationStatus, Problem> {
@@ -3518,6 +3536,16 @@ impl Backend for Federated {
     // REQ: DSC-014 (T25.3) — this node's own inventory status: each node runs its own workers.
     fn discovery_status(&self) -> wrendns_api::model::DiscoveryStatus {
         self.local.discovery_status()
+    }
+    // REQ: DSC-004, API-901 (T38.11) — health store from the node `[discovery]` designates.
+    fn discovery_health(&self) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        self.discovery_health_federated()
+    }
+    fn discovery_health_at(
+        &self,
+        min_level: u8,
+    ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        self.local.discovery_health_at(min_level)
     }
     fn alert_test(
         &self,

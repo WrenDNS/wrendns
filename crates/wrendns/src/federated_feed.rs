@@ -41,6 +41,9 @@ pub(super) fn answer(b: &dyn Backend, read: Read) -> FeedReply {
             b.observations_snapshot(&req)
                 .map(|p| FeedReply::Snapshot(Box::new(p)))
         }
+        Read::ObservationsLive { req } => b
+            .observations_live(&req)
+            .map(|live| FeedReply::Live(Box::new(live))),
         Read::ObservationsStatus => b
             .observations_status()
             .map(|s| FeedReply::Status(Box::new(s))),
@@ -212,6 +215,56 @@ impl Federated {
         let mut s = self.producer_status()?;
         s.refused_here = mine.privacy_level >= 2 || mine.privacy_level > s.privacy_level;
         Ok(s)
+    }
+
+    /// REQ: DSC-918, DSC-004 (T38.11) — live health snapshot: this node's own when it produces or
+    /// the feed is off, else the producer's. Refused at privacy level >= 2 and above the producer's.
+    pub(super) fn feed_live(
+        &self,
+        req: &FeedRequest,
+    ) -> Result<wrendns_api::observations_api::ObservationLive, Problem> {
+        let mine = self.local.observations_status()?;
+        if mine.privacy_level >= 2 {
+            return Err(privacy_refused(mine.privacy_level));
+        }
+        if mine.running || !mine.enabled {
+            return self.local.observations_live(req);
+        }
+        let req = Self::forwarded(req, mine.privacy_level);
+        match self.ask_producer(&Read::ObservationsLive { req })? {
+            FeedReply::Live(live) => Ok(*live),
+            FeedReply::Refused { code, detail, hint } => {
+                Err(FeedReply::problem(code, detail, hint))
+            }
+            _ => Err(not_producer()),
+        }
+    }
+
+    /// REQ: DSC-004, API-901 (T38.11) — health store read model: local when designated, disabled,
+    /// or privacy >= 2; otherwise asks candidate designated peers with graceful local fallback.
+    pub(super) fn discovery_health_federated(
+        &self,
+    ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        let min_level = self.cmdb.level();
+        if min_level >= 2 {
+            return self.local.discovery_health_at(min_level);
+        }
+        let st = self.local.discovery_status();
+        if !st.enabled || st.designated {
+            return self.local.discovery_health_at(min_level);
+        }
+        let read = Read::DiscoveryHealth { min_level };
+        for peer in self.feed_candidates() {
+            if let Some(Ok(body)) = self.call_one(&peer, &read, DEADLINE)
+                && let Ok(resp) = serde_json::from_slice::<
+                    wrendns_api::observations_api::DiscoveryHealthResponse,
+                >(&body)
+                && resp.enabled
+            {
+                return resp;
+            }
+        }
+        self.local.discovery_health_at(min_level)
     }
 }
 

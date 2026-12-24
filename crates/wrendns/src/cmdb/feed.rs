@@ -655,6 +655,33 @@ impl Feed {
         })
     }
 
+    /// REQ: DSC-918 (T38.11; ADR-1131 point 2; design section 2.5) — validates a live health read
+    /// against the feed's privacy level (422 at level >= 2 even if stopped, 503 if not producing or
+    /// restarting), counts the pull, and returns `(producer_shown, hex_epoch, live_level)`.
+    pub(crate) fn check_live(
+        &self,
+        req: &FeedRequest,
+        level: u8,
+    ) -> Result<(String, String, u8), Problem> {
+        if level >= 2 {
+            return Err(privacy_refused(level));
+        }
+        let out = {
+            let g = self.lock();
+            let Some(live) = g.as_ref() else {
+                return Err(Self::not_producer());
+            };
+            Self::check_level(live, level, req.min_level)?;
+            (
+                live.producer_shown(),
+                format!("{:016x}", live.ring.epoch()),
+                live.level,
+            )
+        };
+        self.count_pull(&req.by);
+        Ok(out)
+    }
+
     /// REQ: DSC-918 (owner decision 2026-11-30) - the producer's state, with the node's privacy
     /// level. Not a pull.
     #[cfg_attr(not(test), allow(dead_code))]

@@ -1235,6 +1235,14 @@ pub(crate) struct Interpreted {
     pub(crate) lldp_no_mac: u32,
 }
 
+/// REQ: DSC-918, DSC-004 (T38.11) — health samples extracted from one SNMP poll, always collected
+/// regardless of `collect_topology`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SnmpHealthBatch {
+    pub(crate) devices: Vec<super::health_store::HealthDeviceSample>,
+    pub(crate) ports: Vec<super::health_store::HealthPortSample>,
+}
+
 /// An interpretation: observations to merge, the agent's own interface MACs, and the counts.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
@@ -1244,6 +1252,8 @@ pub(crate) struct Outcome {
     pub(crate) counts: Interpreted,
     /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — bounded topology facts when `collect_topology` is on.
     pub(crate) topology: Option<TopologyFacts>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — device presence and port state health samples (always on).
+    pub(crate) health: SnmpHealthBatch,
     /// Lower-cased and trimmed `sysName.0`, when present (also feeds `InfraSet::names`).
     pub(crate) sys_name: Option<String>,
 }
@@ -1753,6 +1763,28 @@ pub(crate) fn interpret(rows: &[Row], cx: &Context<'_>) -> Outcome {
             .and_then(|v| u16::try_from(v).ok());
         out.observations.push(o);
         out.counts.fdb_located = out.counts.fdb_located.saturating_add(1);
+    }
+
+    // REQ: DSC-918, DSC-004 (T38.11) — health samples are always collected while discovery is on,
+    // regardless of `[cmdb_feed] enabled` (`cx.collect_topology`).
+    out.health
+        .devices
+        .push(super::health_store::HealthDeviceSample {
+            device_id: "device".to_owned(),
+            cpu_pct: None,
+            mem_pct: None,
+            temp_c: None,
+        });
+    for (&idx, meta) in &ifaces {
+        out.health
+            .ports
+            .push(super::health_store::HealthPortSample {
+                device_id: "device".to_owned(),
+                port_id: format!("if{idx}"),
+                oper: meta.oper.and_then(oper_word),
+                speed_mbps: meta.speed_mbps,
+                full_duplex: None,
+            });
     }
 
     if cx.collect_topology {

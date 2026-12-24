@@ -232,6 +232,7 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
             p,
             "/api/v1/observations"
                 | "/api/v1/observations/snapshot"
+                | "/api/v1/observations/live"
                 | "/api/v1/observations/status"
         )
     {

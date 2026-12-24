@@ -140,6 +140,8 @@ pub(crate) struct Runtime {
     wifi_macs: Arc<ArcSwap<std::collections::HashSet<super::snmp_tables::Mac>>>,
     /// Shared UniFi infrastructure MAC set published by UniFi `stat/device` reads.
     unifi_infra_macs: Arc<ArcSwap<std::collections::HashSet<super::snmp_tables::Mac>>>,
+    /// REQ: DSC-918, DSC-004 (T38.11; ADR-1131 point 2) — bounded, in-memory network health store.
+    health: Arc<super::health_store::HealthStore>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -170,6 +172,7 @@ impl Default for Runtime {
             topology_feed: Arc::new(AtomicBool::new(false)),
             wifi_macs: Arc::new(ArcSwap::from_pointee(std::collections::HashSet::new())),
             unifi_infra_macs: Arc::new(ArcSwap::from_pointee(std::collections::HashSet::new())),
+            health: Arc::new(super::health_store::HealthStore::default()),
         }
     }
 }
@@ -218,6 +221,29 @@ impl Runtime {
             agents: self.agents.snapshot(),
             reads: (**self.reads.load()).clone(),
         }
+    }
+
+    /// REQ: DSC-918, DSC-004 (T38.11) — shared handle to the in-memory health store.
+    pub(crate) fn health(&self) -> Arc<super::health_store::HealthStore> {
+        Arc::clone(&self.health)
+    }
+
+    /// REQ: DSC-004, API-901 (T38.11) — builds the local `DiscoveryHealthResponse` read model.
+    /// Returns an empty snapshot with `enabled: false` when discovery is off or privacy level >= 2,
+    /// or refuses (returns empty at `min_level` check) if this node's level is below `min_level`.
+    pub(crate) fn discovery_health(
+        &self,
+        min_level: u8,
+        node_clear: &str,
+    ) -> wrendns_api::observations_api::DiscoveryHealthResponse {
+        let h = self.header.load();
+        let level = h.level.max(min_level);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let node = Some(crate::cmdb::privacy::node_label(node_clear, level));
+        let enabled = h.enabled && h.designated && h.level < 2;
+        self.health.snapshot_discovery(enabled, node, level, now)
     }
 
     /// The worker board, for tests.
@@ -327,6 +353,7 @@ impl Runtime {
         self.agents.clear();
         self.test_ctx.store(Arc::new(None));
         if !want {
+            self.health.clear();
             return;
         }
         // REQ: DSC-004 - the poller's configuration and the agents' board, set before the thread
@@ -340,6 +367,7 @@ impl Runtime {
             topology_feed: Arc::clone(&self.topology_feed),
             wifi_macs: Arc::clone(&self.wifi_macs),
             unifi_infra_macs: Arc::clone(&self.unifi_infra_macs),
+            health: Some(Arc::clone(&self.health)),
         });
         let stop = Arc::new(AtomicBool::new(false));
         let providers = Providers {
@@ -372,6 +400,7 @@ impl Runtime {
                 topology_feed: Some(Arc::clone(&self.topology_feed)),
                 wifi_macs: Some(Arc::clone(&self.wifi_macs)),
                 unifi_infra_macs: Some(Arc::clone(&self.unifi_infra_macs)),
+                health: Some(Arc::clone(&self.health)),
             }),
         };
         match thread::spawn(data_dir.to_path_buf(), providers) {
@@ -394,6 +423,7 @@ impl Runtime {
     /// Stops the inventory, if it runs (shutdown).
     pub(crate) fn stop(&self) {
         self.topology_feed.store(false, Ordering::Relaxed);
+        self.health.clear();
         self.inventory.store(Arc::new(None));
         self.agents.clear();
         self.test_ctx.store(Arc::new(None));

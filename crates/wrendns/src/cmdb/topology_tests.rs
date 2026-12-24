@@ -1187,3 +1187,218 @@ fn dsc_918_port_canary_levels_0_and_1() {
         );
     }
 }
+
+/// REQ: DSC-918, DSC-004 (T38.11 AC 2) — SNMP and UniFi health samples are extracted even when
+/// `collect_topology` (the feed) is false, and the store clears when discovery stops or privacy
+/// level rises to 2 or 3.
+#[test]
+fn dsc_918_t38_11_filled_with_feed_off_and_empty_with_discovery_off() {
+    use crate::discovery::health_store::{HealthDeviceSample, HealthPortSample, HealthStore};
+    use crate::discovery::reads::{devices_with_topology, wifi_health_from_sta};
+    use crate::discovery::runtime::{Own, Runtime};
+    use crate::discovery::snmp_tables::{Context, InfraSet, Row, interpret};
+    use wrendns_config::Config;
+
+    let at: u64 = 1_700_000_000;
+    let rows = vec![Row::Iface {
+        index: 7,
+        name: "ge-0/0/7".to_owned(),
+        descr: "uplink".to_owned(),
+        alias: String::new(),
+        mac: Some(crate::discovery::snmp_tables::Mac([0x02, 0, 0, 0, 0, 7])),
+        oper: Some(1),
+        speed_mbps: Some(1_000),
+    }];
+    let empty_wifi = std::collections::HashSet::new();
+    let empty_infra = std::collections::HashSet::new();
+    let snmp_out = interpret(
+        &rows,
+        &Context {
+            agent: "sw-feed-off",
+            subnets: &[],
+            infra: &InfraSet::default(),
+            now: at,
+            collect_topology: false,
+            wifi_macs: &empty_wifi,
+        },
+    );
+    assert!(snmp_out.topology.is_none());
+    assert_eq!(snmp_out.health.devices.len(), 1);
+    assert_eq!(snmp_out.health.ports.len(), 1);
+    assert_eq!(snmp_out.health.ports[0].port_id, "if7");
+    assert_eq!(snmp_out.health.ports[0].oper, Some("up"));
+
+    let unifi = json!({
+        "data": [{
+            "mac": "02:00:00:aa:00:01",
+            "name": "ap-hall",
+            "system-stats": { "cpu": "18.5", "mem": "42.0" },
+            "general_temperature": 51.2,
+            "port_table": [{
+                "port_idx": 1,
+                "up": true,
+                "speed": 2500,
+                "full_duplex": true
+            }]
+        }]
+    });
+    let dev = devices_with_topology(&unifi, "udm", at, false, &empty_infra, &empty_wifi);
+    assert!(dev.topology.is_none());
+    assert_eq!(dev.health_devices.len(), 1);
+    assert_eq!(dev.health_devices[0].cpu_pct, Some(18.5));
+    assert_eq!(dev.health_devices[0].mem_pct, Some(42.0));
+    assert_eq!(dev.health_devices[0].temp_c, Some(51.2));
+    assert_eq!(dev.health_ports.len(), 1);
+    assert_eq!(dev.health_ports[0].port_id, "port1");
+    assert_eq!(dev.health_ports[0].full_duplex, Some(true));
+
+    let sta = json!({
+        "data": [{
+            "mac": "02:00:00:bb:00:01",
+            "ap_mac": "02:00:00:aa:00:01",
+            "is_wired": false,
+            "signal": -79,
+            "channel": 44
+        }]
+    });
+    let wifi = wifi_health_from_sta(&sta);
+    assert_eq!(wifi.len(), 1);
+    assert_eq!(wifi[0].signal_dbm, Some(-79));
+    assert_eq!(wifi[0].channel, Some(44));
+
+    let store = HealthStore::default();
+    store.record_source_poll(
+        &SourceId::named("snmp", "sw-feed-off"),
+        &snmp_out.health.devices,
+        &snmp_out.health.ports,
+        at,
+    );
+    store.record_wifi_samples(&wifi, at);
+    let snap = store.snapshot_discovery(true, Some("node-a".to_owned()), 0, at);
+    assert_eq!(snap.device_count, 1);
+    assert_eq!(snap.port_count, 1);
+    assert_eq!(snap.wifi_count, 1);
+    assert_eq!(snap.weak_signal_count, 1);
+
+    // Turning discovery off via Runtime::reconcile clears the health store.
+    let rt = Runtime::default();
+    rt.health().record_source_poll(
+        &SourceId::named("snmp", "sw-a"),
+        &[HealthDeviceSample {
+            device_id: "device".to_owned(),
+            ..HealthDeviceSample::default()
+        }],
+        &[HealthPortSample {
+            device_id: "device".to_owned(),
+            port_id: "if1".to_owned(),
+            oper: Some("up"),
+            speed_mbps: Some(1_000),
+            full_duplex: Some(true),
+        }],
+        at,
+    );
+    assert_eq!(
+        rt.health()
+            .snapshot_discovery(true, None, 0, at)
+            .device_count,
+        1
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config::default();
+    let own = Own {
+        node_id: "n1".to_owned(),
+        name: "n1".to_owned(),
+        primary: true,
+        ephemeral: false,
+        witness: false,
+    };
+    rt.reconcile(
+        rt.next_generation(),
+        &cfg,
+        tmp.path(),
+        &own,
+        None,
+        None,
+        None,
+    );
+    let after = rt.discovery_health(0, "n1");
+    assert!(!after.enabled);
+    assert_eq!(after.device_count, 0);
+    assert_eq!(
+        rt.health()
+            .snapshot_discovery(true, None, 0, at)
+            .device_count,
+        0
+    );
+}
+
+/// REQ: DSC-918, DSC-004 (T38.11 AC 3 / A3 node AC 6) — level 1 hashes configured source names
+/// and malformed port IDs while keeping `if<n>`/`port<n>` clear; levels 2 and 3 refuse with 422
+/// `privacy_level` on the live route and return empty on `discovery_health`.
+#[test]
+fn dsc_918_t38_11_live_route_level_1_hashing_and_level_2_3_refusal() {
+    use crate::discovery::health_store::{HealthDeviceSample, HealthPortSample, HealthStore};
+    use wrendns_api::observations_api::FeedRequest;
+    use wrendns_api::problem::Code;
+
+    let at: u64 = 1_700_000_000;
+    let store = HealthStore::default();
+    let src = SourceId::named("snmp", "CANARY-SW");
+    store.record_source_poll(
+        &src,
+        &[HealthDeviceSample {
+            device_id: "device".to_owned(),
+            cpu_pct: Some(5.0),
+            mem_pct: Some(30.0),
+            temp_c: Some(41.0),
+        }],
+        &[
+            HealthPortSample {
+                device_id: "device".to_owned(),
+                port_id: "if12".to_owned(),
+                oper: Some("up"),
+                speed_mbps: Some(1_000),
+                full_duplex: Some(true),
+            },
+            HealthPortSample {
+                device_id: "device".to_owned(),
+                port_id: "CANARY-PORT".to_owned(),
+                oper: Some("down"),
+                speed_mbps: Some(100),
+                full_duplex: Some(false),
+            },
+        ],
+        at,
+    );
+
+    let live1 = store.snapshot_live("node-1".to_owned(), "0000000000000001".to_owned(), 1, at);
+    let dumped = serde_json::to_string(&live1).unwrap();
+    assert!(!dumped.contains("CANARY-SW"), "{dumped}");
+    assert!(!dumped.contains("CANARY-PORT"), "{dumped}");
+    assert_eq!(live1.devices.len(), 1);
+    assert!(live1.devices[0].device_key.ends_with("|device"));
+    let port_ids: Vec<&str> = live1.ports.iter().map(|p| p.port_id.as_str()).collect();
+    assert!(port_ids.contains(&"if12"), "{port_ids:?}");
+    assert!(!port_ids.contains(&"CANARY-PORT"), "{port_ids:?}");
+
+    // Feed check_live refuses levels 2 and 3 with 422 privacy_level even when stopped.
+    let (feed, _) = producer_at(4, 1, true);
+    let req = FeedRequest {
+        after: None,
+        limit: 500,
+        max_bytes: 1 << 20,
+        by: "companion".to_owned(),
+        min_level: 0,
+    };
+    assert!(feed.check_live(&req, 1).is_ok());
+    for lvl in [2u8, 3u8] {
+        let err = feed.check_live(&req, lvl).unwrap_err();
+        assert_eq!(err.status, 422, "level {lvl}");
+        assert_eq!(err.code, Code::PrivacyLevel, "level {lvl}");
+        let empty = store.snapshot_discovery(true, None, lvl, at);
+        assert_eq!(empty.device_count, 0);
+        assert_eq!(empty.devices, []);
+        assert_eq!(empty.ports, []);
+        assert_eq!(empty.wifi, []);
+    }
+}

@@ -16,6 +16,7 @@
 
   let entry = $state<Entry | null>(null);
   let status = $state<S['DiscoveryStatus'] | null>(null);
+  let health = $state<S['DiscoveryHealthResponse'] | null>(null);
   let error = $state<unknown>(null);
   let notice = $state('');
 
@@ -75,9 +76,14 @@
   // or when the poll finds the form unchanged since the stored settings last filled it.
   async function load(force = false) {
     try {
-      const [cfg, st] = await Promise.all([api.configEntries('discovery'), api.discoveryStatus()]);
+      const [cfg, st, hl] = await Promise.all([
+        api.configEntries('discovery'),
+        api.discoveryStatus(),
+        api.discoveryHealth().catch(() => null),
+      ]);
       entry = cfg.items[0] ?? null;
       status = st;
+      health = hl;
       if (force || (!busy && (filledWith === null || filledWith === snapshot()))) {
         fromEntry(entry);
         filledWith = snapshot();
@@ -199,6 +205,11 @@
         <span class="muted small" data-testid="inventory-elsewhere">This node doesn't run it; the designated node does.{#if status.node && status.nodeIsLabel} At privacy level 1 that node is shown by its label, not its name: its own Network inventory page says "Runs on this node", and the Designated node field below names it.{/if}</span>
       {/if}
     </p>
+    {#if health?.enabled && health.privacy_level < 2}
+      <p class="small" data-testid="inventory-health">
+        Health store: <strong>{health.device_count}</strong> devices ({health.offline_devices} offline) · <strong>{health.port_count}</strong> ports ({health.flapping_ports} flapping) · <strong>{health.wifi_count}</strong> Wi-Fi ({health.weak_signal_count} weak, {health.roaming_wifi_count} roaming)<HelpButton id="health-store" />
+      </p>
+    {/if}
     {#if status && status.workers.length > 0}
       <h3>Workers<HelpButton id="discovery-workers" /></h3>
       <table>

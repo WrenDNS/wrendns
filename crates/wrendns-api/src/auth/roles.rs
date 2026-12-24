@@ -1020,6 +1020,7 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             | "/api/v1/cmdb/proposals"
             | "/api/v1/observations"
             | "/api/v1/observations/snapshot"
+            | "/api/v1/observations/live"
             | "/api/v1/observations/status" => RoutePerm::Exact(ObjectKind::Cmdb, Verb::Read),
             // Node settings read.
             "/api/v1/node-settings" => RoutePerm::Exact(ObjectKind::Tuning, Verb::Read),
@@ -1032,7 +1033,9 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             "/api/v1/pihole-api" => RoutePerm::Exact(ObjectKind::Pihole, Verb::Read),
             "/api/v1/updates" => RoutePerm::Exact(ObjectKind::Updates, Verb::Read),
             "/api/v1/cloud/status" => RoutePerm::Exact(ObjectKind::Cloud, Verb::Read),
-            "/api/v1/discovery/status" => RoutePerm::Exact(ObjectKind::Discovery, Verb::Read),
+            "/api/v1/discovery/status" | "/api/v1/discovery/health" => {
+                RoutePerm::Exact(ObjectKind::Discovery, Verb::Read)
+            }
             "/api/v1/dhcp/leases"
             | "/api/v1/dhcp/cluster"
             | "/api/v1/dhcp/status"

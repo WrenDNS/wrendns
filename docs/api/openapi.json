@@ -9841,6 +9841,28 @@
         }
       }
     },
+    "/api/v1/discovery/health": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Network health store snapshot (DSC-004, API-901).",
+        "description": "REQ: DSC-004, DSC-918, API-901 (T38.11; ADR-1131 point 2). Returns latest in-memory\ninfrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi\nsignal, channel, and 24-hour roam counts (no place) from the node `[discovery]` designates.\nPopulated whenever discovery is enabled, even with `[cmdb_feed]` off; empty at privacy level\n2 or 3.",
+        "operationId": "discovery_health",
+        "responses": {
+          "200": {
+            "description": "The health store snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryHealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/discovery/snmp/test": {
       "post": {
         "tags": [
@@ -15818,6 +15840,58 @@
           },
           "410": {
             "description": "`snapshot_required`: take a snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`privacy_level`: the node that answered is at privacy level 2 or 3, or above the producer's.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The feed is off, the producer can't be reached or is too old, it is restarting at a new privacy level, or the node already serves two reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/observations/live": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Live network health snapshot from the producer's in-memory health store.",
+        "description": "REQ: DSC-918, DSC-004 (T38.11; ADR-1131 point 2; design section 2.5). Returns latest\ninfrastructure device presence and health, port state and 1-hour change counts, and Wi-Fi\nsignal, channel, and 24-hour roam counts (no place). Follows the feed's scope (`cmdb:observe`,\nagent or paired companion token only; session and user tokens are 403) and privacy level rule\n(refused with 422 `privacy_level` at levels 2 and 3). Any node answers by asking the producer.",
+        "operationId": "observations_live",
+        "responses": {
+          "200": {
+            "description": "The live health snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservationLive"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an API token with the scope `cmdb:observe`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34534,6 +34608,116 @@
           }
         }
       },
+      "DiscoveryHealthResponse": {
+        "type": "object",
+        "description": "REQ: DSC-004, API-901 (T38.11; ADR-1131 point 2) — `GET /api/v1/discovery/health`: the node's\nin-memory health store read model for the UI, device pages, and primary alert engine.",
+        "required": [
+          "enabled",
+          "privacy_level",
+          "at_unix",
+          "estimated_bytes",
+          "device_count",
+          "offline_devices",
+          "port_count",
+          "flapping_ports",
+          "wifi_count",
+          "weak_signal_count",
+          "roaming_wifi_count",
+          "devices",
+          "ports",
+          "wifi"
+        ],
+        "properties": {
+          "at_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this snapshot was taken (Unix seconds).",
+            "minimum": 0
+          },
+          "device_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Summary counts for KPI tiles and overview strips.",
+            "minimum": 0
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveDeviceHealth"
+            },
+            "description": "Per-device entries (empty when discovery is off or privacy level >= 2)."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether discovery is enabled on the designated node."
+          },
+          "estimated_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Estimated heap footprint of the health store in bytes.",
+            "minimum": 0
+          },
+          "flapping_ports": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Node that answered with the health store (if known)."
+          },
+          "offline_devices": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "port_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LivePortHealth"
+            },
+            "description": "Per-port entries (empty when discovery is off or privacy level >= 2)."
+          },
+          "privacy_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Effective privacy level (`telemetry.qlog.privacy_level`, 0 to 3). Empty at level 2 or 3.",
+            "minimum": 0
+          },
+          "roaming_wifi_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wi-Fi clients with `roams_24h > 0`.",
+            "minimum": 0
+          },
+          "weak_signal_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Wi-Fi clients with `signal_dbm <= -75`.",
+            "minimum": 0
+          },
+          "wifi": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveWifiHealth"
+            },
+            "description": "Per-Wi-Fi-client entries (empty when discovery is off or privacy level >= 2)."
+          },
+          "wifi_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "DiscoveryRead": {
         "type": "object",
         "description": "REQ: DSC-009 (T25.10, ADR-912) - one extra read of one router, as the inventory thread last saw\nit. Read-only: nothing here changes a console.",
@@ -43200,6 +43384,220 @@
           }
         }
       },
+      "LiveDeviceHealth": {
+        "type": "object",
+        "description": "REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one infrastructure device's health\nand two-round presence from the node's in-memory health store.",
+        "required": [
+          "source",
+          "device_key",
+          "last_seen_unix",
+          "present_rounds",
+          "rounds_seen",
+          "offline"
+        ],
+        "properties": {
+          "cpu_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "CPU utilisation percentage when reported by the device."
+          },
+          "device_key": {
+            "type": "string",
+            "description": "Scoped device key (`<source>|device`: source part hashed at level 1)."
+          },
+          "last_seen_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this device was last polled (Unix seconds).",
+            "minimum": 0
+          },
+          "mem_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Memory utilisation percentage when reported by the device."
+          },
+          "offline": {
+            "type": "boolean",
+            "description": "True once at least two rounds were recorded and both missed."
+          },
+          "present_rounds": {
+            "type": "array",
+            "items": {
+              "type": "boolean"
+            },
+            "description": "Presence in the last two poll rounds (`[previous, latest]`)."
+          },
+          "rounds_seen": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many rounds have been recorded for this device (saturating at 2).",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "The source's label (`privacy::source_label`: configured names are hashed at level 1)."
+          },
+          "temp_c": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Temperature in degrees Celsius when reported by the device."
+          }
+        }
+      },
+      "LivePortHealth": {
+        "type": "object",
+        "description": "REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one port's latest state and 1-hour\nstate-change count from the node's in-memory health store.",
+        "required": [
+          "source",
+          "device_key",
+          "port_id",
+          "state_changes_1h",
+          "flapping",
+          "last_seen_unix"
+        ],
+        "properties": {
+          "device_key": {
+            "type": "string",
+            "description": "Scoped device key (`<source>|device`: source part hashed at level 1)."
+          },
+          "flapping": {
+            "type": "boolean",
+            "description": "True when `state_changes_1h >= 3`."
+          },
+          "full_duplex": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True for full duplex, false for half duplex, when reported."
+          },
+          "last_seen_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this port was last polled (Unix seconds).",
+            "minimum": 0
+          },
+          "oper": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operational state word (`up`, `down`, ...), if reported."
+          },
+          "port_id": {
+            "type": "string",
+            "description": "Numeric port identifier (`if<index>` or `port<idx>`; hashed if another shape appears)."
+          },
+          "rx_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Receive rate in bits per second (populated by milestone B counter reads).",
+            "minimum": 0
+          },
+          "rx_errors": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Receive error count (populated by milestone B counter reads).",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "description": "The source's label (`privacy::source_label`: configured names are hashed at level 1)."
+          },
+          "speed_mbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Link speed in Mbit/s, if reported.",
+            "minimum": 0
+          },
+          "state_changes_1h": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Operational state changes observed in the last 3,600 seconds (capped at 16).",
+            "minimum": 0
+          },
+          "tx_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Transmit rate in bits per second (populated by milestone B counter reads).",
+            "minimum": 0
+          },
+          "tx_errors": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Transmit error count (populated by milestone B counter reads).",
+            "minimum": 0
+          }
+        }
+      },
+      "LiveWifiHealth": {
+        "type": "object",
+        "description": "REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one Wi-Fi client's latest radio\nhealth and 24-hour roam count. Holds no access point MAC, access point name, SSID, or place.",
+        "required": [
+          "mac",
+          "roams_24h",
+          "last_seen_unix"
+        ],
+        "properties": {
+          "channel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Latest Wi-Fi channel number, if reported.",
+            "minimum": 0
+          },
+          "last_seen_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this client was last seen (Unix seconds).",
+            "minimum": 0
+          },
+          "mac": {
+            "type": "string",
+            "description": "Client MAC address (`aa:bb:cc:dd:ee:ff`)."
+          },
+          "roams_24h": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Access point changes observed in the last 24 hours (capped at 16).",
+            "minimum": 0
+          },
+          "signal_dbm": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Latest received signal strength in dBm, if reported."
+          }
+        }
+      },
       "LocalName": {
         "type": "object",
         "description": "A name WrenDNS answers itself.",
@@ -45351,6 +45749,62 @@
           "pihole",
           "backup"
         ]
+      },
+      "ObservationLive": {
+        "type": "object",
+        "description": "REQ: DSC-918 (T38.11; ADR-1131 point 2; design section 2.5) — `GET /api/v1/observations/live`:\nlatest health snapshot served directly from the producer's in-memory health store.",
+        "required": [
+          "producer",
+          "epoch",
+          "privacy_level",
+          "at_unix",
+          "devices",
+          "ports",
+          "wifi"
+        ],
+        "properties": {
+          "at_unix": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this live snapshot was taken (Unix seconds).",
+            "minimum": 0
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveDeviceHealth"
+            },
+            "description": "Infrastructure device health and two-round presence."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "The feed producer's epoch (16 hexadecimal digits)."
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LivePortHealth"
+            },
+            "description": "Port state, speed, duplex, counters (when read), and 1-hour state changes."
+          },
+          "privacy_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The producer's privacy level (0 or 1; refused at 2 or 3).",
+            "minimum": 0
+          },
+          "producer": {
+            "type": "string",
+            "description": "The producer's node ID (label hashed at level 1 if needed, matching the feed status)."
+          },
+          "wifi": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveWifiHealth"
+            },
+            "description": "Wi-Fi client radio health and 24-hour roam counts (no place)."
+          }
+        }
       },
       "ObservationPage": {
         "type": "object",

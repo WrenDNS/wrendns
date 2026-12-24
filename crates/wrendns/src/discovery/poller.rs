@@ -664,7 +664,7 @@ pub(crate) async fn run_job(
 }
 
 /// One poll of one agent, end to end. The observations go to `out`; the board is updated.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn poll_agent(
     ctx: &PollerCtx,
     agent: &SnmpAgent,
@@ -674,9 +674,11 @@ async fn poll_agent(
     topology_feed: Option<&AtomicBool>,
     wifi_macs: Option<&ArcSwap<HashSet<Mac>>>,
     unifi_infra_macs: Option<&ArcSwap<HashSet<Mac>>>,
+    health: Option<&super::health_store::HealthStore>,
 ) {
     let name = agent.name.as_str();
     let now = unix_now();
+    let src_id = crate::cmdb::model::SourceId::named("snmp", name);
     let known = board.known(name);
     // Blocking work (file reads, one UDP bind): off the inventory runtime's thread.
     let req = {
@@ -690,13 +692,20 @@ async fn poll_agent(
         Ok(r) => r,
         Err(why) => {
             board.record_failure(name, &why, true, now);
+            if let Some(h) = health {
+                h.record_source_poll_failed(&src_id, Some("device"), now);
+            }
             return;
         }
     };
     let reply = match run_job(requests, OP_POLL, req, false, ANSWER_WAIT).await {
         Ok(r) => r,
         Err(why) => {
-            board.record_failure(name, &why, false, unix_now());
+            let at = unix_now();
+            board.record_failure(name, &why, false, at);
+            if let Some(h) = health {
+                h.record_source_poll_failed(&src_id, Some("device"), at);
+            }
             return;
         }
     };
@@ -708,6 +717,9 @@ async fn poll_agent(
             .clone()
             .unwrap_or_else(|| "the worker refused the job".to_owned());
         board.record_failure(name, &why, false, at);
+        if let Some(h) = health {
+            h.record_source_poll_failed(&src_id, Some("device"), at);
+        }
         return;
     };
     if !reply.result.ok {
@@ -717,6 +729,9 @@ async fn poll_agent(
             .clone()
             .unwrap_or_else(|| "the poll did not finish".to_owned());
         board.record_failure(name, &why, false, at);
+        if let Some(h) = health {
+            h.record_source_poll_failed(&src_id, Some("device"), at);
+        }
         return;
     }
     let mut infra = board.infra();
@@ -740,6 +755,14 @@ async fn poll_agent(
         wifi_macs: &wifi_set,
     };
     let interpreted = snmp_tables::interpret(&reply.rows, &cx);
+    if let Some(h) = health {
+        h.record_source_poll(
+            &src_id,
+            &interpreted.health.devices,
+            &interpreted.health.ports,
+            at,
+        );
+    }
     board.record_success(
         name,
         &result,
@@ -771,6 +794,7 @@ pub(crate) async fn run(
     topology_feed: Arc<AtomicBool>,
     wifi_macs: Arc<ArcSwap<HashSet<Mac>>>,
     unifi_infra_macs: Arc<ArcSwap<HashSet<Mac>>>,
+    health: Option<Arc<super::health_store::HealthStore>>,
 ) {
     let start = unix_now();
     let mut due: BTreeMap<String, u64> = BTreeMap::new();
@@ -807,6 +831,7 @@ pub(crate) async fn run(
             Some(&topology_feed),
             Some(&wifi_macs),
             Some(&unifi_infra_macs),
+            health.as_deref(),
         )
         .await;
         due.insert(

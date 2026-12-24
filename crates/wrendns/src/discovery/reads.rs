@@ -123,6 +123,8 @@ pub(crate) struct ReadsInput {
     pub(crate) wifi_macs: Option<Arc<ArcSwap<HashSet<Mac>>>>,
     /// UniFi infrastructure MACs published for SNMP uplink/infra detection.
     pub(crate) unifi_infra_macs: Option<Arc<ArcSwap<HashSet<Mac>>>>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — bounded, in-memory network health store.
+    pub(crate) health: Option<Arc<super::health_store::HealthStore>>,
 }
 
 // -- parsing (pure) --------------------------------------------------------------------------
@@ -140,6 +142,30 @@ fn num(v: &Value, key: &str) -> Option<u64> {
                 .filter(|f| *f >= 0.0 && f.is_finite())
                 .map(|f| f as u64)
         })
+}
+
+/// A signed integer field (such as Wi-Fi RSSI in dBm), accepting int, finite float, or numeric string.
+#[allow(clippy::cast_possible_truncation)]
+fn signed_i16(v: &Value, key: &str) -> Option<i16> {
+    let x = v.get(key)?;
+    x.as_i64()
+        .and_then(|n| i16::try_from(n).ok())
+        .or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
+        .or_else(|| {
+            x.as_f64()
+                .filter(|f| f.is_finite() && *f >= f64::from(i16::MIN) && *f <= f64::from(i16::MAX))
+                .map(|f| f as i16)
+        })
+}
+
+/// A finite floating-point metric field (such as CPU, memory, or temperature).
+#[allow(clippy::cast_possible_truncation)]
+fn opt_f32(v: &Value, key: &str) -> Option<f32> {
+    let x = v.get(key)?;
+    x.as_f64()
+        .or_else(|| x.as_str().and_then(|s| s.trim().parse().ok()))
+        .filter(|f| f.is_finite())
+        .map(|f| f as f32)
 }
 
 /// The row objects of a UniFi answer: `data`, or a bare array.
@@ -182,6 +208,10 @@ pub(crate) struct Parsed {
     pub(crate) infra_macs: HashSet<Mac>,
     /// REQ: DSC-918 (ADR-1131 point 2, T38.10) — bounded topology facts when collected.
     pub(crate) topology: Option<TopologyFacts>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — device health samples (always collected).
+    pub(crate) health_devices: Vec<super::health_store::HealthDeviceSample>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — port health samples (always collected).
+    pub(crate) health_ports: Vec<super::health_store::HealthPortSample>,
 }
 
 /// REQ: DSC-009 (`client_fields`) — more of what `stat/sta` says about each connected client: wired
@@ -272,6 +302,35 @@ fn wifi_macs_from_sta(sta: &Value) -> HashSet<Mac> {
         .take(MAX_ROWS)
         .filter(|r| r.get("is_wired").and_then(Value::as_bool) != Some(true))
         .filter_map(|r| mac_of(r, "mac").map(Mac))
+        .collect()
+}
+
+/// REQ: DSC-918, DSC-004 (T38.11) — extracts Wi-Fi client radio health samples from UniFi
+/// `stat/sta`. `ap_mac` is passed only so [`super::health_store::HealthStore`] can compute an
+/// ephemeral keyed tag for roam counts; it is never stored.
+pub(crate) fn wifi_health_from_sta(sta: &Value) -> Vec<super::health_store::HealthWifiSample> {
+    rows(sta)
+        .iter()
+        .take(MAX_ROWS)
+        .filter(|r| r.get("is_wired").and_then(Value::as_bool) != Some(true))
+        .filter_map(|r| {
+            let mac = mac_of(r, "mac")?;
+            let ap_mac = r
+                .get("ap_mac")
+                .and_then(Value::as_str)
+                .and_then(parse_mac)
+                .filter(|m| Mac(*m).is_unicast());
+            let signal_dbm = signed_i16(r, "signal").filter(|s| *s != i16::MIN);
+            let channel = num(r, "channel")
+                .filter(|c| *c > 0)
+                .and_then(|c| u16::try_from(c).ok());
+            Some(super::health_store::HealthWifiSample {
+                mac,
+                ap_mac,
+                signal_dbm,
+                channel,
+            })
+        })
         .collect()
 }
 
@@ -438,6 +497,16 @@ pub(crate) fn devices_with_topology(
             h.firmware = first_str(d, &["version"]);
         }
         out.observations.push(o);
+        // REQ: DSC-918, DSC-004 (T38.11) — health samples are always collected while discovery is
+        // on, regardless of `[cmdb_feed] enabled` (`collect_topology`).
+        let stats = d.get("system-stats");
+        out.health_devices
+            .push(super::health_store::HealthDeviceSample {
+                device_id: key.clone(),
+                cpu_pct: stats.and_then(|s| opt_f32(s, "cpu")),
+                mem_pct: stats.and_then(|s| opt_f32(s, "mem")),
+                temp_c: opt_f32(d, "general_temperature"),
+            });
         if collect_topology {
             let sys_name = first_str(d, &["name", "hostname"]).and_then(|s| norm_topo_name(&s));
             topo_devices.push(DeviceFact {
@@ -507,6 +576,20 @@ pub(crate) fn devices_with_topology(
                 continue;
             };
             seen_port_idxs.insert(idx);
+            let oper = p
+                .get("up")
+                .and_then(Value::as_bool)
+                .map(|u| if u { "up" } else { "down" });
+            let speed_mbps = num(p, "speed").filter(|s| *s > 0);
+            let full_duplex = p.get("full_duplex").and_then(Value::as_bool);
+            out.health_ports
+                .push(super::health_store::HealthPortSample {
+                    device_id: key.clone(),
+                    port_id: format!("port{idx}"),
+                    oper,
+                    speed_mbps,
+                    full_duplex,
+                });
             let is_unifi_uplink = p.get("is_uplink").and_then(Value::as_bool) == Some(true)
                 || uplink_port == Some(idx);
             let table = p
@@ -571,10 +654,6 @@ pub(crate) fn devices_with_topology(
                         is_infra: all_infra_macs.contains(&Mac(m)),
                     })
                     .collect();
-                let oper = p
-                    .get("up")
-                    .and_then(Value::as_bool)
-                    .map(|u| if u { "up" } else { "down" });
                 let wan = p.get("is_wan").and_then(Value::as_bool) == Some(true)
                     || p.get("type")
                         .and_then(Value::as_str)
@@ -591,7 +670,7 @@ pub(crate) fn devices_with_topology(
                     alias: first_str(p, &["name"]),
                     mac: mac_of(p, "mac").filter(|m| Mac(*m).is_unicast()),
                     oper,
-                    speed_mbps: num(p, "speed").filter(|s| *s > 0),
+                    speed_mbps,
                     wan,
                     uplink: uplink_reason.is_some(),
                     uplink_reason,
@@ -773,6 +852,10 @@ struct Outcome {
     topology: Option<TopologyFacts>,
     /// Infrastructure MACs learned from UniFi `stat/device`.
     infra_macs: HashSet<Mac>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — device health samples from UniFi `stat/device`.
+    health_devices: Vec<super::health_store::HealthDeviceSample>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — port health samples from UniFi `stat/device`.
+    health_ports: Vec<super::health_store::HealthPortSample>,
 }
 
 /// REQ: DSC-009 — a refused or failed read is reported once per change. [`Reported::changed`] says
@@ -818,6 +901,8 @@ pub(crate) struct Reader {
     state: HashMap<String, RouterState>,
     /// Home Assistant's polls already merged into the inventory (router → poll time).
     ha_applied: HashMap<String, u64>,
+    /// REQ: DSC-918, DSC-004 (T38.11) — UniFi `stat/sta` polls already recorded into health store.
+    unifi_wifi_applied: HashMap<String, u64>,
     /// UniFi infrastructure MACs per router, published as a union for SNMP uplink/infra detection.
     unifi_infra_by_router: HashMap<String, HashSet<Mac>>,
     reported: Reported,
@@ -837,6 +922,7 @@ impl Reader {
             rx,
             state: HashMap::new(),
             ha_applied: HashMap::new(),
+            unifi_wifi_applied: HashMap::new(),
             unifi_infra_by_router: HashMap::new(),
             reported: Reported::default(),
             statuses: BTreeMap::new(),
@@ -866,14 +952,30 @@ impl Reader {
             inv.apply(&out.observations, now);
             self.push_to_cmdb(&out, now);
             if !out.router.starts_with("ha:")
-                && out
-                    .results
-                    .iter()
-                    .any(|r| r.read == READ_DEVICES && matches!(r.ended, Ended::Ok { .. }))
+                && let Some(dev_res) = out.results.iter().find(|r| r.read == READ_DEVICES)
             {
-                self.unifi_infra_by_router
-                    .insert(out.router.clone(), out.infra_macs.clone());
-                self.publish_unifi_infra();
+                match &dev_res.ended {
+                    Ended::Ok { .. } => {
+                        self.unifi_infra_by_router
+                            .insert(out.router.clone(), out.infra_macs.clone());
+                        self.publish_unifi_infra();
+                        if let Some(health) = &self.input.health {
+                            let src = crate::cmdb::model::SourceId::named("unifi", &out.router);
+                            health.record_source_poll(
+                                &src,
+                                &out.health_devices,
+                                &out.health_ports,
+                                now,
+                            );
+                        }
+                    }
+                    Ended::Failed(_) | Ended::Refused(_) => {
+                        if let Some(health) = &self.input.health {
+                            let src = crate::cmdb::model::SourceId::named("unifi", &out.router);
+                            health.record_source_poll_failed(&src, None, now);
+                        }
+                    }
+                }
             }
             if let Some(s) = self.state.get_mut(&out.router) {
                 s.in_flight = false;
@@ -889,6 +991,18 @@ impl Reader {
         let mut live: HashSet<String> = HashSet::new();
         for su in &shared.unifi {
             live.insert(su.name.clone());
+            // REQ: DSC-918, DSC-004 (T38.11) — fill Wi-Fi radio health once per new `su.at` even
+            // when `unifi_reads.client_fields` is false or the feed is off.
+            if let (Some(health), Some(raw)) = (&self.input.health, &su.raw)
+                && self.unifi_wifi_applied.get(&su.name).copied() != Some(su.at)
+            {
+                self.unifi_wifi_applied.insert(su.name.clone(), su.at);
+                let wifi = wifi_health_from_sta(&raw.sta);
+                if !wifi.is_empty() {
+                    let at = if su.at > 0 { su.at.min(now) } else { now };
+                    health.record_wifi_samples(&wifi, at);
+                }
+            }
             if cfg.any_unifi() {
                 self.start_unifi(su, now);
             }
@@ -901,11 +1015,24 @@ impl Reader {
                 self.start_ha(h, now);
             }
         }
-        // Gone routers: their state and results go with them.
+        // Gone routers: their state, health store entries, and results go with them.
+        if let Some(health) = &self.input.health {
+            let gone: HashSet<String> = self
+                .state
+                .keys()
+                .chain(self.unifi_wifi_applied.keys())
+                .filter(|n| !n.starts_with("ha:") && !live.contains(*n))
+                .cloned()
+                .collect();
+            for name in gone {
+                health.remove_source(&crate::cmdb::model::SourceId::named("unifi", &name));
+            }
+        }
         let before = self.statuses.len();
         let before_infra = self.unifi_infra_by_router.len();
         self.state.retain(|n, _| live.contains(n));
         self.ha_applied.retain(|n, _| live.contains(n));
+        self.unifi_wifi_applied.retain(|n, _| live.contains(n));
         self.unifi_infra_by_router.retain(|n, _| live.contains(n));
         if self.unifi_infra_by_router.len() != before_infra {
             self.publish_unifi_infra();
@@ -1142,6 +1269,8 @@ async fn read_unifi_extras(
         feeds: Vec::new(),
         topology: None,
         infra_macs: HashSet::new(),
+        health_devices: Vec::new(),
+        health_ports: Vec::new(),
     };
     let client = match http_client(&su.config, resolver) {
         Ok(c) => c,
@@ -1191,6 +1320,8 @@ async fn read_unifi_extras(
                 device_names = p.device_names;
                 out.infra_macs = p.infra_macs;
                 out.topology = p.topology;
+                out.health_devices = p.health_devices;
+                out.health_ports = p.health_ports;
                 out.feeds.push(("devices", p.observations.clone()));
                 out.observations.extend(p.observations);
                 ended
@@ -1259,6 +1390,8 @@ async fn read_ha_entityless(
         feeds: Vec::new(),
         topology: None,
         infra_macs: HashSet::new(),
+        health_devices: Vec::new(),
+        health_ports: Vec::new(),
     };
     let ended = match ha_get(&h.config, &h.token, resolver).await {
         Ok(v) => {

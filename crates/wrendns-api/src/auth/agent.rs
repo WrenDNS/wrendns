@@ -527,9 +527,10 @@ pub fn required(method: &Method, path: &str) -> Need {
             "/api/v1/cloud/status" => {
                 return Need::Scope("cloud:read");
             }
-            // REQ: DSC-918 (T31.9b, ADR-1118) - the observation feed (no default or wildcard grant).
+            // REQ: DSC-918 (T31.9b, T38.11, ADR-1118) - the observation feed (no default or wildcard grant).
             "/api/v1/observations"
             | "/api/v1/observations/snapshot"
+            | "/api/v1/observations/live"
             | "/api/v1/observations/status" => {
                 return Need::Scope("cmdb:observe");
             }
@@ -1653,6 +1654,7 @@ mod tests {
         for p in [
             "/api/v1/observations",
             "/api/v1/observations/snapshot",
+            "/api/v1/observations/live",
             "/api/v1/observations/status",
         ] {
             assert_eq!(

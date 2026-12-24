@@ -3178,6 +3178,16 @@
       "example": "Allowing one domain for one MAC-matched device for 1 hour creates a low-impact card; Approve applies the exact stored rule with audit text reading proposed by the assistant, approved by <user> (via assistant:<conversation>), and shows a 10-second Undo button where the route supports it.",
       "caution": "The 12 allowlisted templates cover quick rules (put and delete), query log exclusions, cache flush, devices, local records (A, AAAA, PTR, CNAME under local domains with private/LAN targets), conditional forwards (local domains or private reverse zones with private/LAN targets), upstream group members (configured upstreams or presets only), filter list enable/disable, and group filter toggles. Proposals never enter /api/v1/plans or MCP tools, vanish on restart, expire after 10 minutes (at most 5 open per conversation), and turn out of date if configuration changes first. Only the person who started the conversation can approve or reject in their own signed-in session; admins reading someone else's conversation see read-only cards, and tokens or Basic auth get 403. Over the WrenDNS Cloud relay, approval requires assistant_remote_approve, and high-impact proposals are never approved remotely. Targets seen in tool output carry a warning banner, bidi and non-ASCII names show in punycode with a warning, and open confirmation phrases are masked and rotated if model text mentions them.",
       "docs": "assistant-proposals-and-approvals"
+    },
+    {
+      "id": "health-store",
+      "title": "Network health store",
+      "term": "Network health store",
+      "summary": "A bounded, in-memory store on the designated discovery node that tracks infrastructure presence across the last two poll rounds, port state and state changes over the last hour, and Wi-Fi client signal, channel, and 24-hour roam counts.",
+      "when": "Filled whenever Network inventory is enabled, even when the CMDB observation feed is off. Shown in summary on Clients and Network inventory, and served to the companion through GET /api/v1/observations/live.",
+      "example": "A switch port that flips up and down three times in one hour is marked flapping; a Wi-Fi client at or below -75 dBm counts as weak.",
+      "caution": "The store holds no place: no access point MAC, access point name, SSID, or port label is stored. It clears whenever discovery stops or privacy rises to level 2 or 3, and is lost on restart. DNS answering never depends on it.",
+      "docs": "the-cmdb-companions-observation-feed"
     }
   ]
 }
