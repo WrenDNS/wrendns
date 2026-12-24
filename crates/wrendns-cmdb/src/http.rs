@@ -14,6 +14,7 @@ pub enum Code {
     InvalidParameter,
     Unauthorized,
     Forbidden,
+    NotFound,
     Conflict,
     PayloadTooLarge,
     Unavailable,
@@ -48,6 +49,10 @@ impl Problem {
 
     pub fn invalid(detail: impl Into<String>) -> Self {
         Self::new(422, Code::InvalidParameter, detail)
+    }
+
+    pub fn not_found(detail: impl Into<String>) -> Self {
+        Self::new(404, Code::NotFound, detail)
     }
 
     pub fn unauthorized() -> Self {

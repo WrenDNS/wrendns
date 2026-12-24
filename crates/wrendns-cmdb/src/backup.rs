@@ -67,8 +67,9 @@ pub const WRONG: &str = "wrong passphrase, or the backup is damaged or was chang
 const AUTHORED: &[(&str, &str)] = &[
     ("decision", ""),
     ("ci_alias", ""),
-    ("xwalk", "WHERE method <> 'minted'"),
+    ("xwalk", "WHERE method IN ('manual', 'review', 'migrated')"),
     ("site_xwalk", "WHERE method IN ('manual', 'crosswalk')"),
+    ("source_config", ""),
 ];
 /// The tables a backup carries with `--with-observations`, in the order restore loads them.
 const OBSERVATIONS: &[&str] = &[
@@ -79,8 +80,8 @@ const OBSERVATIONS: &[&str] = &[
     "obs_run",
     "body_alias",
 ];
-/// The `meta` keys a backup carries (a tenant an admin accepted, the import's marks).
-const META_PREFIXES: &[&str] = &["signin.tenant.", "node_import."];
+/// The `meta` keys a backup carries (a tenant an admin accepted, the import's marks, settings).
+const META_PREFIXES: &[&str] = &["signin.tenant.", "node_import.", "settings."];
 
 /// Why a backup or a restore failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -555,6 +556,15 @@ fn is_empty(tx: &Tx<'_>) -> Result<bool, BackupError> {
 /// Every table restore may empty, children before parents (there are no foreign keys, but the
 /// order is the reverse of the load).
 const WIPE: &[&str] = &[
+    "idempotency",
+    "source_config",
+    "shared_mac",
+    "window_mac",
+    "ci_member_serial",
+    "ci_reject",
+    "quarantine",
+    "review_member",
+    "review",
     "body_alias",
     "obs_run",
     "obs_window",
@@ -616,7 +626,7 @@ fn restore_in(
             tx.c.execute(&format!("DELETE FROM {t}"), [])?;
         }
         tx.c.execute(
-            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'node_import_wait.%' OR key LIKE 'signin.tenant.%' OR key = 'outbound_capped'",
+            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'node_import_wait.%' OR key LIKE 'signin.tenant.%' OR key LIKE 'settings.%' OR key IN ('outbound_capped', 'review_overflow', 'quarantine_overflow')",
             [],
         )?;
     }

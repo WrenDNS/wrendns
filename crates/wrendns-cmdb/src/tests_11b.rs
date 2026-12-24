@@ -1054,6 +1054,7 @@ async fn dsc_920_a_refused_import_is_shown_and_can_be_skipped() {
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),
+        feed: None,
     }))
     .await;
     let mut waited = 0;

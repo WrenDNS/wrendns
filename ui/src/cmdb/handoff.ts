@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: DSC-918 (T31.11c; contract v1, docs/design/companion-plugins.md sections 7.14.7 and 7.14.8,
-// scenario S1) - the sign-in through WrenDNS from inside the node's pane. The embed document
-// fetches `frame-origins`, asks its own server for a pre-session (a nonce bound to this browser),
-// posts `hello {doc: "embed", nonce}` to each frame origin (never "*") every 500 ms until `init`,
-// at most 20 times, takes the shell's `handoff {ticket}` and sends the ticket to its own server,
-// which mints the session cookie. An application document posts `hello {doc: "app"}` (no nonce)
-// and, after `init`, `navigated` with its own location.
+// REQ: DSC-918 (T31.11c, T31.12; contract v1, docs/design/companion-plugins.md sections 7.14.7
+// and 7.14.8, scenario S1) - the sign-in through WrenDNS from inside the node's pane. The embed
+// document fetches `frame-origins`, asks its own server for a pre-session (a nonce bound to this
+// browser), posts `hello {doc: "embed", nonce}` to each frame origin (never "*") every 500 ms until
+// `init`, at most 20 times, takes the shell's `handoff {ticket}` and sends the ticket to its own
+// server, which mints the session cookie. An application document posts `hello {doc: "app"}` (no
+// nonce), mirrors `navigated`, accepts `route` messages, and can send `open_node` for device links.
 import { ApiError, WELL_KNOWN, getJson, postJson } from './api';
 
 export interface HandoffAnswer {
@@ -16,6 +16,9 @@ export interface HandoffAnswer {
   expires_at: string;
   route?: string;
 }
+
+let activeOrigin: string | null = null;
+let activeDocId: string | null = null;
 
 /** Embedded: the page is in a frame (only an allowed ancestor can frame it, by its CSP). */
 export function isEmbedded(): boolean {
@@ -41,7 +44,16 @@ async function frameOrigins(): Promise<string[]> {
   return fo.frame_origins ?? [];
 }
 
-type Msg = { wrendns?: number; type?: string; doc_id?: string; ticket?: string; request_id?: string | null; code?: string };
+type Msg = {
+  wrendns?: number;
+  type?: string;
+  doc_id?: string;
+  ticket?: string;
+  request_id?: string | null;
+  code?: string;
+  path?: string;
+  query?: string;
+};
 
 /** Repeats `hello` until `init` comes from a frame origin; resolves with that origin. */
 function helloUntilInit(origins: string[], hello: Record<string, unknown>, id: string, onMessage: (m: Msg, origin: string) => void): Promise<string> {
@@ -99,8 +111,8 @@ export async function frameSignin(onWaiting: () => void): Promise<HandoffAnswer>
   });
 }
 
-/** An embedded application document: `hello {doc: "app"}`, then `navigated` on each route. */
-export async function announceApp(): Promise<void> {
+/** An embedded application document: `hello {doc: "app"}`, `navigated` on each route, and `route` listener. */
+export async function announceApp(onRoute?: (path: string) => void): Promise<void> {
   if (!isEmbedded() || isEmbedDoc()) return;
   let origins: string[];
   try {
@@ -112,10 +124,16 @@ export async function announceApp(): Promise<void> {
   const id = docId();
   let origin: string;
   try {
-    origin = await helloUntilInit(origins, { type: 'hello', contract: 1, doc: 'app' }, id, () => {});
+    origin = await helloUntilInit(origins, { type: 'hello', contract: 1, doc: 'app' }, id, (m) => {
+      if (m.type === 'route' && typeof m.path === 'string' && onRoute) {
+        onRoute(m.path);
+      }
+    });
   } catch {
     return;
   }
+  activeOrigin = origin;
+  activeDocId = id;
   const navigated = () =>
     window.parent.postMessage(
       { wrendns: 1, type: 'navigated', doc_id: id, path: location.hash.replace(/^#/, '') || '/', query: '', fragment: '', title: document.title.slice(0, 80) },
@@ -123,4 +141,14 @@ export async function announceApp(): Promise<void> {
     );
   navigated();
   window.addEventListener('hashchange', navigated);
+}
+
+/** Asks the WrenDNS shell to open a registry device panel (`#/clients?device=<id>`). */
+export function openNodeDevice(deviceId: string): boolean {
+  if (!isEmbedded() || !activeOrigin || !activeDocId) return false;
+  window.parent.postMessage(
+    { wrendns: 1, type: 'open_node', doc_id: activeDocId, route: 'device', params: { id: deviceId } },
+    activeOrigin,
+  );
+  return true;
 }

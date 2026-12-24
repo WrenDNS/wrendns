@@ -1,0 +1,535 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<script lang="ts">
+  // REQ: DSC-919, DSC-920, DSC-921 (T31.12; design section 7.1) - the CI page: header, permanent
+  // aliases (with revert), registry device link, confirm name/class + write-back hint, sources side
+  // by side with differing fields highlighted and on-demand raw JSON, Viewer redaction for wren_app,
+  // observation timeline, and link/unlink/merge/split with dry-run preview.
+  import {
+    ApiError,
+    DEVICE_CLASSES,
+    getJson,
+    newIdemKey,
+    postJson,
+    when,
+    whenSec,
+    type CiDetailResponse,
+    type Status,
+  } from './api';
+  import { isEmbedded, openNodeDevice } from './handoff';
+  import HelpButton from './HelpButton.svelte';
+
+  let {
+    uid,
+    status,
+    onchange,
+  }: { uid: string; status: Status; onchange: () => void } = $props();
+
+  const canWrite = $derived(status.you.role === 'operator' || status.you.role === 'admin');
+  let detail = $state<CiDetailResponse | null>(null);
+  let loading = $state(false);
+  let err = $state('');
+  let msg = $state('');
+  let msgBad = $state(false);
+
+  // Raw JSON per source rid
+  let rawMap = $state<Record<number, string>>({});
+  let rawBusy = $state<Record<number, boolean>>({});
+
+  // Confirm / write-back form
+  let confirmName = $state('');
+  let confirmClass = $state('unknown');
+  let confirmWriteback = $state(true);
+
+  // Merge / Link / Split forms
+  let mergeFrom = $state('');
+  let linkSys = $state('');
+  let linkInst = $state('');
+  let linkRec = $state('');
+  let actionReason = $state('');
+  let splitSelected = $state<Record<string, boolean>>({});
+  let preview = $state<Record<string, unknown> | null>(null);
+  let pendingAction = $state<null | { kind: 'merge' | 'link' | 'split' | 'unlink'; payload: Record<string, unknown>; path: string }>(null);
+  let busy = $state(false);
+
+  const ATTR_KEYS = [
+    'name',
+    'class',
+    'location',
+    'fqdn',
+    'manufacturer',
+    'model',
+    'os_name',
+    'os_version',
+    'firmware',
+    'status',
+    'macs',
+    'serials',
+    'addresses',
+    'assigned_to',
+    'used_by',
+    'port',
+  ];
+
+  async function load() {
+    loading = true;
+    err = '';
+    try {
+      const d = await getJson<CiDetailResponse>(`/api/v1/cis/${encodeURIComponent(uid)}`);
+      detail = d;
+      confirmName = d.ci.confirmed_name ?? d.ci.observed_name ?? '';
+      confirmClass = d.ci.confirmed_class ?? d.ci.class ?? 'unknown';
+      rawMap = {};
+      splitSelected = {};
+    } catch (e) {
+      detail = null;
+      err = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    void uid;
+    preview = null;
+    pendingAction = null;
+    msg = '';
+    load();
+  });
+
+  async function toggleRaw(rid: number) {
+    if (rid in rawMap) {
+      const next = { ...rawMap };
+      delete next[rid];
+      rawMap = next;
+      return;
+    }
+    rawBusy = { ...rawBusy, [rid]: true };
+    try {
+      const r = await getJson<{ raw: unknown }>(`/api/v1/cis/${encodeURIComponent(detail?.ci.uid ?? uid)}/sources/${rid}/raw`);
+      rawMap = { ...rawMap, [rid]: JSON.stringify(r.raw ?? {}, null, 2) };
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      rawBusy = { ...rawBusy, [rid]: false };
+    }
+  }
+
+  async function submitConfirm(e: SubmitEvent) {
+    e.preventDefault();
+    if (!detail) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    try {
+      const r = await postJson<{ confirmed_name: string; writeback: { attempted: boolean; ok?: boolean; error?: string; reason?: string } }>(
+        `/api/v1/cis/${encodeURIComponent(detail.ci.uid)}/confirm`,
+        { name: confirmName, class: confirmClass, writeback: confirmWriteback, reason: actionReason || 'confirmed in UI' },
+      );
+      if (r.writeback.attempted && r.writeback.ok) {
+        msg = `Confirmed "${r.confirmed_name}" and wrote hint to WrenDNS.`;
+      } else if (r.writeback.attempted && !r.writeback.ok) {
+        msgBad = true;
+        msg = `Confirmed "${r.confirmed_name}", but node write-back failed: ${r.writeback.error ?? 'unknown error'}`;
+      } else {
+        msg = `Confirmed "${r.confirmed_name}".`;
+      }
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function runPreview(kind: 'merge' | 'link' | 'split' | 'unlink', path: string, payload: Record<string, unknown>) {
+    busy = true;
+    msg = '';
+    msgBad = false;
+    try {
+      preview = await postJson<Record<string, unknown>>(path, { ...payload, dry_run: true });
+      pendingAction = { kind, path, payload };
+    } catch (e) {
+      preview = null;
+      pendingAction = null;
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function applyPending() {
+    if (!pendingAction) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    try {
+      const res = await postJson<Record<string, unknown>>(pendingAction.path, { ...pendingAction.payload, dry_run: false }, newIdemKey());
+      const kind = pendingAction.kind;
+      preview = null;
+      pendingAction = null;
+      if (kind === 'split' && typeof res.new_uid === 'string') {
+        msg = `Split completed. New CI: ${res.new_uid}`;
+      } else {
+        msg = `Applied ${kind}.`;
+      }
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function revertAlias(alias: string) {
+    if (!detail) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    try {
+      await postJson(`/api/v1/cis/${encodeURIComponent(detail.ci.uid)}/aliases/${encodeURIComponent(alias)}/revert`, {
+        reason: actionReason || 'reverted in UI',
+      });
+      msg = `Reverted alias ${alias}.`;
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function openDevice() {
+    const id = detail?.ci.registry_device_id;
+    if (!id) return;
+    if (!openNodeDevice(id)) {
+      if (status.settings.node_url) {
+        window.open(`${status.settings.node_url.replace(/\/$/, '')}/#/clients?device=${encodeURIComponent(id)}`, '_blank', 'noopener,noreferrer');
+      }
+    }
+  }
+
+  function splitKey(s: { source_system: string; source_instance: string; source_record_id: string }) {
+    return `${s.source_system}\u241f${s.source_instance}\u241f${s.source_record_id}`;
+  }
+
+  function selectedSplitRecords() {
+    if (!detail) return [];
+    return detail.sources
+      .filter((s) => splitSelected[splitKey(s)])
+      .map((s) => ({
+        source_system: s.source_system,
+        source_instance: s.source_instance,
+        source_record_id: s.source_record_id,
+      }));
+  }
+</script>
+
+<section class="page" data-testid="cmdb-ci-detail">
+  <div class="actions">
+    <a href="#/cis">← All CIs</a>
+  </div>
+
+  {#if loading && !detail}
+    <p class="muted" role="status">Loading configuration item…</p>
+  {:else if err}
+    <p class="notice bad" role="alert">{err}</p>
+  {:else if detail}
+    <div class="card">
+      <div class="title-row">
+        <h1 data-testid="cmdb-ci-name">{detail.ci.name}</h1>
+        <span class="badge">{detail.ci.category} / {detail.ci.class}</span>
+        {#if detail.ci.location}<span class="badge accent">{detail.ci.location}</span>{/if}
+        {#if detail.ci.randomised}<span class="badge">Randomised MAC</span>{/if}
+        {#if detail.ci.state !== 'active'}<span class="badge">{detail.ci.state}</span>{/if}
+      </div>
+
+      {#if detail.ci.aliased}
+        <p class="notice warn" role="status">
+          You opened permanent alias <code>{detail.ci.requested_uid}</code>, which points to <code>{detail.ci.uid}</code>.
+        </p>
+      {/if}
+
+      <dl class="kv">
+        <dt>UID</dt><dd><code data-testid="cmdb-ci-uid">{detail.ci.uid}</code></dd>
+        <dt>Manufacturer / model</dt><dd>{[detail.ci.manufacturer, detail.ci.model].filter(Boolean).join(' ') || '-'}</dd>
+        <dt>Confirmed name / class</dt><dd>{detail.ci.confirmed_name ?? '-'} {detail.ci.confirmed_class ? `(${detail.ci.confirmed_class})` : ''}</dd>
+        <dt>Last seen</dt><dd>{when(detail.ci.last_seen)}</dd>
+        <dt>Registry device</dt>
+        <dd>
+          {#if detail.ci.registry_device_id}
+            <code>{detail.ci.registry_device_id}</code>
+            {#if isEmbedded() || status.settings.node_url}
+              <button type="button" class="link" onclick={openDevice} data-testid="cmdb-open-node-device">Open in WrenDNS</button>
+            {/if}
+          {:else}
+            -
+          {/if}
+        </dd>
+        <dt>Permanent aliases</dt>
+        <dd>
+          {#if !detail.ci.aliases.length}
+            -
+          {:else}
+            <div class="badges">
+              {#each detail.ci.aliases as a}
+                <span class="badge">
+                  <code>{a.alias}</code>{#if a.reverted} (reverted){/if}
+                  {#if !a.reverted && canWrite}
+                    <button type="button" class="link small" onclick={() => revertAlias(a.alias)} disabled={busy}>Revert</button>
+                  {/if}
+                </span>
+              {/each}
+            </div>
+          {/if}
+        </dd>
+      </dl>
+
+      {#if detail.ci.idents.length}
+        <p class="small muted">Identity keys:
+          {#each detail.ci.idents as id, idx}
+            {#if idx > 0}, {/if}<code>{id.kind}:{id.value}</code>
+          {/each}
+        </p>
+      {/if}
+    </div>
+
+    {#if msg}
+      <p class={msgBad ? 'notice bad' : 'notice ok'} role={msgBad ? 'alert' : 'status'} data-testid="cmdb-ci-msg">{msg}</p>
+    {/if}
+
+    {#if detail.quarantine.some((q) => q.state === 'open')}
+      <div class="notice bad" role="status">
+        Open quarantine conflict(s) on this CI. <a href="#/quarantine">Open Quarantine</a>
+      </div>
+    {/if}
+    {#if detail.review.length}
+      <div class="notice warn" role="status">
+        {detail.review.length} open review item(s) reference this CI. <a href="#/review">Open Review queue</a>
+      </div>
+    {/if}
+
+    <div class="card" data-testid="cmdb-ci-sources">
+      <div class="title-row">
+        <h2>Sources side by side</h2>
+        <HelpButton id="cmdb-companion-ci-sources" />
+      </div>
+      {#if detail.diff_fields.length}
+        <p class="small muted">Highlighted fields differ between sources: {detail.diff_fields.join(', ')}</p>
+      {/if}
+      {#if !detail.sources.length}
+        <p class="muted">No source records linked to this CI.</p>
+      {:else}
+        <div class="sources-grid">
+          {#each detail.sources as s (s.source_system + s.source_instance + s.source_record_id)}
+            <div class="source-col" class:held={s.state === 'held'} data-testid="cmdb-source-col">
+              <div class="list-head">
+                <strong>{s.source_system}</strong>
+                <div class="badges">
+                  {#if s.claimed_by_app}<span class="badge warn">claimed by the app</span>{/if}
+                  {#if s.authoritative}<span class="badge ok">authoritative</span>{/if}
+                  <span class="badge">{s.method}</span>
+                  {#if s.state !== 'active'}<span class="badge warn">{s.state}</span>{/if}
+                </div>
+              </div>
+              <div class="small muted">
+                <div><code>{s.source_instance}</code></div>
+                <div><code>{s.source_record_id}</code></div>
+                <div>First {when(s.first_seen)} · Last {when(s.last_seen)}</div>
+              </div>
+
+              {#if s.redacted}
+                <p class="notice warn small" data-testid="cmdb-wren-app-redacted">
+                  A desktop app report exists ({when(s.last_seen)}). Its values and raw record are shown to Operator and Admin only.
+                </p>
+              {:else}
+                {#each ATTR_KEYS as k}
+                  {#if s.attrs[k] !== undefined}
+                    <div class="attr-row" class:diff={detail.diff_fields.includes(k)} data-diff={detail.diff_fields.includes(k) ? k : undefined}>
+                      <span class="attr-k">{k}</span>
+                      <span>{String(s.attrs[k])}</span>
+                    </div>
+                  {/if}
+                {/each}
+                {#if s.parent}
+                  <div class="attr-row">
+                    <span class="attr-k">parent</span>
+                    <span>{s.parent.relation} <code>{s.parent.source_record_id}</code></span>
+                  </div>
+                {/if}
+              {/if}
+
+              <div class="actions">
+                {#if canWrite}
+                  <label class="small"><input type="checkbox" bind:checked={splitSelected[splitKey(s)]} /> Select for split</label>
+                  <button
+                    type="button"
+                    class="small"
+                    disabled={busy}
+                    onclick={() =>
+                      runPreview('unlink', `/api/v1/cis/${encodeURIComponent(detail?.ci.uid ?? uid)}/unlink`, {
+                        source_system: s.source_system,
+                        source_instance: s.source_instance,
+                        source_record_id: s.source_record_id,
+                        reason: actionReason || 'unlinked in UI',
+                      })}>Unlink</button>
+                {/if}
+                {#if s.rid !== null && s.raw_available}
+                  <button type="button" class="link small" disabled={rawBusy[s.rid]} onclick={() => s.rid !== null && toggleRaw(s.rid)} data-testid="cmdb-toggle-raw">
+                    {s.rid in rawMap ? 'Hide raw' : 'Show raw'}
+                  </button>
+                {/if}
+              </div>
+              {#if s.rid !== null && s.rid in rawMap}
+                <pre class="raw-json" data-testid="cmdb-raw-json">{rawMap[s.rid]}</pre>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    {#if canWrite}
+      <div class="card" data-testid="cmdb-ci-actions">
+        <div class="title-row">
+          <h2>Confirm and curate</h2>
+          <HelpButton id="cmdb-companion-ci-actions" />
+        </div>
+        <form onsubmit={submitConfirm}>
+          <div class="inline-form">
+            <div class="field">
+              <label for="confirm-name">Confirmed name</label>
+              <input id="confirm-name" type="text" maxlength="64" bind:value={confirmName} data-testid="cmdb-confirm-name" />
+            </div>
+            <div class="field">
+              <label for="confirm-class">Confirmed class</label>
+              <select id="confirm-class" bind:value={confirmClass} data-testid="cmdb-confirm-class">
+                {#each DEVICE_CLASSES as c}<option value={c}>{c}</option>{/each}
+              </select>
+            </div>
+            <div class="field check">
+              <input id="confirm-wb" type="checkbox" bind:checked={confirmWriteback} />
+              <label for="confirm-wb">Write hint to WrenDNS</label>
+            </div>
+            <button type="submit" class="primary" disabled={busy || !confirmName.trim()} data-testid="cmdb-confirm-btn">Confirm</button>
+          </div>
+        </form>
+
+        <div class="field" style="margin-top: var(--space-3);">
+          <label for="action-reason">Reason for link, unlink, merge, or split</label>
+          <input id="action-reason" type="text" bind:value={actionReason} placeholder="Why this change is made" />
+        </div>
+
+        <div class="split-grid">
+          <div class="inline-form">
+            <div class="field">
+              <label for="merge-from">Merge another CI into this one (UID)</label>
+              <input id="merge-from" type="text" bind:value={mergeFrom} placeholder="ci_..." data-testid="cmdb-merge-from" />
+            </div>
+            <button
+              type="button"
+              disabled={busy || !mergeFrom.trim()}
+              onclick={() =>
+                runPreview('merge', '/api/v1/cis/merge', {
+                  into: detail?.ci.uid,
+                  from: mergeFrom.trim(),
+                  reason: actionReason || 'merged in UI',
+                })}
+              data-testid="cmdb-merge-preview">Preview merge</button>
+          </div>
+
+          <div class="actions" style="align-items: flex-end;">
+            <button
+              type="button"
+              disabled={busy || !selectedSplitRecords().length}
+              onclick={() =>
+                runPreview('split', `/api/v1/cis/${encodeURIComponent(detail?.ci.uid ?? uid)}/split`, {
+                  records: selectedSplitRecords(),
+                  reason: actionReason || 'split in UI',
+                })}
+              data-testid="cmdb-split-preview">Preview split ({selectedSplitRecords().length})</button>
+          </div>
+        </div>
+
+        <div class="inline-form">
+          <div class="field"><label for="link-sys">Link source system</label><input id="link-sys" type="text" bind:value={linkSys} placeholder="unifi" /></div>
+          <div class="field"><label for="link-inst">Instance</label><input id="link-inst" type="text" bind:value={linkInst} placeholder="node-a/site1" /></div>
+          <div class="field"><label for="link-rec">Record ID</label><input id="link-rec" type="text" bind:value={linkRec} placeholder="client-1" /></div>
+          <button
+            type="button"
+            disabled={busy || !linkSys.trim() || !linkInst.trim() || !linkRec.trim()}
+            onclick={() =>
+              runPreview('link', `/api/v1/cis/${encodeURIComponent(detail?.ci.uid ?? uid)}/link`, {
+                source_system: linkSys.trim(),
+                source_instance: linkInst.trim(),
+                source_record_id: linkRec.trim(),
+                reason: actionReason || 'linked in UI',
+              })}>Preview link</button>
+        </div>
+
+        {#if preview && pendingAction}
+          <div class="preview-box" data-testid="cmdb-action-preview">
+            <strong>Preview ({pendingAction.kind})</strong>
+            <pre class="raw-json">{JSON.stringify(preview, null, 2)}</pre>
+            <div class="actions" style="margin-top: var(--space-2); margin-bottom: 0;">
+              <button type="button" class="primary" disabled={busy} onclick={applyPending} data-testid="cmdb-action-apply">Apply</button>
+              <button
+                type="button"
+                onclick={() => {
+                  preview = null;
+                  pendingAction = null;
+                }}>Cancel</button>
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
+    <details class="card" open={detail.timeline.length <= 20}>
+      <summary>Observation timeline ({detail.timeline.length})</summary>
+      {#if !detail.timeline.length}
+        <p class="muted">No observations recorded yet.</p>
+      {:else}
+        <div class="timeline" data-testid="cmdb-timeline">
+          {#each detail.timeline as t}
+            <div class="timeline-row">
+              <span class="badge">{t.type}{t.outbound ? ' outbound' : ''}</span>
+              <span>{t.source_system} <code>{t.source_record_id}</code></span>
+              {#if t.type === 'window'}
+                <span>{t.kind} · window {whenSec(t.window)}</span>
+              {:else}
+                <span>{t.gone ? 'gone' : 'present'} · {t.count} windows ({whenSec(t.first_window)} → {whenSec(t.last_window)})</span>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </details>
+
+    <details class="card">
+      <summary>Decisions ({detail.decisions.length})</summary>
+      {#if !detail.decisions.length}
+        <p class="muted">No decisions recorded.</p>
+      {:else}
+        <div class="timeline">
+          {#each detail.decisions as d}
+            <div class="timeline-row">
+              <span class="badge">{d.kind}</span>
+              <span>{when(d.at_ms)}</span>
+              <span>by {d.by_who}</span>
+              {#if d.source_system}<span>{d.source_system} <code>{d.source_record_id}</code></span>{/if}
+              {#if d.detail}<span><code>{d.detail}</code></span>{/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </details>
+  {/if}
+</section>

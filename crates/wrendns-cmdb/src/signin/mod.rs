@@ -1031,6 +1031,62 @@ impl Signin {
         unavailable.ok_or(last)
     }
 
+    /// REQ: DSC-919 (T31.12) - a PUT for companion write-back (`PUT /api/v1/clients/{id}/cmdb-hint`)
+    /// using the companion's own paired token, with token rotation and 503 failover.
+    pub async fn node_put(
+        &self,
+        only: Option<&str>,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(http::StatusCode, bytes::Bytes), CallError> {
+        if self.pairing_needed() {
+            return Err(CallError::Transport(
+                "the companion needs a new pairing bundle (wrendns-cmdb pair)".into(),
+            ));
+        }
+        let mut last = CallError::Transport("the pairing lists no node address".into());
+        let mut unavailable: Option<(http::StatusCode, bytes::Bytes)> = None;
+        for mut m in self.members() {
+            if let Some(o) = only {
+                m.api.retain(|a| node::same_origin(a, url_origin(o)));
+                if m.api.is_empty() {
+                    continue;
+                }
+            }
+            let used = self.token();
+            let (s, b) = match self
+                .client
+                .call(&m, &used, "PUT", path, Some(body.clone()), PULL_TIMEOUT)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let (s, b) = if s.as_u16() == 401 && code_of(&b) == "token_rotated" {
+                let fresh = self.fresh_token(&m, &used).await?;
+                self.client
+                    .call(&m, &fresh, "PUT", path, Some(body.clone()), PULL_TIMEOUT)
+                    .await?
+            } else {
+                (s, b)
+            };
+            if s.as_u16() == 401
+                && matches!(code_of(&b).as_str(), "token_invalid" | "companion_removed")
+            {
+                self.stop_calls("the node refused the companion token");
+            }
+            if s == http::StatusCode::SERVICE_UNAVAILABLE {
+                unavailable = Some((s, b));
+                continue;
+            }
+            return Ok((s, b));
+        }
+        unavailable.ok_or(last)
+    }
+
     /// `POST handoff {ticket}` (section 7.14.4): the checks, then a new session or an update of
     /// the browser's own. The cookie value to set (`None`: keep the browser's) and the session.
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)]

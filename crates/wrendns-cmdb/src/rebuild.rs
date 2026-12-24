@@ -42,13 +42,21 @@ pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
             .collect::<rusqlite::Result<_>>()?
     };
     tx.c.execute_batch(
-        "DELETE FROM xwalk;
+        "DELETE FROM review_member;
+         DELETE FROM review;
+         DELETE FROM quarantine;
+         DELETE FROM ci_reject;
+         DELETE FROM ci_member_serial;
+         DELETE FROM window_mac;
+         DELETE FROM shared_mac;
+         DELETE FROM xwalk;
          DELETE FROM ci;
          DELETE FROM ci_ident;
          DELETE FROM site_xwalk WHERE method NOT IN ('manual', 'crosswalk');
          UPDATE source_record SET last_obs = 0;",
     )?;
     seed_from_decisions(tx)?;
+    replay_manual_decisions_pre(tx)?;
     // REQ: DSC-920 (T31.11b) - what the import of a node's CMDB wrote stays through a rebuild.
     crate::node_import::seed(tx)?;
     let windows: Vec<i64> = {
@@ -165,7 +173,13 @@ pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
             )?;
         }
     }
-    // The merges, in the order they were made.
+    // The merges, in the order they were made (skipping any later reverted alias).
+    let reverted: std::collections::BTreeSet<String> = {
+        let mut st =
+            tx.c.prepare("SELECT alias FROM ci_alias WHERE reverted = 1")?;
+        st.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
     let merges: Vec<(String, String)> = {
         let mut st =
             tx.c.prepare("SELECT uid, detail FROM decision WHERE kind = 'merge' ORDER BY id")?;
@@ -180,7 +194,35 @@ pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
         .collect()
     };
     for (into, from) in merges {
-        crate::identity::move_rows(tx, &into, &from)?;
+        if !reverted.contains(&from) {
+            crate::identity::move_rows(tx, &into, &from)?;
+        }
+    }
+    // Confirmed name/class hints survive rebuilds.
+    let confirms: Vec<(String, Option<String>, Option<String>)> = {
+        let mut st = tx.c.prepare(
+            "SELECT uid, detail FROM decision WHERE kind = 'confirm' AND uid IS NOT NULL ORDER BY id",
+        )?;
+        st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?
+        .filter_map(std::result::Result::ok)
+        .filter_map(|(u, d)| {
+            let v: serde_json::Value = serde_json::from_str(&d?).ok()?;
+            Some((
+                u,
+                v.get("name").and_then(|x| x.as_str()).map(str::to_owned),
+                v.get("class").and_then(|x| x.as_str()).map(str::to_owned),
+            ))
+        })
+        .collect()
+    };
+    for (uid, name, class) in confirms {
+        tx.c.execute(
+            "UPDATE ci SET confirmed_name = COALESCE(?2, confirmed_name), confirmed_class = COALESCE(?3, confirmed_class)
+             WHERE uid = ?1",
+            rusqlite::params![uid, name, class],
+        )?;
     }
     // The aliases the import of a node's CMDB made, for a CI still held under the old uid.
     crate::node_import::replay_aliases(tx)?;
@@ -193,6 +235,196 @@ pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
             .try_into()
             .unwrap_or(0);
     Ok(rep)
+}
+
+/// Replays authored non-merge decisions before observations replay so human links, unlinks,
+/// mutes, splits, and quarantine decisions stand across a rebuild.
+#[allow(clippy::too_many_lines)]
+fn replay_manual_decisions_pre(tx: &Tx<'_>) -> Result<()> {
+    struct Row {
+        kind: String,
+        uid: Option<String>,
+        sys: Option<String>,
+        inst: Option<String>,
+        rec: Option<String>,
+        method: Option<String>,
+        by: String,
+        at: i64,
+        detail: Option<String>,
+    }
+    let rows: Vec<Row> = {
+        let mut st = tx.c.prepare(
+            "SELECT kind, uid, source_system, source_instance, source_record_id, method, by_who, at_ms, detail
+             FROM decision
+             WHERE kind IN ('link', 'unlink', 'mute', 'split', 'quarantine_accept', 'quarantine_split', 'quarantine_reject')
+               AND COALESCE(method, '') <> 'migrated'
+             ORDER BY id",
+        )?;
+        st.query_map([], |r| {
+            Ok(Row {
+                kind: r.get(0)?,
+                uid: r.get(1)?,
+                sys: r.get(2)?,
+                inst: r.get(3)?,
+                rec: r.get(4)?,
+                method: r.get(5)?,
+                by: r.get(6)?,
+                at: r.get(7)?,
+                detail: r.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for r in rows {
+        match r.kind.as_str() {
+            "link" => {
+                if let (Some(u), Some(s), Some(i), Some(id)) = (r.uid, r.sys, r.inst, r.rec) {
+                    let m = r.method.as_deref().unwrap_or("manual");
+                    tx.c.execute(
+                        "DELETE FROM ci_reject WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3 AND (uid = ?4 OR uid = '*')",
+                        rusqlite::params![s, i, id, u],
+                    )?;
+                    tx.c.execute(
+                        "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                                            method, first_seen, last_seen, state)
+                         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?6, 'active')
+                         ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+                           uid = excluded.uid, method = excluded.method, state = 'active'",
+                        rusqlite::params![u, s, i, id, m, r.at],
+                    )?;
+                }
+            }
+            "unlink" | "quarantine_reject" => {
+                if let (Some(u), Some(s), Some(i), Some(id)) = (r.uid, r.sys, r.inst, r.rec) {
+                    tx.c.execute(
+                        "INSERT OR REPLACE INTO ci_reject (source_system, source_instance, source_record_id, uid, at_ms, by_who)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        rusqlite::params![s, i, id, u, r.at, r.by],
+                    )?;
+                    tx.c.execute(
+                        "UPDATE xwalk SET state = 'unlinked', method = 'manual'
+                         WHERE source_system = ?1 AND source_instance = ?2 AND source_record_id = ?3 AND uid = ?4",
+                        rusqlite::params![s, i, id, u],
+                    )?;
+                }
+            }
+            "mute" => {
+                if let (Some(s), Some(i), Some(id)) = (r.sys, r.inst, r.rec) {
+                    tx.c.execute(
+                        "INSERT OR REPLACE INTO ci_reject (source_system, source_instance, source_record_id, uid, at_ms, by_who)
+                         VALUES (?1, ?2, ?3, '*', ?4, ?5)",
+                        rusqlite::params![s, i, id, r.at, r.by],
+                    )?;
+                    let holder = r.uid.unwrap_or_default();
+                    tx.c.execute(
+                        "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                                            method, first_seen, last_seen, state)
+                         VALUES (?1, ?2, ?3, ?4, 0, 'review', ?5, ?5, 'muted')
+                         ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+                           state = 'muted', method = 'review'",
+                        rusqlite::params![holder, s, i, id, r.at],
+                    )?;
+                }
+            }
+            "split" => {
+                if let (Some(orig), Some(det)) = (r.uid, r.detail)
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&det)
+                    && let Some(new_uid) = v.get("new_uid").and_then(|x| x.as_str())
+                {
+                    tx.c.execute(
+                        "INSERT OR IGNORE INTO ci (uid, state, created) VALUES (?1, 'active', ?2)",
+                        rusqlite::params![new_uid, r.at],
+                    )?;
+                    if let Some(arr) = v.get("records").and_then(|x| x.as_array()) {
+                        for item in arr {
+                            if let (Some(s), Some(i), Some(id)) = (
+                                item.get("source_system").and_then(|x| x.as_str()),
+                                item.get("source_instance").and_then(|x| x.as_str()),
+                                item.get("source_record_id").and_then(|x| x.as_str()),
+                            ) {
+                                tx.c.execute(
+                                    "INSERT OR REPLACE INTO ci_reject (source_system, source_instance, source_record_id, uid, at_ms, by_who)
+                                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                                    rusqlite::params![s, i, id, orig, r.at, r.by],
+                                )?;
+                                tx.c.execute(
+                                    "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                                                        method, first_seen, last_seen, state)
+                                     VALUES (?1, ?2, ?3, ?4, 1, 'manual', ?5, ?5, 'active')
+                                     ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+                                       uid = excluded.uid, method = 'manual', state = 'active'",
+                                    rusqlite::params![new_uid, s, i, id, r.at],
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            "quarantine_split" => {
+                if let (Some(new_uid), Some(s), Some(i), Some(id)) = (r.uid, r.sys, r.inst, r.rec) {
+                    tx.c.execute(
+                        "INSERT OR IGNORE INTO ci (uid, state, created) VALUES (?1, 'active', ?2)",
+                        rusqlite::params![new_uid, r.at],
+                    )?;
+                    tx.c.execute(
+                        "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                                            method, first_seen, last_seen, state)
+                         VALUES (?1, ?2, ?3, ?4, 1, 'review', ?5, ?5, 'active')
+                         ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+                           uid = excluded.uid, method = 'review', state = 'active'",
+                        rusqlite::params![new_uid, s, i, id, r.at],
+                    )?;
+                }
+            }
+            "quarantine_accept" => {
+                if let (Some(uid), Some(s), Some(i), Some(id), Some(det)) =
+                    (r.uid, r.sys, r.inst, r.rec, r.detail)
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&det)
+                {
+                    tx.c.execute(
+                        "INSERT INTO xwalk (uid, source_system, source_instance, source_record_id, authoritative,
+                                            method, first_seen, last_seen, state)
+                         VALUES (?1, ?2, ?3, ?4, 1, 'review', ?5, ?5, 'active')
+                         ON CONFLICT(source_system, source_instance, source_record_id) DO UPDATE SET
+                           uid = excluded.uid, method = 'review', state = 'active'",
+                        rusqlite::params![uid, s, i, id, r.at],
+                    )?;
+                    if let (Some(ck), Some(inc)) = (
+                        v.get("conflict_kind").and_then(|x| x.as_str()),
+                        v.get("incoming").and_then(|x| x.as_str()),
+                    ) {
+                        match ck {
+                            "serial" => {
+                                tx.c.execute(
+                                    "DELETE FROM ci_ident WHERE uid = ?1 AND kind = 'serial'",
+                                    [&uid],
+                                )?;
+                                tx.c.execute(
+                                    "INSERT OR IGNORE INTO ci_ident (uid, kind, value) VALUES (?1, 'serial', ?2)",
+                                    rusqlite::params![uid, inc],
+                                )?;
+                            }
+                            "manufacturer" => {
+                                tx.c.execute(
+                                    "UPDATE ci SET manufacturer = ?2 WHERE uid = ?1",
+                                    rusqlite::params![uid, inc],
+                                )?;
+                            }
+                            "model" => {
+                                tx.c.execute(
+                                    "UPDATE ci SET model = ?2 WHERE uid = ?1",
+                                    rusqlite::params![uid, inc],
+                                )?;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Puts back the CIs and crosswalk rows the decision log made, for every source record the store

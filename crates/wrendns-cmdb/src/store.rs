@@ -176,6 +176,115 @@ const MIGRATIONS: &[&str] = &[
         claimed TEXT PRIMARY KEY,
         key TEXT NOT NULL
     ) WITHOUT ROWID;",
+    // 3: matching, quarantine, review queue, source config, and idempotency (T31.12; DSC-920, DSC-921).
+    "ALTER TABLE ci ADD COLUMN location TEXT;
+    ALTER TABLE ci ADD COLUMN manufacturer TEXT;
+    ALTER TABLE ci ADD COLUMN model TEXT;
+    ALTER TABLE ci ADD COLUMN randomised INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ci ADD COLUMN confirmed_name TEXT;
+    ALTER TABLE ci ADD COLUMN confirmed_class TEXT;
+    ALTER TABLE ci ADD COLUMN last_window INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE source_record ADD COLUMN location TEXT;
+    ALTER TABLE source_record ADD COLUMN last_window INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE review (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        location TEXT,
+        candidates TEXT NOT NULL DEFAULT '[]',
+        detail TEXT,
+        state TEXT NOT NULL DEFAULT 'open',
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        last_body TEXT,
+        resolved_at INTEGER,
+        resolved_by TEXT,
+        resolution TEXT,
+        UNIQUE (kind, source_system, source_instance, source_record_id, reason)
+    );
+    CREATE INDEX review_by_state ON review (state, last_seen);
+    CREATE INDEX review_by_reason ON review (reason, state);
+    CREATE TABLE review_member (
+        review_id INTEGER NOT NULL,
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        name TEXT,
+        last_body TEXT,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'open',
+        PRIMARY KEY (review_id, source_system, source_instance, source_record_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX review_member_by_record ON review_member (source_system, source_instance, source_record_id);
+    CREATE TABLE quarantine (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        conflict_kind TEXT NOT NULL,
+        existing_value TEXT NOT NULL,
+        incoming_value TEXT NOT NULL,
+        detail TEXT,
+        state TEXT NOT NULL DEFAULT 'open',
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        resolved_at INTEGER,
+        resolved_by TEXT,
+        UNIQUE (uid, source_system, source_instance, source_record_id)
+    );
+    CREATE INDEX quarantine_by_state ON quarantine (state, uid);
+    CREATE TABLE ci_reject (
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        source_record_id TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        by_who TEXT NOT NULL,
+        PRIMARY KEY (source_system, source_instance, source_record_id, uid)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_member_serial (
+        uid TEXT NOT NULL,
+        serial TEXT NOT NULL,
+        last_window INTEGER NOT NULL,
+        PRIMARY KEY (uid, serial)
+    ) WITHOUT ROWID;
+    CREATE INDEX ci_member_serial_by_serial ON ci_member_serial (serial);
+    CREATE TABLE window_mac (
+        window INTEGER NOT NULL,
+        mac TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        location TEXT,
+        PRIMARY KEY (window, mac, uid)
+    ) WITHOUT ROWID;
+    CREATE INDEX window_mac_by_wm ON window_mac (window, mac);
+    CREATE TABLE shared_mac (
+        mac TEXT PRIMARY KEY,
+        first_window INTEGER NOT NULL,
+        last_window INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE source_config (
+        source_system TEXT NOT NULL,
+        source_instance TEXT NOT NULL,
+        authoritative INTEGER,
+        identity_serials INTEGER,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (source_system, source_instance)
+    ) WITHOUT ROWID;
+    CREATE TABLE idempotency (
+        key TEXT PRIMARY KEY,
+        route TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        body_hash TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        response TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+    ) WITHOUT ROWID;",
 ];
 
 /// The primer of the stored bodies: the field names every record repeats (a raw-content
@@ -496,11 +605,24 @@ fn drop_orphan_bodies(tx: &Tx<'_>, used_before: i64) -> Result<u64> {
     Ok(n as u64)
 }
 
-/// The daily upkeep: compaction after 7 days, retention (runs 400 days, bodies 90 days) and the
-/// disk cap. A decision, an alias and a crosswalk row are never touched. `max_disk_mib` is the
-/// cap (`0` means none).
+/// The daily upkeep: compaction after 7 days, retention (runs 400 days, bodies 90 days), review
+/// queue 30-day expiry, old `window_mac` and `idempotency` pruning, and the disk cap. A decision,
+/// an alias and a crosswalk row are never touched. `max_disk_mib` is the cap (`0` means none).
 pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintained> {
     let secs = now_ms / 1000;
+    crate::review::expire(tx, now_ms)?;
+    tx.c.execute(
+        "DELETE FROM window_mac WHERE window < ?1",
+        [secs - COMPACT_AFTER_DAYS * DAY],
+    )?;
+    tx.c.execute(
+        "DELETE FROM idempotency WHERE at_ms < ?1",
+        [now_ms - DAY * 1000],
+    )?;
+    tx.c.execute(
+        "DELETE FROM idempotency WHERE key NOT IN (SELECT key FROM idempotency ORDER BY at_ms DESC LIMIT 2000)",
+        [],
+    )?;
     let mut out = Maintained {
         compacted: compact(tx, secs - COMPACT_AFTER_DAYS * DAY)?,
         ..Maintained::default()
