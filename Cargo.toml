@@ -85,6 +85,10 @@ opt-level = "s"
 [profile.release.package.wrendns-snmp]
 opt-level = "s"
 
+# REQ: DSC-001 (T48.1, ADR-1169) — traffic-flow decoding runs in its own worker process off the DNS path: size, not speed.
+[profile.release.package.wrendns-flows]
+opt-level = "s"
+
 [profile.release.package.wrendns-cluster]
 opt-level = "s"
 
