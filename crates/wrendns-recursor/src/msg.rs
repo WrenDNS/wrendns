@@ -310,6 +310,52 @@ pub fn classify(p: &Parsed, qname: &NameBuf, qtype: u16, zone: &NameBuf) -> Outc
     Outcome::Lame
 }
 
+/// Writes `answer` and `authority` resource records into `out` uncompressed.
+fn write_records(out: &mut Vec<u8>, answer: &[Rr], authority: &[Rr]) -> Option<()> {
+    for r in answer.iter().chain(authority) {
+        out.extend_from_slice(r.name.as_wire());
+        out.extend_from_slice(&r.rtype.to_be_bytes());
+        out.extend_from_slice(&r.class.to_be_bytes());
+        out.extend_from_slice(&r.ttl.to_be_bytes());
+        out.extend_from_slice(&u16::try_from(r.rdata.len()).ok()?.to_be_bytes());
+        out.extend_from_slice(&r.rdata);
+    }
+    Some(())
+}
+
+/// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — a synthetic wire response for
+/// `(qname, qtype)` carrying `answer`, `authority`, and an OPT record with DO=1 so the
+/// DNSSEC validator can verify a minimised NXDOMAIN response without touching the network
+/// for the answer itself.
+pub fn encode_synthetic(
+    qname: &NameBuf,
+    qtype: u16,
+    rc: u16,
+    answer: &[Rr],
+    authority: &[Rr],
+) -> Option<Vec<u8>> {
+    let flags: u16 = 0x8000 | 0x0100 | 0x0080 | (rc & 0x0f); // QR, RD, RA, RCODE
+    let count = |n: usize| u16::try_from(n).ok();
+    let mut out = Vec::with_capacity(512);
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&flags.to_be_bytes());
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&count(answer.len())?.to_be_bytes());
+    out.extend_from_slice(&count(authority.len())?.to_be_bytes());
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(qname.as_wire());
+    out.extend_from_slice(&qtype.to_be_bytes());
+    out.extend_from_slice(&wrendns_proto::class::IN.to_be_bytes());
+    write_records(&mut out, answer, authority)?;
+    out.push(0);
+    out.extend_from_slice(&rtype::OPT.to_be_bytes());
+    out.extend_from_slice(&1232u16.to_be_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.extend_from_slice(&0x8000u16.to_be_bytes()); // DO=1
+    out.extend_from_slice(&0u16.to_be_bytes());
+    Some(out)
+}
+
 /// The response to the client's `query`: its ID and question, RA set, `rc`, the records,
 /// and an OPT record when the query had one.
 pub fn encode(query: &[u8], rc: u16, answer: &[Rr], authority: &[Rr]) -> Option<Vec<u8>> {
@@ -346,14 +392,7 @@ pub fn encode(query: &[u8], rc: u16, answer: &[Rr], authority: &[Rr]) -> Option<
     out.extend_from_slice(&count(authority.len())?.to_be_bytes());
     out.extend_from_slice(&u16::from(opt).to_be_bytes());
     out.extend_from_slice(question);
-    for r in answer.iter().chain(authority) {
-        out.extend_from_slice(r.name.as_wire());
-        out.extend_from_slice(&r.rtype.to_be_bytes());
-        out.extend_from_slice(&r.class.to_be_bytes());
-        out.extend_from_slice(&r.ttl.to_be_bytes());
-        out.extend_from_slice(&u16::try_from(r.rdata.len()).ok()?.to_be_bytes());
-        out.extend_from_slice(&r.rdata);
-    }
+    write_records(&mut out, answer, authority)?;
     if opt {
         out.push(0);
         out.extend_from_slice(&rtype::OPT.to_be_bytes());

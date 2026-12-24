@@ -217,6 +217,18 @@
       "diagram": "rfc9156"
     },
     {
+      "rfc": "8020",
+      "title": "NXDOMAIN: There really is nothing underneath",
+      "status": "supported",
+      "reqs": [
+        "DNS-902",
+        "DNS-011",
+        "DNS-012"
+      ],
+      "summary": "With DNSSEC validation on, a recursive:// upstream stops its minimised walk when a minimised query gets a proven NXDOMAIN (NSEC, or non-opt-out NSEC3 within 50 iterations). Unsigned answers and validation-off lookups keep the full-name fallback.",
+      "diagram": "rfc9156"
+    },
+    {
       "rfc": "9276",
       "title": "Guidance for NSEC3 parameter settings",
       "status": "supported",
