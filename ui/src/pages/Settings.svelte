@@ -479,14 +479,13 @@
       return !q || `${a.summary} ${a.actor ?? ''} ${a.node ?? ''}`.toLowerCase().includes(q);
     }),
   );
-  // REQ: OBS-020 — every node's listener probes, refreshed while the tab is open.
+  // REQ: OBS-020 — every node's listener probes and opt-in network DNS checks, refreshed while the tab is open.
   let probes = $state<S['ProbeResult'][] | null>(null);
+  let networkDns = $state<S['NetworkDnsCheck'][] | null>(null);
   async function loadProbes() {
-    try {
-      probes = (await api.probes()).items;
-    } catch {
-      probes = [];
-    }
+    const [p, n] = await Promise.allSettled([api.probes(), api.networkDns()]);
+    probes = p.status === 'fulfilled' ? p.value.items : [];
+    networkDns = n.status === 'fulfilled' ? n.value.items : [];
   }
 
   $effect(() => {
@@ -1114,6 +1113,45 @@
         </div>
       {/if}
       <p class="muted small">Every 30 s each node asks each of its listeners a question through the listener's own protocol, the way a device would. With HTTPS on the web UI (<code>[api] tls</code>), it's checked too: compare its SHA-256 fingerprint with the one your browser shows before trusting a self-signed certificate.</p>
+    </section>
+    <!-- REQ: OBS-020, API-901 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers. -->
+    <section class="card" data-testid="network-dns">
+      <h2>Network DNS checks<HelpButton id="network-dns-checks" /></h2>
+      {#if networkDns == null}
+        <p class="empty">Loading…</p>
+      {:else if networkDns.length === 0}
+        <p class="empty">Off or no servers yet. Enable under <strong>Listener checks → Change the listener checks</strong> or <code>[probe.network_dns] enabled = true</code>.</p>
+      {:else}
+        <div class="table-wrap">
+          <table class="compact">
+            <thead><tr>{#if networkDns.some((x) => x.node)}<th>Node</th>{/if}<th>Server</th><th>External</th><th>Local</th><th>Notes</th></tr></thead>
+            <tbody>
+              {#each networkDns as x (`${x.node ?? ''}|${x.server}`)}
+                <tr data-testid="network-dns-row">
+                  {#if networkDns.some((r) => r.node)}<td>{x.node ?? ''}</td>{/if}
+                  <td><div class="mono">{x.server}</div><div class="muted small">{x.role}{#if x.networks?.length} · {x.networks.join(', ')}{/if}</div></td>
+                  <td>
+                    {#if x.ok && x.consecutiveSlow >= 2}<span class="badge warn">slow</span>
+                    {:else if x.ok}<span class="badge ok">answers</span>
+                    {:else if x.consecutiveFailures >= 2}<span class="badge bad">not answering</span>
+                    {:else}<span class="badge warn">missed once</span>{/if}
+                    {#if x.latencyMs != null}<span class="small muted"> {x.latencyMs.toFixed(1)} ms</span>{/if}
+                  </td>
+                  <td>
+                    {#if x.localSkipped}<span class="badge">skipped</span>
+                    {:else if x.localOk}<span class="badge ok">ok</span>
+                    {:else if x.localOk === false}<span class="badge bad">failed</span>
+                    {:else}–{/if}
+                    {#if x.localName && !x.localSkipped}<span class="mono small"> {x.localName}</span>{/if}
+                  </td>
+                  <td class="small">{[x.error, x.localError, x.localSkipped].filter(Boolean).join('; ')}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {/if}
+      <p class="muted small">Off by default; failures never affect WrenDNS's own health or <code>/readyz</code>. Local names are never sent to public IPs.</p>
     </section>
     <!-- REQ: API-902, DNS-001 (T27.14c) — the node's DNS listeners (admins edit through the guarded window), with the cluster's allowed networks read-only below. -->
     {#if info}

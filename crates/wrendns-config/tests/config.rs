@@ -3563,3 +3563,83 @@ fn agt_904_remote_approve_needs_remote_chat_in_the_file() {
     );
     assert!(load_str("[api]\nassistant_remote_chat = true\n").is_ok());
 }
+
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — `[probe.network_dns]` is omitted when default,
+/// validates bounds/names/targets, and `dns_slow` accepts thresholds in 50..=10000 ms.
+#[test]
+fn obs_020_t47_1_network_dns_config_validation() {
+    let base = load_str("").unwrap().config;
+    let json = serde_json::to_value(&base.probe).unwrap();
+    assert!(
+        json.get("network_dns").is_none(),
+        "default network_dns is omitted for N-1 compatibility: {json}"
+    );
+
+    assert!(
+        load_str(
+            "[probe.network_dns]\nenabled = true\ninterval_secs = 30\ntimeout_ms = 1000\n\
+             slow_ms = 500\nexternal_name = \"example.com\"\nlocal_name = \"nas.home.arpa\"\n\
+             targets = [\"192.168.1.1\", \"[fd00::1]:5353\"]\n"
+        )
+        .is_ok()
+    );
+
+    for (toml, path) in [
+        (
+            "[probe.network_dns]\ninterval_secs = 4\n",
+            "probe.network_dns.interval_secs",
+        ),
+        (
+            "[probe.network_dns]\ntimeout_ms = 50\n",
+            "probe.network_dns.timeout_ms",
+        ),
+        (
+            "[probe.network_dns]\ninterval_secs = 5\ntimeout_ms = 5000\n",
+            "probe.network_dns.timeout_ms",
+        ),
+        (
+            "[probe.network_dns]\nslow_ms = 10\n",
+            "probe.network_dns.slow_ms",
+        ),
+        (
+            "[probe.network_dns]\nexternal_name = \"bad name\"\n",
+            "probe.network_dns.external_name",
+        ),
+        (
+            "[probe.network_dns]\nlocal_name = \"-bad.lan\"\n",
+            "probe.network_dns.local_name",
+        ),
+        (
+            "[probe.network_dns]\ntargets = [\"udp://192.168.1.1:53\"]\n",
+            "probe.network_dns.targets[0]",
+        ),
+        (
+            "[probe.network_dns]\ntargets = [\"0.0.0.0\"]\n",
+            "probe.network_dns.targets[0]",
+        ),
+        (
+            "[probe.network_dns]\ntargets = [\"192.168.1.1:0\"]\n",
+            "probe.network_dns.targets[0]",
+        ),
+    ] {
+        let errs = load_str(toml).unwrap_err();
+        assert!(errs.iter().any(|e| e.path == path), "{toml}: {errs:?}");
+    }
+
+    assert!(
+        load_str(
+            "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n\
+             [[alerts.rule]]\nname = \"slow\"\nwhen = \"dns_slow\"\nthreshold = 750\nto = [\"d\"]\n"
+        )
+        .is_ok()
+    );
+    let errs = load_str(
+        "[[alerts.destination]]\nname = \"d\"\ntype = \"webhook\"\nurl = \"https://example.com/hook\"\n\
+         [[alerts.rule]]\nname = \"slow\"\nwhen = \"dns_slow\"\nthreshold = 25\nto = [\"d\"]\n",
+    )
+    .unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.path == "alerts.rule[0].threshold"),
+        "{errs:?}"
+    );
+}

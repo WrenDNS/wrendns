@@ -118,6 +118,11 @@ pub(crate) async fn primary_router_networks(
                 dhcp_stop: n.dhcp_end.and_then(|s| s.parse().ok()),
                 domain: n.domain,
                 purpose: n.purpose,
+                dns_servers: n
+                    .dns_servers
+                    .into_iter()
+                    .filter_map(|s| s.parse().ok())
+                    .collect(),
             })
         })
         .collect();
@@ -284,6 +289,8 @@ enum Read {
     Health,
     /// REQ: OBS-020 — the peer's own probes (older peers don't know it).
     Probes,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — the peer's own network DNS server checks.
+    NetworkDnsChecks,
     /// REQ: OBS-030 — the peer's own exemplars (older peers don't know it).
     Exemplars {
         from_us: u64,
@@ -565,6 +572,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         Read::Anomalies { since_s } => serde_json::to_vec(&b.anomalies(since_s)),
         Read::Health => serde_json::to_vec(&b.health()),
         Read::Probes => serde_json::to_vec(&b.probes()),
+        Read::NetworkDnsChecks => serde_json::to_vec(&b.network_dns_checks()),
         Read::SloParts { q } => serde_json::to_vec(&b.slo_parts(&q)),
         Read::HeatmapKey { q } => serde_json::to_vec(&b.heatmap_key(&q).map_err(text)?),
         Read::HeatmapNetwork { q } => serde_json::to_vec(&b.heatmap_network(&q)),
@@ -3842,6 +3850,33 @@ impl Backend for Federated {
         };
         for (label, peer_rows) in
             self.everyone_labelled::<Vec<wrendns_api::model::ProbeResult>>(|| Read::Probes)
+        {
+            rows.extend(peer_rows.into_iter().map(|mut r| {
+                r.node = Some(label.clone());
+                r
+            }));
+        }
+        rows
+    }
+    // REQ: OBS-020 (T47.1, ADR-1161) — each node checks its own network DNS servers: every node's, labelled.
+    fn network_dns_checks(&self) -> Vec<wrendns_api::model::NetworkDnsCheck> {
+        let own = self.own_label();
+        let mut rows: Vec<_> = if self.with_me() {
+            self.local
+                .network_dns_checks()
+                .into_iter()
+                .map(|mut r| {
+                    r.node = Some(own.clone());
+                    r
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (label, peer_rows) in self
+            .everyone_labelled::<Vec<wrendns_api::model::NetworkDnsCheck>>(|| {
+                Read::NetworkDnsChecks
+            })
         {
             rows.extend(peer_rows.into_iter().map(|mut r| {
                 r.node = Some(label.clone());

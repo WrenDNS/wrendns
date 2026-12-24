@@ -1801,6 +1801,17 @@ pub enum AlertWhen {
     /// destination whatever the rules (a rule for it can only add destinations): it is how an admin
     /// learns of an update they did not make.
     UpdateAction,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server (router/DHCP gateway, DHCP DNS server,
+    /// or `[probe.network_dns] targets` entry) failed its external DNS check twice in a row (one
+    /// alert per node and server; `[probe.network_dns]`).
+    DnsDown,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server answered its external DNS check slower
+    /// than `slow_ms` (default 500 ms; or this rule's `threshold` in milliseconds, 50 to 10000)
+    /// twice in a row (one alert per node and server).
+    DnsSlow,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — a private network DNS server answered externally but failed
+    /// its local-name query twice in a row (one alert per node and server).
+    DnsLocal,
 }
 
 /// REQ: FLT-014 (T7.20) — one rewrite.
@@ -3259,6 +3270,11 @@ pub struct ProbeConfig {
     pub targets: Vec<SafeString>,
     /// A listener certificate expiring within this many days degrades the health level.
     pub cert_warn_days: u32,
+    /// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in active DNS checks of the network's DNS
+    /// servers (router/DHCP gateways, DHCP DNS servers, and configured targets). Omitted when at
+    /// defaults so older cluster members can still parse `[probe]`.
+    #[serde(default, skip_serializing_if = "NetworkDnsProbeConfig::is_default")]
+    pub network_dns: NetworkDnsProbeConfig,
 }
 
 impl Default for ProbeConfig {
@@ -3269,7 +3285,55 @@ impl Default for ProbeConfig {
             timeout_ms: 2000,
             targets: Vec::new(),
             cert_warn_days: 14,
+            network_dns: NetworkDnsProbeConfig::default(),
         }
+    }
+}
+
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in UDP checks of the network's DNS servers:
+/// each server gets an external `A` query (`external_name`), and private servers also get a
+/// local-name query (`local_name` or the first non-wildcard `[[record]]` `A`/`AAAA`). Off by
+/// default because queries go to DNS servers WrenDNS does not own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct NetworkDnsProbeConfig {
+    pub enabled: bool,
+    /// Seconds between rounds (5 to 3600).
+    pub interval_secs: u32,
+    /// How long one UDP query may take, in milliseconds (100 to 10000).
+    pub timeout_ms: u32,
+    /// External answer latency threshold in milliseconds (50 to 10000). Two consecutive slow
+    /// answers raise `dns_slow`.
+    pub slow_ms: u32,
+    /// External domain asked via UDP `A` on each server.
+    pub external_name: SafeString,
+    /// Optional local domain asked only on private/loopback/link-local/CGNAT/ULA servers. When
+    /// unset, derived from the alphabetically first non-wildcard `[[record]]` `A`/`AAAA` entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_name: Option<SafeString>,
+    /// Extra DNS servers to check (`IP` or `IP:port`, UDP, default port 53; at most 32).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<SafeString>,
+}
+
+impl Default for NetworkDnsProbeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_secs: 60,
+            timeout_ms: 2000,
+            slow_ms: 500,
+            external_name: SafeString::from("example.com"),
+            local_name: None,
+            targets: Vec::new(),
+        }
+    }
+}
+
+impl NetworkDnsProbeConfig {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

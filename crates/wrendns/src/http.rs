@@ -128,6 +128,8 @@ pub(crate) struct Sources {
     pub(crate) config_writes: tokio::sync::Mutex<()>,
     /// REQ: OBS-020 (T11.3) — the synthetic probes' latest results.
     pub(crate) probes: Arc<crate::probes::Probes>,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — opt-in network DNS server checks.
+    pub(crate) network_dns: Arc<crate::network_dns::NetworkDns>,
     /// REQ: OBS-018 (T11.5) — shadow lists' would-be blocks and over-blocking suspects.
     pub(crate) shadow: Arc<crate::shadow::Shadow>,
     /// REQ: OBS-017 (T11.6) — latency exemplars and the queries waiting to go out as traces.
@@ -1012,6 +1014,7 @@ pub(crate) fn render(src: &Sources) -> String {
     crate::drill::render(src, &mut w);
     render_slo(&mut w, &src.config.load().slo);
     render_probes(&mut w, &src.probes);
+    render_network_dns(&mut w, &src.network_dns);
     crate::watchdog::render(&mut w);
     render_filter_index(src, &mut w);
     render_listeners(&mut w, src);
@@ -1183,6 +1186,65 @@ fn render_probes(w: &mut PromWriter, probes: &crate::probes::Probes) {
                 at,
             );
         }
+    }
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers.
+fn render_network_dns(w: &mut PromWriter, checks: &crate::network_dns::NetworkDns) {
+    let results = checks.results();
+    if results.is_empty() {
+        return;
+    }
+    w.family(
+        "wrendns_network_dns_up",
+        "gauge",
+        "1 if the last external UDP check of a network DNS server returned NOERROR with an answer.",
+    );
+    for r in &results {
+        w.sample(
+            "wrendns_network_dns_up",
+            &[("server", r.server.as_str()), ("role", r.role.as_str())],
+            u8::from(r.ok),
+        );
+    }
+    w.family(
+        "wrendns_network_dns_duration_seconds",
+        "gauge",
+        "How long the last successful external check of a network DNS server took.",
+    );
+    for r in results.iter().filter(|r| r.ok) {
+        w.sample(
+            "wrendns_network_dns_duration_seconds",
+            &[("server", r.server.as_str()), ("role", r.role.as_str())],
+            r.latency_ms.unwrap_or(0.0) / 1000.0,
+        );
+    }
+    let local: Vec<_> = results.iter().filter(|r| r.local_ok.is_some()).collect();
+    if !local.is_empty() {
+        w.family(
+            "wrendns_network_dns_local_ok",
+            "gauge",
+            "1 if the last local-name check of a private network DNS server succeeded.",
+        );
+        for r in local {
+            w.sample(
+                "wrendns_network_dns_local_ok",
+                &[("server", r.server.as_str()), ("role", r.role.as_str())],
+                u8::from(r.local_ok.unwrap_or(false)),
+            );
+        }
+    }
+    w.family(
+        "wrendns_network_dns_failures_total",
+        "counter",
+        "External checks of a network DNS server that failed, since start.",
+    );
+    for r in &results {
+        w.sample(
+            "wrendns_network_dns_failures_total",
+            &[("server", r.server.as_str()), ("role", r.role.as_str())],
+            checks.failures_total(&r.server),
+        );
     }
 }
 

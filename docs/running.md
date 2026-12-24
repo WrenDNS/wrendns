@@ -3749,6 +3749,23 @@ targets = ["udp://10.50.5.112:53"]     # extra: by IP, e.g. a load balancer's ad
 - **Where:** **Settings → System → Listener checks**, `GET /api/v1/system/probes` (every node), the MCP tool `probe_status`, and `/metrics`: `wrendns_probe_success{target,proto}`, `wrendns_probe_duration_seconds`, `wrendns_probe_failures_total`, and `wrendns_listener_cert_expiry_timestamp_seconds{target}`.
 - **Cost:** a handful of queries a minute, from a background task. They count in `wrendns_queries_total` like any query, but stay out of the query log, the dashboard's top lists, device analytics, and event sinks. dnstap still sees them as client queries from loopback.
 
+#### Network DNS checks
+Opt-in checks of the *other* DNS servers on your network (off by default because queries leave WrenDNS for servers it does not own): router and WrenDNS DHCP gateways, DHCP-advertised DNS servers (UniFi `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true), and extra `IP` or `IP:port` entries under `[probe.network_dns] targets` (at most 32 extras, 64 deduplicated servers total):
+```toml
+[probe.network_dns]
+enabled = true
+interval_secs = 60
+timeout_ms = 2000
+slow_ms = 500
+external_name = "example.com"
+# local_name = "nas.home.arpa"   # optional; defaults to first static [[record]] A/AAAA
+# targets = ["192.168.1.1", "192.168.1.2:53"]
+```
+- **What's asked:** each round sends a UDP `A` query for `external_name` (must return `NOERROR` with at least 1 answer). To private, loopback, link-local, CGNAT (`100.64/10`), and IPv6 ULA servers only, it also sends a local-name lookup (`local_name`, or the alphabetically first non-wildcard `[[record]]` `A`/`AAAA` entry, verifying expected IPs when known). Local names are never sent to public IPs.
+- **Health isolation:** failures never degrade WrenDNS's own health level, `/readyz`, or staged rollouts.
+- **Alerts:** `dns_down` (2 consecutive external failures), `dns_slow` (2 consecutive external answers slower than `slow_ms`, or a rule's `threshold` in ms), and `dns_local` (2 consecutive local failures while external succeeds).
+- **Where:** **Settings → System → Network DNS checks**, `GET /api/v1/system/network-dns` (every node), the MCP tool `network_dns_status`, and `/metrics`: `wrendns_network_dns_up{server,role}`, `wrendns_network_dns_duration_seconds`, `wrendns_network_dns_local_ok`, and `wrendns_network_dns_failures_total`.
+
 ### Upstream truth checks
 Are your upstreams telling the truth? The **Upstreams** page's **Answer quality** card (and `GET /api/v1/analytics/upstream-checks`, the MCP tool `upstream_checks`) shows, per node and upstream since start:
 - **DNSSEC verdicts** on its answers, when `[dnssec] mode` validates: secure, unsigned, bogus, undecided. An upstream with bogus answers others don't have may be tampering, or broken.
@@ -4088,6 +4105,9 @@ Rules watch:
 | `plan_pending` | an AI agent's change waits for approval (`[agents] require_approval`) | plan |
 | `slo_burn` | a [service-level objective](#service-level-objectives) spends its error budget fast (14.4× over 1 hour and 5 minutes, or 6× over 6 hours and 30 minutes) | objective |
 | `probe_failing` | a [listener check](#listener-checks) (or an extra target) got no answer twice in a row, on any node | node and target |
+| `dns_down` | a [network DNS check](#network-dns-checks) failed its external lookup twice in a row, on any node | node and server |
+| `dns_slow` | a [network DNS check](#network-dns-checks) answered externally slower than `slow_ms` (default 500 ms, or `threshold` in ms, 50 to 10000) twice in a row | node and server |
+| `dns_local` | a private [network DNS check](#network-dns-checks) answered externally but failed its local-name lookup twice in a row | node and server |
 | `cert_expiring` | a DoT/DoH/DoQ listener's certificate expires within `threshold` days (default 14), on any node | node and listener |
 | `maintenance` | a node is in [maintenance](#taking-a-node-down-for-maintenance) (resolves when it leaves; use `for_secs = 0` to hear at once) | node |
 | `rollout_failed` | a [staged rollout](#rolling-a-change-out-in-stages)'s guard failed a version and pinned the cluster to the one before, with the reason | version |

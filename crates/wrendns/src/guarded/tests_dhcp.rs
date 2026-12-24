@@ -493,6 +493,7 @@ async fn ops_905_unreadable_gateway_policy() {
             dhcp_stop: None,
             domain: None,
             purpose: Some("corporate".to_owned()),
+            dns_servers: Vec::new(),
         }],
         &statuses,
         &["udm".to_owned()],

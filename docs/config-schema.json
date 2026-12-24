@@ -989,6 +989,21 @@
           "description": "REQ: API-910 (T43.6, ADR-1124 points 18 and 19, design 5.2) — the primary performed an\nupdate's start, Retry or Continue (the account, the node it was entered on, the kind of\nproof, the operation), or locked a node's forwarded proofs after too many failures (info;\nonce each, from the primary's audit log). The primary sends it through every alert\ndestination whatever the rules (a rule for it can only add destinations): it is how an admin\nlearns of an update they did not make.",
           "type": "string",
           "const": "update_action"
+        },
+        {
+          "description": "REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server (router/DHCP gateway, DHCP DNS server,\nor `[probe.network_dns] targets` entry) failed its external DNS check twice in a row (one\nalert per node and server; `[probe.network_dns]`).",
+          "type": "string",
+          "const": "dns_down"
+        },
+        {
+          "description": "REQ: OBS-020 (T47.1, ADR-1161) — a network DNS server answered its external DNS check slower\nthan `slow_ms` (default 500 ms; or this rule's `threshold` in milliseconds, 50 to 10000)\ntwice in a row (one alert per node and server).",
+          "type": "string",
+          "const": "dns_slow"
+        },
+        {
+          "description": "REQ: OBS-020 (T47.1, ADR-1161) — a private network DNS server answered externally but failed\nits local-name query twice in a row (one alert per node and server).",
+          "type": "string",
+          "const": "dns_local"
         }
       ]
     },
@@ -4296,6 +4311,60 @@
       },
       "additionalProperties": false
     },
+    "NetworkDnsProbeConfig": {
+      "description": "REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in UDP checks of the network's DNS servers:\neach server gets an external `A` query (`external_name`), and private servers also get a\nlocal-name query (`local_name` or the first non-wildcard `[[record]]` `A`/`AAAA`). Off by\ndefault because queries go to DNS servers WrenDNS does not own.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "external_name": {
+          "description": "External domain asked via UDP `A` on each server.",
+          "type": "string",
+          "default": "example.com",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "interval_secs": {
+          "description": "Seconds between rounds (5 to 3600).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "local_name": {
+          "description": "Optional local domain asked only on private/loopback/link-local/CGNAT/ULA servers. When\nunset, derived from the alphabetically first non-wildcard `[[record]]` `A`/`AAAA` entry.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "slow_ms": {
+          "description": "External answer latency threshold in milliseconds (50 to 10000). Two consecutive slow\nanswers raise `dns_slow`.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 500,
+          "minimum": 0
+        },
+        "targets": {
+          "description": "Extra DNS servers to check (`IP` or `IP:port`, UDP, default port 53; at most 32).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
+        "timeout_ms": {
+          "description": "How long one UDP query may take, in milliseconds (100 to 10000).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 2000,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "NodeConfig": {
       "type": "object",
       "properties": {
@@ -4695,6 +4764,10 @@
           "format": "uint32",
           "default": 30,
           "minimum": 0
+        },
+        "network_dns": {
+          "description": "REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — opt-in active DNS checks of the network's DNS\nservers (router/DHCP gateways, DHCP DNS servers, and configured targets). Omitted when at\ndefaults so older cluster members can still parse `[probe]`.",
+          "$ref": "#/$defs/NetworkDnsProbeConfig"
         },
         "targets": {
           "description": "Extra addresses to probe, by IP: `udp://10.50.5.112:53` (a load balancer's address),\n`tcp://…`, `tls://…:853`, `https://…:443/dns-query`, `h3://…`, `quic://…:853`.\nCertificates aren't verified (the listeners' own expiry is checked from their files).",

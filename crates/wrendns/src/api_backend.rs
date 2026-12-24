@@ -3427,6 +3427,11 @@ impl Backend for ApiBackend {
         self.src.probes.results()
     }
 
+    // REQ: OBS-020 (T47.1, ADR-1161)
+    fn network_dns_checks(&self) -> Vec<wrendns_api::model::NetworkDnsCheck> {
+        self.src.network_dns.results()
+    }
+
     // REQ: OBS-018 (ADR-109)
     fn shadow_lists(&self) -> Vec<wrendns_api::model::ShadowListStats> {
         self.src
@@ -4577,6 +4582,9 @@ impl Backend for ApiBackend {
                 used_percent,
                 outside_pool,
                 dhcp_pool: dhcp_pool_for(net, prefix, r),
+                dns_servers: r
+                    .map(|r| r.dns_servers.iter().map(ToString::to_string).collect())
+                    .unwrap_or_default(),
             }
         };
         let nets = self.src.pipeline.router_networks.load();
@@ -8748,6 +8756,21 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
             }
             None
         }
+        // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — non-default `[probe.network_dns]` is refused
+        // by older members; default is omitted from stored entries.
+        ManagedKind::Probe if w.body.is_some() => {
+            let body_non_default = w
+                .body
+                .as_ref()
+                .and_then(|b| b.get("network_dns"))
+                .is_some_and(|v| {
+                    !serde_json::from_value::<wrendns_config::NetworkDnsProbeConfig>(v.clone())
+                        .is_ok_and(|nd| nd.is_default())
+                });
+            let file_non_default = !src.file_config.load().probe.network_dns.is_default();
+            (body_non_default || file_non_default)
+                .then_some(wrendns_cluster::gate::Feature::NetworkDnsChecks)
+        }
         _ => None,
     };
     if let Some(feature) = gated_feature
@@ -9559,6 +9582,20 @@ pub(crate) fn plan_override(
                     .hint("Upgrade the member named, then save the list again. DNS is unaffected.")
             },
         )?;
+    }
+    // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — dns_down/dns_slow/dns_local alert rules wait
+    // until every cluster member announces `network_dns_checks`.
+    if w.kind == ManagedKind::AlertRule && body_in.is_some() {
+        crate::upgrade_gate::enforce_network_dns_checks(
+            src.cluster.as_deref(),
+            &before_cfg,
+            &merged,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+            )
+        })?;
     }
     let after = match w.kind {
         ManagedKind::Upstream => named_json(&merged.upstream, &name),

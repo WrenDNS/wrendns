@@ -731,7 +731,90 @@ fn observe(
                 .map(|d| (d.id.clone(), drill_text(&d)))
                 .collect()
         }
+        // REQ: OBS-020 (T47.1, ADR-1161) — opt-in checks of the network's DNS servers.
+        AlertWhen::DnsDown | AlertWhen::DnsSlow | AlertWhen::DnsLocal => {
+            observe_network_dns(&b.network_dns_checks(), rule, m)
+        }
     }
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — pure evaluator for `dns_down`, `dns_slow`, and `dns_local`
+/// over the federated network DNS checks. Never mixes `dns_down` with `dns_slow` or `dns_local`.
+pub(crate) fn observe_network_dns(
+    checks: &[wrendns_api::model::NetworkDnsCheck],
+    rule: &AlertRule,
+    m: &Paused,
+) -> Observed {
+    let mut out = Vec::new();
+    for c in checks {
+        let node = c.node.as_deref().unwrap_or("this node");
+        if m.label(node) {
+            continue;
+        }
+        let subject = format!("{node}|{}", c.server);
+        match rule.when {
+            AlertWhen::DnsDown => {
+                if c.consecutive_failures >= crate::network_dns::FAILING_AFTER {
+                    out.push((
+                        subject,
+                        format!(
+                            "network DNS server {} ({}) on {node} isn't answering {} ({} in a row: {})",
+                            c.server,
+                            c.role,
+                            c.external_name,
+                            c.consecutive_failures,
+                            c.error.as_deref().unwrap_or("no answer")
+                        ),
+                    ));
+                }
+            }
+            AlertWhen::DnsSlow => {
+                if !c.ok {
+                    continue;
+                }
+                let slow = if let Some(limit) = rule.threshold {
+                    c.latency_ms.is_some_and(|x| x > limit)
+                        && c.prev_latency_ms.is_some_and(|x| x > limit)
+                } else {
+                    c.consecutive_slow >= crate::network_dns::FAILING_AFTER
+                };
+                if slow {
+                    let ms = c.latency_ms.unwrap_or(0.0);
+                    let threshold_note = rule
+                        .threshold
+                        .map_or_else(String::new, |t| format!(" (threshold {t:.0} ms)"));
+                    out.push((
+                        subject,
+                        format!(
+                            "network DNS server {} ({}) on {node} answered {} slowly twice in a row ({ms:.0} ms){threshold_note}",
+                            c.server, c.role, c.external_name
+                        ),
+                    ));
+                }
+            }
+            AlertWhen::DnsLocal
+                if c.ok
+                    && c.local_skipped.is_none()
+                    && c.local_consecutive_failures >= crate::network_dns::FAILING_AFTER =>
+            {
+                let name = c.local_name.as_deref().unwrap_or("local name");
+                out.push((
+                    subject,
+                    format!(
+                        "network DNS server {} ({}) on {node} failed local lookup for {name} ({} in a row: {})",
+                        c.server,
+                        c.role,
+                        c.local_consecutive_failures,
+                        c.local_error
+                            .as_deref()
+                            .unwrap_or("wrong or missing answer")
+                    ),
+                ));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// REQ: CLU-014 — a drill report in one sentence (the `drill_report` alert).

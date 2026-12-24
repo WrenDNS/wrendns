@@ -948,6 +948,7 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             "/api/v1/system/info"
             | "/api/v1/system/health"
             | "/api/v1/system/probes"
+            | "/api/v1/system/network-dns"
             | "/api/v1/cluster"
             | "/api/v1/cluster/compare"
             | "/api/v1/cluster/rollout"

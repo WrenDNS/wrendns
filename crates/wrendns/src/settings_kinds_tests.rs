@@ -693,3 +693,57 @@ async fn dns_014_access_write_waits_for_every_members_build() {
     let _ = new.stop.send(true);
     crate::upgrade_gate::forget_held();
 }
+
+/// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — a cluster member without `network_dns_checks` blocks
+/// non-default `[probe.network_dns]` settings and `dns_down`/`dns_slow`/`dns_local` alert rules,
+/// while allowing routine default `[probe]` saves (omitting `network_dns`).
+#[tokio::test]
+async fn clu_010_t47_1_network_dns_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::NetworkDnsChecks)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+
+    // Routine [probe] save with default network_dns succeeds and omits network_dns.
+    let (s, _, v) = h
+        .call("PUT", PROBE, Some(&json!({ "interval_secs": 45 })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let stored = h.auth.state().managed("probe").unwrap();
+    let row: serde_json::Value = serde_json::from_str(&stored[0].body).unwrap();
+    assert!(row.get("network_dns").is_none(), "{row}");
+
+    // Non-default [probe.network_dns] is refused with upgrade_required.
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            PROBE,
+            Some(&json!({ "interval_secs": 45, "network_dns": { "enabled": true } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "upgrade_required", "{v}");
+
+    // Each new alert condition is refused with upgrade_required.
+    for when in ["dns_down", "dns_slow", "dns_local"] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                &format!("/api/v1/alerts/rules/{when}"),
+                Some(&json!({ "when": when, "to": ["hook"] })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{when}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{when}: {v}");
+    }
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}

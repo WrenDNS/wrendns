@@ -96,6 +96,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         allowed: ArcSwap::from_pointee(Vec::new()),
         dnstap_started: ArcSwapOption::empty(),
         probes: Arc::default(),
+        network_dns: Arc::default(),
         shadow: Arc::new(crate::shadow::Shadow::new(0, 0)),
         traces: Arc::default(),
         discovery: Arc::default(),

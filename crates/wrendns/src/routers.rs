@@ -85,6 +85,10 @@ pub(crate) struct Network {
     /// The router's own word for it (UniFi: `corporate`, `guest`, `vlan-only`...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) purpose: Option<String>,
+    /// REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers the router hands out on this network
+    /// (UniFi: `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled == true`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) dns_servers: Vec<Ipv4Addr>,
 }
 
 /// The address is in the network `net/prefix`.
@@ -446,6 +450,36 @@ pub(crate) fn unifi_networks_checked(v: &Value, router: &str) -> (Vec<Network>, 
                     _ => unreadable = true,
                 }
             }
+            let dns_servers = if n
+                .get("dhcpd_dns_enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let mut dns: Vec<Ipv4Addr> = Vec::new();
+                let mut push_ip = |s: &str| {
+                    if let Ok(ip) = s.trim().parse::<Ipv4Addr>()
+                        && !ip.is_unspecified()
+                        && !ip.is_multicast()
+                        && !ip.is_broadcast()
+                        && !dns.contains(&ip)
+                    {
+                        dns.push(ip);
+                    }
+                };
+                for k in ["dhcpd_dns_1", "dhcpd_dns_2", "dhcpd_dns_3", "dhcpd_dns_4"] {
+                    if let Some(s) = n.get(k).and_then(Value::as_str) {
+                        push_ip(s);
+                    }
+                }
+                if let Some(list) = n.get("dhcpd_dnss").and_then(Value::as_array) {
+                    for s in list.iter().filter_map(Value::as_str) {
+                        push_ip(s);
+                    }
+                }
+                dns
+            } else {
+                Vec::new()
+            };
             Some(Network {
                 router: router.to_owned(),
                 name: first_name(n, &["name"]).unwrap_or_else(|| format!("{subnet}/{prefix}")),
@@ -457,6 +491,7 @@ pub(crate) fn unifi_networks_checked(v: &Value, router: &str) -> (Vec<Network>, 
                 dhcp_stop,
                 domain: first_str(n, &["domain_name"]),
                 purpose,
+                dns_servers,
             })
         })
         .collect();
@@ -2395,6 +2430,44 @@ mod tests {
             assert_eq!(l.router.as_deref(), Some("udm"));
             assert!(l.offline);
         }
+    }
+
+    // REQ: OBS-020 (T47.1, ADR-1161) — UniFi `rest/networkconf` extracts `dhcpd_dns_1..4` and
+    // `dhcpd_dnss` only when `dhcpd_dns_enabled` is true, deduplicated and filtering invalid IPs.
+    #[test]
+    fn obs_020_t47_1_unifi_networks_extracts_dhcpd_dns() {
+        let v = serde_json::json!({
+            "data": [
+                {
+                    "name": "LAN",
+                    "purpose": "corporate",
+                    "ip_subnet": "192.168.1.1/24",
+                    "dhcpd_dns_enabled": true,
+                    "dhcpd_dns_1": "192.168.1.10",
+                    "dhcpd_dns_2": "0.0.0.0",
+                    "dhcpd_dns_3": "224.0.0.1",
+                    "dhcpd_dns_4": "192.168.1.10",
+                    "dhcpd_dnss": ["192.168.1.11", "not-an-ip", "255.255.255.255", "192.168.1.11"]
+                },
+                {
+                    "name": "Guest",
+                    "purpose": "guest",
+                    "ip_subnet": "192.168.2.1/24",
+                    "dhcpd_dns_enabled": false,
+                    "dhcpd_dns_1": "192.168.2.10"
+                }
+            ]
+        });
+        let nets = unifi_networks(&v, "udm");
+        assert_eq!(nets.len(), 2);
+        assert_eq!(
+            nets[0].dns_servers,
+            vec![
+                Ipv4Addr::new(192, 168, 1, 10),
+                Ipv4Addr::new(192, 168, 1, 11)
+            ]
+        );
+        assert_eq!(nets[1].dns_servers, [] as [Ipv4Addr; 0]);
     }
 }
 

@@ -1756,6 +1756,18 @@
         {
           "name": "drill_report",
           "line": "a failover drill's report is ready, scheduled or started by hand; once per drill, saying who followed, who was stuck and the coverage."
+        },
+        {
+          "name": "dns_down",
+          "line": "a network DNS server check failed its external query twice in a row (one alert per node and server; opt-in under [probe.network_dns])."
+        },
+        {
+          "name": "dns_slow",
+          "line": "a network DNS server answered its external query slower than slow_ms (default 500 ms, or threshold in ms, 50 to 10000) twice in a row."
+        },
+        {
+          "name": "dns_local",
+          "line": "a private network DNS server answered externally but failed its local-name lookup twice in a row."
         }
       ]
     },
@@ -1837,6 +1849,16 @@
       "when": "Devices say DNS is broken but the dashboard looks fine: a listener can be bound and still not answer (a stuck TLS handshake, a firewall, a load balancer in front). Add the load balancer's address under [probe] targets to check the path devices really use.",
       "example": "tls://127.0.0.1:853 answers in 1.8 ms, certificate expires in 9 days: the health icon turns amber so you renew it before Android's Private DNS stops working.",
       "caution": "Probes connect by IP, so they don't check the certificate's name; the expiry is read from the certificate file. A listener with PROXY protocol on is skipped (probes don't send the header). Their interval, timeout, extra targets and certificate warning are set under “Change the listener checks” on this page (operators).",
+      "docs": "listener-checks"
+    },
+    {
+      "id": "network-dns-checks",
+      "title": "Network DNS checks",
+      "term": "Network DNS server checks",
+      "summary": "Opt-in checks of the other DNS servers on your network: router and WrenDNS DHCP gateways, DHCP-advertised DNS servers, and any IP or IP:port addresses you add under [probe.network_dns] targets. Each round sends a timed external UDP A query (example.com by default) and, only to private, loopback, link-local, CGNAT, or IPv6 ULA addresses, a local-name lookup (your configured local_name or the first static [[record]] A/AAAA entry).",
+      "when": "Devices on a VLAN lose DNS or local name resolution because a router forwarder or secondary resolver went down, slowed down, or stopped answering internal names.",
+      "example": "192.168.1.1:53 answers example.com in 12 ms, but returns NXDOMAIN for nas.home.arpa twice in a row: dns_local fires while WrenDNS stays healthy.",
+      "caution": "Off by default because queries go to servers WrenDNS does not own. Local names are never sent to public IPs, and failures never degrade WrenDNS's own health or /readyz. Enable it under Listener checks → Change the listener checks, or in [probe.network_dns].",
       "docs": "listener-checks"
     },
     {

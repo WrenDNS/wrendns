@@ -1257,6 +1257,13 @@ fn alerts(cfg: &Config, r: &mut Report<'_>) {
             {
                 r.err(format!("{p}.threshold"), "seconds from 15 to 86400");
             }
+        } else if x.when == crate::schema::AlertWhen::DnsSlow {
+            // REQ: OBS-020 (T47.1, ADR-1161) — external answer latency in milliseconds.
+            if let Some(t) = x.threshold
+                && !(50.0..=10_000.0).contains(&t)
+            {
+                r.err(format!("{p}.threshold"), "milliseconds from 50 to 10000");
+            }
         } else if let Some(t) = x.threshold
             && !(0.0..=100.0).contains(&t)
         {
@@ -1339,6 +1346,81 @@ fn probes(cfg: &Config, r: &mut Report<'_>) {
     if !(1..=365).contains(&p.cert_warn_days) {
         r.err("probe.cert_warn_days", "from 1 to 365 days");
     }
+    // REQ: OBS-020 (T47.1, ADR-1161) — active checks of the network's DNS servers.
+    let n = &p.network_dns;
+    if !(5..=3600).contains(&n.interval_secs) {
+        r.err("probe.network_dns.interval_secs", "from 5 to 3600 seconds");
+    }
+    if !(100..=10_000).contains(&n.timeout_ms) {
+        r.err(
+            "probe.network_dns.timeout_ms",
+            "from 100 to 10000 milliseconds",
+        );
+    }
+    if n.timeout_ms / 1000 >= n.interval_secs {
+        r.err("probe.network_dns.timeout_ms", "shorter than interval_secs");
+    }
+    if !(50..=10_000).contains(&n.slow_ms) {
+        r.err("probe.network_dns.slow_ms", "from 50 to 10000 milliseconds");
+    }
+    if !valid_dns_name(&n.external_name) {
+        r.err("probe.network_dns.external_name", "use a valid DNS name");
+    }
+    if let Some(local) = &n.local_name
+        && !local.trim().is_empty()
+        && !valid_dns_name(local)
+    {
+        r.err("probe.network_dns.local_name", "use a valid DNS name");
+    }
+    if n.targets.len() > 32 {
+        r.err("probe.network_dns.targets", "at most 32 extra servers");
+    }
+    for (i, t) in n.targets.iter().enumerate() {
+        if let Err(why) = network_dns_target(t) {
+            r.err(format!("probe.network_dns.targets[{i}]"), why);
+        }
+    }
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — parses an `IP` or `IP:port` target for `[probe.network_dns]`.
+/// Bare IPs default to port 53. Rejects URLs, credentials, hostnames, port 0, unspecified, and
+/// multicast addresses.
+pub fn network_dns_target(t: &str) -> Result<std::net::SocketAddr, &'static str> {
+    let s = t.trim();
+    if s.is_empty() || s.contains("://") || s.contains('@') || s.contains('/') {
+        return Err("use an IP address or IP:port, e.g. 192.168.1.1 or 192.168.1.1:53");
+    }
+    let addr = if let Ok(sa) = s.parse::<std::net::SocketAddr>() {
+        sa
+    } else if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+        std::net::SocketAddr::new(ip, 53)
+    } else {
+        return Err("use an IP address or IP:port, e.g. 192.168.1.1 or [fd00::1]:53");
+    };
+    if addr.port() == 0 {
+        return Err("port must be from 1 to 65535");
+    }
+    if addr.ip().is_unspecified() || addr.ip().is_multicast() {
+        return Err("unspecified and multicast addresses cannot be checked");
+    }
+    Ok(addr)
+}
+
+/// REQ: OBS-020 (T47.1, ADR-1161) — ASCII DNS name check (non-empty, `<= 253` bytes, labels
+/// `1..=63` chars in `[A-Za-z0-9_-]` without leading or trailing hyphen).
+fn valid_dns_name(s: &str) -> bool {
+    let name = s.trim().trim_end_matches('.');
+    if name.is_empty() || name.len() > 253 {
+        return false;
+    }
+    name.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
 }
 
 // REQ: OBS-016 (T11.1) — objectives below 100% (a 100% target leaves no budget to burn), a

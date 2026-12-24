@@ -788,6 +788,18 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("probes".into(), "/api/v1/system/probes".into())]),
         },
+        // REQ: OBS-020 (T47.1, ADR-1161)
+        Tool {
+            name: "network_dns_status",
+            description: "Read-only. Are the network's DNS servers answering? When [probe.network_dns] is on, each node checks the DNS servers routers and WrenDNS DHCP hand out, gateways, and configured targets with an external UDP A query and (for private addresses only) a local-name query: per server, external status, latency, consecutive failures and slow answers, and local-name check status. Use it when devices on the LAN fail to resolve external or local names through another DNS server.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| {
+                Ok(vec![(
+                    "networkDns".into(),
+                    "/api/v1/system/network-dns".into(),
+                )])
+            },
+        },
         // REQ: OBS-033 (ADR-133)
         Tool {
             name: "list_annotations",

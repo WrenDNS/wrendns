@@ -6840,6 +6840,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/network-dns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Active DNS checks of the network's DNS servers (OBS-020, T47.1, ADR-1161).
+         * @description When `[probe.network_dns] enabled = true`, each node checks every DNS server routers and
+         *     WrenDNS DHCP hand out, each gateway, and any configured `[probe.network_dns] targets` entry
+         *     with an external UDP `A` query (`external_name`, default `example.com`) and, for private,
+         *     loopback, link-local, CGNAT, or ULA addresses only, a local-name query (`local_name` or the
+         *     first non-wildcard `[[record]]` `A`/`AAAA`). Two consecutive external failures raise
+         *     `dns_down`; two slow external answers raise `dns_slow`; two local failures while external
+         *     succeeds raise `dns_local`. Failures never degrade WrenDNS's own health or `/readyz`.
+         */
+        get: operations["system_network_dns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/notices/{id}/dismiss": {
         parameters: {
             query?: never;
@@ -14526,6 +14552,81 @@ export interface components {
             missingNodes?: string[];
         };
         /** @description A list wrapper used by every collection endpoint. */
+        Items_NetworkDnsCheck: {
+            items: {
+                /** Format: int64 */
+                checkedUnixSeconds: number;
+                /**
+                 * Format: int32
+                 * @description Consecutive external check failures (2 or more raise `dns_down`).
+                 */
+                consecutiveFailures: number;
+                /**
+                 * Format: int32
+                 * @description Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).
+                 */
+                consecutiveSlow: number;
+                /** @description Why the external check failed. */
+                error?: string | null;
+                /**
+                 * @description The external domain asked.
+                 * @example example.com
+                 */
+                externalName: string;
+                /**
+                 * Format: int64
+                 * @description When the external check last succeeded, and when it was last run (Unix seconds).
+                 */
+                lastOkUnixSeconds?: number | null;
+                /**
+                 * Format: double
+                 * @description External check round-trip time in milliseconds.
+                 */
+                latencyMs?: number | null;
+                /**
+                 * Format: int32
+                 * @description Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).
+                 */
+                localConsecutiveFailures: number;
+                /** @description Why the local-name check failed. */
+                localError?: string | null;
+                /**
+                 * Format: double
+                 * @description Local-name check round-trip time in milliseconds.
+                 */
+                localLatencyMs?: number | null;
+                /** @description The local name asked (absent when no local name is configured or derived from `[[record]]`). */
+                localName?: string | null;
+                /** @description Whether the last local-name check succeeded (`None` when skipped). */
+                localOk?: boolean | null;
+                /** @description Why the local-name check was skipped (e.g. public server address or no local name). */
+                localSkipped?: string | null;
+                /** @description Router or DHCP pool names that advertised this server (at most 8). */
+                networks?: string[];
+                /** @description The node that ran the check (cluster nodes only). */
+                node?: string | null;
+                /** @description Whether the last external check returned `NOERROR` with at least 1 answer record. */
+                ok: boolean;
+                /**
+                 * Format: double
+                 * @description Previous round's external check round-trip time in milliseconds (if the previous round succeeded).
+                 */
+                prevLatencyMs?: number | null;
+                /**
+                 * @description Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).
+                 * @example gateway
+                 */
+                role: string;
+                /**
+                 * @description The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).
+                 * @example 192.168.1.1:53
+                 */
+                server: string;
+            }[];
+            /** @description Cluster nodes that couldn't be read, for federated reads (CLU-002). */
+            missingNodes?: string[];
+        };
+        /** @description A list wrapper used by every collection endpoint. */
         Items_NetworkInfo: {
             items: {
                 /**
@@ -14543,6 +14644,11 @@ export interface components {
                 dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
                 /** @description The DHCP pool, when the router serves DHCP on it. */
                 dhcpStart?: string | null;
+                /**
+                 * @description REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi
+                 *     `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true).
+                 */
+                dnsServers?: string[];
                 /** @description The domain the router hands out on it. */
                 domain?: string | null;
                 gateway?: string | null;
@@ -16145,6 +16251,81 @@ export interface components {
             total: number;
         };
         /**
+         * @description REQ: OBS-020 (T47.1, ADR-1161) — one network DNS server check: a router/DHCP gateway, DHCP DNS
+         *     server, or `[probe.network_dns] targets` entry tested with an external UDP `A` query and (for
+         *     private/loopback/link-local/CGNAT/ULA addresses only) a local-name query.
+         */
+        NetworkDnsCheck: {
+            /** Format: int64 */
+            checkedUnixSeconds: number;
+            /**
+             * Format: int32
+             * @description Consecutive external check failures (2 or more raise `dns_down`).
+             */
+            consecutiveFailures: number;
+            /**
+             * Format: int32
+             * @description Consecutive external checks slower than `[probe.network_dns] slow_ms` (2 or more raise `dns_slow`).
+             */
+            consecutiveSlow: number;
+            /** @description Why the external check failed. */
+            error?: string | null;
+            /**
+             * @description The external domain asked.
+             * @example example.com
+             */
+            externalName: string;
+            /**
+             * Format: int64
+             * @description When the external check last succeeded, and when it was last run (Unix seconds).
+             */
+            lastOkUnixSeconds?: number | null;
+            /**
+             * Format: double
+             * @description External check round-trip time in milliseconds.
+             */
+            latencyMs?: number | null;
+            /**
+             * Format: int32
+             * @description Consecutive local-name check failures (2 or more raise `dns_local` when external succeeds).
+             */
+            localConsecutiveFailures: number;
+            /** @description Why the local-name check failed. */
+            localError?: string | null;
+            /**
+             * Format: double
+             * @description Local-name check round-trip time in milliseconds.
+             */
+            localLatencyMs?: number | null;
+            /** @description The local name asked (absent when no local name is configured or derived from `[[record]]`). */
+            localName?: string | null;
+            /** @description Whether the last local-name check succeeded (`None` when skipped). */
+            localOk?: boolean | null;
+            /** @description Why the local-name check was skipped (e.g. public server address or no local name). */
+            localSkipped?: string | null;
+            /** @description Router or DHCP pool names that advertised this server (at most 8). */
+            networks?: string[];
+            /** @description The node that ran the check (cluster nodes only). */
+            node?: string | null;
+            /** @description Whether the last external check returned `NOERROR` with at least 1 answer record. */
+            ok: boolean;
+            /**
+             * Format: double
+             * @description Previous round's external check round-trip time in milliseconds (if the previous round succeeded).
+             */
+            prevLatencyMs?: number | null;
+            /**
+             * @description Where the server came from (`gateway`, `dhcp_dns`, `gateway, dhcp_dns`, `configured`, ...).
+             * @example gateway
+             */
+            role: string;
+            /**
+             * @description The server socket address (`192.168.1.1:53`, `[fd00::1]:53`).
+             * @example 192.168.1.1:53
+             */
+            server: string;
+        };
+        /**
          * @description `GET /api/v1/map/health`: counts by health, what is red or yellow and why, and the busiest
          *     flows. Device names are left out at privacy level 2 and above (they are not in the map then).
          */
@@ -16183,6 +16364,11 @@ export interface components {
             dhcpPool?: components["schemas"]["NetworkDhcpPool"] | null;
             /** @description The DHCP pool, when the router serves DHCP on it. */
             dhcpStart?: string | null;
+            /**
+             * @description REQ: OBS-020 (T47.1, ADR-1161) — DHCP DNS servers reported for this network (UniFi
+             *     `dhcpd_dns_1`..`4` / `dhcpd_dnss` when `dhcpd_dns_enabled` is true).
+             */
+            dnsServers?: string[];
             /** @description The domain the router hands out on it. */
             domain?: string | null;
             gateway?: string | null;
@@ -35459,6 +35645,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SystemInfo"];
+                };
+            };
+        };
+    };
+    system_network_dns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Every network DNS server check, by node. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Items_NetworkDnsCheck"];
                 };
             };
         };

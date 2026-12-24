@@ -57,12 +57,20 @@ export const TUNING: Record<TuningKey, TuningSpec> = {
     noun: 'listener checks',
     role: 'operator',
     summary: 'Change the listener checks',
-    describe: (d) =>
-      `Every ${num(d.interval_secs)} s, timeout ${num(d.timeout_ms)} ms${d.enabled === false ? ' (off)' : ''}.`,
-    validate: (v) =>
-      given(v.timeout_ms) && given(v.interval_secs) && Math.floor(Number(v.timeout_ms) / 1000) >= Number(v.interval_secs)
-        ? 'The timeout must be shorter than the interval: the timeout in whole seconds must be below the interval in seconds.'
-        : null,
+    describe: (d) => {
+      const nd = d.network_dns as Record<string, unknown> | undefined;
+      const extra = nd?.enabled ? ` Network DNS checks on (every ${num(nd.interval_secs ?? 60)} s).` : '';
+      return `Every ${num(d.interval_secs)} s, timeout ${num(d.timeout_ms)} ms${d.enabled === false ? ' (off)' : ''}.${extra}`;
+    },
+    validate: (v) => {
+      if (given(v.timeout_ms) && given(v.interval_secs) && Math.floor(Number(v.timeout_ms) / 1000) >= Number(v.interval_secs))
+        return 'The timeout must be shorter than the interval: the timeout in whole seconds must be below the interval in seconds.';
+      const ndTimeout = v['network_dns.timeout_ms'];
+      const ndInterval = v['network_dns.interval_secs'];
+      if (given(ndTimeout) && given(ndInterval) && Math.floor(Number(ndTimeout) / 1000) >= Number(ndInterval))
+        return 'Network DNS timeout must be shorter than its interval.';
+      return null;
+    },
   },
   upstream_check: {
     kind: 'upstream_check',
