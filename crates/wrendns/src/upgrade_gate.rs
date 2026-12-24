@@ -303,6 +303,35 @@ pub(crate) fn enforce_network_dns_checks(
     enforce(cluster, Feature::NetworkDnsChecks)
 }
 
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — whether any configured SNMP agent opts into a
+/// milestone B health table (`if_counters`, `etherlike`, `host_resources`, `entity_sensor`).
+pub(crate) fn uses_snmp_health_tables(cfg: &wrendns_config::Config) -> bool {
+    cfg.discovery
+        .snmp_agents
+        .iter()
+        .any(|a| a.tables.iter().any(|t| t.is_health_table()))
+}
+
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — `Ok` unless `after` adds or modifies an SNMP agent
+/// carrying a health table not identically present in `before` while a cluster member does not
+/// announce `snmp_health_tables`. Removing health tables is always allowed.
+pub(crate) fn enforce_snmp_health_tables(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .discovery
+        .snmp_agents
+        .iter()
+        .filter(|a| a.tables.iter().any(|t| t.is_health_table()))
+        .any(|a| !before.discovery.snmp_agents.iter().any(|b| b == a));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::SnmpHealthTables)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
 /// them its configuration uses.

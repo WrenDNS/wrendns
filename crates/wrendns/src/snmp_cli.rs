@@ -25,13 +25,21 @@ use wrendns_snmp::secret::SecretValue;
 use wrendns_snmp::usm::{AuthProto, PrivProto, UsmUser};
 use wrendns_snmp::walk::{self, Bulk, Limits, Pacer, Stop, SystemPacer, WalkError};
 
-/// The tables `--table` names (ADR-908 "Infrastructure polling").
+/// The tables `--table` names (ADR-908 "Infrastructure polling", ADR-1131 point 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Table {
     Arp,
     Ifmib,
     Bridge,
     Lldp,
+    #[value(name = "if_counters")]
+    IfCounters,
+    #[value(name = "etherlike")]
+    Etherlike,
+    #[value(name = "host_resources")]
+    HostResources,
+    #[value(name = "entity_sensor")]
+    EntitySensor,
 }
 
 impl Table {
@@ -54,6 +62,31 @@ impl Table {
             ],
             // lldpRemTable.
             Self::Lldp => &[&["1.0.8802.1.1.2.1.4.1"]],
+            // ifHCInOctets/ifHCOutOctets, else ifInOctets/ifOutOctets, plus ifInErrors/ifOutErrors.
+            Self::IfCounters => &[
+                &["1.3.6.1.2.1.31.1.1.1.6", "1.3.6.1.2.1.2.2.1.10"],
+                &["1.3.6.1.2.1.31.1.1.1.10", "1.3.6.1.2.1.2.2.1.16"],
+                &["1.3.6.1.2.1.2.2.1.14"],
+                &["1.3.6.1.2.1.2.2.1.20"],
+            ],
+            // dot3StatsDuplexStatus.
+            Self::Etherlike => &[&["1.3.6.1.2.1.10.7.2.1.19"]],
+            // hrProcessorLoad, hrStorageTable.
+            Self::HostResources => &[
+                &["1.3.6.1.2.1.25.3.3.1.2"],
+                &["1.3.6.1.2.1.25.2.3.1.2"],
+                &["1.3.6.1.2.1.25.2.3.1.4"],
+                &["1.3.6.1.2.1.25.2.3.1.5"],
+                &["1.3.6.1.2.1.25.2.3.1.6"],
+            ],
+            // entPhySensorTable (type, scale, precision, value, operStatus).
+            Self::EntitySensor => &[
+                &["1.3.6.1.2.1.99.1.1.1.1"],
+                &["1.3.6.1.2.1.99.1.1.1.2"],
+                &["1.3.6.1.2.1.99.1.1.1.3"],
+                &["1.3.6.1.2.1.99.1.1.1.4"],
+                &["1.3.6.1.2.1.99.1.1.1.5"],
+            ],
         }
     }
 }

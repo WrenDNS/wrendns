@@ -1294,6 +1294,7 @@ fn dsc_918_t38_11_filled_with_feed_off_and_empty_with_discovery_off() {
             oper: Some("up"),
             speed_mbps: Some(1_000),
             full_duplex: Some(true),
+            ..HealthPortSample::default()
         }],
         at,
     );
@@ -1351,6 +1352,7 @@ fn dsc_918_t38_11_live_route_level_1_hashing_and_level_2_3_refusal() {
             cpu_pct: Some(5.0),
             mem_pct: Some(30.0),
             temp_c: Some(41.0),
+            ..HealthDeviceSample::default()
         }],
         &[
             HealthPortSample {
@@ -1359,6 +1361,7 @@ fn dsc_918_t38_11_live_route_level_1_hashing_and_level_2_3_refusal() {
                 oper: Some("up"),
                 speed_mbps: Some(1_000),
                 full_duplex: Some(true),
+                ..HealthPortSample::default()
             },
             HealthPortSample {
                 device_id: "device".to_owned(),
@@ -1366,6 +1369,7 @@ fn dsc_918_t38_11_live_route_level_1_hashing_and_level_2_3_refusal() {
                 oper: Some("down"),
                 speed_mbps: Some(100),
                 full_duplex: Some(false),
+                ..HealthPortSample::default()
             },
         ],
         at,

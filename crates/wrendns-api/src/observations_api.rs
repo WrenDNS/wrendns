@@ -245,6 +245,9 @@ pub struct LiveDeviceHealth {
     /// Memory utilisation percentage when reported by the device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_pct: Option<f32>,
+    /// Storage utilisation percentage (highest volume) when reported by the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_pct: Option<f32>,
     /// Temperature in degrees Celsius when reported by the device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_c: Option<f32>,
@@ -252,7 +255,7 @@ pub struct LiveDeviceHealth {
 
 /// REQ: DSC-918, DSC-004 (T38.11; ADR-1131 points 2 and 11) — one port's latest state and 1-hour
 /// state-change count from the node's in-memory health store.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LivePortHealth {
     /// The source's label (`privacy::source_label`: configured names are hashed at level 1).
     pub source: String,
@@ -281,6 +284,9 @@ pub struct LivePortHealth {
     /// Transmit error count (populated by milestone B counter reads).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tx_errors: Option<u64>,
+    /// Power over Ethernet draw in watts when reported by the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poe_watts: Option<f32>,
     /// Operational state changes observed in the last 3,600 seconds (capped at 16).
     pub state_changes_1h: u16,
     /// True when `state_changes_1h >= 3`.
@@ -1017,6 +1023,7 @@ mod tests {
                 offline: false,
                 cpu_pct: Some(12.5),
                 mem_pct: Some(40.0),
+                storage_pct: Some(55.2),
                 temp_c: Some(48.0),
             }],
             ports: vec![LivePortHealth {
@@ -1030,6 +1037,7 @@ mod tests {
                 tx_bps: None,
                 rx_errors: None,
                 tx_errors: None,
+                poe_watts: Some(4.5),
                 state_changes_1h: 3,
                 flapping: true,
                 last_seen_unix: 1_700_000_000,

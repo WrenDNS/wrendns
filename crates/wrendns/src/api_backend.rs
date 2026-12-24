@@ -8711,6 +8711,33 @@ fn plan_settings(
     })
 }
 
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — whether a discovery settings body opts into any
+/// milestone B SNMP health table.
+fn discovery_body_uses_health_tables(body: &serde_json::Value) -> bool {
+    body.get("snmp_agent")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|agents| {
+            agents.iter().any(|agent| {
+                agent
+                    .get("tables")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|tables| {
+                        tables.iter().any(|t| {
+                            matches!(
+                                t.as_str(),
+                                Some(
+                                    "if_counters"
+                                        | "etherlike"
+                                        | "host_resources"
+                                        | "entity_sensor"
+                                )
+                            )
+                        })
+                    })
+            })
+        })
+}
+
 /// REQ: DNS-014 (T27.14h, DSC-908) - the first write of the allowed networks waits until every
 /// member's build announces the `access` kind (a feature, not a version number). A DELETE is
 /// never held. Dry runs too, so the answer is the same.
@@ -8808,6 +8835,16 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
             let file_non_default = !src.file_config.load().probe.network_dns.is_default();
             (body_non_default || file_non_default)
                 .then_some(wrendns_cluster::gate::Feature::NetworkDnsChecks)
+        }
+        // REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — opt-in SNMP health tables are refused by
+        // older members; default tables (`arp`, `ifmib`, `bridge`, `lldp`) stay ungated.
+        ManagedKind::Discovery if w.body.is_some() => {
+            let body_uses = w
+                .body
+                .as_ref()
+                .is_some_and(discovery_body_uses_health_tables);
+            let file_uses = crate::upgrade_gate::uses_snmp_health_tables(&src.file_config.load());
+            (body_uses || file_uses).then_some(wrendns_cluster::gate::Feature::SnmpHealthTables)
         }
         _ => None,
     };

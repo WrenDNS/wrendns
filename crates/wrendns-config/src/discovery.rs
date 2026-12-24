@@ -164,9 +164,9 @@ fn default_tables() -> Vec<SnmpTable> {
     ]
 }
 
-/// REQ: DSC-004 — a table group an agent may be polled for (ADR-908 "Tables").
+/// REQ: DSC-004 — a table group an agent may be polled for (ADR-908 "Tables", ADR-1131 point 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum SnmpTable {
     /// `ipNetToPhysicalTable`, else `ipNetToMediaTable`.
     Arp,
@@ -176,6 +176,14 @@ pub enum SnmpTable {
     Bridge,
     /// The LLDP remote table.
     Lldp,
+    /// Opt-in (T45.1): IF-MIB interface octet and error counters (64-bit, else 32-bit).
+    IfCounters,
+    /// Opt-in (T45.1): EtherLike-MIB duplex status (`dot3StatsDuplexStatus`).
+    Etherlike,
+    /// Opt-in (T45.1): HOST-RESOURCES-MIB CPU load and RAM/storage utilisation.
+    HostResources,
+    /// Opt-in (T45.1): ENTITY-SENSOR-MIB temperature readings.
+    EntitySensor,
 }
 
 impl SnmpTable {
@@ -186,7 +194,19 @@ impl SnmpTable {
             Self::Ifmib => "ifmib",
             Self::Bridge => "bridge",
             Self::Lldp => "lldp",
+            Self::IfCounters => "if_counters",
+            Self::Etherlike => "etherlike",
+            Self::HostResources => "host_resources",
+            Self::EntitySensor => "entity_sensor",
         }
+    }
+
+    /// REQ: DSC-004, CLU-010 (T45.1) — true for the opt-in milestone B health tables.
+    pub const fn is_health_table(self) -> bool {
+        matches!(
+            self,
+            Self::IfCounters | Self::Etherlike | Self::HostResources | Self::EntitySensor
+        )
     }
 }
 
@@ -784,6 +804,80 @@ unifi_all_users_within_hours = 8760
 "
             )
             .is_ok()
+        );
+    }
+
+    /// REQ: DSC-004, CLU-010 (T45.1) — health tables are opt-in (absent from defaults), round-trip
+    /// through TOML/JSON, and unknown names are refused.
+    #[test]
+    fn dsc_004_t45_1_opt_in_health_tables() {
+        let defaults = default_tables();
+        assert_eq!(
+            defaults,
+            vec![
+                SnmpTable::Arp,
+                SnmpTable::Ifmib,
+                SnmpTable::Bridge,
+                SnmpTable::Lldp,
+            ]
+        );
+        assert!(defaults.iter().all(|t| !t.is_health_table()));
+        let cfg = load(
+            "[discovery]
+[[discovery.snmp_credential]]
+name = \"c\"
+community_file = \"/run/secrets/c\"
+[[discovery.snmp_agent]]
+name = \"sw\"
+address = \"10.0.0.2\"
+credential = \"c\"
+tables = [\"arp\", \"ifmib\", \"if_counters\", \"etherlike\", \"host_resources\", \"entity_sensor\"]
+",
+        )
+        .unwrap();
+        let tables = &cfg.discovery.snmp_agents[0].tables;
+        assert_eq!(
+            tables,
+            &vec![
+                SnmpTable::Arp,
+                SnmpTable::Ifmib,
+                SnmpTable::IfCounters,
+                SnmpTable::Etherlike,
+                SnmpTable::HostResources,
+                SnmpTable::EntitySensor,
+            ]
+        );
+        for t in [
+            SnmpTable::IfCounters,
+            SnmpTable::Etherlike,
+            SnmpTable::HostResources,
+            SnmpTable::EntitySensor,
+        ] {
+            assert!(t.is_health_table());
+        }
+        assert_eq!(SnmpTable::IfCounters.name(), "if_counters");
+        assert_eq!(SnmpTable::Etherlike.name(), "etherlike");
+        assert_eq!(SnmpTable::HostResources.name(), "host_resources");
+        assert_eq!(SnmpTable::EntitySensor.name(), "entity_sensor");
+        let text = toml::to_string(&cfg.discovery).unwrap();
+        assert_eq!(
+            toml::from_str::<DiscoveryConfig>(&text).unwrap(),
+            cfg.discovery
+        );
+        assert!(
+            load(
+                "[discovery]
+[[discovery.snmp_credential]]
+name = \"c\"
+community_file = \"/run/secrets/c\"
+[[discovery.snmp_agent]]
+name = \"sw\"
+address = \"10.0.0.2\"
+credential = \"c\"
+tables = [\"bogus_mib\"]
+"
+            )
+            .is_err()
         );
     }
 }

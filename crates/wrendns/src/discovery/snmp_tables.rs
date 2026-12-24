@@ -34,6 +34,8 @@ pub(crate) const UPLINK_MAC_LIMIT: usize = 8;
 pub(crate) const MAX_IFACES: usize = 2_048;
 /// ENTITY-MIB rows kept per poll (REQ: DSC-918, DSC-920, T31.9d).
 pub(crate) const MAX_ENTITIES: usize = 2_048;
+/// Health rows kept per poll for CPU, storage, and temperature tables (REQ: DSC-004, T45.1).
+pub(crate) const MAX_HEALTH_ROWS: usize = 256;
 /// LLDP neighbours kept per bridge or LLDP port (ADR-908: at most 4 per port).
 pub(crate) const MAX_LLDP_PER_PORT: usize = 4;
 /// RFC 6933 `IANAPhysicalClass` values used for serial ranking (T31.9d).
@@ -42,6 +44,14 @@ const ENTITY_CLASS_MODULE: u8 = 9;
 const ENTITY_CLASS_STACK: u8 = 11;
 /// Maximum parent hops when walking `entPhysicalContainedIn` (cycle guard).
 const ENTITY_PARENT_MAX_HOPS: usize = 32;
+
+/// REQ: DSC-004 (T45.1) — classified `hrStorageType` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HrStorageKind {
+    Ram,
+    Disk,
+}
 
 /// A MAC address on the wire: `aa:bb:cc:dd:ee:ff`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -166,6 +176,32 @@ pub(crate) enum Row {
     /// REQ: DSC-918, DSC-920 (T31.9d) — `lldpLocChassisId` when `lldpLocChassisIdSubtype == 4`
     /// (`macAddress`) and the 6 octets are a unicast MAC.
     LldpLocChassis { mac: Mac },
+    /// REQ: DSC-004 (T45.1) — IF-MIB octet and error counters (64-bit HC, else 32-bit fallback).
+    IfCounter {
+        index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_octets: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out_octets: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_errors: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out_errors: Option<u64>,
+    },
+    /// REQ: DSC-004 (T45.1) — `dot3StatsDuplexStatus` (`false` = halfDuplex, `true` = fullDuplex).
+    IfDuplex { index: u32, full_duplex: bool },
+    /// REQ: DSC-004 (T45.1) — `hrProcessorLoad` (0..=100).
+    HrCpu { index: u32, load_pct: u8 },
+    /// REQ: DSC-004 (T45.1) — `hrStorageTable` row classified as RAM or disk/flash (omits free text).
+    HrStorage {
+        index: u32,
+        kind: HrStorageKind,
+        alloc_units: u32,
+        size: u32,
+        used: u32,
+    },
+    /// REQ: DSC-004 (T45.1) — `entPhySensorTable` Celsius reading scaled to millidegrees.
+    SensorTemp { index: u32, millic: i32 },
 }
 
 /// One alternative of a table part (ADR-908 "Tables": the first alternative that answers is used).
@@ -184,6 +220,12 @@ pub(crate) enum AltId {
     LldpLoc,
     EntityPhysical,
     LldpLocChassis,
+    IfXCounter,
+    IfCounter32,
+    EtherlikeDuplex,
+    HrProcessor,
+    HrStorage,
+    EntitySensor,
 }
 
 impl AltId {
@@ -203,6 +245,12 @@ impl AltId {
             Self::LldpLoc => "lldpLocPortTable",
             Self::EntityPhysical => "entPhysicalTable",
             Self::LldpLocChassis => "lldpLocChassisId",
+            Self::IfXCounter => "ifXTableCounters",
+            Self::IfCounter32 => "ifTableCounters",
+            Self::EtherlikeDuplex => "dot3StatsTable",
+            Self::HrProcessor => "hrProcessorTable",
+            Self::HrStorage => "hrStorageTable",
+            Self::EntitySensor => "entPhySensorTable",
         }
     }
 
@@ -263,11 +311,45 @@ impl AltId {
             ],
             // lldpLocChassisIdSubtype, lldpLocChassisId (scalars, .0; T31.9d).
             Self::LldpLocChassis => &["1.0.8802.1.1.2.1.3.1", "1.0.8802.1.1.2.1.3.2"],
+            // ifHCInOctets, ifHCOutOctets, ifInErrors, ifOutErrors (T45.1).
+            Self::IfXCounter => &[
+                "1.3.6.1.2.1.31.1.1.1.6",
+                "1.3.6.1.2.1.31.1.1.1.10",
+                "1.3.6.1.2.1.2.2.1.14",
+                "1.3.6.1.2.1.2.2.1.20",
+            ],
+            // ifInOctets, ifOutOctets, ifInErrors, ifOutErrors (32-bit fallback, T45.1).
+            Self::IfCounter32 => &[
+                "1.3.6.1.2.1.2.2.1.10",
+                "1.3.6.1.2.1.2.2.1.16",
+                "1.3.6.1.2.1.2.2.1.14",
+                "1.3.6.1.2.1.2.2.1.20",
+            ],
+            // dot3StatsDuplexStatus (T45.1).
+            Self::EtherlikeDuplex => &["1.3.6.1.2.1.10.7.2.1.19"],
+            // hrProcessorLoad (T45.1).
+            Self::HrProcessor => &["1.3.6.1.2.1.25.3.3.1.2"],
+            // hrStorageType, hrStorageAllocationUnits, hrStorageSize, hrStorageUsed (T45.1).
+            // Free-text hrStorageDescr is intentionally omitted.
+            Self::HrStorage => &[
+                "1.3.6.1.2.1.25.2.3.1.2",
+                "1.3.6.1.2.1.25.2.3.1.4",
+                "1.3.6.1.2.1.25.2.3.1.5",
+                "1.3.6.1.2.1.25.2.3.1.6",
+            ],
+            // entPhySensorType, Scale, Precision, Value, OperStatus (T45.1).
+            Self::EntitySensor => &[
+                "1.3.6.1.2.1.99.1.1.1.1",
+                "1.3.6.1.2.1.99.1.1.1.2",
+                "1.3.6.1.2.1.99.1.1.1.3",
+                "1.3.6.1.2.1.99.1.1.1.4",
+                "1.3.6.1.2.1.99.1.1.1.5",
+            ],
         }
     }
 }
 
-pub(crate) const ALL_ALTS: [AltId; 13] = [
+pub(crate) const ALL_ALTS: [AltId; 19] = [
     AltId::ArpPhysical,
     AltId::ArpMedia,
     AltId::IfTable,
@@ -281,6 +363,12 @@ pub(crate) const ALL_ALTS: [AltId; 13] = [
     AltId::LldpLoc,
     AltId::EntityPhysical,
     AltId::LldpLocChassis,
+    AltId::IfXCounter,
+    AltId::IfCounter32,
+    AltId::EtherlikeDuplex,
+    AltId::HrProcessor,
+    AltId::HrStorage,
+    AltId::EntitySensor,
 ];
 
 /// One part of a table group: its alternatives, tried in order.
@@ -343,6 +431,31 @@ pub(crate) const PARTS: &[PartDef] = &[
         table: SnmpTable::Lldp,
         part: "local_chassis",
         alts: &[AltId::LldpLocChassis],
+    },
+    PartDef {
+        table: SnmpTable::IfCounters,
+        part: "counters",
+        alts: &[AltId::IfXCounter, AltId::IfCounter32],
+    },
+    PartDef {
+        table: SnmpTable::Etherlike,
+        part: "duplex",
+        alts: &[AltId::EtherlikeDuplex],
+    },
+    PartDef {
+        table: SnmpTable::HostResources,
+        part: "cpu",
+        alts: &[AltId::HrProcessor],
+    },
+    PartDef {
+        table: SnmpTable::HostResources,
+        part: "storage",
+        alts: &[AltId::HrStorage],
+    },
+    PartDef {
+        table: SnmpTable::EntitySensor,
+        part: "sensors",
+        alts: &[AltId::EntitySensor],
     },
 ];
 
@@ -476,7 +589,343 @@ pub(crate) fn parse(alt: AltId, walks: &[Vec<VarBind>]) -> Parsed {
         AltId::LldpLoc => parse_lldp_loc(col(0), col(1)),
         AltId::EntityPhysical => parse_entity(col(0), col(1), col(2), col(3)),
         AltId::LldpLocChassis => parse_lldp_loc_chassis(col(0), col(1)),
+        AltId::IfXCounter | AltId::IfCounter32 => parse_if_counters(alt, walks),
+        AltId::EtherlikeDuplex => parse_etherlike_duplex(col(0)),
+        AltId::HrProcessor => parse_hr_processor(col(0)),
+        AltId::HrStorage => parse_hr_storage(walks),
+        AltId::EntitySensor => parse_entity_sensor(walks),
     }
+}
+
+/// Reads an unsigned counter from Counter64, Counter32, Gauge32, or a non-negative Integer.
+fn counter_u64(v: &Value) -> Option<u64> {
+    match v {
+        Value::Counter64(n) => Some(*n),
+        Value::Counter32(n) | Value::Gauge32(n) => Some(u64::from(*n)),
+        Value::Integer(i) => u64::try_from(*i).ok(),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct CounterBuilder {
+    in_octets: Option<u64>,
+    out_octets: Option<u64>,
+    in_errors: Option<u64>,
+    out_errors: Option<u64>,
+}
+
+/// REQ: DSC-004 (T45.1) — IF-MIB octet and error counters (64-bit `ifXTableCounters` or 32-bit
+/// `ifTableCounters` fallback), capped at [`MAX_IFACES`].
+fn parse_if_counters(alt: AltId, walks: &[Vec<VarBind>]) -> Parsed {
+    let mut out = Parsed::default();
+    let cols = alt.columns();
+    let empty: Vec<VarBind> = Vec::new();
+    let walk = |i: usize| walks.get(i).unwrap_or(&empty);
+    let root_of = |i: usize| cols.get(i).and_then(|t| root(t));
+    let mut by: BTreeMap<u32, CounterBuilder> = BTreeMap::new();
+    for col_idx in 0..4usize {
+        let Some(r) = root_of(col_idx) else {
+            continue;
+        };
+        for vb in walk(col_idx) {
+            let Some([idx]) = suffix(&vb.oid, &r) else {
+                out.skipped = out.skipped.saturating_add(1);
+                continue;
+            };
+            let Some(val) = counter_u64(&vb.value) else {
+                out.skipped = out.skipped.saturating_add(1);
+                continue;
+            };
+            if by.len() >= MAX_IFACES && !by.contains_key(idx) {
+                out.skipped = out.skipped.saturating_add(1);
+                continue;
+            }
+            let b = by.entry(*idx).or_default();
+            match col_idx {
+                0 => b.in_octets = Some(val),
+                1 => b.out_octets = Some(val),
+                2 => b.in_errors = Some(val),
+                3 => b.out_errors = Some(val),
+                _ => {}
+            }
+        }
+    }
+    for (index, b) in by {
+        out.rows.push(Row::IfCounter {
+            index,
+            in_octets: b.in_octets,
+            out_octets: b.out_octets,
+            in_errors: b.in_errors,
+            out_errors: b.out_errors,
+        });
+    }
+    out
+}
+
+/// REQ: DSC-004 (T45.1) — `dot3StatsDuplexStatus`: 2 = halfDuplex (`false`), 3 = fullDuplex
+/// (`true`); 1 (`unknown`) and out-of-range values are skipped.
+fn parse_etherlike_duplex(duplex: &[VarBind]) -> Parsed {
+    let mut out = Parsed::default();
+    let Some(r) = AltId::EtherlikeDuplex
+        .columns()
+        .first()
+        .and_then(|t| root(t))
+    else {
+        return out;
+    };
+    let mut by: BTreeMap<u32, bool> = BTreeMap::new();
+    for vb in duplex {
+        let Some([idx]) = suffix(&vb.oid, &r) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        let full_duplex = match int(&vb.value) {
+            Some(2) => false,
+            Some(3) => true,
+            _ => {
+                out.skipped = out.skipped.saturating_add(1);
+                continue;
+            }
+        };
+        if by.len() >= MAX_IFACES && !by.contains_key(idx) {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        }
+        by.insert(*idx, full_duplex);
+    }
+    for (index, full_duplex) in by {
+        out.rows.push(Row::IfDuplex { index, full_duplex });
+    }
+    out
+}
+
+/// REQ: DSC-004 (T45.1) — `hrProcessorLoad`: accepts integer values 0..=100, capped at
+/// [`MAX_HEALTH_ROWS`].
+fn parse_hr_processor(loads: &[VarBind]) -> Parsed {
+    let mut out = Parsed::default();
+    let Some(r) = AltId::HrProcessor.columns().first().and_then(|t| root(t)) else {
+        return out;
+    };
+    let mut by: BTreeMap<u32, u8> = BTreeMap::new();
+    for vb in loads {
+        let Some([idx]) = suffix(&vb.oid, &r) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        let Some(pct) = int(&vb.value)
+            .filter(|v| (0..=100).contains(v))
+            .and_then(|v| u8::try_from(v).ok())
+        else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        if by.len() >= MAX_HEALTH_ROWS && !by.contains_key(idx) {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        }
+        by.insert(*idx, pct);
+    }
+    for (index, load_pct) in by {
+        out.rows.push(Row::HrCpu { index, load_pct });
+    }
+    out
+}
+
+#[derive(Default)]
+struct HrStorageBuilder {
+    kind: Option<HrStorageKind>,
+    alloc_units: Option<u32>,
+    size: Option<u32>,
+    used: Option<u32>,
+}
+
+/// REQ: DSC-004 (T45.1) — `hrStorageTable`: classifies `hrStorageRam` (`...25.2.1.2`) as RAM and
+/// `hrStorageFixedDisk` (`...25.2.1.4`) / `hrStorageFlashMemory` (`...25.2.1.9`) as disk.
+/// Omits free-text `hrStorageDescr`.
+fn parse_hr_storage(walks: &[Vec<VarBind>]) -> Parsed {
+    const OID_RAM: &str = "1.3.6.1.2.1.25.2.1.2";
+    const OID_FIXED_DISK: &str = "1.3.6.1.2.1.25.2.1.4";
+    const OID_FLASH: &str = "1.3.6.1.2.1.25.2.1.9";
+    let mut out = Parsed::default();
+    let cols = AltId::HrStorage.columns();
+    let empty: Vec<VarBind> = Vec::new();
+    let walk = |i: usize| walks.get(i).unwrap_or(&empty);
+    let root_of = |i: usize| cols.get(i).and_then(|t| root(t));
+    let (Some(r_type), Some(r_alloc), Some(r_size), Some(r_used)) =
+        (root_of(0), root_of(1), root_of(2), root_of(3))
+    else {
+        return out;
+    };
+    let (Some(oid_ram), Some(oid_disk), Some(oid_flash)) =
+        (root(OID_RAM), root(OID_FIXED_DISK), root(OID_FLASH))
+    else {
+        return out;
+    };
+    let mut by: BTreeMap<u32, HrStorageBuilder> = BTreeMap::new();
+    for vb in walk(0) {
+        let Some([idx]) = suffix(&vb.oid, &r_type) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        let kind = match &vb.value {
+            Value::Oid(o) if *o == oid_ram => Some(HrStorageKind::Ram),
+            Value::Oid(o) if *o == oid_disk || *o == oid_flash => Some(HrStorageKind::Disk),
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+        if by.len() >= MAX_HEALTH_ROWS && !by.contains_key(idx) {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        }
+        by.entry(*idx).or_default().kind = Some(kind);
+    }
+    for vb in walk(1) {
+        if let Some([idx]) = suffix(&vb.oid, &r_alloc)
+            && let Some(b) = by.get_mut(idx)
+            && let Some(v) = int(&vb.value).and_then(u32_of).filter(|v| *v > 0)
+        {
+            b.alloc_units = Some(v);
+        }
+    }
+    for vb in walk(2) {
+        if let Some([idx]) = suffix(&vb.oid, &r_size)
+            && let Some(b) = by.get_mut(idx)
+            && let Some(v) = int(&vb.value).and_then(u32_of).filter(|v| *v > 0)
+        {
+            b.size = Some(v);
+        }
+    }
+    for vb in walk(3) {
+        if let Some([idx]) = suffix(&vb.oid, &r_used)
+            && let Some(b) = by.get_mut(idx)
+            && let Some(v) = int(&vb.value).and_then(u32_of)
+        {
+            b.used = Some(v);
+        }
+    }
+    for (index, b) in by {
+        if let (Some(kind), Some(alloc_units), Some(size), Some(used)) =
+            (b.kind, b.alloc_units, b.size, b.used)
+        {
+            out.rows.push(Row::HrStorage {
+                index,
+                kind,
+                alloc_units,
+                size,
+                used: used.min(size),
+            });
+        } else {
+            out.skipped = out.skipped.saturating_add(1);
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct SensorBuilder {
+    sensor_type: Option<i64>,
+    scale: Option<i64>,
+    precision: Option<i64>,
+    value: Option<i64>,
+    oper_status: Option<i64>,
+}
+
+/// REQ: DSC-004 (T45.1) — `entPhySensorTable`: keeps Celsius (`8`) sensors whose `operStatus` is
+/// `ok` (`1`, or absent), converts `value * 10^(3*(scale - 9) - precision + 3)` to millidegrees,
+/// and keeps finite values in `-50.0..=200.0` °C.
+#[allow(clippy::cast_possible_truncation)] // clamped to -50_000.0..=200_000.0 before rounding to i32
+fn parse_entity_sensor(walks: &[Vec<VarBind>]) -> Parsed {
+    let mut out = Parsed::default();
+    let cols = AltId::EntitySensor.columns();
+    let empty: Vec<VarBind> = Vec::new();
+    let walk = |i: usize| walks.get(i).unwrap_or(&empty);
+    let root_of = |i: usize| cols.get(i).and_then(|t| root(t));
+    let (Some(r_type), Some(r_scale), Some(r_prec), Some(r_val), Some(r_oper)) =
+        (root_of(0), root_of(1), root_of(2), root_of(3), root_of(4))
+    else {
+        return out;
+    };
+    let mut by: BTreeMap<u32, SensorBuilder> = BTreeMap::new();
+    for vb in walk(0) {
+        let Some([idx]) = suffix(&vb.oid, &r_type) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        let Some(st) = int(&vb.value) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        if st != 8 {
+            continue;
+        }
+        if by.len() >= MAX_HEALTH_ROWS && !by.contains_key(idx) {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        }
+        by.entry(*idx).or_default().sensor_type = Some(st);
+    }
+    for (col_idx, col_root) in [(1usize, r_scale), (2, r_prec), (3, r_val), (4, r_oper)] {
+        for vb in walk(col_idx) {
+            if let Some([idx]) = suffix(&vb.oid, &col_root)
+                && let Some(b) = by.get_mut(idx)
+                && let Some(v) = int(&vb.value)
+            {
+                match col_idx {
+                    1 => b.scale = Some(v),
+                    2 => b.precision = Some(v),
+                    3 => b.value = Some(v),
+                    4 => b.oper_status = Some(v),
+                    _ => {}
+                }
+            }
+        }
+    }
+    for (index, b) in by {
+        if b.sensor_type != Some(8) || b.oper_status.is_some_and(|s| s != 1) {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        }
+        let scale = b.scale.unwrap_or(9);
+        let precision = b.precision.unwrap_or(0);
+        let Some(raw_val) = b.value else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        if !(1..=17).contains(&scale)
+            || !(-8..=9).contains(&precision)
+            || !(-1_000_000_000..=1_000_000_000).contains(&raw_val)
+        {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        }
+        let Some(exp) = scale
+            .checked_sub(9)
+            .and_then(|s| s.checked_mul(3))
+            .and_then(|s| s.checked_sub(precision))
+            .and_then(|s| s.checked_add(3))
+            .and_then(|e| i32::try_from(e).ok())
+        else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        let Ok(val_i32) = i32::try_from(raw_val) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        let mc = f64::from(val_i32) * 10f64.powi(exp);
+        if !mc.is_finite() || !(-50_000.0..=200_000.0).contains(&mc) {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        }
+        out.rows.push(Row::SensorTemp {
+            index,
+            millic: mc.round() as i32,
+        });
+    }
+    out
 }
 
 /// `ipNetToPhysicalTable`: index ifIndex, address type, address length, address. Type 1 with four
@@ -1765,27 +2214,9 @@ pub(crate) fn interpret(rows: &[Row], cx: &Context<'_>) -> Outcome {
         out.counts.fdb_located = out.counts.fdb_located.saturating_add(1);
     }
 
-    // REQ: DSC-918, DSC-004 (T38.11) — health samples are always collected while discovery is on,
-    // regardless of `[cmdb_feed] enabled` (`cx.collect_topology`).
-    out.health
-        .devices
-        .push(super::health_store::HealthDeviceSample {
-            device_id: "device".to_owned(),
-            cpu_pct: None,
-            mem_pct: None,
-            temp_c: None,
-        });
-    for (&idx, meta) in &ifaces {
-        out.health
-            .ports
-            .push(super::health_store::HealthPortSample {
-                device_id: "device".to_owned(),
-                port_id: format!("if{idx}"),
-                oper: meta.oper.and_then(oper_word),
-                speed_mbps: meta.speed_mbps,
-                full_duplex: None,
-            });
-    }
+    // REQ: DSC-918, DSC-004 (T38.11, T45.1) — health samples are always collected while discovery is
+    // on, regardless of `[cmdb_feed] enabled` (`cx.collect_topology`).
+    out.health = collect_snmp_health(rows, &ifaces);
 
     if cx.collect_topology {
         let mut dev_macs: Vec<[u8; 6]> = out.own_macs.iter().map(|m| m.0).collect();
@@ -1905,6 +2336,111 @@ pub(crate) fn interpret(rows: &[Row], cx: &Context<'_>) -> Outcome {
         out.topology = Some(facts);
     }
     out
+}
+
+/// REQ: DSC-918, DSC-004 (T38.11, T45.1) — aggregates device and port health samples from SNMP
+/// rows (IF-MIB counters, `EtherLike` duplex, HOST-RESOURCES CPU/RAM/storage, ENTITY-SENSOR temps).
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn collect_snmp_health(rows: &[Row], ifaces: &BTreeMap<u32, IfaceMeta<'_>>) -> SnmpHealthBatch {
+    type CounterQuad = (Option<u64>, Option<u64>, Option<u64>, Option<u64>);
+    let mut cpu_sum: u64 = 0;
+    let mut cpu_count: u64 = 0;
+    let mut ram_used: u128 = 0;
+    let mut ram_size: u128 = 0;
+    let mut disk_max_pct: Option<f64> = None;
+    let mut temp_max_millic: Option<i32> = None;
+    let mut duplexes: BTreeMap<u32, bool> = BTreeMap::new();
+    let mut counters: BTreeMap<u32, CounterQuad> = BTreeMap::new();
+    for r in rows {
+        match r {
+            Row::HrCpu { load_pct, .. } => {
+                cpu_sum = cpu_sum.saturating_add(u64::from(*load_pct));
+                cpu_count = cpu_count.saturating_add(1);
+            }
+            Row::HrStorage {
+                kind,
+                alloc_units,
+                size,
+                used,
+                ..
+            } => {
+                let unit = u128::from(*alloc_units);
+                let sz = u128::from(*size);
+                let us = u128::from((*used).min(*size));
+                match kind {
+                    HrStorageKind::Ram => {
+                        ram_used = ram_used.saturating_add(us.saturating_mul(unit));
+                        ram_size = ram_size.saturating_add(sz.saturating_mul(unit));
+                    }
+                    HrStorageKind::Disk if sz > 0 => {
+                        let pct = (us as f64 / sz as f64) * 100.0;
+                        if pct.is_finite() {
+                            disk_max_pct = Some(disk_max_pct.map_or(pct, |cur| cur.max(pct)));
+                        }
+                    }
+                    HrStorageKind::Disk => {}
+                }
+            }
+            Row::SensorTemp { millic, .. } => {
+                temp_max_millic = Some(temp_max_millic.map_or(*millic, |cur| cur.max(*millic)));
+            }
+            Row::IfDuplex { index, full_duplex } => {
+                duplexes.insert(*index, *full_duplex);
+            }
+            Row::IfCounter {
+                index,
+                in_octets,
+                out_octets,
+                in_errors,
+                out_errors,
+            } => {
+                counters.insert(*index, (*in_octets, *out_octets, *in_errors, *out_errors));
+            }
+            _ => {}
+        }
+    }
+    let round1 = |v: f64| ((v * 10.0).round() / 10.0) as f32;
+    let cpu_pct = (cpu_count > 0).then(|| round1(cpu_sum as f64 / cpu_count as f64));
+    let mem_pct = (ram_size > 0).then(|| round1((ram_used as f64 / ram_size as f64) * 100.0));
+    let storage_pct = disk_max_pct.map(round1);
+    let temp_c = temp_max_millic.map(|mc| round1(f64::from(mc) / 1000.0));
+
+    let mut port_ids: BTreeSet<u32> = BTreeSet::new();
+    port_ids.extend(ifaces.keys().copied());
+    port_ids.extend(duplexes.keys().copied());
+    port_ids.extend(counters.keys().copied());
+
+    let mut ports = Vec::with_capacity(port_ids.len());
+    for idx in port_ids {
+        let meta = ifaces.get(&idx);
+        let full_duplex = duplexes.get(&idx).copied();
+        let (rx_octets, tx_octets, rx_errors, tx_errors) = counters
+            .get(&idx)
+            .copied()
+            .unwrap_or((None, None, None, None));
+        ports.push(super::health_store::HealthPortSample {
+            device_id: "device".to_owned(),
+            port_id: format!("if{idx}"),
+            oper: meta.and_then(|m| m.oper).and_then(oper_word),
+            speed_mbps: meta.and_then(|m| m.speed_mbps),
+            full_duplex,
+            rx_octets,
+            tx_octets,
+            rx_errors,
+            tx_errors,
+            poe_cw: None,
+        });
+    }
+    SnmpHealthBatch {
+        devices: vec![super::health_store::HealthDeviceSample {
+            device_id: "device".to_owned(),
+            cpu_pct,
+            mem_pct,
+            storage_pct,
+            temp_c,
+        }],
+        ports,
+    }
 }
 
 #[cfg(test)]

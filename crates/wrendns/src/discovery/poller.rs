@@ -527,16 +527,20 @@ fn view_of(name: &str, s: &AgentState) -> DiscoveryAgent {
             let main = parts_of(*t).next();
             let state = match (&s.caps, main) {
                 (Some(rec), Some(m)) => {
-                    if rec
-                        .cap
-                        .choices
-                        .iter()
-                        .any(|c| c.part == m.part && c.alt.is_some())
-                    {
-                        "answered"
+                    let answered = if *t == SnmpTable::HostResources {
+                        parts_of(*t).any(|p| {
+                            rec.cap
+                                .choices
+                                .iter()
+                                .any(|c| c.part == p.part && c.alt.is_some())
+                        })
                     } else {
-                        "unanswered"
-                    }
+                        rec.cap
+                            .choices
+                            .iter()
+                            .any(|c| c.part == m.part && c.alt.is_some())
+                    };
+                    if answered { "answered" } else { "unanswered" }
                 }
                 _ => "unprobed",
             };

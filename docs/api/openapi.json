@@ -43443,6 +43443,14 @@
             "type": "string",
             "description": "The source's label (`privacy::source_label`: configured names are hashed at level 1)."
           },
+          "storage_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Storage utilisation percentage (highest volume) when reported by the device."
+          },
           "temp_c": {
             "type": [
               "number",
@@ -43492,6 +43500,14 @@
               "null"
             ],
             "description": "Operational state word (`up`, `down`, ...), if reported."
+          },
+          "poe_watts": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "float",
+            "description": "Power over Ethernet draw in watts when reported by the device."
           },
           "port_id": {
             "type": "string",

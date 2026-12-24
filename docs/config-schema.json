@@ -5910,7 +5910,7 @@
       ]
     },
     "SnmpTable": {
-      "description": "REQ: DSC-004 — a table group an agent may be polled for (ADR-908 \"Tables\").",
+      "description": "REQ: DSC-004 — a table group an agent may be polled for (ADR-908 \"Tables\", ADR-1131 point 12).",
       "oneOf": [
         {
           "description": "`ipNetToPhysicalTable`, else `ipNetToMediaTable`.",
@@ -5931,6 +5931,26 @@
           "description": "The LLDP remote table.",
           "type": "string",
           "const": "lldp"
+        },
+        {
+          "description": "Opt-in (T45.1): IF-MIB interface octet and error counters (64-bit, else 32-bit).",
+          "type": "string",
+          "const": "if_counters"
+        },
+        {
+          "description": "Opt-in (T45.1): EtherLike-MIB duplex status (`dot3StatsDuplexStatus`).",
+          "type": "string",
+          "const": "etherlike"
+        },
+        {
+          "description": "Opt-in (T45.1): HOST-RESOURCES-MIB CPU load and RAM/storage utilisation.",
+          "type": "string",
+          "const": "host_resources"
+        },
+        {
+          "description": "Opt-in (T45.1): ENTITY-SENSOR-MIB temperature readings.",
+          "type": "string",
+          "const": "entity_sensor"
         }
       ]
     },

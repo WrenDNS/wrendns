@@ -884,3 +884,73 @@ fn dsc_009_status_is_empty_without_reads() {
     let none: Vec<DiscoveryRead> = Vec::new();
     assert_eq!(**reader.input.status.load(), none);
 }
+
+/// REQ: DSC-004 (T45.1) — UniFi `stat/device` extracts storage, temperatures, port counters,
+/// errors, and `PoE` draw from the already-fetched answer (no new HTTP request) and computes rates.
+#[test]
+fn dsc_004_t45_1_unifi_stat_device_health_counters_poe_storage_temp() {
+    use super::super::health_store::HealthStore;
+    use crate::cmdb::model::SourceId;
+
+    let make_body = |rx: u64, tx: u64, rx_err: u64, tx_err: u64| {
+        json!({
+            "data": [{
+                "_id": "sw-id-1",
+                "mac": "70:a7:41:00:00:01",
+                "name": "USW-Pro",
+                "type": "usw",
+                "system-stats": { "cpu": "14.5", "mem": "42.0", "storage": "12.0" },
+                "storage": [
+                    { "size": 1000, "used": 200 },
+                    { "size": 1000, "used": 635 }
+                ],
+                "temperatures": [
+                    { "value": 41.0 },
+                    { "value": 54.5 }
+                ],
+                "port_table": [
+                    {
+                        "port_idx": 1,
+                        "up": true,
+                        "speed": 1000,
+                        "full_duplex": true,
+                        "rx_bytes": rx,
+                        "tx_bytes": tx,
+                        "rx_errors": rx_err,
+                        "tx_errors": tx_err,
+                        "poe_enable": true,
+                        "poe_power": "7.25"
+                    },
+                    {
+                        "port_idx": 2,
+                        "up": false,
+                        "speed": 100,
+                        "full_duplex": false,
+                        "poe_power": "0.00"
+                    }
+                ]
+            }]
+        })
+    };
+    let store = HealthStore::default();
+    let src = SourceId::named("unifi", "udm");
+    let p1 = devices(&make_body(100_000, 200_000, 1, 2), "udm", 10_000);
+    store.record_source_poll(&src, &p1.health_devices, &p1.health_ports, 10_000);
+    let p2 = devices(&make_body(125_000, 250_000, 3, 2), "udm", 10_010);
+    store.record_source_poll(&src, &p2.health_devices, &p2.health_ports, 10_010);
+
+    let snap = store.snapshot_discovery(true, None, 0, 10_010);
+    let dev = &snap.devices[0];
+    assert_eq!(dev.cpu_pct, Some(14.5));
+    assert_eq!(dev.mem_pct, Some(42.0));
+    assert_eq!(dev.storage_pct, Some(63.5));
+    assert_eq!(dev.temp_c, Some(54.5));
+    let port1 = snap.ports.iter().find(|p| p.port_id == "port1").unwrap();
+    assert_eq!(port1.rx_bps, Some(20_000));
+    assert_eq!(port1.tx_bps, Some(40_000));
+    assert_eq!(port1.rx_errors, Some(3));
+    assert_eq!(port1.tx_errors, Some(2));
+    assert_eq!(port1.poe_watts, Some(7.25));
+    let port2 = snap.ports.iter().find(|p| p.port_id == "port2").unwrap();
+    assert_eq!(port2.poe_watts, None, "non-PoE 0.00 row ignored");
+}

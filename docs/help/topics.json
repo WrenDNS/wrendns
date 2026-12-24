@@ -2288,7 +2288,7 @@
       "id": "snmp-agents",
       "title": "SNMP agents",
       "term": "SNMP agent",
-      "summary": "An SNMP agent is a device WrenDNS may ask what it knows about the network: your gateway's ARP table (which MAC address sits behind each IP address), a switch's forwarding table (which port and VLAN a device is on) and the neighbours each switch port sees. WrenDNS only reads: it sends read requests and has no way to change a setting on the device. It asks every few minutes, one request at a time and no more than 20 a second.",
+      "summary": "An SNMP agent is a device WrenDNS may ask what it knows about the network: your gateway's ARP table (which MAC address sits behind each IP address), a switch's forwarding table (which port and VLAN a device is on) and the neighbours each switch port sees. Four optional read-only health tables (if_counters, etherlike, host_resources, entity_sensor) are off by default and can be enabled per agent for port rates, errors, duplex, CPU, memory, storage and temperature. WrenDNS only reads: it sends read requests and has no way to change a setting on the device. It asks every few minutes, one request at a time and no more than 20 a second.",
       "when": "Add your gateway to see every device on every VLAN with its MAC address, and your managed switches to see where each device is plugged in. Press Test to see what a device answers before you rely on it: a table the device doesn't answer is skipped, never assumed.",
       "example": "Your gateway answers the ARP table over SNMPv3 but has no switch tables, so Test shows ARP and interfaces answering and the bridge and LLDP tables skipped. Your managed switch answers the forwarding table and LLDP, so it is added as a second agent with its own credential.",
       "caution": "Only a private IPv4 address can be an agent, named by you; the Test button takes the agent's name, never an address. Ports that lead to another switch or the gateway are left out when placing a device, so a device isn't shown on the wrong switch. If a device still answers the default community 'public' once SNMPv3 works, turn that off on the device.",
@@ -3183,11 +3183,21 @@
       "id": "health-store",
       "title": "Network health store",
       "term": "Network health store",
-      "summary": "A bounded, in-memory store on the designated discovery node that tracks infrastructure presence across the last two poll rounds, port state and state changes over the last hour, and Wi-Fi client signal, channel, and 24-hour roam counts.",
-      "when": "Filled whenever Network inventory is enabled, even when the CMDB observation feed is off. Shown in summary on Clients and Network inventory, and served to the companion through GET /api/v1/observations/live.",
-      "example": "A switch port that flips up and down three times in one hour is marked flapping; a Wi-Fi client at or below -75 dBm counts as weak.",
+      "summary": "A bounded, in-memory store on the designated discovery node that tracks infrastructure presence across the last two poll rounds, CPU, memory, storage, and temperature figures, port state, speed, duplex, octet rates, error counts, PoE draw, and 1-hour state changes, plus Wi-Fi client signal, channel, and 24-hour roam counts.",
+      "when": "Filled whenever Network inventory is enabled, even when the CMDB observation feed is off and with no companion paired. Shown on Clients and Network inventory, and served to the companion through GET /api/v1/observations/live.",
+      "example": "A counter that resets or drops backwards skips one round with no rate; a rate above twice the port's known speed is dropped as a glitch. A switch port that flips up and down three times in one hour is marked flapping; a Wi-Fi client at or below -75 dBm counts as weak.",
       "caution": "The store holds no place: no access point MAC, access point name, SSID, or port label is stored. It clears whenever discovery stops or privacy rises to level 2 or 3, and is lost on restart. DNS answering never depends on it.",
       "docs": "the-cmdb-companions-observation-feed"
+    },
+    {
+      "id": "snmp-health-tables",
+      "title": "Opt-in SNMP health tables",
+      "term": "SNMP health tables",
+      "summary": "Four optional, read-only SNMP table groups that populate the node's health store: if_counters (64-bit IF-MIB HC octet and error counters, falling back to 32-bit), etherlike (dot3StatsDuplexStatus), host_resources (hrProcessorLoad and hrStorageTable RAM/disk utilisation), and entity_sensor (entPhySensorTable Celsius temperatures).",
+      "when": "Off by default so existing agents and older cluster members keep working unchanged. Turn them on per agent when you want throughput rates, error counts, duplex, CPU, memory, storage, or temperatures from SNMP-managed switches or routers. UniFi devices already supply these fields from the existing stat/device read with no extra request.",
+      "example": "Enable if_counters and etherlike on a managed switch to see live Rx/Tx bps, error counts, and half-duplex warnings on Settings → Network inventory.",
+      "caution": "Every request remains strictly read-only inside the sandboxed discovery worker; WrenDNS has no SNMP write PDU. A counter that goes backwards skips one round, and a rate above twice the port's known speed is dropped as a glitch.",
+      "docs": "snmp-setup-the-gateway-and-the-switches"
     }
   ]
 }

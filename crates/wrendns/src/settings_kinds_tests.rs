@@ -747,3 +747,61 @@ async fn clu_010_t47_1_network_dns_upgrade_gate() {
     let _ = old.stop.send(true);
     crate::upgrade_gate::forget_held();
 }
+
+/// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — a cluster member without `snmp_health_tables` blocks
+/// saving an SNMP agent that enables any opt-in health table, while allowing default-table agents.
+#[tokio::test]
+async fn clu_010_t45_1_snmp_health_tables_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::SnmpHealthTables)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+    let url = "/api/v1/discovery-settings/default";
+    let cred = json!([{ "name": "c", "role": "infrastructure", "version": "v2c", "community_file": "/run/secrets/c" }]);
+
+    // Default tables succeed even with an N-1 member.
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            url,
+            Some(&json!({
+                "enabled": false,
+                "snmp_credential": cred,
+                "snmp_agent": [{ "name": "sw", "address": "10.0.0.2", "credential": "c", "tables": ["arp", "ifmib", "bridge", "lldp"] }]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // Each opt-in health table is refused with upgrade_required.
+    for table in [
+        "if_counters",
+        "etherlike",
+        "host_resources",
+        "entity_sensor",
+    ] {
+        let (s, _, v) = h
+            .call(
+                "PUT",
+                url,
+                Some(&json!({
+                    "enabled": false,
+                    "snmp_credential": cred,
+                    "snmp_agent": [{ "name": "sw", "address": "10.0.0.2", "credential": "c", "tables": ["ifmib", table] }]
+                })),
+            )
+            .await;
+        assert_eq!(s, StatusCode::CONFLICT, "{table}: {v}");
+        assert_eq!(v["code"], "upgrade_required", "{table}: {v}");
+    }
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}
