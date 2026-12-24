@@ -153,6 +153,14 @@ pub(crate) fn records_from_observations(
             if let Some(s) = &h.serial {
                 r.text("serial", s.clone());
             }
+            if let Some(sid) = &h.stack_id {
+                r.text("stack_id", sid.clone());
+            }
+            for s in &h.serials {
+                if !r.serials.contains(s) {
+                    r.serials.push(s.clone());
+                }
+            }
             if let Some(k) = &h.device_key {
                 r.text("device_key", scoped(source, k));
             }

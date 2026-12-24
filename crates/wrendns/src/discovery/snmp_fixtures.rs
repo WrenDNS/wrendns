@@ -23,6 +23,10 @@ use super::snmp_poll::Source;
 
 pub(crate) const GATEWAY: &str = include_str!("../../tests/fixtures/snmp/unifi-gateway.walk");
 pub(crate) const SWITCH: &str = include_str!("../../tests/fixtures/snmp/managed-switch.walk");
+pub(crate) const STANDALONE_SWITCH: &str =
+    include_str!("../../tests/fixtures/snmp/standalone-switch.walk");
+pub(crate) const STACKED_SWITCH: &str =
+    include_str!("../../tests/fixtures/snmp/stacked-switch.walk");
 
 /// Parses `snmpwalk -On` style lines (`.1.3.6... = TYPE: value`).
 pub(crate) fn parse_walk(text: &str) -> Vec<VarBind> {

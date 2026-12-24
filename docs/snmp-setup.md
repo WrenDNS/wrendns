@@ -25,7 +25,7 @@ UniFi's API never reports the ports of a switch that isn't UniFi. They need SNMP
 
 1. On the switch, enable SNMPv3: create a user with SHA authentication and AES (128-bit) privacy, and give it read-only access to the standard MIBs (the bridge, Q-BRIDGE, IF-MIB and LLDP tables). The commands differ between vendors, switch operating systems and models; follow the vendor's SNMPv3 documentation for yours.
 2. Allow only the DNS host's address, as the model's access-list or SNMP source setting allows.
-3. Add the switch as an agent with `bridge` and `lldp` (and `ifmib` for port names). **Test** shows which of `dot1qTpFdbTable` (Q-BRIDGE) or `dot1dTpFdbTable` (BRIDGE) answered, whether `dot1dBasePortIfIndex` maps its ports, and whether the VLAN table `dot1qVlanCurrentTable` is there.
+3. Add the switch as an agent with `bridge` and `lldp` (and `ifmib` for port names). **Test** shows which of `dot1qTpFdbTable` (Q-BRIDGE) or `dot1dTpFdbTable` (BRIDGE) answered, whether `dot1dBasePortIfIndex` maps its ports, whether the VLAN table `dot1qVlanCurrentTable` is there, and whether `entPhysicalTable` (under `ifmib`) and `lldpLocChassisId` (under `lldp`) answer.
 
 How a device is placed on a port:
 
@@ -37,6 +37,7 @@ How a device is placed on a port:
 
 - Each agent is polled every `interval_secs` (60 s or more, 300 s by default), one at a time. A walk stops at 5,000 rows or 30 seconds, and a poll at 100 seconds or after three timeouts in a row.
 - The first poll (and every **Test**) probes each table with one request; the answer, the security level reached, the v3 engine ID and the device's sysObjectID are the capability record, shown on the page. A table that did not answer is skipped, and logged once, until the next test.
+- When `ifmib` is enabled, the poller also probes `entPhysicalTable` (ENTITY-MIB) read-only to supply ranked serials (standalone chassis serials as identity, and stack, member, module, and other component serials as asset) to the observation feed. When `lldp` is enabled, it also reads `lldpLocChassisId` so a device reporting a `stack(11)` entity without a stack serial falls back to its local chassis MAC as `stack_id`.
 - An ARP entry becomes a current address of the device only inside a `[[discovery.subnet]]` you listed. It expires when no poll has refreshed it for twice the slowest agent's interval (15 minutes at least).
 - Everything a device says (names, descriptions, the sysObjectID) is cut to 64 or 255 bytes, has its control characters removed and is shown as text only.
 - A poll that fails never affects DNS. The page shows why; three failed polls in a row raise the degraded health reason `discovery_agent_failing`. Metrics: `wrendns_discovery_agent_up`, `_polls_total`, `_poll_failures_total`, `_last_success_timestamp_seconds`, `_poll_duration_seconds`, `_table_rows` and `_table_answered`.

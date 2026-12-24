@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wrendns_config::SnmpTable;
+use wrendns_observation::{Serial, SerialRank, SerialRole, normalise_serial};
 use wrendns_snmp::oid::Oid;
 use wrendns_snmp::pdu::{Value, VarBind};
 
@@ -20,12 +21,23 @@ use super::sources::{Ipv4Subnet, parse_mac};
 
 /// Device text kept per field (sysName and port names: 64 bytes, ADR-908).
 pub(crate) const TEXT_MAX: usize = 64;
+/// Serial text kept across the worker boundary (> `wrendns_observation::SERIAL_MAX` = 64 so
+/// overlong serials are refused with `serial_refused: true` instead of truncated into collisions).
+const SERIAL_TEXT_MAX: usize = 128;
 /// More than this many learned MACs on a bridge port make it an uplink or trunk (ADR-908).
 pub(crate) const UPLINK_MAC_LIMIT: usize = 8;
 /// Interfaces kept per poll.
 pub(crate) const MAX_IFACES: usize = 2_048;
+/// ENTITY-MIB rows kept per poll (REQ: DSC-918, DSC-920, T31.9d).
+pub(crate) const MAX_ENTITIES: usize = 2_048;
 /// LLDP neighbours kept per bridge or LLDP port (ADR-908: at most 4 per port).
 pub(crate) const MAX_LLDP_PER_PORT: usize = 4;
+/// RFC 6933 `IANAPhysicalClass` values used for serial ranking (T31.9d).
+const ENTITY_CLASS_CHASSIS: u8 = 3;
+const ENTITY_CLASS_MODULE: u8 = 9;
+const ENTITY_CLASS_STACK: u8 = 11;
+/// Maximum parent hops when walking `entPhysicalContainedIn` (cycle guard).
+const ENTITY_PARENT_MAX_HOPS: usize = 32;
 
 /// A MAC address on the wire: `aa:bb:cc:dd:ee:ff`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -121,6 +133,19 @@ pub(crate) enum Row {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         desc: String,
     },
+    /// REQ: DSC-918, DSC-920 (T31.9d) — one row of `entPhysicalTable`: index, IANA physical class
+    /// (`3` chassis, `9` module, `11` stack), its parent index (`0` at top), and its serial string.
+    Entity {
+        index: u32,
+        class: u8,
+        #[serde(default)]
+        contained_in: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        serial: String,
+    },
+    /// REQ: DSC-918, DSC-920 (T31.9d) — `lldpLocChassisId` when `lldpLocChassisIdSubtype == 4`
+    /// (`macAddress`) and the 6 octets are a unicast MAC.
+    LldpLocChassis { mac: Mac },
 }
 
 /// One alternative of a table part (ADR-908 "Tables": the first alternative that answers is used).
@@ -137,6 +162,8 @@ pub(crate) enum AltId {
     VlanCurrent,
     LldpRem,
     LldpLoc,
+    EntityPhysical,
+    LldpLocChassis,
 }
 
 impl AltId {
@@ -154,6 +181,8 @@ impl AltId {
             Self::VlanCurrent => "dot1qVlanCurrentTable",
             Self::LldpRem => "lldpRemTable",
             Self::LldpLoc => "lldpLocPortTable",
+            Self::EntityPhysical => "entPhysicalTable",
+            Self::LldpLocChassis => "lldpLocChassisId",
         }
     }
 
@@ -198,11 +227,19 @@ impl AltId {
             ],
             // lldpLocPortId, lldpLocPortDesc.
             Self::LldpLoc => &["1.0.8802.1.1.2.1.3.7.1.3", "1.0.8802.1.1.2.1.3.7.1.4"],
+            // entPhysicalClass, entPhysicalContainedIn, entPhysicalSerialNum (T31.9d).
+            Self::EntityPhysical => &[
+                "1.3.6.1.2.1.47.1.1.1.1.5",
+                "1.3.6.1.2.1.47.1.1.1.1.4",
+                "1.3.6.1.2.1.47.1.1.1.1.11",
+            ],
+            // lldpLocChassisIdSubtype, lldpLocChassisId (scalars, .0; T31.9d).
+            Self::LldpLocChassis => &["1.0.8802.1.1.2.1.3.1", "1.0.8802.1.1.2.1.3.2"],
         }
     }
 }
 
-pub(crate) const ALL_ALTS: [AltId; 11] = [
+pub(crate) const ALL_ALTS: [AltId; 13] = [
     AltId::ArpPhysical,
     AltId::ArpMedia,
     AltId::IfTable,
@@ -214,6 +251,8 @@ pub(crate) const ALL_ALTS: [AltId; 11] = [
     AltId::VlanCurrent,
     AltId::LldpRem,
     AltId::LldpLoc,
+    AltId::EntityPhysical,
+    AltId::LldpLocChassis,
 ];
 
 /// One part of a table group: its alternatives, tried in order.
@@ -243,6 +282,11 @@ pub(crate) const PARTS: &[PartDef] = &[
         alts: &[AltId::AddrNew, AltId::AddrOld],
     },
     PartDef {
+        table: SnmpTable::Ifmib,
+        part: "entity",
+        alts: &[AltId::EntityPhysical],
+    },
+    PartDef {
         table: SnmpTable::Bridge,
         part: "forwarding",
         alts: &[AltId::FdbQ, AltId::FdbD],
@@ -266,6 +310,11 @@ pub(crate) const PARTS: &[PartDef] = &[
         table: SnmpTable::Lldp,
         part: "local_ports",
         alts: &[AltId::LldpLoc],
+    },
+    PartDef {
+        table: SnmpTable::Lldp,
+        part: "local_chassis",
+        alts: &[AltId::LldpLocChassis],
     },
 ];
 
@@ -323,6 +372,16 @@ fn text_of(v: &Value) -> String {
     };
     let cut = b.get(..b.len().min(255)).unwrap_or(b);
     sanitize(&String::from_utf8_lossy(cut), TEXT_MAX)
+}
+
+/// Serial text as plain text, bounded to [`SERIAL_TEXT_MAX`] (> `SERIAL_MAX` = 64 so overlong
+/// serials are refused with `serial_refused: true` rather than truncated into collisions).
+fn serial_text_of(v: &Value) -> String {
+    let Some(b) = octets(v) else {
+        return String::new();
+    };
+    let cut = b.get(..b.len().min(255)).unwrap_or(b);
+    sanitize(&String::from_utf8_lossy(cut), SERIAL_TEXT_MAX)
 }
 
 /// An ID or port name that may be a MAC or binary: text when it is printable, else hex.
@@ -387,6 +446,8 @@ pub(crate) fn parse(alt: AltId, walks: &[Vec<VarBind>]) -> Parsed {
         AltId::VlanCurrent => parse_vlan_fdb(col(0)),
         AltId::LldpRem => parse_lldp_rem(walks),
         AltId::LldpLoc => parse_lldp_loc(col(0), col(1)),
+        AltId::EntityPhysical => parse_entity(col(0), col(1), col(2)),
+        AltId::LldpLocChassis => parse_lldp_loc_chassis(col(0), col(1)),
     }
 }
 
@@ -836,6 +897,106 @@ fn parse_lldp_loc(ids: &[VarBind], descs: &[VarBind]) -> Parsed {
     out
 }
 
+#[derive(Default)]
+struct EntityBuilder {
+    class: Option<u8>,
+    contained_in: u32,
+    serial: String,
+}
+
+fn entity_slot(by: &mut BTreeMap<u32, EntityBuilder>, idx: u32) -> Option<&mut EntityBuilder> {
+    if idx == 0 || (by.len() >= MAX_ENTITIES && !by.contains_key(&idx)) {
+        return None;
+    }
+    Some(by.entry(idx).or_default())
+}
+
+/// REQ: DSC-918, DSC-920 (T31.9d) — `entPhysicalTable`: keeps every valid row with a physical
+/// class (including rows with an empty serial, such as `container(5)` or `stack(11)`) so parent
+/// walks still find a `stack(11)` ancestor.
+fn parse_entity(classes: &[VarBind], contained: &[VarBind], serials: &[VarBind]) -> Parsed {
+    let mut out = Parsed::default();
+    let cols = AltId::EntityPhysical.columns();
+    let (Some(r_class), Some(r_parent), Some(r_serial)) = (
+        cols.first().and_then(|t| root(t)),
+        cols.get(1).and_then(|t| root(t)),
+        cols.get(2).and_then(|t| root(t)),
+    ) else {
+        return out;
+    };
+    let mut by: BTreeMap<u32, EntityBuilder> = BTreeMap::new();
+    for vb in classes {
+        let Some([idx]) = suffix(&vb.oid, &r_class) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        let Some(class) = int(&vb.value).and_then(|v| u8::try_from(v).ok()) else {
+            out.skipped = out.skipped.saturating_add(1);
+            continue;
+        };
+        if let Some(b) = entity_slot(&mut by, *idx) {
+            b.class = Some(class);
+        } else {
+            out.skipped = out.skipped.saturating_add(1);
+        }
+    }
+    for vb in contained {
+        if let Some([idx]) = suffix(&vb.oid, &r_parent)
+            && let Some(parent) = int(&vb.value).and_then(u32_of)
+            && let Some(b) = by.get_mut(idx)
+        {
+            b.contained_in = parent;
+        }
+    }
+    for vb in serials {
+        if let Some([idx]) = suffix(&vb.oid, &r_serial)
+            && let Some(b) = by.get_mut(idx)
+        {
+            b.serial = serial_text_of(&vb.value);
+        }
+    }
+    for (index, b) in by {
+        if let Some(class) = b.class {
+            out.rows.push(Row::Entity {
+                index,
+                class,
+                contained_in: b.contained_in,
+                serial: b.serial,
+            });
+        }
+    }
+    out
+}
+
+/// REQ: DSC-918, DSC-920 (T31.9d) — `lldpLocChassisId`: emits a row only when subtype is
+/// `macAddress(4)` and the scalar `.0` value is a 6-byte unicast MAC.
+fn parse_lldp_loc_chassis(subtypes: &[VarBind], ids: &[VarBind]) -> Parsed {
+    let mut out = Parsed::default();
+    let cols = AltId::LldpLocChassis.columns();
+    let (Some(r_sub), Some(r_id)) = (
+        cols.first().and_then(|t| root(t)),
+        cols.get(1).and_then(|t| root(t)),
+    ) else {
+        return out;
+    };
+    let sub = subtypes
+        .iter()
+        .find(|vb| suffix(&vb.oid, &r_sub) == Some(&[0]))
+        .and_then(|vb| int(&vb.value));
+    let mac = ids
+        .iter()
+        .find(|vb| suffix(&vb.oid, &r_id) == Some(&[0]))
+        .and_then(|vb| mac_of(&vb.value));
+    if sub == Some(4) {
+        if let Some(m) = mac.filter(|m| m.is_unicast()) {
+            out.rows.push(Row::LldpLocChassis { mac: m });
+        } else {
+            out.skipped = out.skipped.saturating_add(1);
+        }
+    }
+    out
+}
+
 /// REQ: DSC-004 — who counts as infrastructure when the uplink rule asks whether an LLDP neighbour
 /// is a listed agent or a UniFi device (ADR-908).
 #[derive(Debug, Default, Clone)]
@@ -896,6 +1057,120 @@ pub(crate) struct Context<'a> {
     pub(crate) now: u64,
 }
 
+#[derive(Default)]
+struct EntityInfo {
+    serials: Vec<Serial>,
+    stack_id: Option<String>,
+    identity_serial: Option<String>,
+    lldp_loc_chassis: Option<Mac>,
+}
+
+/// REQ: DSC-918, DSC-920 (T31.9d, design section 5.3) — ranks ENTITY-MIB rows and derives
+/// `stack_id`:
+/// - `stack(11)` serial (normalised) is `stack_id`; when absent, `lldpLocChassisId` MAC (checked
+///   through `wrendns_observation::Mac::check`) is used only when a `stack(11)` entity exists.
+/// - Standalone `chassis(3)` with no `stack(11)` entity, no `stack(11)` ancestor, and at most one
+///   distinct valid top-level chassis serial is `Identity/Chassis`.
+/// - Otherwise `chassis(3)` is `Asset/Member`, `stack(11)` is `Asset/Stack`, `module(9)` is
+///   `Asset/Module`, and any other class is `Asset/Unknown`.
+fn interpret_entities(rows: &[Row]) -> EntityInfo {
+    let mut info = EntityInfo::default();
+    let mut entities: BTreeMap<u32, (u8, u32, &str)> = BTreeMap::new();
+    for r in rows {
+        match r {
+            Row::Entity {
+                index,
+                class,
+                contained_in,
+                serial,
+            } => {
+                entities.insert(*index, (*class, *contained_in, serial.as_str()));
+            }
+            Row::LldpLocChassis { mac } if info.lldp_loc_chassis.is_none() => {
+                info.lldp_loc_chassis = Some(*mac);
+            }
+            _ => {}
+        }
+    }
+    if entities.is_empty() {
+        return info;
+    }
+    let has_stack_entity = entities.values().any(|(c, _, _)| *c == ENTITY_CLASS_STACK);
+    let has_stack_ancestor = |start: u32| -> bool {
+        let mut cur = entities.get(&start).map_or(0, |(_, p, _)| *p);
+        let mut visited: Vec<u32> = Vec::with_capacity(ENTITY_PARENT_MAX_HOPS);
+        visited.push(start);
+        for _ in 0..ENTITY_PARENT_MAX_HOPS {
+            if cur == 0 || visited.contains(&cur) {
+                return false;
+            }
+            visited.push(cur);
+            let Some(&(class, parent, _)) = entities.get(&cur) else {
+                return false;
+            };
+            if class == ENTITY_CLASS_STACK {
+                return true;
+            }
+            cur = parent;
+        }
+        false
+    };
+
+    if has_stack_entity {
+        info.stack_id = entities
+            .values()
+            .filter(|(c, _, s)| *c == ENTITY_CLASS_STACK && !s.is_empty())
+            .find_map(|(_, _, s)| normalise_serial(s).ok())
+            .or_else(|| {
+                info.lldp_loc_chassis
+                    .and_then(|m| wrendns_observation::Mac(m.0).check().ok())
+                    .map(|m| m.to_string())
+            });
+    }
+
+    let top_chassis_serials: BTreeSet<String> = entities
+        .iter()
+        .filter(|(idx, (c, _, s))| {
+            *c == ENTITY_CLASS_CHASSIS && !s.is_empty() && !has_stack_ancestor(**idx)
+        })
+        .filter_map(|(_, (_, _, s))| normalise_serial(s).ok())
+        .collect();
+    let standalone_chassis = !has_stack_entity && top_chassis_serials.len() <= 1;
+
+    let mut ranked: Vec<(u8, u32, Serial, bool)> = Vec::new();
+    for (&idx, &(class, _, raw)) in &entities {
+        if raw.is_empty() {
+            continue;
+        }
+        let (rank, role, priority) = match class {
+            ENTITY_CLASS_CHASSIS if standalone_chassis && !has_stack_ancestor(idx) => {
+                (SerialRank::Identity, SerialRole::Chassis, 0u8)
+            }
+            ENTITY_CLASS_CHASSIS => (SerialRank::Asset, SerialRole::Member, 2u8),
+            ENTITY_CLASS_STACK => (SerialRank::Asset, SerialRole::Stack, 1u8),
+            ENTITY_CLASS_MODULE => (SerialRank::Asset, SerialRole::Module, 3u8),
+            _ => (SerialRank::Asset, SerialRole::Unknown, 4u8),
+        };
+        let (value, valid) = match normalise_serial(raw) {
+            Ok(norm) => (norm, true),
+            Err(_) => (raw.to_owned(), false),
+        };
+        ranked.push((priority, idx, Serial { value, rank, role }, valid));
+    }
+    ranked.sort_by_key(|(priority, idx, _, _)| (*priority, *idx));
+    let mut seen_values: HashSet<String> = HashSet::new();
+    for (_, _, serial, valid) in ranked {
+        if !seen_values.insert(serial.value.clone()) {
+            continue;
+        }
+        if valid && serial.rank == SerialRank::Identity && info.identity_serial.is_none() {
+            info.identity_serial = Some(serial.value.clone());
+        }
+        info.serials.push(serial);
+    }
+    info
+}
+
 /// REQ: DSC-004 (ADR-908, ADR-910) — turns a poll's rows into observations:
 /// - ARP entries become class 3 bindings (`Source::SnmpArp`), inside the listed subnets only;
 /// - the agent's own addresses become bindings with its interface's MAC and its name;
@@ -905,6 +1180,7 @@ pub(crate) struct Context<'a> {
 #[allow(clippy::too_many_lines)] // one pass per kind of row over the same few maps
 pub(crate) fn interpret(rows: &[Row], cx: &Context<'_>) -> Outcome {
     let mut out = Outcome::default();
+    let entities = interpret_entities(rows);
     let mut ifaces: HashMap<u32, (&str, &str, Option<Mac>)> = HashMap::new();
     let mut port_if: HashMap<u32, u32> = HashMap::new();
     let mut vlan_of_fdb: HashMap<u32, u32> = HashMap::new();
@@ -954,6 +1230,8 @@ pub(crate) fn interpret(rows: &[Row], cx: &Context<'_>) -> Outcome {
     };
     let located = |label: &str| sanitize(&format!("{} {label}", cx.agent), TEXT_MAX);
 
+    let has_entity_facts = !entities.serials.is_empty() || entities.stack_id.is_some();
+
     // ARP and the agent's own addresses.
     for r in rows {
         match r {
@@ -981,12 +1259,34 @@ pub(crate) fn interpret(rows: &[Row], cx: &Context<'_>) -> Outcome {
                 o.ip = Some(IpAddr::V4(*ip));
                 o.name = Some((NameKind::Snmp, cx.agent.to_owned()));
                 // REQ: DSC-903 (R4) — the agent is one device whatever its interfaces' MACs.
-                o.hint_mut().device_key = Some("device".to_owned());
+                let h = o.hint_mut();
+                h.device_key = Some("device".to_owned());
+                if has_entity_facts {
+                    h.serial.clone_from(&entities.identity_serial);
+                    h.serials.clone_from(&entities.serials);
+                    h.stack_id.clone_from(&entities.stack_id);
+                }
                 out.observations.push(o);
                 out.counts.own_merged = out.counts.own_merged.saturating_add(1);
             }
             _ => {}
         }
+    }
+    if out.counts.own_merged == 0
+        && has_entity_facts
+        && let Some(mac) = entities
+            .lldp_loc_chassis
+            .or_else(|| out.own_macs.first().copied())
+    {
+        let mut o = Observation::new(Source::Snmp, cx.now);
+        o.mac = Some(mac.0);
+        o.name = Some((NameKind::Snmp, cx.agent.to_owned()));
+        let h = o.hint_mut();
+        h.device_key = Some("device".to_owned());
+        h.serial = entities.identity_serial;
+        h.serials = entities.serials;
+        h.stack_id = entities.stack_id;
+        out.observations.push(o);
     }
 
     // LLDP neighbours: which port each is on, by interface.

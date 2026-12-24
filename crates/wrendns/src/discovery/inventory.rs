@@ -588,6 +588,12 @@ pub(crate) struct ImportRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Hint {
     pub(crate) serial: Option<String>,
+    /// REQ: DSC-918, DSC-920 (T31.9d) — ranked serials (e.g. SNMP ENTITY-MIB), transient and not
+    /// persisted in `inventory.json`.
+    pub(crate) serials: Vec<wrendns_observation::Serial>,
+    /// REQ: DSC-918, DSC-920 (T31.9d) — stack-level identifier (e.g. `stack(11)` serial or
+    /// `lldpLocChassisId` MAC when a `stack(11)` entity is reported), transient.
+    pub(crate) stack_id: Option<String>,
     /// A key that survives a MAC change, as the source spells it. The CMDB scopes it with the
     /// source instance (`<source>|<id>`, R4).
     pub(crate) device_key: Option<String>,

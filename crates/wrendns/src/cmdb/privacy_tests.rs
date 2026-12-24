@@ -42,7 +42,7 @@ fn keys_in(v: &Value, out: &mut BTreeSet<String>) {
 
 /// The SNMP poller's observations of the two walk fixtures (a switch with LLDP and a gateway).
 fn snmp_observations() -> Vec<InvObs> {
-    use crate::discovery::snmp_fixtures::{Clock, FakeMib, GATEWAY, SWITCH};
+    use crate::discovery::snmp_fixtures::{Clock, FakeMib, GATEWAY, STACKED_SWITCH, SWITCH};
     use crate::discovery::snmp_job::{AuthSpec, Secret, SnmpRequest};
     use crate::discovery::snmp_tables::{Context, InfraSet, interpret};
     let subnets: Vec<crate::discovery::sources::Ipv4Subnet> = ["10.0.10.0/24", "192.168.20.0/24"]
@@ -51,7 +51,11 @@ fn snmp_observations() -> Vec<InvObs> {
         .collect();
     let infra = InfraSet::default();
     let mut out = Vec::new();
-    for (agent, walk) in [("core-switch", SWITCH), ("gateway", GATEWAY)] {
+    for (agent, walk) in [
+        ("core-switch", SWITCH),
+        ("stack-switch", STACKED_SWITCH),
+        ("gateway", GATEWAY),
+    ] {
         let clock = Clock::new();
         let mut mib = FakeMib::from_walk(walk, &clock);
         let req = SnmpRequest {
@@ -124,6 +128,8 @@ fn every_field() -> InvObs {
     o.router_lldp = Some(vec!["r".into()]);
     o.hint = Some(Box::new(Hint {
         serial: Some("SN-1".into()),
+        serials: Vec::new(),
+        stack_id: Some("STK-TEST-01".into()),
         device_key: Some("k".into()),
         model: Some("m".into()),
         role: Some("r".into()),

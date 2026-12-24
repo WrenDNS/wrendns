@@ -370,6 +370,8 @@ mod fake_snmpd {
         pub(crate) arrivals: Arc<Mutex<Vec<Instant>>>,
         /// Datagrams of any kind received.
         pub(crate) datagrams: Arc<Mutex<u32>>,
+        /// Authenticated SNMP PDU tags received (0xa0 Get, 0xa1 `GetNext`, 0xa5 `GetBulk`; never 0xa3 Set).
+        pub(crate) pdu_tags: Arc<Mutex<Vec<u8>>>,
         stop: Arc<AtomicBool>,
         join: Option<JoinHandle<()>>,
     }
@@ -392,10 +394,12 @@ mod fake_snmpd {
         let stop = Arc::new(AtomicBool::new(false));
         let arrivals = Arc::new(Mutex::new(Vec::new()));
         let datagrams = Arc::new(Mutex::new(0u32));
-        let (s2, a2, d2) = (
+        let pdu_tags = Arc::new(Mutex::new(Vec::new()));
+        let (s2, a2, d2, t2) = (
             Arc::clone(&stop),
             Arc::clone(&arrivals),
             Arc::clone(&datagrams),
+            Arc::clone(&pdu_tags),
         );
         let join = thread::spawn(move || {
             let mut buf = vec![0u8; 65_536];
@@ -419,6 +423,7 @@ mod fake_snmpd {
                     continue;
                 }
                 a2.lock().unwrap().push(at);
+                t2.lock().unwrap().push(p.tag);
                 let Ok(pk) = ber::children(p.content, 2, 4) else {
                     continue;
                 };
@@ -468,6 +473,7 @@ mod fake_snmpd {
             addr,
             arrivals,
             datagrams,
+            pdu_tags,
             stop,
             join: Some(join),
         }
@@ -739,4 +745,41 @@ fn dsc_004_worker_refuses_a_bad_snmp_job() {
     );
     w.send(&json_frame(&json!({"t": "job", "id": 3, "op": "ping"})));
     assert_eq!(w.next(Duration::from_secs(10)).expect("ping")["ok"], true);
+}
+
+const STANDALONE_SWITCH_WALK: &str = include_str!("fixtures/snmp/standalone-switch.walk");
+const STACKED_SWITCH_WALK: &str = include_str!("fixtures/snmp/stacked-switch.walk");
+
+/// REQ: DSC-918, DSC-920 (`dsc_918_worker_reads_entity_and_local_chassis_without_set`, T31.9d AC 2)
+/// — the sandboxed discovery worker polls `entPhysicalTable` and `lldpLocChassisId` over UDP from
+/// standalone and stacked switch fixtures and sends only read PDUs (never SET, tag `0xa3`).
+#[test]
+fn dsc_918_worker_reads_entity_and_local_chassis_without_set() {
+    for (agent, walk, expected_entities) in [
+        ("standalone", STANDALONE_SWITCH_WALK, 4usize),
+        ("stacked", STACKED_SWITCH_WALK, 6usize),
+    ] {
+        let fake = fake_snmpd::start(walk, b"ttcomm");
+        let mut w = snmp_worker();
+        let job = snmp_job(
+            1,
+            "snmp_poll",
+            agent,
+            fake.addr.port(),
+            b"ttcomm",
+            &["ifmib", "lldp"],
+        );
+        let (rows, result) = run_snmp_job(&mut w, &job, Duration::from_secs(60)).expect("a result");
+        assert_eq!(result["ok"], true, "{agent}: {result}");
+        let entities = rows.iter().filter(|r| r["k"] == "entity").count();
+        let chassis = rows.iter().filter(|r| r["k"] == "lldp_loc_chassis").count();
+        assert_eq!(entities, expected_entities, "{agent}: {rows:?}");
+        assert_eq!(chassis, 1, "{agent}: {rows:?}");
+        let tags = fake.pdu_tags.lock().unwrap().clone();
+        assert!(!tags.is_empty(), "{agent} received requests");
+        assert!(
+            tags.iter().all(|t| matches!(*t, 0xa0 | 0xa1 | 0xa5)),
+            "{agent}: unexpected non-read PDU tag in {tags:?}"
+        );
+    }
 }
