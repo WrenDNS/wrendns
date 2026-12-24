@@ -25,6 +25,8 @@ wrendns-telemetry = { path = "../crates/wrendns-telemetry" }
 wrendns-support = { path = "../crates/wrendns-support" }
 wrendns-snmp = { path = "../crates/wrendns-snmp" }
 wrendns-dhcp = { path = "../crates/wrendns-dhcp" }
+# `discovery/inventory.rs` carries ranked serials from `wrendns-observation` (T31.9d).
+wrendns-observation = { path = "../crates/wrendns-observation" }
 serde = { version = "1.0.229", features = ["derive"] }
 # The async frame reader (`discovery/frames.rs`) is fuzzed beside the sync one (DSC-002).
 tokio = { version = "1.53.1", features = ["io-util"] }

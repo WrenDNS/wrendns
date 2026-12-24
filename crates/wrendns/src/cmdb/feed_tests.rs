@@ -1543,3 +1543,133 @@ fn dsc_918_producer_runs_with_discovery_off() {
     );
     assert!(!dir.path().join("cmdb.db").exists());
 }
+
+/// REQ: DSC-918, DSC-920 (`dsc_918_t31_9d_snmp_serials_and_stack_id_reach_the_feed`, T31.9d) —
+/// standalone and stacked SNMP fixtures flow end to end through poll -> interpret -> adapter ->
+/// producer at privacy levels 0 and 1, keeping serials and `stack_id` clear while hashing agent
+/// names at level 1, and refusing placeholder or over-64-char serials with `serial_refused`.
+#[test]
+fn dsc_918_t31_9d_snmp_serials_and_stack_id_reach_the_feed() {
+    use crate::cmdb::adapters::batch_from_observations;
+    use crate::discovery::snmp_fixtures::{Clock, FakeMib, STACKED_SWITCH, STANDALONE_SWITCH};
+    use crate::discovery::snmp_job::{AuthSpec, Secret, SnmpRequest};
+    use crate::discovery::snmp_tables::{Context, InfraSet, interpret};
+    use crate::discovery::sources::Ipv4Subnet;
+    use wrendns_config::SnmpTable;
+
+    let _key = crate::privacy::test_key_lock();
+    let subnets = [Ipv4Subnet::parse("10.0.10.0/24").unwrap()];
+    let infra = InfraSet::default();
+    let poll_obs = |agent: &str, walk: &str| {
+        let clock = Clock::new();
+        let mut mib = FakeMib::from_walk(walk, &clock);
+        let req = SnmpRequest {
+            agent: agent.into(),
+            address: std::net::Ipv4Addr::new(10, 0, 10, 11),
+            port: 161,
+            auth: AuthSpec::V2c {
+                community: Secret::new(b"c".to_vec()),
+            },
+            tables: vec![SnmpTable::Ifmib, SnmpTable::Lldp],
+            max_repetitions: 10,
+            known: None,
+        };
+        let rows = crate::discovery::snmp_poll::run(&mut mib, &mut clock.clone(), &req, false).rows;
+        let cx = Context {
+            agent,
+            subnets: &subnets,
+            infra: &infra,
+            now: u64::try_from(AT).unwrap(),
+        };
+        interpret(&rows, &cx).observations
+    };
+
+    let standalone_obs = poll_obs("edge-standalone", STANDALONE_SWITCH);
+    let stacked_obs = poll_obs("core-stacked", STACKED_SWITCH);
+
+    for level in [0u8, 1u8] {
+        let (feed, mut p) = running(2, level);
+        p.observe(
+            &batch_from_observations(
+                &standalone_obs,
+                SourceId::named("snmp", "edge-standalone"),
+                AT,
+            ),
+            &ctx(level),
+        );
+        p.observe(
+            &batch_from_observations(&stacked_obs, SourceId::named("snmp", "core-stacked"), AT),
+            &ctx(level),
+        );
+        let snap = feed.snapshot(&req(None), level).unwrap();
+        let st = snap
+            .items
+            .iter()
+            .find(|i| i["source_record_id"] == "94:60:d5:cc:00:01")
+            .expect("standalone item");
+        assert!(st.get("stack_id").is_none() || st["stack_id"].is_null());
+        assert_eq!(st["serials"][0]["value"], "FOC2410X001");
+        assert_eq!(st["serials"][0]["rank"], "identity");
+        assert_eq!(st["serials"][0]["role"], "chassis");
+        assert_eq!(st["serials"][1]["value"], "MOD2410A001");
+        assert_eq!(st["serials"][1]["rank"], "asset");
+        assert_eq!(st["serials"][1]["role"], "module");
+        assert_eq!(st["serials"][2]["value"], "PSU2410P001");
+        assert_eq!(st["serials"][2]["rank"], "asset");
+        assert_eq!(st["serials"][2]["role"], "unknown");
+
+        let sk = snap
+            .items
+            .iter()
+            .find(|i| i["source_record_id"] == "94:60:d5:dd:00:01")
+            .expect("stacked item");
+        assert_eq!(sk["stack_id"], "STK2410S001");
+        let serials = sk["serials"].as_array().unwrap();
+        assert_eq!(serials.len(), 5);
+        assert!(serials.iter().all(|s| s["rank"] == "asset"));
+
+        if level == 0 {
+            assert_eq!(st["name"], "edge-standalone");
+            assert_eq!(sk["name"], "core-stacked");
+        } else {
+            let standalone_text = st.to_string();
+            let stacked_text = sk.to_string();
+            assert!(
+                !standalone_text.contains("edge-standalone"),
+                "{standalone_text}"
+            );
+            assert!(!stacked_text.contains("core-stacked"), "{stacked_text}");
+            assert_eq!(st["raw"]["name"], st["name"]);
+            assert_eq!(sk["raw"]["name"], sk["name"]);
+        }
+    }
+
+    // Placeholder and over-64-char serials are refused by Observation::finish() with serial_refused.
+    for bad in ["To be filled by O.E.M.", &"A1".repeat(40)] {
+        let mut obs = crate::discovery::inventory::Observation::new(
+            crate::discovery::inventory::Source::Snmp,
+            u64::try_from(AT).unwrap(),
+        );
+        obs.mac = Some([0x94, 0x60, 0xd5, 0xaa, 0x00, 0x01]);
+        obs.hint_mut().serials.push(wrendns_observation::Serial {
+            value: bad.to_owned(),
+            rank: wrendns_observation::SerialRank::Identity,
+            role: wrendns_observation::SerialRole::Chassis,
+        });
+        let (feed, mut p) = running(2, 0);
+        p.observe(
+            &batch_from_observations(&[obs], SourceId::named("snmp", "bad-sw"), AT),
+            &ctx(0),
+        );
+        let snap = feed.snapshot(&req(None), 0).unwrap();
+        let item = &snap.items[0];
+        assert!(
+            item.get("serials").is_none()
+                || item["serials"]
+                    .as_array()
+                    .is_some_and(std::vec::Vec::is_empty),
+            "bad={bad}: {item}"
+        );
+        assert_eq!(item["attrs"]["serial_refused"], true, "bad={bad}: {item}");
+    }
+}

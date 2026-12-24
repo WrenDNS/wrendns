@@ -101,6 +101,7 @@ pub(crate) const CLEAR_ATTRS: &[&str] = &[
     "addresses",
     "vlan",
     "serial",
+    "stack_id",
     "model",
     "firmware",
     "role",

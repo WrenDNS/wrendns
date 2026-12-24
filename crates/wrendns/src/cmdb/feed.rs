@@ -929,6 +929,7 @@ const NOT_ATTRS: &[&str] = &[
     "mac",
     "addresses",
     "serial",
+    "stack_id",
     "model",
     "firmware",
     "role",
@@ -1136,9 +1137,12 @@ impl Producer {
                 }
             }
         }
-        if let Some(s) = text(r, "serial") {
-            // REQ: DSC-918 (design section 5.3) - a UniFi infrastructure device's serial is
-            // identity-bearing; every other source's is an asset serial until T31.9d ranks SNMP's.
+        // REQ: DSC-918, DSC-920 (T31.9d, design section 5.3) - ranked serials (e.g. SNMP
+        // ENTITY-MIB) take precedence when present; otherwise a single `serial` attribute is
+        // identity-bearing for UniFi infrastructure and asset-bearing for other sources.
+        if !r.serials.is_empty() {
+            o.serials.extend(r.serials.iter().cloned());
+        } else if let Some(s) = text(r, "serial") {
             let unifi = kind_of(&r.source) == "unifi";
             o.serials.push(Serial {
                 value: s.to_owned(),
@@ -1154,6 +1158,7 @@ impl Producer {
                 },
             });
         }
+        o.stack_id = text(r, "stack_id").map(str::to_owned);
         o.model = text(r, "model").map(str::to_owned);
         o.firmware = text(r, "firmware").map(str::to_owned);
         if r.kind == RecKind::Device {

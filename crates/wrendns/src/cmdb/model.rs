@@ -123,6 +123,9 @@ pub(crate) struct Record {
     /// REQ: DSC-918 (T31.9b) - what the `name` attribute is, when an inventory observation said
     /// (ADR-910's name kinds). Only the observation feed reads it; the CMDB stores no copy.
     pub(crate) name_kind: Option<crate::discovery::inventory::NameKind>,
+    /// REQ: DSC-918, DSC-920 (T31.9d) - ranked serials (e.g. SNMP ENTITY-MIB). Only the observation
+    /// feed reads it; `cmdb.db` stores no copy (keeping `clean()` string-array rules unchanged).
+    pub(crate) serials: Vec<wrendns_observation::Serial>,
 }
 
 impl Record {
@@ -134,6 +137,7 @@ impl Record {
             attrs: BTreeMap::new(),
             seen,
             name_kind: None,
+            serials: Vec::new(),
         }
     }
 
@@ -464,10 +468,11 @@ fn text_attr<'a>(attrs: &'a BTreeMap<String, Value>, name: &str) -> Option<&'a s
 }
 
 /// Attributes that are identities: never dropped for size.
-const KEEP: [&str; 10] = [
+const KEEP: [&str; 11] = [
     "name",
     "mac",
     "serial",
+    "stack_id",
     "device_key",
     "key",
     "hostname",

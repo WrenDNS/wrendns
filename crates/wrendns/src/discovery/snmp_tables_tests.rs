@@ -376,3 +376,216 @@ fn dsc_015_snmp_text_is_bounded_in_the_inventory() {
         assert!(t.len() <= 64 && !t.chars().any(char::is_control), "{t:?}");
     }
 }
+
+/// REQ: DSC-918, DSC-920 (`dsc_918_standalone_chassis_gives_identity_serial_and_asset_modules`,
+/// T31.9d AC 1) — on a standalone switch, `chassis(3)` is identity-bearing, `module(9)` and other
+/// components are asset-bearing, and `lldpLocChassisId` never sets `stack_id` without `stack(11)`.
+#[test]
+fn dsc_918_standalone_chassis_gives_identity_serial_and_asset_modules() {
+    use super::super::snmp_fixtures::STANDALONE_SWITCH;
+    use wrendns_observation::{Serial, SerialRank, SerialRole};
+
+    let rows = rows_of(STANDALONE_SWITCH, &ALL);
+    let subnets = [Ipv4Subnet::parse("10.0.10.0/24").unwrap()];
+    let infra = InfraSet::default();
+    let o = interpret(&rows, &cx("sw-standalone", &subnets, &infra));
+    assert_eq!(o.counts.own_merged, 1);
+    let agent = find(&o, "94:60:d5:cc:00:01");
+    assert_eq!(agent.len(), 1);
+    let h = agent[0].hint.as_ref().expect("agent hint");
+    assert_eq!(h.serial.as_deref(), Some("FOC2410X001"));
+    assert_eq!(h.stack_id, None);
+    assert_eq!(
+        h.serials,
+        vec![
+            Serial {
+                value: "FOC2410X001".to_owned(),
+                rank: SerialRank::Identity,
+                role: SerialRole::Chassis,
+            },
+            Serial {
+                value: "MOD2410A001".to_owned(),
+                rank: SerialRank::Asset,
+                role: SerialRole::Module,
+            },
+            Serial {
+                value: "PSU2410P001".to_owned(),
+                rank: SerialRank::Asset,
+                role: SerialRole::Unknown,
+            },
+        ]
+    );
+}
+
+/// REQ: DSC-918, DSC-920 (`dsc_918_stack_gives_stack_id_and_asset_member_and_module_serials`,
+/// T31.9d AC 1) — on a stacked switch, `stack(11)` supplies `stack_id` and `Asset/Stack`,
+/// member chassis (direct or via an intermediate `container(5)`) are `Asset/Member`, modules are
+/// `Asset/Module`, and no serial is identity-bearing.
+#[test]
+fn dsc_918_stack_gives_stack_id_and_asset_member_and_module_serials() {
+    use super::super::snmp_fixtures::STACKED_SWITCH;
+    use wrendns_observation::{Serial, SerialRank, SerialRole};
+
+    let rows = rows_of(STACKED_SWITCH, &ALL);
+    let subnets = [Ipv4Subnet::parse("10.0.10.0/24").unwrap()];
+    let infra = InfraSet::default();
+    let o = interpret(&rows, &cx("sw-stack", &subnets, &infra));
+    assert_eq!(o.counts.own_merged, 1);
+    let agent = find(&o, "94:60:d5:dd:00:01");
+    assert_eq!(agent.len(), 1);
+    let h = agent[0].hint.as_ref().expect("agent hint");
+    assert_eq!(h.serial, None);
+    assert_eq!(h.stack_id.as_deref(), Some("STK2410S001"));
+    assert_eq!(
+        h.serials,
+        vec![
+            Serial {
+                value: "STK2410S001".to_owned(),
+                rank: SerialRank::Asset,
+                role: SerialRole::Stack,
+            },
+            Serial {
+                value: "FOC2410M001".to_owned(),
+                rank: SerialRank::Asset,
+                role: SerialRole::Member,
+            },
+            Serial {
+                value: "FOC2410M002".to_owned(),
+                rank: SerialRank::Asset,
+                role: SerialRole::Member,
+            },
+            Serial {
+                value: "MOD2410M101".to_owned(),
+                rank: SerialRank::Asset,
+                role: SerialRole::Module,
+            },
+            Serial {
+                value: "MOD2410M201".to_owned(),
+                rank: SerialRank::Asset,
+                role: SerialRole::Module,
+            },
+        ]
+    );
+}
+
+/// REQ: DSC-920 (`dsc_920_stack_without_serial_falls_back_to_lldp_local_chassis_mac`, T31.9d) —
+/// a `stack(11)` entity with an empty or placeholder serial falls back to `lldpLocChassisId` MAC
+/// (12 lower hex digits); virtual-router MACs and non-MAC subtypes are refused.
+#[test]
+fn dsc_920_stack_without_serial_falls_back_to_lldp_local_chassis_mac() {
+    use wrendns_snmp::oid::Oid;
+    use wrendns_snmp::pdu::{Value, VarBind};
+
+    let infra = InfraSet::default();
+    let subnets = [Ipv4Subnet::parse("10.0.10.0/24").unwrap()];
+    let base_rows = |stack_serial: &str, chassis_mac: Mac| {
+        vec![
+            Row::Iface {
+                index: 1,
+                name: "gi1/0/1".into(),
+                descr: String::new(),
+                oper: Some(1),
+                mac: Some(chassis_mac),
+            },
+            Row::Own {
+                ip: "10.0.10.20".parse().unwrap(),
+                ifi: 1,
+            },
+            Row::Entity {
+                index: 1,
+                class: 11,
+                contained_in: 0,
+                serial: stack_serial.into(),
+            },
+            Row::Entity {
+                index: 2,
+                class: 3,
+                contained_in: 1,
+                serial: "MEM2410A001".into(),
+            },
+            Row::LldpLocChassis { mac: chassis_mac },
+        ]
+    };
+
+    for blank in ["", "N/A"] {
+        let o = interpret(
+            &base_rows(blank, Mac([0x94, 0x60, 0xd5, 0xdd, 0x00, 0x01])),
+            &cx("sw", &subnets, &infra),
+        );
+        let h = o.observations[0].hint.as_ref().unwrap();
+        assert_eq!(
+            h.stack_id.as_deref(),
+            Some("9460d5dd0001"),
+            "blank={blank:?}"
+        );
+        assert_eq!(h.serial, None);
+    }
+
+    // Virtual-router MAC (VRRP) is refused as stack_id.
+    let o = interpret(
+        &base_rows("", Mac([0x00, 0x00, 0x5e, 0x00, 0x01, 0x01])),
+        &cx("sw", &subnets, &infra),
+    );
+    let h = o.observations[0].hint.as_ref().unwrap();
+    assert_eq!(h.stack_id, None);
+
+    // Non-MAC subtype (local = 7) emits no Row::LldpLocChassis and leaves stack_id None.
+    let parsed = parse(
+        AltId::LldpLocChassis,
+        &[
+            vec![VarBind {
+                oid: Oid::parse("1.0.8802.1.1.2.1.3.1.0").unwrap(),
+                value: Value::Integer(7),
+            }],
+            vec![VarBind {
+                oid: Oid::parse("1.0.8802.1.1.2.1.3.2.0").unwrap(),
+                value: Value::OctetString(b"local-chassis".to_vec()),
+            }],
+        ],
+    );
+    assert!(parsed.rows.is_empty());
+    assert_eq!(parsed.skipped, 0);
+}
+
+/// REQ: DSC-920 (`dsc_920_multi_chassis_without_stack_entity_and_cycles_are_safe`, T31.9d) —
+/// multiple distinct top-level chassis serials without a `stack(11)` entity degrade to
+/// `Asset/Member`, cyclic `entPhysicalContainedIn` links terminate cleanly, and an agent with no
+/// `own_merged` rows still emits one `Source::Snmp` observation with its serials and `stack_id`.
+#[test]
+fn dsc_920_multi_chassis_without_stack_entity_and_cycles_are_safe() {
+    use wrendns_observation::{SerialRank, SerialRole};
+
+    let infra = InfraSet::default();
+    let rows = vec![
+        Row::Entity {
+            index: 1,
+            class: 3,
+            contained_in: 2,
+            serial: "CHASSIS0001".into(),
+        },
+        Row::Entity {
+            index: 2,
+            class: 3,
+            contained_in: 1,
+            serial: "CHASSIS0002".into(),
+        },
+        Row::LldpLocChassis {
+            mac: Mac([0x94, 0x60, 0xd5, 0xee, 0x00, 0x01]),
+        },
+    ];
+    let o = interpret(&rows, &cx("sw-vc", &[], &infra));
+    assert_eq!(o.counts.own_merged, 0);
+    assert_eq!(o.observations.len(), 1);
+    let obs = &o.observations[0];
+    assert_eq!(obs.source, Source::Snmp);
+    assert_eq!(obs.mac, Some([0x94, 0x60, 0xd5, 0xee, 0x00, 0x01]));
+    let h = obs.hint.as_ref().unwrap();
+    assert_eq!(h.serial, None);
+    assert_eq!(h.stack_id, None);
+    assert_eq!(h.serials.len(), 2);
+    assert!(
+        h.serials
+            .iter()
+            .all(|s| s.rank == SerialRank::Asset && s.role == SerialRole::Member)
+    );
+}
