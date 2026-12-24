@@ -1259,8 +1259,25 @@ impl Upstream {
         q: &Question,
         timeout: Duration,
     ) -> Result<Vec<u8>, ExchangeError> {
+        self.exchange_with_prover(q, timeout, None).await
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — true for `recursive://` upstreams.
+    #[must_use]
+    pub(crate) fn is_recursive(&self) -> bool {
+        matches!(self.transport, Transport::Recursive(_))
+    }
+
+    /// REQ: DNS-902, DNS-011, DNS-012 (T40.12, ADR-1170) — like [`Self::exchange`], passing an
+    /// optional DNSSEC NXDOMAIN prover to `recursive://` transports (ignored by all others).
+    pub(crate) async fn exchange_with_prover(
+        &self,
+        q: &Question,
+        timeout: Duration,
+        prover: Option<&wrendns_recursor::NxDomainProver>,
+    ) -> Result<Vec<u8>, ExchangeError> {
         let start = Instant::now();
-        let result = self.exchange_inner(q, timeout).await;
+        let result = self.exchange_inner(q, timeout, prover).await;
         // REQ: UPS-006, OBS-011 — what went wrong, not only that something did.
         let outcome = match &result {
             Ok(resp) => match summarize(resp).map_or(rcode::SERVFAIL, |s| s.rcode) {
@@ -1292,6 +1309,7 @@ impl Upstream {
         &self,
         q: &Question,
         timeout: Duration,
+        prover: Option<&wrendns_recursor::NxDomainProver>,
     ) -> Result<Vec<u8>, ExchangeError> {
         // DoH uses ID 0 (RFC 8484 §4.1, cache-friendly) and DoQ must (RFC 9250 §4.2.1); the
         // stream identifies the response.
@@ -1323,7 +1341,7 @@ impl Upstream {
             .get()
             .filter(|_| !self.self_probe && !matches!(self.transport, Transport::Recursive(_)));
         let sent = observer.map(|_| std::time::SystemTime::now());
-        let result = self.send(query, id, timeout).await;
+        let result = self.send(query, id, timeout, prover).await;
         if let (Some(obs), Some(sent)) = (observer, sent) {
             let addr = match &self.transport {
                 Transport::Plugin(..) => None,
@@ -1351,6 +1369,7 @@ impl Upstream {
         query: &[u8],
         id: u16,
         timeout: Duration,
+        prover: Option<&wrendns_recursor::NxDomainProver>,
     ) -> Result<Vec<u8>, ExchangeError> {
         let resp = match &self.transport {
             Transport::Udp { tcp, relay } => {
@@ -1391,13 +1410,15 @@ impl Upstream {
                 let bound = budget.saturating_mul(2).saturating_add(timeout);
                 timed(tokio::time::timeout(bound, d.exchange(query, timeout, budget)).await)?
             }
-            Transport::Recursive(r) => tokio::time::timeout(timeout, r.answer(query))
-                .await
-                .map_err(|_| ExchangeError::Timeout)?
-                .map_err(|e| {
-                    tracing::debug!(error = %e, "recursion failed");
-                    ExchangeError::BadResponse
-                })?,
+            Transport::Recursive(r) => {
+                tokio::time::timeout(timeout, r.answer_with_prover(query, prover))
+                    .await
+                    .map_err(|_| ExchangeError::Timeout)?
+                    .map_err(|e| {
+                        tracing::debug!(error = %e, "recursion failed");
+                        ExchangeError::BadResponse
+                    })?
+            }
         };
         Ok(resp)
     }
