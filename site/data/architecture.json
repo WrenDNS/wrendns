@@ -218,6 +218,15 @@
       "reqs": ["DSC-918", "DSC-920"],
       "code": "crates/wrendns-cmdb/src"
     },
+    "wrendns-flows": {
+      "layer": "control",
+      "summary": "Standalone M48 E0 traffic-flows spike: NetFlow v9 and IPFIX decoder, privacy-aware aggregator, SQLite store, and worker binary.",
+      "detail": "Clean-room RFC 3954 NetFlow v9 and RFC 7011 IPFIX decoders with a bounded template cache, options-template sampling scaling, a compact per-minute conversation aggregator following privacy levels 0 to 2 (refusing level 3), a SQLite rollup store built on wrendns-sqlite, and a deterministic synthetic capture generator and replayer. Kept unlinked from wrendns and wrendns-cmdb during the E0 measurement spike.",
+      "types": ["Decoder", "FlowRecord", "Aggregator", "FlowStore", "PrivacyLevel"],
+      "adrs": ["ADR-1131", "ADR-1169"],
+      "reqs": ["DSC-001", "NFR-001", "CLU-004"],
+      "code": "crates/wrendns-flows/src"
+    },
     "wrendns-support": {
       "layer": "control",
       "summary": "The support package's pure core: a tar.gz writer, pseudonyms, redaction, and settings classification.",

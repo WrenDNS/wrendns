@@ -3595,6 +3595,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrendns-flows"
+version = "1.1.0"
+dependencies = [
+ "blake3",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wrendns-sqlite",
+]
+
+[[package]]
 name = "wrendns-git"
 version = "1.1.0"
 dependencies = [
