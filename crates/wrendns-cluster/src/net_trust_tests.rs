@@ -150,6 +150,7 @@ impl Rotating {
             joined: 0,
             witness,
             ephemeral,
+            assertion_key: String::new(),
         });
         self.node.identity.save_registry(&reg).unwrap();
     }
@@ -930,6 +931,7 @@ fn clu_005_fresh_join_accepts_joined_via_epoch_and_manifest_until_registry_arriv
             joined: 0,
             witness: false,
             ephemeral: false,
+            assertion_key: String::new(),
         }])
         .unwrap();
     assert!(!c.may_be_primary("issuer-p"));

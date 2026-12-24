@@ -142,8 +142,14 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn primary_name(&self) -> Option<String>;
     /// The primary's API address, for a 421 on a replica.
     fn primary_url(&self) -> Option<String>;
-    /// Signs `bytes` with the cluster key (the primary only; a replica's signature is refused).
+    /// Signs `bytes` with this node's guarded assertion key (primary only; a replica's signature is refused).
     fn sign(&self, bytes: &[u8]) -> Option<Vec<u8>>;
+    /// REQ: API-902, CLU-010 (T27.19; ADR-1163) — signs `bytes` for `target_node`. Defaults to
+    /// [`Self::sign`]; production falls back to the CA key only for confirmed N-1 targets that do
+    /// not announce `Feature::PerNodeAssertionKeys`.
+    fn sign_for(&self, _target_node: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.sign(bytes)
+    }
     /// Whether `sig` over `bytes` is `node`'s signature.
     fn verify(&self, node: &str, bytes: &[u8], sig: &[u8]) -> bool;
     /// Sends a forwarded request to `node` over the cluster channel and returns its answer.
@@ -214,7 +220,7 @@ pub(crate) trait Host: Send + Sync + 'static {
     /// A signed assertion for a request the primary forwards: only the primary makes one.
     fn assertion(&self, a: &super::assertion::Assertion) -> Option<Signed> {
         let bytes = a.canonical();
-        let sig = self.sign(&bytes)?;
+        let sig = self.sign_for(&a.node, &bytes)?;
         Some(Signed {
             assertion: a.clone(),
             sig,
@@ -225,7 +231,7 @@ pub(crate) trait Host: Send + Sync + 'static {
         &self,
         a: &super::assertion::RelayAssertion,
     ) -> Option<super::assertion::SignedRelay> {
-        let sig = self.sign(&a.canonical())?;
+        let sig = self.sign_for(&a.node, &a.canonical())?;
         Some(super::assertion::SignedRelay {
             assertion: a.clone(),
             sig,

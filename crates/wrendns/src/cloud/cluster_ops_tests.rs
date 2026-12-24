@@ -183,6 +183,7 @@ async fn join_member(
         site: site.to_owned(),
         eligible: !witness && !ephemeral,
         version: crate::build_info::VERSION.to_owned(),
+        assertion_key: String::new(),
     };
     let resp = join(&token, &req).await.unwrap();
     let mut id = ClusterIdentity::save_joined(

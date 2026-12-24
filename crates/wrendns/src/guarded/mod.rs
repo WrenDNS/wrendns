@@ -43,6 +43,8 @@ pub(crate) mod trusted_proxies;
 #[cfg(test)]
 mod api_tests;
 #[cfg(test)]
+mod assertion_keys_tests;
+#[cfg(test)]
 mod listen_tests;
 #[cfg(test)]
 mod tests;

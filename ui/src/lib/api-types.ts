@@ -9681,6 +9681,12 @@ export interface components {
              */
             apiUrl?: string | null;
             /**
+             * @description REQ: API-902, CLU-001 (T27.19; ADR-1163) — SHA-256 fingerprint (64 lowercase hex chars) of
+             *     this node's registered Ed25519 guarded-assertion public key; absent for N-1 members with no
+             *     registered assertion key.
+             */
+            assertionKeyFingerprint?: string | null;
+            /**
              * Format: int64
              * @description How long it has been behind (absent when in sync).
              */

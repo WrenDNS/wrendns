@@ -2761,6 +2761,7 @@ mod tests {
                 site: "site-b".to_owned(),
                 eligible: true,
                 version: "1.1.0".to_owned(),
+                assertion_key: String::new(),
             };
             let resp = join(&token, &req).await.unwrap();
             let s_id =
@@ -3401,6 +3402,7 @@ mod tests {
                 site: "site-b".to_owned(),
                 eligible: true,
                 version: "1.0.0".to_owned(),
+                assertion_key: String::new(),
             };
             let resp = join(&token, &req).await.unwrap();
             let s_id =
@@ -3537,6 +3539,7 @@ mod tests {
                     site: "site-b".to_owned(),
                     eligible: true,
                     version: "1.1.0".to_owned(),
+                    assertion_key: String::new(),
                 },
             )
             .await
@@ -3569,6 +3572,7 @@ mod tests {
                     site: "witness".to_owned(),
                     eligible: false,
                     version: "1.1.0".to_owned(),
+                    assertion_key: String::new(),
                 },
             )
             .await
@@ -3679,6 +3683,7 @@ mod tests {
                 joined: 0,
                 witness: false,
                 ephemeral: false,
+                assertion_key: String::new(),
             });
         }
         id.save_registry(&reg).unwrap();

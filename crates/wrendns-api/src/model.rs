@@ -4901,6 +4901,11 @@ pub struct ClusterNode {
     /// one not heard from. A card links to the node's own address from it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_url: Option<String>,
+    /// REQ: API-902, CLU-001 (T27.19; ADR-1163) — SHA-256 fingerprint (64 lowercase hex chars) of
+    /// this node's registered Ed25519 guarded-assertion public key; absent for N-1 members with no
+    /// registered assertion key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertion_key_fingerprint: Option<String>,
     /// REQ: CLU-015 (ADR-903 §6) — its stored secrets: stamps and counts, never a value. Absent
     /// from older nodes and from nodes not heard from.
     pub secrets: Option<ClusterSecrets>,

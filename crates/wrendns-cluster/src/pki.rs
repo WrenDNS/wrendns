@@ -104,6 +104,65 @@ pub fn csr_for(key_pem: &str) -> Result<String, PkiError> {
     Ok(p.serialize_request(&key)?.pem()?)
 }
 
+/// REQ: API-902, CLU-001 (T27.19; ADR-1163) — a node's guarded-assertion Ed25519 signing key pair:
+/// the private key stays strictly on its node (`assertion.key`, mode 0600), and `public_hex`
+/// (64 lowercase hex chars for the 32 raw bytes) is registered in `NodeRecord.assertion_key`.
+pub struct AssertionKey {
+    pub key_pem: String,
+    pub public_hex: String,
+}
+
+impl std::fmt::Debug for AssertionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AssertionKey")
+            .field("public_hex", &self.public_hex)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Generates a new Ed25519 guarded-assertion key pair (T27.19; ADR-1163).
+pub fn new_assertion_key() -> Result<AssertionKey, PkiError> {
+    let key = KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
+    let key_pem = key.serialize_pem();
+    let raw = crate::sync::public_of(&key_pem).map_err(PkiError::Invalid)?;
+    Ok(AssertionKey {
+        key_pem,
+        public_hex: hex(&raw),
+    })
+}
+
+/// Strictly parses 64 ASCII hex characters into a 32-byte raw Ed25519 public key.
+pub fn parse_assertion_key_hex(s: &str) -> Result<[u8; 32], String> {
+    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("assertion key must be 64 hex characters (32-byte Ed25519 public key)".into());
+    }
+    let mut out = [0u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let pair = s
+            .get(i * 2..i * 2 + 2)
+            .ok_or_else(|| "assertion key must be 64 hex characters".to_owned())?;
+        *slot = u8::from_str_radix(pair, 16)
+            .map_err(|_| "assertion key must be valid hex".to_owned())?;
+    }
+    Ok(out)
+}
+
+/// Validates and normalizes an assertion public key to 64 lowercase hex characters.
+pub fn normalize_assertion_key_hex(s: &str) -> Result<String, String> {
+    Ok(hex(&parse_assertion_key_hex(s)?))
+}
+
+/// Computes the SHA-256 fingerprint (64 lowercase hex chars) of a registered assertion public key.
+/// Returns `None` when `pub_hex` is empty or invalid.
+pub fn assertion_key_fingerprint(pub_hex: &str) -> Option<String> {
+    if pub_hex.is_empty() {
+        return None;
+    }
+    let raw = parse_assertion_key_hex(pub_hex).ok()?;
+    let d = ring::digest::digest(&ring::digest::SHA256, &raw);
+    Some(hex(d.as_ref()))
+}
+
 /// The certificates of a CA bundle (`ca.crt` holds two during a rotation), as PEM.
 pub fn certs_of(bundle: &str) -> Vec<String> {
     use rustls_pki_types::CertificateDer;

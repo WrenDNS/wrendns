@@ -28551,6 +28551,13 @@
             ],
             "description": "REQ: API-902 (T27.14g0, ADR-1113) - the URL its web UI and API answer on (`https://host:port`),\nas the node announces it; absent from an older node, from a node that cannot name one and from\none not heard from. A card links to the node's own address from it."
           },
+          "assertionKeyFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "REQ: API-902, CLU-001 (T27.19; ADR-1163) — SHA-256 fingerprint (64 lowercase hex chars) of\nthis node's registered Ed25519 guarded-assertion public key; absent for N-1 members with no\nregistered assertion key."
+          },
           "behindSeconds": {
             "type": [
               "integer",

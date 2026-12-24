@@ -576,6 +576,12 @@ wrendns cluster join tt_join_…</pre>
                     <div class="mono muted small" title={n.nodeId}>
                       {shortId(n.nodeId)}{#if n.configSource}{' · '}{n.configSource === 'gitops' ? 'Git-managed' : 'local file'}{/if}
                     </div>
+                    <!-- REQ: API-902, CLU-001 (T27.19; ADR-1163) — each member's registered guarded-assertion key fingerprint. -->
+                    {#if n.assertionKeyFingerprint}
+                      <div class="mono muted small" data-testid="cluster-node-assertion-key" title={`Assertion key SHA-256: ${n.assertionKeyFingerprint}`}>
+                        key {n.assertionKeyFingerprint.slice(0, 16)}<HelpButton id="cluster-assertion-key" />
+                      </div>
+                    {/if}
                     <!-- REQ: API-902 (T27.14g0) - the web UI address the node announces (a plain http(s) URL only). -->
                     {#if n.apiUrl && /^https?:\/\//.test(n.apiUrl)}
                       <div class="small" data-testid="cluster-node-api"><a href={n.apiUrl} target="_blank" rel="noopener noreferrer">{n.apiUrl.replace(/^https?:\/\//, '')}</a></div>
