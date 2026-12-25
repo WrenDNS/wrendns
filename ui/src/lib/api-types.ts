@@ -11870,6 +11870,11 @@ export interface components {
              * @description The rebinding time T2 in seconds (option 59).
              */
             t2_secs?: number | null;
+            /**
+             * @description REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.
+             *     No other device's reply changes.
+             */
+            vendor?: components["schemas"]["DhcpVendorBody"][];
         };
         /** @description One pool in effect. */
         DhcpPoolEntry: {
@@ -12117,6 +12122,52 @@ export interface components {
              *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
              */
             servingRefusedReason?: string | null;
+        };
+        /** @description One sub-option of option 43: a code (1 to 254) and exactly one typed value. */
+        DhcpSubOptionBody: {
+            /**
+             * Format: int32
+             * @description The code, each once in an entry.
+             */
+            code: number;
+            /** @description IPv4 addresses, at most 8. */
+            ipv4?: string[];
+            /** @description Text, at most 64 characters. */
+            text?: string | null;
+            /**
+             * Format: int32
+             * @description A number of two bytes.
+             */
+            u16?: number | null;
+            /**
+             * Format: int32
+             * @description A number of four bytes.
+             */
+            u32?: number | null;
+            /**
+             * Format: int32
+             * @description A number of one byte.
+             */
+            u8?: number | null;
+        };
+        /**
+         * @description What devices of one vendor class are told: `controller` or `sub_options` (option 43),
+         *     `tftp_name` (66), `tftp_servers` (150); at least one of them.
+         */
+        DhcpVendorBody: {
+            /**
+             * @description Matches a device whose option 60 starts with it (case matters; the longest match wins). At
+             *     most 64 characters, each class once in a pool.
+             */
+            class: string;
+            /** @description A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`. */
+            controller?: string | null;
+            /** @description The sub-options of option 43, at most 16 and 255 bytes in all. */
+            sub_options?: components["schemas"]["DhcpSubOptionBody"][];
+            /** @description The TFTP server name (option 66). */
+            tftp_name?: string | null;
+            /** @description The TFTP server addresses (option 150), at most 4. */
+            tftp_servers?: string[];
         };
         /** @description A running DHCPv4 safety wait (W or Wl). */
         DhcpWaitInfo: {
