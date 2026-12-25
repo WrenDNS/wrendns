@@ -159,11 +159,14 @@ pub enum Feature {
     /// `device_key`): an older member skips the kind, so it would refuse a key the others accept.
     /// The first key waits until every member announces this; a revocation never waits.
     DeviceKeys,
+    /// REQ: CLU-901, CLU-010 (T42.2, ADR-1123) - device links: an older member answers 404 to a linked
+    /// computer. The first link waits until every member announces this; ending one never waits.
+    DeviceLinks,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 37] = [
+    pub const ALL: [Feature; 38] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -201,6 +204,7 @@ impl Feature {
         Self::DeviceQuiet,
         Self::NetworkAlertRules,
         Self::DeviceKeys,
+        Self::DeviceLinks,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -243,6 +247,7 @@ impl Feature {
             Self::DeviceQuiet => "device_quiet",
             Self::NetworkAlertRules => "network_alert_rules",
             Self::DeviceKeys => "device_keys",
+            Self::DeviceLinks => "device_links",
         }
     }
 
@@ -296,6 +301,7 @@ impl Feature {
                 "the network, health, inventory and DHCP pool alert conditions"
             }
             Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
+            Self::DeviceLinks => "device links",
         }
     }
 }
@@ -310,7 +316,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 37] = [
+const ANNOUNCED: [Feature; 38] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -348,6 +354,7 @@ const ANNOUNCED: [Feature; 37] = [
     Feature::DeviceQuiet,
     Feature::NetworkAlertRules,
     Feature::DeviceKeys,
+    Feature::DeviceLinks,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -511,7 +518,8 @@ mod tests {
                 "snmp_health_tables".to_owned(),
                 "device_quiet".to_owned(),
                 "network_alert_rules".to_owned(),
-                "device_keys".to_owned()
+                "device_keys".to_owned(),
+                "device_links".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
