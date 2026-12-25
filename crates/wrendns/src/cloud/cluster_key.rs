@@ -219,13 +219,18 @@ pub(crate) fn state_word(state: &CloudState, signer: Fingerprint) -> &'static st
     }
 }
 
-/// What the primary has to send, read from its disk: the statements and the fingerprint of the key
-/// that signs now, or `None` when the cloud holds that key already, or the cluster is unlinking.
-pub(crate) fn due(
-    src: &Arc<Sources>,
-    cluster: &Cluster,
-    now: u64,
-) -> Result<Option<(Fingerprint, Vec<KeyStatement>)>, String> {
+/// What [`due`] found: the key that signs now, its statements, and whether the stored answer says
+/// that the cloud holds it already.
+#[derive(Debug)]
+pub(crate) struct Due {
+    pub(crate) key: Fingerprint,
+    pub(crate) statements: Vec<KeyStatement>,
+    pub(crate) pinned: bool,
+}
+
+/// What the primary has to tell the cloud, read from its disk; `None` when the cluster is
+/// unlinking.
+pub(crate) fn due(src: &Arc<Sources>, cluster: &Cluster, now: u64) -> Result<Option<Due>, String> {
     let Some(file) = sync::identity_of(src, cluster)?
         .load_binding()
         .map_err(|e| e.to_string())?
@@ -238,9 +243,10 @@ pub(crate) fn due(
     }
     let (id, key) = cluster.identity.reload_with_key();
     let signer = Fingerprint::of_spki(&signing_spki(&id).ok_or("no cluster signing key")?);
-    if is_pinned(&state, signer) {
-        return Ok(None);
-    }
     let owner = Owner::of(&state, &id.meta.cluster_id).ok_or("malformed owner")?;
-    Ok(Some((signer, statements_for(&state, &owner, &key?, now)?)))
+    Ok(Some(Due {
+        key: signer,
+        statements: statements_for(&state, &owner, &key?, now)?,
+        pinned: is_pinned(&state, signer),
+    }))
 }

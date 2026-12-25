@@ -262,6 +262,8 @@ struct HookState {
     /// REQ: CLD-921 (spec/14 §4.6) — after `not_primary`: the seconds until the key goes out again,
     /// and the members that this node could reach when it was sent. `None` after any other answer.
     key_retry: Option<u64>,
+    /// The tunnel (its number of reconnects) on which the key last went out.
+    key_tunnel: Option<u64>,
     key_members: BTreeSet<String>,
     last_lease_ok: bool,
     last_tunnel_reconnects: u64,
@@ -2247,7 +2249,8 @@ async fn on_cluster_key_result(
 }
 
 /// REQ: CLD-921 (spec/14 §4.6, §3 "The broker's features") — the primary tells the cloud the cluster
-/// signing key when the cloud does not hold it: on each lease that becomes `ok` (so on each new
+/// signing key: once on each tunnel (`tunnel`) also when it is the pin, because a cloud that was
+/// restored from a backup may have lost it; and while it is not the pin, on each lease that becomes `ok` (so on each new
 /// tunnel), when the key changes, and every 10 minutes while it is not the pin. After
 /// `not_primary` it asks sooner: when a member joins, leaves or can be reached again, and otherwise
 /// after 1 minute, doubling to 10.
@@ -2256,6 +2259,7 @@ async fn send_cluster_key(
     sources: &Arc<Sources>,
     now: u64,
     became_ok: bool,
+    tunnel: u64,
 ) {
     let Some(cluster) = sources.cluster.clone() else {
         return;
@@ -2266,7 +2270,11 @@ async fn send_cluster_key(
     let members: BTreeSet<String> = cluster.reachable_peers().into_iter().collect();
     let src = Arc::clone(sources);
     let found = tokio::task::spawn_blocking(move || cluster_key::due(&src, &cluster, now)).await;
-    let (key, statements) = match found {
+    let cluster_key::Due {
+        key,
+        statements,
+        pinned,
+    } = match found {
         Ok(Ok(Some(d))) => d,
         Ok(Ok(None)) | Err(_) => return,
         Ok(Err(why)) => {
@@ -2282,9 +2290,12 @@ async fn send_cluster_key(
             h.key_retry = None;
         }
         let last = h.sent_key.filter(|(_, sent, _)| *sent == key);
+        if pinned && last.is_some() && h.key_tunnel == Some(tunnel) {
+            return;
+        }
         (last, h.key_retry.unwrap_or(KEY_RESEND_SECS), joined)
     };
-    let early = last.is_some_and(|(_, _, at)| now.saturating_sub(at) < wait);
+    let early = !pinned && last.is_some_and(|(_, _, at)| now.saturating_sub(at) < wait);
     if early && !became_ok && !joined {
         return;
     }
@@ -2301,6 +2312,7 @@ async fn send_cluster_key(
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
         h.sent_key = Some((request_id, key, now));
         h.key_members = members;
+        h.key_tunnel = Some(tunnel);
     }
 }
 
@@ -2561,7 +2573,7 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
 
     // The cluster signing key (`spec/14` §4.6), to a broker that knows its frames only.
     if lease_ok && snap.broker_features.iter().any(|f| f == CLOUD_VIEW_V1) {
-        send_cluster_key(active, sources, now, became_ok).await;
+        send_cluster_key(active, sources, now, became_ok, snap.reconnects).await;
     }
 
     // 2. Primary `MemberRemoved` re-send scheduler (`spec/14` §9 rule 4):

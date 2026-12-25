@@ -379,6 +379,7 @@ async fn tunnel_of(p: &NodeHarness, clock: &Arc<ManualClock>) -> (FakeBroker, wa
 // portal's confirmation, which comes with the same request ID; then silence; and after a rotation
 // that the cloud missed, the chain from the pin.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one key's life, told in order
 async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_its_chain() {
     const QUIET: Duration = Duration::from_millis(700);
     let (p, _) = start_primary("pi-a").await;
@@ -438,6 +439,25 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
         !key_within(&mut ctrl, now, QUIET).await,
         "a pinned key is not sent again"
     );
+
+    // A new tunnel: once, also for the pinned key. This cloud lost the pin in a restore, and the
+    // panel says so at once; then a tenant admin confirms again.
+    drop((conn, ctrl));
+    let (conn, mut ctrl) = accept(&mut broker, &[CLOUD_VIEW_V1], now).await;
+    let lost = next_key(&mut ctrl, now).await;
+    assert_eq!(lost.request_id, k.request_id);
+    answer(&mut ctrl, &lost, "key_pending", None).await;
+    wait_until("the lost pin", Duration::from_secs(5), || {
+        word(&p) == "pending"
+    })
+    .await;
+    answer(&mut ctrl, &lost, "key_pinned", Some(&first)).await;
+    wait_until("the pin again", Duration::from_secs(5), || {
+        word(&p) == "pinned"
+    })
+    .await;
+    clock.advance(1200);
+    assert!(!key_within(&mut ctrl, now, QUIET).await, "once on a tunnel");
 
     // The rotation happens while the cloud is away.
     drop((conn, ctrl));
