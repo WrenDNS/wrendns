@@ -2512,6 +2512,50 @@ pub struct AlertsStatus {
     pub deliveries: Vec<AlertDelivery>,
     /// REQ: OPS-010 — nodes whose alerts are paused for maintenance, until when.
     pub maintenance: Vec<NodeMaintenance>,
+    /// REQ: DSC-926 (T31.15) — open alerts raised by the CMDB companion on the primary.
+    #[serde(default)]
+    pub companion_alerts_open: u32,
+}
+
+/// REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — body of `POST /api/v1/alerts/companion`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionAlertRequest {
+    /// Alert kind from the closed set: `unconfirmed_change`, `review_queue_full`,
+    /// `link_speed_low`, `unmanaged_segment`.
+    pub kind: String,
+    /// `firing` or `resolved`.
+    pub state: String,
+    /// Companion reference matching `^[A-Za-z0-9_.:-]{1,128}$`.
+    pub subject: String,
+    /// Plain text summary (only for firing `unconfirmed_change`, at most 255 bytes after cleaning).
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Count from 0 to 1,000,000 (required for `review_queue_full`, `link_speed_low`,
+    /// `unmanaged_segment`; refused for `unconfirmed_change`).
+    #[serde(default)]
+    pub count: Option<i64>,
+    /// Optional companion path (only when `firing`, at most 256 bytes, no query/fragment/`..`).
+    #[serde(default)]
+    pub link: Option<String>,
+    /// Optional Unix timestamp in milliseconds (informational; refused if > 10 minutes off).
+    #[serde(default)]
+    pub at: Option<i64>,
+}
+
+/// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompanionAlertReply {
+    pub accepted: bool,
+    pub sent: bool,
+    /// `null` or one of `privacy_level`, `no_rule`, `suppressed`, `flapping`, `duplicate`.
+    pub reason: Option<String>,
+}
+
+/// REQ: DSC-926 (T31.15) — response of `POST /api/v1/alerts/companion/close-all`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CompanionAlertsClosed {
+    pub closed: u32,
 }
 
 /// REQ: OBS-010 (T9.5) — a device seen for the first time (internal: alerts).

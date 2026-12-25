@@ -916,6 +916,19 @@ pub async fn authenticate(
     if let Some(comp) = &principal.companion
         && !super::companion_allows(&method, &path, comp)
     {
+        if path == "/api/v1/alerts/companion" {
+            let tid = match &principal.via {
+                Via::Token { id } => Some(id.as_str()),
+                _ => None,
+            };
+            let reason = if comp.rotated_pull_only {
+                "token_rotated"
+            } else {
+                "missing_scope"
+            };
+            let ip_s = ip.map(|a| a.to_string());
+            auth.record_companion_alert_refusal(reason, tid, ip_s.as_deref(), None);
+        }
         if comp.rotated_pull_only {
             return Problem::new(
                 Code::TokenRotated,
@@ -982,6 +995,15 @@ pub async fn authenticate(
             why.as_deref(),
             (!in_process).then_some(now_ms),
         ) {
+            if path == "/api/v1/alerts/companion" {
+                let ip_s = ip.map(|a| a.to_string());
+                auth.record_companion_alert_refusal(
+                    "agent_not_allowed",
+                    Some(id),
+                    ip_s.as_deref(),
+                    None,
+                );
+            }
             return p.into_response();
         }
         // REQ: AGT-004 — a group-restricted agent's reads are narrowed to its group,

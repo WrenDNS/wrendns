@@ -154,11 +154,14 @@ pub enum Feature {
     /// `device_key`): an older member skips the kind, so it would refuse a key the others accept.
     /// The first key waits until every member announces this; a revocation never waits.
     DeviceKeys,
+    /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
+    /// condition: older members reject unknown `AlertWhen` variants.
+    CmdbCompanion,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 35] = [
+    pub const ALL: [Feature; 36] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -194,6 +197,7 @@ impl Feature {
         Self::DeviceQuiet,
         Self::NetworkAlertRules,
         Self::DeviceKeys,
+        Self::CmdbCompanion,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -234,6 +238,7 @@ impl Feature {
             Self::DeviceQuiet => "device_quiet",
             Self::NetworkAlertRules => "network_alert_rules",
             Self::DeviceKeys => "device_keys",
+            Self::CmdbCompanion => "cmdb_companion",
         }
     }
 
@@ -285,6 +290,7 @@ impl Feature {
                 "the network, health, inventory and DHCP pool alert conditions"
             }
             Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
+            Self::CmdbCompanion => "the cmdb_companion alert rule condition",
         }
     }
 }
@@ -299,7 +305,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 35] = [
+const ANNOUNCED: [Feature; 36] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -335,6 +341,7 @@ const ANNOUNCED: [Feature; 35] = [
     Feature::DeviceQuiet,
     Feature::NetworkAlertRules,
     Feature::DeviceKeys,
+    Feature::CmdbCompanion,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -496,12 +503,36 @@ mod tests {
                 "snmp_health_tables".to_owned(),
                 "device_quiet".to_owned(),
                 "network_alert_rules".to_owned(),
-                "device_keys".to_owned()
+                "device_keys".to_owned(),
+                "cmdb_companion".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
         assert!(knows(&own, Feature::DnsProviders));
+        assert!(knows(&own, Feature::CmdbCompanion));
         assert!(Feature::ALL.iter().all(|f| knows(&own, *f)));
+    }
+
+    // REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — a member without `cmdb_companion` blocks
+    // the feature check and is named with its version.
+    #[test]
+    fn clu_010_cmdb_companion_gate() {
+        let all = feats(&Feature::ALL);
+        let without: Vec<String> = all
+            .iter()
+            .filter(|f| f.as_str() != "cmdb_companion")
+            .cloned()
+            .collect();
+        let ms = [
+            ("pi-a", "1.2.0", all.as_slice()),
+            ("pi-b", "1.1.0", without.as_slice()),
+        ];
+        let r = check(ms, Feature::CmdbCompanion).unwrap_err();
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.1.0, which does not know the cmdb_companion alert rule condition; upgrade it first"
+        );
+        assert!(check([("pi-a", "1.2.0", all.as_slice())], Feature::CmdbCompanion).is_ok());
     }
 
     #[test]

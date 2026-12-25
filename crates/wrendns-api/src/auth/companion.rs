@@ -279,6 +279,40 @@ pub(crate) struct CompanionAuthStore {
     session_ips: Mutex<SessionIpMap>,
     oidc_proofs: Mutex<HashMap<String, OidcStepUpProof>>,
     live_policies: arc_swap::ArcSwap<BTreeMap<String, CompanionTokenPolicy>>,
+    /// REQ: DSC-926 (T31.15) — rate-limits `cmdb.alert.refused` audit rows to once per 60 s per
+    /// reason, tracking `(last_emitted_unix_s, suppressed_count)`.
+    alert_refusals: Mutex<HashMap<String, (u64, u64)>>,
+}
+
+impl CompanionAuthStore {
+    /// Returns `Some(suppressed_since_last)` when a refusal audit row for `reason` should be
+    /// emitted now (at most once per 60 seconds per reason).
+    pub(crate) fn take_alert_refusal_slot(&self, reason: &str, now_secs: u64) -> Option<u64> {
+        let mut map = self
+            .alert_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match map.get_mut(reason) {
+            Some((last, suppressed)) if now_secs.saturating_sub(*last) < 60 => {
+                *suppressed = suppressed.saturating_add(1);
+                None
+            }
+            Some((last, suppressed)) => {
+                let omitted = *suppressed;
+                *last = now_secs;
+                *suppressed = 0;
+                Some(omitted)
+            }
+            None => {
+                // Bound map size against unexpected reason strings.
+                if map.len() >= 32 {
+                    map.retain(|_, (last, _)| now_secs.saturating_sub(*last) < 60);
+                }
+                map.insert(reason.to_owned(), (now_secs, 0));
+                Some(0)
+            }
+        }
+    }
 }
 
 /// REQ: API-906 (T31.27, §8.3) — normalizes a client IP for pass address binding: canonicalizes

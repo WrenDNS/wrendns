@@ -3088,6 +3088,42 @@ impl Auth {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
+
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — audits a refused `POST /api/v1/alerts/companion`
+    /// call as `cmdb.alert.refused`, rate-limited to at most once per 60 seconds per reason with
+    /// the count omitted since the last row. Never records a summary or subject.
+    pub fn record_companion_alert_refusal(
+        &self,
+        reason: &str,
+        token_id: Option<&str>,
+        source_ip: Option<&str>,
+        kind: Option<&str>,
+    ) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let Some(suppressed) = self.companions.take_alert_refusal_slot(reason, now) else {
+            return;
+        };
+        let mut detail = serde_json::json!({
+            "reason": reason,
+            "suppressed": suppressed,
+        });
+        if let Some(tid) = token_id {
+            detail["tokenId"] = serde_json::Value::String(tid.to_owned());
+        }
+        if let Some(k) = kind {
+            detail["kind"] = serde_json::Value::String(k.to_owned());
+        }
+        let actor = Actor {
+            name: "companion:cmdb".to_owned(),
+            kind: "token",
+            remote: source_ip.map(str::to_owned),
+            reason: None,
+            relay: None,
+        };
+        self.record(&actor, "cmdb.alert.refused", "companion:cmdb", &detail);
+    }
 }
 
 #[cfg(test)]

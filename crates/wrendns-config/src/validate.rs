@@ -1318,6 +1318,14 @@ fn alerts(cfg: &Config, r: &mut Report<'_>) {
                     "devices in 10 minutes from 2 to 1000",
                 );
             }
+        } else if x.when == crate::schema::AlertWhen::CmdbCompanion {
+            // REQ: DSC-926 (T31.15) — companion alerts do not use a threshold.
+            if x.threshold.is_some() {
+                r.err(
+                    format!("{p}.threshold"),
+                    "not used for when = \"cmdb_companion\"",
+                );
+            }
         } else if let Some(t) = x.threshold
             && !(0.0..=100.0).contains(&t)
         {

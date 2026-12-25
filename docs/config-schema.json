@@ -1068,6 +1068,11 @@
           "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a DHCP address pool (WrenDNS DHCP server or\nrouter range) is at or above `threshold` percent full (default 85, 1 to 100; CIDR only at\nprivacy level 1 and above).",
           "type": "string",
           "const": "dhcp_pool_full"
+        },
+        {
+          "description": "REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB\ncompanion (`companion:cmdb`) through `POST /api/v1/alerts/companion`. At privacy level 1,\n`unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;\nrefused with 409 `privacy_level` at level 2 and above.",
+          "type": "string",
+          "const": "cmdb_companion"
         }
       ]
     },
