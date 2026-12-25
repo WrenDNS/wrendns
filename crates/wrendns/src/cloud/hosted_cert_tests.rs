@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-926, CLD-927 (ADR-1180; spec/14 §4.7, §14.11) — the node's side of the certificate of
+//! its DNS site, with a certificate authority made here.
+
+use rcgen::{BasicConstraints, IsCa, Issuer, SanType};
+use x509_parser::certification_request::X509CertificationRequest;
+
+use super::*;
+
+const SITE: &str = "example-dns.wrendns.net";
+const NOW: u64 = 1_800_000_000;
+const DAY: i64 = 86_400;
+
+struct Ca {
+    root: Vec<u8>,
+    middle: Issuer<'static, KeyPair>,
+    middle_der: Vec<u8>,
+}
+
+fn at(unix: i64) -> time::OffsetDateTime {
+    time::OffsetDateTime::from_unix_timestamp(unix).unwrap()
+}
+
+/// A root and an issuer below it, as a public authority has them.
+fn ca() -> Ca {
+    let params = |name: &str| {
+        let mut p = CertificateParams::new(vec![]).unwrap();
+        p.distinguished_name.push(rcgen::DnType::CommonName, name);
+        p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        (p.not_before, p.not_after) = (at(0), at(4_000_000_000));
+        p
+    };
+    let root_key = KeyPair::generate().unwrap();
+    let root_params = params("test root");
+    let root = root_params.self_signed(&root_key).unwrap().der().to_vec();
+    let root_issuer = Issuer::new(root_params, root_key);
+    let key = KeyPair::generate().unwrap();
+    let p = params("test issuer");
+    let middle_der = p.signed_by(&key, &root_issuer).unwrap().der().to_vec();
+    Ca {
+        root,
+        middle: Issuer::new(p, key),
+        middle_der,
+    }
+}
+
+impl Ca {
+    fn roots(&self) -> RootCertStore {
+        let mut r = RootCertStore::empty();
+        r.add(CertificateDer::from(self.root.clone())).unwrap();
+        r
+    }
+
+    /// A chain for `key`, of 90 days that began 30 days before `NOW`; `edit` changes it.
+    fn chain(&self, key: &KeyPair, edit: impl FnOnce(&mut CertificateParams)) -> Vec<Vec<u8>> {
+        let mut p = CertificateParams::new(vec![SITE.into(), format!("*.{SITE}")]).unwrap();
+        let begin = NOW.cast_signed() - 30 * DAY;
+        (p.not_before, p.not_after) = (at(begin), at(begin + 90 * DAY));
+        edit(&mut p);
+        let leaf = p.signed_by(key, &self.middle).unwrap().der().to_vec();
+        vec![leaf, self.middle_der.clone()]
+    }
+}
+
+fn files(dir: &Path, ca: &Ca) -> HostedFiles {
+    HostedFiles::with_roots(dir, Arc::default(), ca.roots())
+}
+
+// REQ: CLD-926 — the request is the one form that spec/14 §4.7 allows, signed by its own key.
+#[test]
+fn cld_926_the_request_names_the_site_and_nothing_else() {
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let der = request(&key, SITE).unwrap();
+    let (rest, csr) = X509CertificationRequest::from_der(&der).unwrap();
+    assert!(rest.is_empty() && csr.verify_signature().is_ok());
+    let info = &csr.certification_request_info;
+    assert_eq!(info.subject.iter_rdn().count(), 0);
+    assert_eq!(info.subject_pki.raw, key.subject_public_key_info());
+    assert_eq!(info.attributes().len(), 1);
+    let asked: Vec<_> = csr.requested_extensions().unwrap().collect();
+    let [x509_parser::extensions::ParsedExtension::SubjectAlternativeName(san)] = asked[..] else {
+        panic!("{asked:?}")
+    };
+    let wild = format!("*.{SITE}");
+    let names = [GeneralName::DNSName(SITE), GeneralName::DNSName(&wild)];
+    assert_eq!(san.general_names, names);
+    assert_eq!(site_of("Example", "wrendns.net"), SITE);
+}
+
+// REQ: CLD-926 — a restart in the middle of an order asks with the same key again.
+#[test]
+fn cld_926_the_next_key_is_on_disk_before_it_is_used_and_survives_a_restart() {
+    let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
+    let first = files(dir.path(), &ca).next_key().unwrap();
+    let again = files(dir.path(), &ca).next_key().unwrap();
+    assert_eq!(first.serialize_der(), again.serialize_der());
+    let path = dir.path().join("cloud").join(NEXT_KEY);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // A file with no key in it is replaced, and a key that was refused is given up.
+    std::fs::write(&path, "cut off").unwrap();
+    let new = files(dir.path(), &ca).next_key().unwrap();
+    assert_ne!(first.serialize_der(), new.serialize_der());
+    files(dir.path(), &ca).drop_next_key().unwrap();
+    files(dir.path(), &ca).drop_next_key().unwrap();
+    let last = files(dir.path(), &ca).next_key().unwrap();
+    assert_ne!(new.serialize_der(), last.serialize_der());
+}
+
+// REQ: CLD-926 — a chain that passes is in use at once and after a restart; one that is given again
+// changes nothing.
+#[test]
+fn cld_926_a_good_chain_is_stored_with_its_key_and_used() {
+    let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
+    let f = files(dir.path(), &ca);
+    assert!(!f.load().unwrap() && !f.shared.is_loaded());
+    assert!(f.validity().is_none());
+    let key = f.next_key().unwrap();
+    let chain = ca.chain(&key, |_| {});
+    assert_eq!(f.install(&chain, SITE, NOW), Ok(Installed::New));
+    assert!(f.shared.is_loaded());
+    assert!(!f.next_key.exists());
+    let used = f.key_in_use().unwrap();
+    assert_eq!(used.serialize_der(), key.serialize_der());
+    let begin = NOW.cast_signed() - 30 * DAY;
+    let v = f.validity().unwrap();
+    assert_eq!((v.not_before, v.not_after), (begin, begin + 90 * DAY));
+    let written = std::fs::metadata(&f.in_use).unwrap().modified().unwrap();
+    assert_eq!(f.install(&chain, SITE, NOW), Ok(Installed::Same));
+    assert_eq!(
+        std::fs::metadata(&f.in_use).unwrap().modified().unwrap(),
+        written
+    );
+
+    // After a restart with a wrong clock, or after its end, it is used all the same: no date is asked.
+    let restarted = files(dir.path(), &ca);
+    assert!(restarted.load().unwrap() && restarted.shared.is_loaded());
+
+    // A crash after the first of the two steps: the key is still waiting, and goes.
+    std::fs::write(&f.next_key, key.serialize_pem()).unwrap();
+    assert!(files(dir.path(), &ca).load().unwrap());
+    assert!(!f.next_key.exists());
+    // A key that waits for the next certificate stays.
+    let next = f.next_key().unwrap();
+    assert!(files(dir.path(), &ca).load().unwrap());
+    let kept = f.next_key().unwrap();
+    assert_eq!(kept.serialize_der(), next.serialize_der());
+}
+
+// REQ: CLD-926 — nothing that fails a check replaces what works.
+#[test]
+fn cld_926_a_chain_that_fails_a_check_replaces_nothing() {
+    let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
+    let f = files(dir.path(), &ca);
+    let key = f.next_key().unwrap();
+    let good = ca.chain(&key, |_| {});
+    // No key waits: a chain for any other key than the one in use is not this node's.
+    f.install(&good, SITE, NOW).unwrap();
+    let stranger = KeyPair::generate().unwrap();
+    let got = f.install(&ca.chain(&stranger, |_| {}), SITE, NOW);
+    assert_eq!(got, Err(ChainFault::WrongKey));
+
+    let next = f.next_key().unwrap();
+    let before = std::fs::read(&f.in_use).unwrap();
+    let names = |list: &[&str]| {
+        let list: Vec<_> = list.iter().map(|n| (*n).to_owned()).collect();
+        ca.chain(&next, |p| {
+            p.subject_alt_names = CertificateParams::new(list).unwrap().subject_alt_names;
+        })
+    };
+    let wild = "*.example-dns.wrendns.net";
+    let whole = ca.chain(&next, |_| {});
+    let other_ca = self::ca();
+    let cases = [
+        ("no chain", vec![], ChainFault::Malformed),
+        ("no certificate", vec![vec![0x30, 0]], ChainFault::Malformed),
+        (
+            "the old key",
+            ca.chain(&key, |p| p.serial_number = Some(7.into())),
+            ChainFault::WrongKey,
+        ),
+        (
+            "another key",
+            ca.chain(&stranger, |_| {}),
+            ChainFault::WrongKey,
+        ),
+        ("the site alone", names(&[SITE]), ChainFault::Names),
+        (
+            "a UI name too",
+            names(&[SITE, wild, "example.wrendns.net"]),
+            ChainFault::Names,
+        ),
+        (
+            "another site",
+            names(&["other-dns.wrendns.net", "*.other-dns.wrendns.net"]),
+            ChainFault::Names,
+        ),
+        ("no names", names(&[]), ChainFault::Names),
+        (
+            "an address too",
+            ca.chain(&next, |p| {
+                let ip = "203.0.113.9".parse().unwrap();
+                p.subject_alt_names.push(SanType::IpAddress(ip));
+            }),
+            ChainFault::Names,
+        ),
+        (
+            "not yet",
+            ca.chain(&next, |p| p.not_before = at(NOW.cast_signed() + DAY)),
+            ChainFault::Dates,
+        ),
+        (
+            "over",
+            ca.chain(&next, |p| p.not_after = at(NOW.cast_signed() - DAY)),
+            ChainFault::Dates,
+        ),
+        (
+            "without its issuer",
+            whole[..1].to_vec(),
+            ChainFault::Untrusted,
+        ),
+        (
+            "an unknown root",
+            other_ca.chain(&next, |_| {}),
+            ChainFault::Untrusted,
+        ),
+    ];
+    for (what, chain, fault) in cases {
+        assert_eq!(f.install(&chain, SITE, NOW), Err(fault), "{what}");
+        assert_eq!(std::fs::read(&f.in_use).unwrap(), before, "{what}");
+        assert!(f.next_key.exists() && f.shared.is_loaded(), "{what}");
+    }
+    // The clock is wrong now, and right later: the same chain is taken then.
+    assert_eq!(f.install(&whole, SITE, 0), Err(ChainFault::Dates));
+    assert_eq!(f.install(&whole, SITE, NOW), Ok(Installed::New));
+}
+
+// REQ: CLD-926 — the public roots are the default: a chain of an authority of its own is refused.
+#[test]
+fn cld_926_only_a_public_authority_is_trusted() {
+    let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
+    let f = HostedFiles::new(dir.path(), Arc::default());
+    let key = f.next_key().unwrap();
+    let got = f.install(&ca.chain(&key, |_| {}), SITE, NOW);
+    assert_eq!(got, Err(ChainFault::Untrusted));
+    assert!(!f.in_use.exists());
+}

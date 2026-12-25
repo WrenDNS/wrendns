@@ -136,6 +136,9 @@
           <label for="ci-badge">Badge</label>
           <select id="ci-badge" bind:value={badge} onchange={() => load(true)} data-testid="cmdb-ci-badge">
             <option value="all">All</option>
+            <option value="conflict">Conflict</option>
+            <option value="fallback">Fallback</option>
+            <option value="protected">Protected</option>
             <option value="quarantine">Quarantine</option>
             <option value="review">In review</option>
             <option value="randomised">Randomised MAC</option>
@@ -232,6 +235,9 @@
               <div class="badges">
                 <span class="badge">{ci.class}</span>
                 {#if ci.location}<span class="badge accent">{ci.location}</span>{/if}
+                {#if ci.conflict_count > 0}<span class="badge warn">Conflict ({ci.conflict_count})</span>{/if}
+                {#if ci.fallback_count > 0}<span class="badge">Fallback ({ci.fallback_count})</span>{/if}
+                {#if ci.protected}<span class="badge accent">Protected</span>{/if}
                 {#if ci.quarantine_open > 0 || ci.held_count > 0}<span class="badge bad">Quarantine</span>{/if}
                 {#if ci.review_open > 0}<span class="badge warn">Review ({ci.review_open})</span>{/if}
                 {#if ci.randomised}<span class="badge">Randomised</span>{/if}

@@ -92,6 +92,9 @@ pub enum Feature {
     /// on `[[dhcp.pool]]`: `DhcpPoolConfig` has `deny_unknown_fields`, so an older replica refuses
     /// the whole pool entry if `relay_agents` is non-empty.
     DhcpRelay,
+    /// REQ: OPS-906, CLU-010 (T52.2; ADR-1210) — `boot` on `[[dhcp.pool]]`: an older replica refuses
+    /// the whole pool entry if it holds a boot entry.
+    DhcpBoot,
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
     /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
     /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
@@ -154,11 +157,14 @@ pub enum Feature {
     /// `device_key`): an older member skips the kind, so it would refuse a key the others accept.
     /// The first key waits until every member announces this; a revocation never waits.
     DeviceKeys,
+    /// REQ: CLU-901, CLU-010 (T42.2, ADR-1123) - device links: an older member answers 404 to a linked
+    /// computer. The first link waits until every member announces this; ending one never waits.
+    DeviceLinks,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 35] = [
+    pub const ALL: [Feature; 37] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -180,6 +186,7 @@ impl Feature {
         Self::ClientOwners,
         Self::DhcpReplication,
         Self::DhcpRelay,
+        Self::DhcpBoot,
         Self::Cloud,
         Self::Companions,
         Self::CustomRoles,
@@ -194,6 +201,7 @@ impl Feature {
         Self::DeviceQuiet,
         Self::NetworkAlertRules,
         Self::DeviceKeys,
+        Self::DeviceLinks,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -220,6 +228,7 @@ impl Feature {
             Self::ClientOwners => "client_owners",
             Self::DhcpReplication => "dhcp_replication",
             Self::DhcpRelay => "dhcp_relay",
+            Self::DhcpBoot => "dhcp_boot",
             Self::Cloud => "cloud",
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
@@ -234,6 +243,7 @@ impl Feature {
             Self::DeviceQuiet => "device_quiet",
             Self::NetworkAlertRules => "network_alert_rules",
             Self::DeviceKeys => "device_keys",
+            Self::DeviceLinks => "device_links",
         }
     }
 
@@ -263,6 +273,7 @@ impl Feature {
             Self::ClientOwners => "the owners of configured devices",
             Self::DhcpReplication => "DHCP lease replication",
             Self::DhcpRelay => "relayed DHCP pools",
+            Self::DhcpBoot => "DHCP boot options",
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
             Self::CustomRoles => "custom roles",
@@ -285,6 +296,7 @@ impl Feature {
                 "the network, health, inventory and DHCP pool alert conditions"
             }
             Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
+            Self::DeviceLinks => "device links",
         }
     }
 }
@@ -299,7 +311,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 35] = [
+const ANNOUNCED: [Feature; 37] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -321,6 +333,7 @@ const ANNOUNCED: [Feature; 35] = [
     Feature::ClientOwners,
     Feature::DhcpReplication,
     Feature::DhcpRelay,
+    Feature::DhcpBoot,
     Feature::Cloud,
     Feature::Companions,
     Feature::CustomRoles,
@@ -335,6 +348,7 @@ const ANNOUNCED: [Feature; 35] = [
     Feature::DeviceQuiet,
     Feature::NetworkAlertRules,
     Feature::DeviceKeys,
+    Feature::DeviceLinks,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -483,6 +497,7 @@ mod tests {
                 "client_owners".to_owned(),
                 "dhcp_replication".to_owned(),
                 "dhcp_relay".to_owned(),
+                "dhcp_boot".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),
@@ -496,7 +511,8 @@ mod tests {
                 "snmp_health_tables".to_owned(),
                 "device_quiet".to_owned(),
                 "network_alert_rules".to_owned(),
-                "device_keys".to_owned()
+                "device_keys".to_owned(),
+                "device_links".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

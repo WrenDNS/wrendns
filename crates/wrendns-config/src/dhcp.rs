@@ -138,6 +138,117 @@ pub struct DhcpPoolConfig {
     /// sent unicast to `giaddr:67` and local-interface checks skipped for this subnet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relay_agents: Vec<SafeString>,
+    /// REQ: OPS-906 (T52.2, ADR-1210) — network boot: one entry per client type. Only a device that
+    /// says it is of that type gets the boot fields; every other device's reply is unchanged.
+    /// Empty: no boot fields are sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot: Vec<DhcpBootEntry>,
+}
+
+/// REQ: OPS-906 — the kinds of network boot client an entry can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum DhcpBootClient {
+    /// A BIOS PXE ROM.
+    Bios,
+    /// UEFI PXE, 32-bit x86.
+    UefiX86,
+    /// UEFI PXE, x64.
+    UefiX64,
+    /// UEFI PXE, 64-bit ARM.
+    UefiArm64,
+    /// UEFI HTTP boot, x64.
+    HttpX64,
+    /// UEFI HTTP boot, 64-bit ARM.
+    HttpArm64,
+    /// iPXE, on any architecture.
+    Ipxe,
+}
+
+/// REQ: OPS-906 — what one kind of boot client is told: `server` and `file`, or `url`. WrenDNS
+/// serves no boot files itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpBootEntry {
+    /// The client type: `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or
+    /// `ipxe`. Each at most once in a pool.
+    pub client: DhcpBootClient,
+    /// The TFTP server's IPv4 address, with `file` (`bios`, the `uefi` types and `ipxe`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<Ipv4Addr>,
+    /// The file name on `server`: 1 to 127 printable ASCII characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<SafeString>,
+    /// The boot URL instead of `server` and `file` (the `http` types and `ipxe`): `http`, `https`
+    /// or, for `ipxe`, `tftp`; at most 255 characters, with no user name or password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<SafeString>,
+}
+
+impl DhcpBootEntry {
+    /// The first problem with the entry, as `(field, message)`.
+    fn problem(&self) -> Option<(&'static str, String)> {
+        let http = matches!(
+            self.client,
+            DhcpBootClient::HttpX64 | DhcpBootClient::HttpArm64
+        );
+        let ipxe = self.client == DhcpBootClient::Ipxe;
+        match (&self.server, &self.file, &self.url) {
+            (Some(server), Some(file), None) if !http => {
+                if server.is_unspecified()
+                    || server.is_broadcast()
+                    || server.is_multicast()
+                    || server.is_loopback()
+                {
+                    return Some(("server", format!("{server} is not a server's address")));
+                }
+                let f = file.as_str();
+                (f.is_empty() || f.len() > 127 || !f.bytes().all(|b| b.is_ascii_graphic())).then(
+                    || {
+                        (
+                            "file",
+                            "1 to 127 printable ASCII characters without spaces".into(),
+                        )
+                    },
+                )
+            }
+            (None, None, Some(url)) if http || ipxe => {
+                boot_url_problem(url.as_str(), ipxe).map(|m| ("url", m))
+            }
+            _ if http => Some(("url", "this client type takes `url` alone".into())),
+            _ if ipxe => Some(("url", "write `server` and `file`, or `url` alone".into())),
+            _ => Some((
+                "file",
+                "this client type takes `server` and `file`, and no `url`".into(),
+            )),
+        }
+    }
+}
+
+/// Why `url` is not a boot URL; `None` when it is one.
+fn boot_url_problem(url: &str, tftp: bool) -> Option<String> {
+    if url.len() > 255 || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return Some("at most 255 printable ASCII characters without spaces".into());
+    }
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .or_else(|| url.strip_prefix("tftp://").filter(|_| tftp));
+    let Some(rest) = rest else {
+        return Some(if tftp {
+            "a URL that begins with http://, https:// or tftp://".into()
+        } else {
+            "a URL that begins with http:// or https://".into()
+        });
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.contains('@') {
+        return Some("no user name or password: every device on the network can read it".into());
+    }
+    if host.is_empty() || host.starts_with(':') {
+        return Some("the URL names no server".into());
+    }
+    None
 }
 
 impl DhcpPoolConfig {
@@ -593,6 +704,22 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
             }
         }
     }
+    // REQ: OPS-906 - each client type once, so the order of the entries has no meaning.
+    for (i, p) in dhcp.pool.iter().enumerate() {
+        let mut seen = std::collections::HashSet::new();
+        for (j, b) in p.boot.iter().enumerate() {
+            let at = format!("dhcp.pool[{i}].boot[{j}]");
+            if !seen.insert(b.client) {
+                err(
+                    format!("{at}.client"),
+                    "this client type is listed twice in the pool".into(),
+                );
+            }
+            if let Some((field, m)) = b.problem() {
+                err(format!("{at}.{field}"), m);
+            }
+        }
+    }
     // No two pools share or overlap relay_agents (giaddr must identify a single pool).
     for (idx, (i, _, a)) in relays.iter().enumerate() {
         for (j, rj, b) in &relays[idx + 1..] {
@@ -849,5 +976,67 @@ relay_agents = ["10.20.0.1"]
 "#;
         let errs = load(overlap).unwrap_err();
         assert!(errs.iter().any(|e| e.path.contains("relay_agents")));
+    }
+
+    fn boot_pool(entries: &str) -> Result<Config, Vec<crate::ConfigError>> {
+        load(&format!("{POOL}boot = [{entries}]\n"))
+    }
+
+    #[test]
+    fn ops_906_boot_entries_load_and_default_to_none() {
+        assert_eq!(load(POOL).unwrap().dhcp.pool[0].boot, Vec::new());
+        // Left out of what is stored, so an older member still reads a pool without entries.
+        let text = serde_json::to_string(&load(POOL).unwrap().dhcp.pool[0]).unwrap();
+        assert!(!text.contains("boot"));
+        let c = boot_pool(
+            r#"{ client = "bios", server = "192.0.2.20", file = "undionly.kpxe" },
+               { client = "uefi-x86", server = "192.0.2.20", file = "ia32/ipxe.efi" },
+               { client = "uefi-x64", server = "192.0.2.20", file = "ipxe.efi" },
+               { client = "uefi-arm64", server = "192.0.2.20", file = "arm64.efi" },
+               { client = "http-x64", url = "https://boot.example.com/ipxe.efi" },
+               { client = "http-arm64", url = "http://192.0.2.20/arm64.efi" },
+               { client = "ipxe", url = "tftp://192.0.2.20/menu.ipxe" }"#,
+        )
+        .unwrap();
+        assert_eq!(c.dhcp.pool[0].boot.len(), 7);
+    }
+
+    #[test]
+    fn ops_906_bad_boot_entries_are_refused_with_the_field() {
+        let long = "a".repeat(128);
+        for (entry, field) in [
+            (r#"client = "bios""#.to_owned(), "file"),
+            (r#"client = "bios", server = "192.0.2.20""#.into(), "file"),
+            (r#"client = "bios", url = "http://192.0.2.20/a""#.into(), "file"),
+            (r#"client = "bios", server = "0.0.0.0", file = "a""#.into(), "server"),
+            (r#"client = "bios", server = "224.0.0.1", file = "a""#.into(), "server"),
+            (r#"client = "bios", server = "192.0.2.20", file = """#.into(), "file"),
+            (r#"client = "bios", server = "192.0.2.20", file = "a b""#.into(), "file"),
+            (format!(r#"client = "bios", server = "192.0.2.20", file = "{long}""#), "file"),
+            (r#"client = "http-x64", server = "192.0.2.20", file = "a""#.into(), "url"),
+            (r#"client = "http-x64", url = "tftp://192.0.2.20/a""#.into(), "url"),
+            (r#"client = "http-x64", url = "http:///a""#.into(), "url"),
+            (r#"client = "http-x64", url = "http://:80/a""#.into(), "url"),
+            (r#"client = "http-x64", url = "http://u:p@192.0.2.20/a""#.into(), "url"),
+            (format!(r#"client = "http-x64", url = "http://192.0.2.20/{long}{long}""#), "url"),
+            (r#"client = "ipxe", url = "file:///a""#.into(), "url"),
+            (
+                r#"client = "ipxe", server = "192.0.2.20", file = "a", url = "http://192.0.2.20/a""#.into(),
+                "url",
+            ),
+        ] {
+            let errs = boot_pool(&format!("{{ {entry} }}")).unwrap_err();
+            let want = format!("dhcp.pool[0].boot[0].{field}");
+            assert!(errs.iter().any(|e| e.path == want), "{entry}: {errs:?}");
+        }
+        let twice = r#"{ client = "bios", server = "192.0.2.20", file = "a" },
+                       { client = "bios", server = "192.0.2.20", file = "b" }"#;
+        let errs = boot_pool(twice).unwrap_err();
+        assert!(errs.iter().any(|e| e.path == "dhcp.pool[0].boot[1].client"));
+        // No raw options, and no client type outside the list.
+        assert!(boot_pool(r#"{ client = "any", server = "192.0.2.20", file = "a" }"#).is_err());
+        assert!(
+            boot_pool(r#"{ client = "ipxe", url = "http://192.0.2.20/a", option = 6 }"#).is_err()
+        );
     }
 }

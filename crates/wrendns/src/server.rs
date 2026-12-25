@@ -780,8 +780,16 @@ impl Listeners {
         alt_svc: Option<&str>,
         handler: Arc<H>,
     ) -> io::Result<Stream> {
+        // REQ: CLD-927 (ADR-1180 point 7) — the certificate of the node's DNS site for its names, and
+        // for every name where the listener has no files.
+        let hosted = crate::cloud::hosted_cert::shared();
         let store = match &l.tls {
-            Some(t) => Some(CertStore::load(t.cert.as_str(), t.key.as_str())?),
+            Some(t) => Some(CertStore::load_beside(
+                t.cert.as_str(),
+                t.key.as_str(),
+                hosted,
+            )?),
+            None if l.proto.needs_tls() => Some(CertStore::hosted_only(hosted)),
             None => None,
         };
         // REQ: DNS-901 (ADR-1090 points 1 and 2) — an upgrade can turn the gate on for a listener
@@ -1289,6 +1297,8 @@ fn register_auth_hooks(
             })
             .collect(),
     );
+    // REQ: CLU-901 (T42.2) - before the API answers: a member must not say that a token is unknown.
+    crate::device_links::attach(sources, auth);
     let _ = sources.auth.set(Arc::clone(auth));
     // REQ: OBS-906 (T55.1, ADR-1139 point 10) — bounded, non-blocking audit feed to event sinks.
     let mgr = Arc::clone(&sources.sinks);
@@ -1593,6 +1603,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         #[cfg(test)]
         after_close: None,
     };
+    // REQ: CLD-926 — before the listeners, so that none of them starts without it.
+    crate::cloud::hosted_cert::load_at_start(std::path::Path::new(cfg.node.data_dir.as_str()));
     listeners.apply(&cfg.listen).await?;
 
     // REQ: OBS-004, `spec/06` §3 — rollups on disk, fed once a minute off the query path.
@@ -1797,6 +1809,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         // REQ: CLD-902 (T36.5, ADR-1120 point 5) — replicates `cloud_binding` from the primary to
         // full members outside the configuration manifest (push on connect/change, fetch on lag).
         crate::cloud::sync::spawn(Arc::clone(&sources), http_stopped.clone());
+        // REQ: CLU-901 (T42.2, ADR-1123 point 5) - the device links' own path between the nodes.
+        crate::device_links::spawn(Arc::clone(&sources), http_stopped.clone());
         // REQ: DSC-906 (T31.2, ADR-1021) — the CMDB's authored data on the standby nodes.
         crate::cmdb::replication::spawn(Arc::clone(&sources), http_stopped.clone());
     }
@@ -2266,6 +2280,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
@@ -3009,6 +3024,74 @@ mod tests {
             Stream::Tcp(s, _) => s.local_addr().port(),
             _ => unreachable!("a DoT listener is a TCP stream"),
         }
+    }
+
+    // REQ: CLD-927 (ADR-1180 point 7) — a DoT listener without `tls` starts, refuses every handshake
+    // while the node has no certificate for its DNS site, and answers once it comes, on the same
+    // socket. A listener with files uses it for the site's names only.
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // the lock only keeps two tests off the one static
+    async fn cld_927_a_listener_without_files_waits_for_the_certificate_and_then_answers() {
+        let _one = crate::gate_host::isolate();
+        let hosted = crate::cloud::hosted_cert::shared();
+        hosted.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let names = vec![
+            "example-dns.test".to_owned(),
+            "*.example-dns.test".to_owned(),
+        ];
+        let cert = rcgen::CertificateParams::new(names)
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let file = dir.path().join("hosted.pem");
+        std::fs::write(&file, format!("{}{}", cert.pem(), key.serialize_pem())).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.der().clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let client = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let shake = async |port: u16, name: &str| {
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+            let name = rustls::pki_types::ServerName::try_from(name.to_owned()).unwrap();
+            client.connect(name, tcp).await.map(|_| ())
+        };
+
+        let (_dir, _cert, listen) = gate_fixture();
+        let own = listen(Some(false));
+        let bare = Listener {
+            tls: None,
+            ..own.clone()
+        };
+        assert!(crate::cloud::hosted_cert::waits(&bare));
+        assert!(!crate::cloud::hosted_cert::waits(&own));
+        let both = [bare.clone(), own];
+        let said = crate::health::hosted_certificate_waiting_reasons(&both);
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].code, "hosted_certificate_waiting");
+        let mut one = test_listeners();
+        one.apply(std::slice::from_ref(&bare)).await.unwrap();
+        let mut two = test_listeners();
+        two.apply(&both[1..]).await.unwrap();
+        let (waiting, with_files) = (dot_port(&one), dot_port(&two));
+        for name in ["example-dns.test", "phone.example-dns.test"] {
+            assert!(shake(waiting, name).await.is_err(), "{name}");
+            assert!(shake(with_files, name).await.is_err(), "{name}");
+        }
+
+        hosted.load(&file).unwrap();
+        for name in ["example-dns.test", "phone.example-dns.test"] {
+            shake(waiting, name).await.unwrap();
+            shake(with_files, name).await.unwrap();
+        }
+        assert!(!crate::cloud::hosted_cert::waits(&bare));
+        assert!(crate::health::hosted_certificate_waiting_reasons(&both).is_empty());
+        hosted.clear();
     }
 
     // REQ: DNS-901 (ADR-1090 point 3) — a change that turns the gate ON for a listener whose
