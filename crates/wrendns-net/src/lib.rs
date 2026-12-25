@@ -248,3 +248,63 @@ pub async fn send_v4_pktinfo(
         sock.send_to(payload, dest).await
     }
 }
+
+/// REQ: OPS-908 (T52.5) — turns on the reporting of the address and interface that each datagram on
+/// a UDP socket came to. Linux only; elsewhere it does nothing.
+///
+/// # Errors
+///
+/// When the kernel refuses the socket option.
+pub fn enable_pktinfo(sock: &std::net::UdpSocket) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        sys::enable_pktinfo(sock, sock.local_addr()?.is_ipv6())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = sock;
+        Ok(())
+    }
+}
+
+/// REQ: OPS-908 (T52.5) — receives one datagram on a blocking UDP socket, with the address it was
+/// sent to and its interface (`None` when the socket does not report them).
+///
+/// # Errors
+///
+/// The socket's error; `WouldBlock` when its read timeout passed.
+pub fn recv_with_local(
+    sock: &std::net::UdpSocket,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, std::net::SocketAddr, Option<LocalAddr>)> {
+    #[cfg(target_os = "linux")]
+    {
+        sys::recv_pktinfo(sock, buf)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        sock.recv_from(buf).map(|(n, peer)| (n, peer, None))
+    }
+}
+
+/// REQ: OPS-908 (T52.5) — sends one datagram from the address and interface in `local`.
+///
+/// # Errors
+///
+/// The socket's error.
+pub fn send_from(
+    sock: &std::net::UdpSocket,
+    payload: &[u8],
+    dest: std::net::SocketAddr,
+    local: LocalAddr,
+) -> std::io::Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        sys::send_from(sock, payload, dest, local)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = local;
+        sock.send_to(payload, dest)
+    }
+}

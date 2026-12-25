@@ -139,7 +139,8 @@ temporary nor deprecated. With none, the switch-on is refused with that reason.
 
 **On the wire.** UDP 547, multicast group `ff02::1:2`, joined on the LAN interfaces that the node
 serves. The reply leaves from the link-local address of the interface the request came in on. The
-server identifier is one DUID per node, a UUID made once and kept in the node's data directory. It
+server identifier is one DUID per node, a UUID made once and kept in the node's data directory (in a
+cluster it is computed from the cluster's and the node's IDs, ADR-1211). It
 is not shared, because one identifier per node is what DHCPv4 has too (option 54).
 
 **What is answered.** Only an Information-request that arrived by multicast, has a client identifier

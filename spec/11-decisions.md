@@ -8488,6 +8488,21 @@ The other half is there: `raise_ct_alert` blocks relayed sign-in and ends relaye
 
 **Consequences.** Two version gates for the new configuration fields. Networks that need boot answers beside another DHCP server, or prefixes for devices, are not served. Rejected: raw option bytes (they could replace the mask, the DNS servers or the lease time), an entry that applies to every client, a built-in TFTP server (an unauthenticated service on the DNS host), and one server identifier shared by the cluster (it changes who answers a renewal, which the simulator has not covered).
 
+## ADR-1211 — Details of the DHCPv6 answers that the design left open (Proposed 2026-12-25; OPS-908, OPS-905, CLU-903, CLU-010; M52, T52.5; completes ADR-1210)
+
+**Context.** Building T52.5 met points that `docs/design/dhcp-options-and-v6.md` section 5.1 does not settle. Each was decided the conservative way and is listed here for the owner.
+
+**Decision.**
+1. **A cluster member's server identifier is computed** from the cluster's ID and the node's ID, both made once and kept. A node without a cluster makes a UUID once and keeps it in its data directory, as the design says. Every member can then tell the others from a foreign server; with a random identifier per node, a member's "Check now" would report the active node.
+2. **An own address is given only when this node's DNS answers there:** a `udp` listener on port 53 covers it and `[access] allowed_networks` contains it. The default list has no global IPv6 network, so without this rule a node with only a global address would send devices to a server that refuses them.
+3. **After the answers began, another server raises the alert and does not stop them,** as for DHCPv4. Otherwise one forged message on the network would silence the node for a day. Every start, and every switch-on, is checked in full.
+4. **`dns`, `search` and `refresh_secs` are set in the configuration file only,** as `enabled` is. The page shows what devices get. A control can follow if it is wanted.
+5. **"Check now" sends one Information-request on each interface that the node listens on,** as the DHCPv4 check does for its pools' interfaces, with no client identifier.
+6. **At most 200 answers in a second,** and only to a link-local address that multicast its question, so nothing leaves the network and a flood is not amplified.
+7. **Its own version gate, `dhcp_v6_answers`,** because a member that only listens refuses the new settings.
+
+**Consequences.** One more gate and one more alert (`DHCPv6AnswersHeldBack`). A server that was removed stays in the list until the node restarts or 24 hours pass, as for DHCPv4. With manual failover, an old primary that is cut off and the newly promoted one can both answer until they meet again: each gives working DNS servers and no address, so nothing is held twice.
+
 ## ADR-1200 — The web UI's size budget is 600 KiB gzipped (Accepted 2026-12-25, owner decision; API-005; amends ADR-1151)
 
 **Context.** ADR-1151 set the budget at 560 KiB gzipped on 2026-12-18 and kept the rule that a further raise needs its own ADR. On 2026-12-25 `main` builds at 558.6 KiB, so 1.4 KiB is left. Several planned features need settings screens, and API-901 asks for a control, a help topic and a Playwright test for each setting. A lazy chunk saves nothing against this gate, because the gate counts every file in `ui/dist`.
