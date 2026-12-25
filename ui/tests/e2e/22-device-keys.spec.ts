@@ -38,10 +38,10 @@ async function loginOrSetup(p: Page) {
 const api = (method: string, path: string, body?: unknown) =>
   page.evaluate(
     async ([m, p, b]) => {
-      const me = await (await fetch('/api/v1/auth/me')).json();
+      const me = await (await fetch('/api/v1/auth/status')).json();
       const r = await fetch(`/api/v1${p}`, {
         method: m as string,
-        headers: { 'content-type': 'application/json', 'x-csrf-token': me.csrfToken ?? me.csrf ?? '' },
+        headers: { 'content-type': 'application/json', 'x-csrf-token': me.csrfToken ?? '' },
         body: b === null ? undefined : JSON.stringify(b),
       });
       return { status: r.status, json: await r.json().catch(() => null) };
