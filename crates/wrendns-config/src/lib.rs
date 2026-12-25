@@ -23,12 +23,14 @@ pub mod device_key;
 pub mod dhcp;
 pub mod discovery;
 pub mod dns_provider;
+pub mod dynamic_dns;
 mod env;
 pub mod gate;
 pub mod guarded;
 pub mod location;
 pub mod mute;
 pub mod name_match;
+pub mod publishable;
 pub mod safesearch;
 pub mod schedule;
 pub mod schema;
@@ -51,13 +53,15 @@ pub use companion::{
     ParsedUpstream, companion_widened,
 };
 pub use dhcp::{
-    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac,
+    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, DhcpSubOption,
+    DhcpVendorEntry, normalize_mac,
 };
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,
     SnmpVersion, UnifiReads,
 };
 pub use dns_provider::{DnsProviderConfig, DnsProviderKind, challenge_name, challenge_target};
+pub use dynamic_dns::DynamicDnsConfig;
 pub use env::{ENV_PREFIX, NEVER_INHERITED};
 pub use gate::{DefaultGate, HostFacts, default_gate, gate_warnings, is_wildcard};
 pub use location::{LocationConfig, LocationNet, LocationVisibility, device_label};

@@ -77,6 +77,53 @@ pub struct DhcpPoolBody {
     /// sent. A device that does not ask to boot gets the same reply with and without entries.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boot: Vec<DhcpBootBody>,
+    /// REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.
+    /// No other device's reply changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vendor: Vec<DhcpVendorBody>,
+}
+
+/// What devices of one vendor class are told: `controller` or `sub_options` (option 43),
+/// `tftp_name` (66), `tftp_servers` (150); at least one of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DhcpVendorBody {
+    /// Matches a device whose option 60 starts with it (case matters; the longest match wins). At
+    /// most 64 characters, each class once in a pool.
+    pub class: String,
+    /// A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// The sub-options of option 43, at most 16 and 255 bytes in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_options: Vec<DhcpSubOptionBody>,
+    /// The TFTP server name (option 66).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tftp_name: Option<String>,
+    /// The TFTP server addresses (option 150), at most 4.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tftp_servers: Vec<String>,
+}
+
+/// One sub-option of option 43: a code (1 to 254) and exactly one typed value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DhcpSubOptionBody {
+    /// The code, each once in an entry.
+    pub code: u8,
+    /// IPv4 addresses, at most 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv4: Vec<String>,
+    /// Text, at most 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A number of one byte.
+    #[serde(default, rename = "u8", skip_serializing_if = "Option::is_none")]
+    pub u8_value: Option<u8>,
+    /// A number of two bytes.
+    #[serde(default, rename = "u16", skip_serializing_if = "Option::is_none")]
+    pub u16_value: Option<u16>,
+    /// A number of four bytes.
+    #[serde(default, rename = "u32", skip_serializing_if = "Option::is_none")]
+    pub u32_value: Option<u32>,
 }
 
 /// What one kind of network boot client is told: `server` and `file`, or `url`.

@@ -4134,6 +4134,107 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dynamic-dns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Dynamic DNS: each location's public name and where its records stand.
+         * @description DSC-915. The state comes from the primary, which does the writing; when it can't be reached the
+         *     entries are listed without it and `blocked` says so. `currentAddress` (the WAN address the router
+         *     reports, which may be one that is not published) is shown to admins only.
+         */
+        get: operations["list_dynamic_dns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dynamic-dns/{location}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Add or change a location's dynamic DNS.
+         * @description DSC-915 (T36.10e, ADR-1083, ADR-1230). The body has the fields of `[[dynamic_dns]]` (the location's
+         *     slug comes from the path): `name` (the public name, inside the provider's zone and outside every
+         *     location's own names), `provider`, `router`, `wan`, `enabled`, `ipv4`, `ipv6`, `ttl`,
+         *     `debounce_secs` and `min_interval_secs`. The address is the WAN address the router reports; no
+         *     outside service is asked. Saving it writes nothing by itself: the record follows once the address
+         *     has stood for the debounce, through the provider's write engine (dry run, ownership ledger, rate
+         *     limits, audit). Admins only, never agents (403). An entry the config files define is read-only
+         *     here (409 `set_by_file`). The first entry waits until every cluster member's build knows the
+         *     table (409 `upgrade_required`; dry runs too).
+         */
+        put: operations["put_dynamic_dns"];
+        post?: never;
+        /**
+         * Remove a location's dynamic DNS that the API added.
+         * @description DSC-915 (T36.10e). The node stops following the address. The record already published stays at the
+         *     DNS host: to take it away, turn the entry off and use `POST .../withdraw` first. Admins only.
+         */
+        delete: operations["delete_dynamic_dns"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dynamic-dns/{location}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish a location's WAN address now.
+         * @description DSC-915. Writes the address the router reported last without waiting for the debounce. The
+         *     checks stand: an address that may not be published is refused, the provider's rate limits and dry
+         *     run apply, and a record this node did not make is left alone until an admin adopts it. With
+         *     `dryRun` nothing is sent and the answer says what would change (audited as a dry run). Admin
+         *     only, never for agents.
+         */
+        post: operations["update_dynamic_dns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dynamic-dns/{location}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take a location's public records away.
+         * @description DSC-915. Deletes the A and AAAA records of the entry's name at the DNS host, only while the entry is
+         *     off (otherwise it would publish them again), and only record sets this node made or an admin
+         *     adopted, unchanged since. With `dryRun` nothing is sent. Admin only, never for agents.
+         */
+        post: operations["withdraw_dynamic_dns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/exclusions/default": {
         parameters: {
             query?: never;
@@ -11928,6 +12029,11 @@ export interface components {
              * @description The rebinding time T2 in seconds (option 59).
              */
             t2_secs?: number | null;
+            /**
+             * @description REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.
+             *     No other device's reply changes.
+             */
+            vendor?: components["schemas"]["DhcpVendorBody"][];
         };
         /** @description One pool in effect. */
         DhcpPoolEntry: {
@@ -12175,6 +12281,52 @@ export interface components {
              *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
              */
             servingRefusedReason?: string | null;
+        };
+        /** @description One sub-option of option 43: a code (1 to 254) and exactly one typed value. */
+        DhcpSubOptionBody: {
+            /**
+             * Format: int32
+             * @description The code, each once in an entry.
+             */
+            code: number;
+            /** @description IPv4 addresses, at most 8. */
+            ipv4?: string[];
+            /** @description Text, at most 64 characters. */
+            text?: string | null;
+            /**
+             * Format: int32
+             * @description A number of two bytes.
+             */
+            u16?: number | null;
+            /**
+             * Format: int32
+             * @description A number of four bytes.
+             */
+            u32?: number | null;
+            /**
+             * Format: int32
+             * @description A number of one byte.
+             */
+            u8?: number | null;
+        };
+        /**
+         * @description What devices of one vendor class are told: `controller` or `sub_options` (option 43),
+         *     `tftp_name` (66), `tftp_servers` (150); at least one of them.
+         */
+        DhcpVendorBody: {
+            /**
+             * @description Matches a device whose option 60 starts with it (case matters; the longest match wins). At
+             *     most 64 characters, each class once in a pool.
+             */
+            class: string;
+            /** @description A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`. */
+            controller?: string | null;
+            /** @description The sub-options of option 43, at most 16 and 255 bytes in all. */
+            sub_options?: components["schemas"]["DhcpSubOptionBody"][];
+            /** @description The TFTP server name (option 66). */
+            tftp_name?: string | null;
+            /** @description The TFTP server addresses (option 150), at most 4. */
+            tftp_servers?: string[];
         };
         /** @description A running DHCPv4 safety wait (W or Wl). */
         DhcpWaitInfo: {
@@ -12937,6 +13089,69 @@ export interface components {
         } | {
             /** @example iot */
             group: string;
+        };
+        /** @description REQ: DSC-915 (T36.10e) - what an action did, or would do, to one record. */
+        DynamicDnsChange: {
+            /** @description `create`, `update`, `delete`, `unchanged`, or `refused` with the reason. */
+            action: string;
+            new?: string[];
+            old?: string[];
+            reason?: string | null;
+            recordType: string;
+        };
+        /** @description REQ: DSC-915 (T36.10e) - one location's dynamic DNS. */
+        DynamicDnsEntry: {
+            /** @description The settings in effect: the `[[dynamic_dns]]` fields as JSON. */
+            definition: Record<string, never>;
+            /** @description The location's slug. */
+            location: string;
+            /** @description The provider only computes changes until its first successful test. */
+            providerDryRun: boolean;
+            /** @description One for each address family that is on. Empty when the state could not be read. */
+            records: components["schemas"]["DynamicDnsRecord"][];
+            /** @description `file` (read-only here) or `api`. */
+            source: string;
+        };
+        /** @description REQ: DSC-915 (T36.10e) - dynamic DNS (`GET /api/v1/dynamic-dns`). */
+        DynamicDnsList: {
+            /**
+             * @description Why nothing is published now, whatever the entries say: no node may write, the entries are held
+             *     until every member's build knows them, or the primary can't be reached for their state.
+             */
+            blocked?: string | null;
+            items: components["schemas"]["DynamicDnsEntry"][];
+        };
+        /** @description REQ: DSC-915 (T36.10e) - one public address record and where it stands. */
+        DynamicDnsRecord: {
+            /**
+             * @description The WAN address the router reports now. Only an admin sees it: it may be one that is not
+             *     published.
+             */
+            currentAddress?: string | null;
+            /** @description The address this node last saw written, since it started. */
+            publishedAddress?: string | null;
+            /**
+             * Format: int64
+             * @description When, Unix seconds.
+             */
+            publishedAt?: number | null;
+            /** @description Why, in a sentence. It never holds the address or a credential. */
+            reason?: string | null;
+            /** @description `A` or `AAAA`. */
+            recordType: string;
+            /**
+             * @description `off`, `waiting` (a new address is standing out its debounce, a rate limit or a retry),
+             *     `published`, `dry_run` (computed and not sent), `refused` (the address may not be
+             *     published), `no_read` (no address from the router), `not_owned` (the record at the DNS host
+             *     is not this node's to change) or `failed`.
+             */
+            state: string;
+        };
+        /** @description REQ: DSC-915 (T36.10e) - the answer of an update now or a withdrawal: what was done to each record. */
+        DynamicDnsResult: {
+            /** @description Nothing was sent to the DNS host: asked for, or the provider is in dry run. */
+            dryRun: boolean;
+            records: components["schemas"]["DynamicDnsChange"][];
         };
         /** @description REQ: OBS-019 — answers carrying one EDE code. */
         EdeCount: {
@@ -15482,6 +15697,7 @@ export interface components {
                 name: string;
                 /** Format: int64 */
                 requests: number;
+                rootCopy?: components["schemas"]["RootCopyStatus"] | null;
                 /**
                  * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
                  *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.
@@ -18129,9 +18345,9 @@ export interface components {
             qname: string;
             /** @description The type asked, as text (`A`, `NS`). */
             qtype: string;
-            /** @description The server's address (none for `start`). */
+            /** @description The server's address (none for `start`, nor for an answer from the local root zone copy). */
             server?: string | null;
-            /** @description `udp` or `tcp` (empty for `start`). */
+            /** @description `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`). */
             transport: string;
             /** @description The zone whose servers were asked (`start`: the zone the lookup began at). */
             zone: string;
@@ -18324,6 +18540,41 @@ export interface components {
             version?: string | null;
             /** @description Since when a change has waited for a canary (RFC 3339). */
             waitingSince?: string | null;
+        };
+        /** @description REQ: DNS-909 (T40.8) — a node's local copy of the root zone (RFC 8806). */
+        RootCopyStatus: {
+            /**
+             * Format: int64
+             * @description Questions for the root answered from it since start.
+             */
+            answers: number;
+            /**
+             * Format: int64
+             * @description The memory it takes.
+             */
+            bytes: number;
+            /**
+             * Format: int64
+             * @description When a server last gave or confirmed the copy (Unix seconds).
+             */
+            confirmedAtS?: number | null;
+            /**
+             * Format: int64
+             * @description When the copy stops being used if no server confirms it (Unix seconds).
+             */
+            expiresAtS?: number | null;
+            /** @description Why the last refresh failed. */
+            lastError?: string | null;
+            /**
+             * Format: int32
+             * @description The zone's serial number.
+             */
+            serial?: number | null;
+            /**
+             * @description `active` (verified and in use), `loading` (not fetched yet), `expired` or `unavailable`.
+             *     In every state but `active` the root servers are asked as usual.
+             */
+            state: string;
         };
         /**
          * @description REQ: API-016 (T23.8) — a router's certificate as the console presents it
@@ -20023,6 +20274,7 @@ export interface components {
             name: string;
             /** Format: int64 */
             requests: number;
+            rootCopy?: components["schemas"]["RootCopyStatus"] | null;
             /**
              * @description REQ: UPS-006 — why this node can't reach it, when it can say: `this node has no IPv6
              *     route` (or IPv4). Checked at start and every 30 s with a `connect()` that sends nothing.
@@ -29327,6 +29579,320 @@ export interface operations {
             };
             /** @description No such drill, or its node is unreachable. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_dynamic_dns: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The dynamic DNS entries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsList"];
+                };
+            };
+        };
+    };
+    put_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can change dynamic DNS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong; the message names it. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove dynamic DNS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The location has no dynamic DNS. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can publish an address (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The location has no dynamic DNS. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is off, this cluster has no node that may write, the record is not this node's to change, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    withdraw_dynamic_dns: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The location's slug. */
+                location: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can withdraw a record (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The location has no dynamic DNS. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is still on, the record is not this node's to delete, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

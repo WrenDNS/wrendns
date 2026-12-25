@@ -149,6 +149,13 @@ const TABLE: &[(&str, Class)] = &[
     ("dhcp.pool[].relay_agents[]", Scan),
     ("dhcp.pool[].router", Scan),
     ("dhcp.pool[].search[]", Scan),
+    // REQ: OPS-907, OPS-011 (T52.3) - vendor entries: a public product name, addresses, free text.
+    ("dhcp.pool[].vendor[].class", Plain),
+    ("dhcp.pool[].vendor[].controller", Scan),
+    ("dhcp.pool[].vendor[].sub_options[].ipv4[]", Scan),
+    ("dhcp.pool[].vendor[].sub_options[].text", Free),
+    ("dhcp.pool[].vendor[].tftp_name", Scan),
+    ("dhcp.pool[].vendor[].tftp_servers[]", Scan),
     ("dhcp.reservation[].client", Name(C::Device)),
     ("dhcp.reservation[].hostname", Name(C::Device)),
     ("dhcp.reservation[].ip", Scan),
@@ -168,6 +175,12 @@ const TABLE: &[(&str, Class)] = &[
     ("dns_provider[].subscription", Scan),
     ("dns_provider[].tenant", Scan),
     ("dns_provider[].zone", Scan),
+    // REQ: DSC-915 (T36.10e) - a location's public name.
+    ("dynamic_dns[].location", Scan),
+    ("dynamic_dns[].name", Scan),
+    ("dynamic_dns[].provider", Plain),
+    ("dynamic_dns[].router", Plain),
+    ("dynamic_dns[].wan", Scan),
     // REQ: DSC-002 — the designated node is a node name; a subnet is an address range.
     ("discovery.node", Name(C::Node)),
     ("discovery.subnet[].cidr", Scan),

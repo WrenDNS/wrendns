@@ -178,7 +178,7 @@ pub struct TraceStep {
     pub kind: &'static str,
     /// The zone whose servers were asked (`start`: the zone the lookup began at).
     pub zone: String,
-    /// The server asked (none for `start`).
+    /// The server asked (none for `start`, nor for an answer from the local root zone copy).
     pub server: Option<IpAddr>,
     /// The name asked (minimized while the name is cut down) and its type.
     pub qname: String,
@@ -188,7 +188,7 @@ pub struct TraceStep {
     pub outcome: &'static str,
     /// The delegated zone of a referral, the CNAME target of an answer, else empty.
     pub detail: String,
-    /// `udp` or `tcp` (empty for `start`).
+    /// `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`).
     pub transport: &'static str,
     /// Time spent, in microseconds.
     pub micros: u64,

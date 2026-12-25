@@ -378,6 +378,16 @@
       "docs": "locations"
     },
     {
+      "id": "dynamic-dns",
+      "title": "Keep a public name on this location's changing address",
+      "term": "Dynamic DNS",
+      "summary": "A public name in your own domain follows the WAN address your router reports, through one of your DNS providers. The address comes from the router integration (UniFi or OPNsense); no outside service is asked what your address is. A new address must stand for two minutes before it is published, and a record is written at most once a minute.",
+      "when": "Your internet address changes and you want one name, for a VPN for example, that always leads home.",
+      "example": "wan.example.net through the Cloudflare provider: the router gets a new address, and two minutes later the A record holds it, with an entry in the audit log.",
+      "caution": "The name and address are public: anyone can look them up. An address behind carrier-grade NAT, or a private or reserved one, is never published, and the card says so. A record WrenDNS did not make, or that someone changed since, is left alone until an admin adopts it (Settings, DNS providers, Records). Turning it off, or an address that can no longer be published, leaves the old record at the DNS host: turn it off and use Remove the record to delete it. The name can't be inside a location's own names. Only an admin can set this up, never an agent. In a cluster the primary does the writing. How the address is read has not been confirmed on real UniFi and OPNsense routers yet, so compare the address shown here with the one your router shows before you rely on it. UniFi gives the gateway read to administrators only, and OPNsense needs the Status: Interfaces privilege.",
+      "docs": "locations"
+    },
+    {
       "id": "network-group",
       "title": "Make a group from a network",
       "term": "Group",
@@ -2589,6 +2599,16 @@
       "docs": "dnssec-validation"
     },
     {
+      "id": "root-copy",
+      "title": "A local copy of the root zone",
+      "term": "Local root zone (RFC 8806)",
+      "summary": "Every lookup of a new name starts at the root of DNS. With this on, each node keeps its own copy of the root zone and answers that first step itself, so the root servers see none of your lookups. The copy comes from the root servers that offer it, and it is used only when its checksum (ZONEMD) and its DNSSEC signatures are good.",
+      "when": "You use a recursive:// upstream and want no question to reach the root servers, or a health reason says the copy is not available.",
+      "example": "A device asks for a mistyped name such as printer.lan-old. Without the copy a root server sees lan-old; with it, the node answers that the name does not exist.",
+      "caution": "Off by default. The node fetches about 2 MB when it starts and each time the root changes (about twice a day), over TCP port 53. If a firewall blocks that, or the copy is bad or too old, the root servers are asked as usual and DNS keeps working.",
+      "docs": "recursive-resolution-no-forwarder"
+    },
+    {
       "id": "recursive-options",
       "title": "How a recursive upstream asks",
       "term": "QNAME minimisation, 0x20 and IPv6 (recursive upstream)",
@@ -3279,6 +3299,16 @@
       "when": "Installing or starting machines over the network while WrenDNS serves DHCP for them.",
       "example": "Set UEFI PXE, x64 to `192.0.2.20 ipxe.efi` and iPXE to `http://192.0.2.20/menu.ipxe`: the firmware loads iPXE, and iPXE then loads the menu.",
       "caution": "A device that boots this way runs the file with full control, and network boot has no proof of who answers. WrenDNS serves no boot files: run a TFTP or web server for them. In a cluster every member must run a build that knows boot options first.",
+      "docs": "running"
+    },
+    {
+      "id": "dhcp-vendor-options",
+      "title": "DHCP vendor options",
+      "term": "vendor",
+      "summary": "Tells devices of a named vendor class (option 60), such as access points and phones, where their controller or provisioning server is: option 43 with typed sub-options, a TFTP server name (66) or TFTP server addresses (150). Every other device gets the same answer as before.",
+      "when": "Devices must find a controller or a provisioning server in another network, for example UniFi access points.",
+      "example": "Add UniFi controller, then enter `192.0.2.30`: devices whose class starts with `ubnt` get option 43 with that address.",
+      "caution": "A device may take all its settings from the server named here, so check the address. The class `ubnt` has not been checked on a real device yet: if your devices do not react, look up the class they send. The longest matching class wins. In a cluster every member must run a build that knows vendor options first.",
       "docs": "running"
     },
     {

@@ -28,7 +28,7 @@ pub(crate) fn forget_held() {
 /// The peers heard from and the full members the identity registry names (this node and removed
 /// nodes left out): a registered member this process has not heard from since it started has
 /// not reported its build, and the gate counts it as not knowing the feature.
-fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::Refusal> {
+pub(crate) fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::Refusal> {
     let Some(c) = cluster else {
         return gate::check_members(&[], &[], f);
     };
@@ -115,6 +115,25 @@ pub(crate) fn enforce_rpz(
     enforce(cluster, Feature::RpzLists)
 }
 
+/// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) - `Ok` unless `after` adds or changes an upstream with
+/// `local_root` while a member's build does not know the field. An upstream only this node keeps
+/// (`node_only`) is not shared, so it waits for no one; turning it off never does.
+pub(crate) fn enforce_local_root(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .upstream
+        .iter()
+        .filter(|u| u.recursive.local_root && !u.node_only)
+        .any(|u| !before.upstream.contains(u));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::LocalRoot)
+}
+
 /// REQ: CLU-010, OPS-008 (T51.8) - whether a configuration holds any relayed DHCP pool
 /// (`[[dhcp.pool]]` with non-empty `relay_agents`), which an older replica refuses to parse
 /// (`deny_unknown_fields`).
@@ -164,6 +183,23 @@ pub(crate) fn enforce_dhcp_boot(
         return Ok(());
     }
     enforce(cluster, Feature::DhcpBoot)
+}
+
+/// REQ: CLU-010, OPS-907 (T52.3) - the same for vendor entries and `dhcp_vendor`.
+pub(crate) fn enforce_dhcp_vendor(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new = after
+        .dhcp
+        .pool
+        .iter()
+        .any(|p| !p.vendor.is_empty() && !before.dhcp.pool.contains(p));
+    if !new {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpVendor)
 }
 
 /// REQ: DSC-908 (T36.10a) - the gate for the first location: `Ok` unless `after` starts using
@@ -228,6 +264,25 @@ pub(crate) fn enforce_dns_delegation(
         return Ok(());
     }
     enforce(cluster, Feature::DnsProviderDelegation)
+}
+
+/// REQ: DSC-915, CLU-010 (T36.10e) - whether a configuration uses `[[dynamic_dns]]`, which an older
+/// replica refuses to read.
+pub(crate) fn uses_dynamic_dns(cfg: &wrendns_config::Config) -> bool {
+    !cfg.dynamic_dns.is_empty()
+}
+
+/// REQ: DSC-915, CLU-010 (T36.10e) - the gate for the first dynamic DNS entry, judged as
+/// [`enforce_dns_providers`] is.
+pub(crate) fn enforce_dynamic_dns(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_dynamic_dns(after) || uses_dynamic_dns(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DynamicDns)
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
@@ -405,12 +460,13 @@ pub(crate) fn enforce_network_alert_rules(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 6] = [
+pub(crate) const HOLDABLE: [Feature; 7] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
     Feature::Cloud,
     Feature::Companions,
+    Feature::DynamicDns,
     Feature::CloudHomeAddresses,
 ];
 
@@ -423,6 +479,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::Cloud => uses_cloud(cfg),
         Feature::CloudHomeAddresses => uses_home_addresses(cfg),
         Feature::Companions => uses_companions(cfg),
+        Feature::DynamicDns => uses_dynamic_dns(cfg),
         _ => false,
     }
 }
@@ -435,8 +492,16 @@ pub(crate) fn features_used(cfg: &wrendns_config::Config) -> Vec<Feature> {
 /// Takes the entries of `f` out of `cfg`.
 pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
     match f {
-        Feature::Locations => strip_locations(cfg),
-        Feature::DnsProviders => cfg.dns_provider.clear(),
+        // A dynamic DNS entry names a location and a provider: it goes when either table does.
+        Feature::Locations => {
+            strip_locations(cfg);
+            cfg.dynamic_dns.clear();
+        }
+        Feature::DnsProviders => {
+            cfg.dns_provider.clear();
+            cfg.dynamic_dns.clear();
+        }
+        Feature::DynamicDns => cfg.dynamic_dns.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
         Feature::Cloud => cfg.cloud = wrendns_config::CloudConfig::default(),
         Feature::CloudHomeAddresses => cfg.cloud.home_addresses.clear(),
@@ -446,7 +511,7 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16, the home address 32).
+/// companions 16, dynamic DNS 32, the home address 64).
 const fn bit(f: Feature) -> u8 {
     match f {
         Feature::Locations => 1,
@@ -454,7 +519,8 @@ const fn bit(f: Feature) -> u8 {
         Feature::DnsProviderDelegation => 4,
         Feature::Cloud => 8,
         Feature::Companions => 16,
-        Feature::CloudHomeAddresses => 32,
+        Feature::DynamicDns => 32,
+        Feature::CloudHomeAddresses => 64,
         _ => 0,
     }
 }
@@ -700,6 +766,14 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));
     }
+    if !cfg.dynamic_dns.is_empty() {
+        let names: Vec<&str> = cfg
+            .dynamic_dns
+            .iter()
+            .map(|d| d.location.as_str())
+            .collect();
+        parts.push(format!("dynamic DNS: {}", names.join(", ")));
+    }
     if parts.is_empty() {
         return "none known".to_owned();
     }
@@ -796,6 +870,22 @@ async fn release_loop_inner(
                 HOLD.resume();
                 wait = next_wait(wait, false);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOLDABLE, bit};
+
+    // REQ: CLU-010 — two features with one bit would be held back and let through together.
+    #[test]
+    fn clu_010_every_holdable_feature_has_its_own_bit() {
+        let mut seen = 0;
+        for f in HOLDABLE {
+            assert_eq!(bit(f).count_ones(), 1, "{f:?}");
+            assert_eq!(seen & bit(f), 0, "{f:?} shares its bit");
+            seen |= bit(f);
         }
     }
 }
