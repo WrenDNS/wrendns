@@ -19,6 +19,7 @@ pub mod cmdb;
 pub mod cmdb_feed;
 pub mod companion;
 pub mod credentials;
+pub mod device_key;
 pub mod dhcp;
 pub mod discovery;
 pub mod dns_provider;
