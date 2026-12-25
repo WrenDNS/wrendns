@@ -29,6 +29,7 @@ pub mod compare;
 pub mod config_api;
 pub mod device_backups_api;
 pub mod device_keys_api;
+pub mod device_link;
 pub mod dhcp_actions_api;
 pub mod dhcp_api;
 pub mod dhcp_config_api;
@@ -616,6 +617,16 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async {
             Err(Problem::unavailable(
                 "device keys aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: CLU-901, API-907 (T42.2, ADR-1123 point 4) - a write on device links: on this node when it
+    /// takes the writes, else on the primary (a replica forwards), also under a `GitOps` authority.
+    fn device_link_write(&self, w: device_link::ops::LinkWrite) -> BoxFuture<Result<(), Problem>> {
+        let _ = w;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "device links aren't available on this node",
             ))
         })
     }
@@ -2945,7 +2956,7 @@ async fn fallback(
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
-        cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
+        cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudHostedCertificate, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
         map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
         dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
         Problem, problem::Code, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, ClusterGitCredential, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, match_preview::MatchPreview, match_preview::MatchedName, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation, model::QueryOrder,

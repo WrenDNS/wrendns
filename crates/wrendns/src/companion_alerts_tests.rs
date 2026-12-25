@@ -300,6 +300,45 @@ async fn dsc_926_only_the_companion_token() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 
+    // Active device link token (`tt_...`) -> 403.
+    let (link_id, link_secret) = (auth::crypto::random_id(), auth::crypto::random_secret());
+    let link_hash = auth::crypto::hex(&auth::crypto::secret_hash(&link_secret));
+    let link_tok = format!("tt_{link_id}_{link_secret}");
+    h.auth
+        .links()
+        .change(h.auth.state(), 0, |r| {
+            r.links.insert(
+                "lnk-e2e".into(),
+                wrendns_api::device_link::rows::Link {
+                    device: "dev_e2e".into(),
+                    label: "Laptop".into(),
+                    managed: false,
+                    state: wrendns_api::device_link::rows::LinkState::Active,
+                    created: 1,
+                    created_by: "root".into(),
+                    token: Some(wrendns_api::device_link::rows::TokenHash {
+                        id: link_id,
+                        hash: link_hash,
+                    }),
+                    install_conflict: false,
+                    ended: None,
+                    changed: wrendns_api::device_link::rows::Stamp::default(),
+                    line: 0,
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    let (s, _, _) = send_raw(
+        &h,
+        Some(&format!("Bearer {link_tok}")),
+        &[],
+        None,
+        payload.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
     // Token API refuses `cmdb:alert` with 422 `scope_not_grantable` (even for admin).
     let tok_req = Request::builder()
         .method("POST")

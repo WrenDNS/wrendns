@@ -27833,6 +27833,74 @@
         },
         "additionalProperties": false
       },
+      "CloudHostedCertificate": {
+        "type": "object",
+        "description": "The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`\n§4.7). The private key never leaves the node.",
+        "required": [
+          "site",
+          "state"
+        ],
+        "properties": {
+          "lastAnswer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The cloud's last answer since the node started (`cert_issued`, `issuance_pending`,\n`issuance_limited`, `issuance_failed`, `csr_refused`, `cert_names_refused`,\n`node_not_confirmed`, `store_unavailable`)."
+          },
+          "lastError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why there is no new certificate, when the last attempt failed."
+          },
+          "nextRequestAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The earliest time of the next request, Unix seconds.",
+            "minimum": 0
+          },
+          "notAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`notAfter` of the certificate in use, Unix seconds.",
+            "minimum": 0
+          },
+          "notBefore": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`notBefore` of the certificate in use, Unix seconds.",
+            "minimum": 0
+          },
+          "renewAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the node renews it, Unix seconds.",
+            "minimum": 0
+          },
+          "site": {
+            "type": "string",
+            "description": "The DNS site's name."
+          },
+          "state": {
+            "type": "string",
+            "description": "`in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet)."
+          }
+        }
+      },
       "CloudLinkMemberPreview": {
         "type": "object",
         "description": "Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4).",
@@ -28526,7 +28594,18 @@
             "items": {
               "type": "string"
             },
-            "description": "Active cloud health reason codes (always degraded, never severe; DNS unaffected)."
+            "description": "Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is\nsevere; plain DNS is not affected."
+          },
+          "hostedCertificate": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudHostedCertificate",
+                "description": "The certificate for this node's DNS site, when linked."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "keyFingerprint": {
             "type": [
@@ -28652,7 +28731,7 @@
               "string",
               "null"
             ],
-            "description": "What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm\nit in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`\n(no answer yet)."
+            "description": "What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm\nit in the portal), `waiting` (the cloud does not see enough of the cluster's nodes yet; the\nnode asks again by itself), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`\n(no answer yet)."
           },
           "slug": {
             "type": [
@@ -30777,6 +30856,8 @@
           "secret_missing",
           "secret_in_use",
           "insecure_transport",
+          "link_not_active",
+          "managed_link",
           "agent_not_allowed",
           "map_disabled",
           "map_streams_busy",
@@ -33710,6 +33791,40 @@
           }
         }
       },
+      "DhcpBootBody": {
+        "type": "object",
+        "description": "What one kind of network boot client is told: `server` and `file`, or `url`.",
+        "required": [
+          "client"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "description": "`bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most\nonce in a pool."
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file name on `server`, at most 127 characters."
+          },
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The TFTP server's IPv4 address, with `file`."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255\ncharacters, with no user name or password."
+          }
+        }
+      },
       "DhcpCheckResponse": {
         "type": "object",
         "description": "Result of `POST /api/v1/dhcp/check`.",
@@ -34294,6 +34409,13 @@
           "range_end"
         ],
         "properties": {
+          "boot": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpBootBody"
+            },
+            "description": "REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are\nsent. A device that does not ask to boot gets the same reply with and without entries."
+          },
           "dns": {
             "type": "array",
             "items": {
@@ -38808,7 +38930,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,\n`locations_held`.",
+            "description": "Stable: `update_stopped`, `update_restore_failed`, `update_restore_mismatch`,\n`update_helper_unreachable`, `update_helper_units_outdated`, `upstream_down`, `upstream_group_down`, `not_serving`, `node_down`,\n`sync_lag`, `primary_unreachable`, `list_failing`, `list_stale`, `rate_limited`, `servfail_rate`, `disk_full`,\n`slo_burn`, `probe_failing`, `cert_expiring`, `cert_expired`, `cluster_pinned`,\n`rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,\n`discovery_agent_failing`,\n`guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,\n`listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,\n`hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,\n`locations_held`.",
             "example": "upstream_down"
           },
           "level": {

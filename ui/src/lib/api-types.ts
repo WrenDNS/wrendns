@@ -9337,6 +9337,44 @@ export interface components {
             /** @description Optional operator reason recorded in the audit log. */
             reason?: string | null;
         };
+        /**
+         * @description The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
+         *     §4.7). The private key never leaves the node.
+         */
+        CloudHostedCertificate: {
+            /**
+             * @description The cloud's last answer since the node started (`cert_issued`, `issuance_pending`,
+             *     `issuance_limited`, `issuance_failed`, `csr_refused`, `cert_names_refused`,
+             *     `node_not_confirmed`, `store_unavailable`).
+             */
+            lastAnswer?: string | null;
+            /** @description Why there is no new certificate, when the last attempt failed. */
+            lastError?: string | null;
+            /**
+             * Format: int64
+             * @description The earliest time of the next request, Unix seconds.
+             */
+            nextRequestAt?: number | null;
+            /**
+             * Format: int64
+             * @description `notAfter` of the certificate in use, Unix seconds.
+             */
+            notAfter?: number | null;
+            /**
+             * Format: int64
+             * @description `notBefore` of the certificate in use, Unix seconds.
+             */
+            notBefore?: number | null;
+            /**
+             * Format: int64
+             * @description When the node renews it, Unix seconds.
+             */
+            renewAt?: number | null;
+            /** @description The DNS site's name. */
+            site: string;
+            /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
+            state: string;
+        };
         /** @description Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4). */
         CloudLinkMemberPreview: {
             /** @description Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer. */
@@ -9636,8 +9674,12 @@ export interface components {
             clockOffsetSecs?: number | null;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
-            /** @description Active cloud health reason codes (always degraded, never severe; DNS unaffected). */
+            /**
+             * @description Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
+             *     severe; plain DNS is not affected.
+             */
             healthReasons: string[];
+            hostedCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
             /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
             keyFingerprint?: string | null;
             /** @description Configured `[cloud] lan_networks` CIDRs refused on relayed streams. */
@@ -9682,7 +9724,8 @@ export interface components {
             signingKeyFingerprint?: string | null;
             /**
              * @description What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
-             *     it in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+             *     it in the portal), `waiting` (the cloud does not see enough of the cluster's nodes yet; the
+             *     node asks again by itself), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
              *     (no answer yet).
              */
             signingKeyState?: string | null;
@@ -10626,7 +10669,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
         /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
         CompanionAlertReply: {
             accepted: boolean;
@@ -11609,6 +11652,23 @@ export interface components {
             remove: string;
             witnessJoin: string;
         };
+        /** @description What one kind of network boot client is told: `server` and `file`, or `url`. */
+        DhcpBootBody: {
+            /**
+             * @description `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most
+             *     once in a pool.
+             */
+            client: string;
+            /** @description The file name on `server`, at most 127 characters. */
+            file?: string | null;
+            /** @description The TFTP server's IPv4 address, with `file`. */
+            server?: string | null;
+            /**
+             * @description The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255
+             *     characters, with no user name or password.
+             */
+            url?: string | null;
+        };
         /** @description Result of `POST /api/v1/dhcp/check`. */
         DhcpCheckResponse: {
             /** @description Deterministic locally administered probe MAC used (`aa:bb:cc:dd:ee:ff`). */
@@ -11876,6 +11936,11 @@ export interface components {
          *     comes from the path). Addresses are IPv4 strings; times are seconds.
          */
         DhcpPoolBody: {
+            /**
+             * @description REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are
+             *     sent. A device that does not ask to boot gets the same reply with and without entries.
+             */
+            boot?: components["schemas"]["DhcpBootBody"][];
             /** @description DNS servers (option 6); empty: the serving nodes' own addresses. */
             dns?: string[];
             /** @description The domain name (option 15). */
@@ -13917,7 +13982,8 @@ export interface components {
              *     `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
              *     `discovery_agent_failing`,
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
-             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,
+             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
+             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
              */

@@ -613,6 +613,8 @@ pub struct Auth {
     /// REQ: API-906 (T31.21, ADR-1121) — companion token store, 24h ended-sessions ring,
     /// per-session ticket rate limits, step-up cooldowns, and OIDC step-up proofs.
     companions: companion::CompanionAuthStore,
+    /// REQ: CLU-901, API-907 (T42.2, ADR-1123) - the device links this node holds.
+    links: crate::device_link::store::LinkStore,
 }
 
 /// A slot for one password check; given back when dropped.
@@ -686,6 +688,7 @@ impl Auth {
     pub fn new(state: Arc<State>, settings: Settings) -> Self {
         Self {
             pihole: crate::pihole_api::PiholeCompat::load(Arc::clone(&state)),
+            links: crate::device_link::store::LinkStore::load(&state),
             state,
             trusted_proxies: arc_swap::ArcSwap::from_pointee(settings.trusted_proxies.clone()),
             settings,
@@ -722,6 +725,11 @@ impl Auth {
     /// REQ: API-910 (ADR-1125 point 24f) — the per-caller count of update plans on this node.
     pub fn update_plans(&self) -> &crate::updates_api::PlanCallers {
         &self.update_plans
+    }
+
+    /// REQ: CLU-901, API-907 (T42.2) - the device links this node holds.
+    pub fn links(&self) -> &crate::device_link::store::LinkStore {
+        &self.links
     }
 
     /// REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API.

@@ -124,6 +124,12 @@ pub enum Code {
     /// REQ: API-015 (ADR-903 §4) — a secret's value (or a backup's passphrase) would cross the
     /// network in clear: use HTTPS, or the node itself (loopback).
     InsecureTransport,
+    /// REQ: API-908 (ADR-1123 point 10) - the device link is not active; `reason` says `pending` or
+    /// `removing`.
+    LinkNotActive,
+    /// REQ: API-909 (ADR-1123 point 3) - a managed link is ended by an administrator, not by the
+    /// computer.
+    ManagedLink,
     /// REQ: API-015, AGT-004 (ADR-903 §5) — agent tokens never do this, whatever their scopes
     /// (secret values, backups, router checks: a value would sit in an agent's plan and transcript).
     AgentNotAllowed,
@@ -416,6 +422,8 @@ impl Code {
             Self::SecretMissing => "https://wrendns.com/problems/secret_missing",
             Self::SecretInUse => "https://wrendns.com/problems/secret_in_use",
             Self::InsecureTransport => "https://wrendns.com/problems/insecure_transport",
+            Self::LinkNotActive => "https://wrendns.com/problems/link_not_active",
+            Self::ManagedLink => "https://wrendns.com/problems/managed_link",
             Self::AgentNotAllowed => "https://wrendns.com/problems/agent_not_allowed",
             Self::MapDisabled => "https://wrendns.com/problems/map_disabled",
             Self::MapStreamsBusy => "https://wrendns.com/problems/map_streams_busy",
@@ -560,6 +568,8 @@ impl Code {
             Self::SecretMissing => "No such stored secret",
             Self::SecretInUse => "Secret in use",
             Self::InsecureTransport => "HTTPS needed",
+            Self::LinkNotActive => "Device link not active",
+            Self::ManagedLink => "Managed device link",
             Self::AgentNotAllowed => "Not for agents",
             Self::MapDisabled => "The network map is off",
             Self::MapStreamsBusy => "Too many map streams",
@@ -688,6 +698,8 @@ impl Code {
             Self::Forbidden
             | Self::CsrfRejected
             | Self::InsecureTransport
+            | Self::LinkNotActive
+            | Self::ManagedLink
             | Self::AgentNotAllowed
             | Self::RelayRefused
             | Self::ReauthFailed

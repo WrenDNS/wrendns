@@ -112,6 +112,11 @@ pub const PATHS: &[Credential] = &[
         path: "telemetry.otlp.headers.*",
         part: Part::Whole,
     },
+    // REQ: API-014, OPS-906 (T52.2) - a boot URL with a password is refused; this is the second layer.
+    Credential {
+        path: "dhcp.pool[].boot[].url",
+        part: Part::UrlPassword,
+    },
     // REQ: API-014, OBS-902 (T26.11) - custom GeoIP URLs may carry credentials or token query params.
     Credential {
         path: "map.geoip.url.country",

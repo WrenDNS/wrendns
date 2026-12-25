@@ -9,6 +9,7 @@
 //! Relayed requests (T51.8) carry a non-zero `giaddr`; pool selection matches `giaddr` against
 //! each relayed pool's `relay_agents`, and [`destination`] unicasts replies back to `(giaddr, 67)`.
 
+mod boot;
 mod build;
 mod parse;
 
@@ -19,7 +20,8 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use crate::types::ClientKey;
 
-pub use build::{ReplyConfig, build, search_list};
+pub use boot::{BootClient, BootReply, MACHINE_ID_LEN, MAX_BOOT_FILE_LEN, MAX_BOOT_URL_LEN};
+pub use build::{Built, ReplyConfig, build, build_reply, search_list};
 pub use parse::{MAX_PACKET_LEN, WireError, parse};
 
 /// The magic cookie after the fixed header (RFC 2131 section 3).
@@ -111,6 +113,15 @@ pub struct Packet {
     pub param_list: Vec<u8>,
     /// The largest DHCP message the client accepts (option 57), as sent (not yet clamped).
     pub max_size: Option<u16>,
+    /// The vendor class (option 60), as sent. Used for the reply only: never stored or shown.
+    pub vendor_class: Vec<u8>,
+    /// The user class (option 77), as sent. Used for the reply only.
+    pub user_class: Vec<u8>,
+    /// The first client architecture (option 93).
+    pub arch: Option<u16>,
+    /// The machine identifier (option 97) when it has its defined length. Returned to a boot
+    /// client as sent, never stored or shown.
+    pub machine_id: Option<[u8; MACHINE_ID_LEN]>,
 }
 
 impl Packet {

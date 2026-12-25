@@ -2235,11 +2235,12 @@ fn listeners(cfg: &Config, host: crate::gate::HostFacts, r: &mut Report<'_>) {
                 format!("duplicate listener {:?} on {}", l.proto, l.addr),
             );
         }
+        // REQ: CLD-927 (ADR-1180 point 7) — without files the listener uses the certificate of the
+        // node's DNS site, and waits for it. Most who leave them out forgot them, so say it.
         if l.proto.needs_tls() && l.tls.is_none() {
-            r.err(
-                format!("{p}.tls"),
-                "required for dot, doh, doh3, and doq listeners",
-            );
+            r.warn(format!(
+                "{p}.tls is not set: the listener uses the certificate that this node gets from WrenDNS Cloud for its DNS site, and refuses every connection until there is one; set tls to use a certificate of your own"
+            ));
         }
         if !l.proto.needs_tls() && l.tls.is_some() {
             r.err(
@@ -3342,6 +3343,16 @@ fn clients(cfg: &Config, r: &mut Report<'_>) {
                     "must not hold hidden or text-direction characters (zero-width, soft hyphen, bidirectional controls, tags)",
                 );
             }
+        }
+        // REQ: API-907 (T42.3) - a name that is new through the API is refused; one that is here already
+        // goes on working.
+        if c.name
+            .chars()
+            .any(wrendns_observation::safe_string::is_bidi_control)
+        {
+            r.warn(format!(
+                "{p}.name: holds characters that change the direction of text, so it can read as another name; type it again without them"
+            ));
         }
         // A name of the ID's form would read as an ID in `/api/v1/clients/{id}`: the ID wins there.
         if crate::schema::is_device_id(&c.name) {

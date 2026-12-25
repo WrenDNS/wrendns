@@ -91,6 +91,37 @@ pub struct CloudMemberStatus {
     pub state: String,
 }
 
+/// The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
+/// §4.7). The private key never leaves the node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudHostedCertificate {
+    /// The DNS site's name.
+    pub site: String,
+    /// `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet).
+    pub state: String,
+    /// `notBefore` of the certificate in use, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<u64>,
+    /// `notAfter` of the certificate in use, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after: Option<u64>,
+    /// When the node renews it, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_at: Option<u64>,
+    /// The cloud's last answer since the node started (`cert_issued`, `issuance_pending`,
+    /// `issuance_limited`, `issuance_failed`, `csr_refused`, `cert_names_refused`,
+    /// `node_not_confirmed`, `store_unavailable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_answer: Option<String>,
+    /// Why there is no new certificate, when the last attempt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The earliest time of the next request, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_request_at: Option<u64>,
+}
+
 /// Compact summary of one verified companion entitlement (`API-906`, `ADR-1121` point 17).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -193,7 +224,8 @@ pub struct CloudStatus {
     pub clock_offset_secs: Option<i64>,
     /// True when the tunnel is currently operating in renew-only mode (`spec/14` §4.1).
     pub renew_only: bool,
-    /// Active cloud health reason codes (always degraded, never severe; DNS unaffected).
+    /// Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
+    /// severe; plain DNS is not affected.
     pub health_reasons: Vec<String>,
     /// SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,7 +236,8 @@ pub struct CloudStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key_fingerprint: Option<String>,
     /// What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
-    /// it in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+    /// it in the portal), `waiting` (the cloud does not see enough of the cluster's nodes yet; the
+    /// node asks again by itself), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
     /// (no answer yet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_key_state: Option<String>,
@@ -217,6 +250,9 @@ pub struct CloudStatus {
     /// Scheduled two-thirds-life renewal timestamp in Unix seconds, when a certificate is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renew_at: Option<u64>,
+    /// The certificate for this node's DNS site, when linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_certificate: Option<CloudHostedCertificate>,
     /// Latest `HeartbeatAck.lease_status` code from the broker (`ok`, `unconfirmed`, or refusal).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease_status: Option<String>,
@@ -272,6 +308,7 @@ impl CloudStatus {
             cert_not_before: None,
             cert_not_after: None,
             renew_at: None,
+            hosted_certificate: None,
             lease_status: None,
             pending_disconnect: false,
             pending_move_slug: None,

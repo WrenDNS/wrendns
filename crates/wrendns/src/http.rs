@@ -510,6 +510,19 @@ fn rpc_busy_metrics(counts: &[(&str, u64)], w: &mut PromWriter) {
     }
 }
 
+/// REQ: API-907 (T42.3) - `wrendns_device_app_requests_total{op}`.
+fn device_app_metrics(w: &mut PromWriter) {
+    let name = "wrendns_device_app_requests_total";
+    w.family(
+        name,
+        "counter",
+        "Calls from linked computers this node answered since it started, whatever the answer, by operation: self (the link's state), blocked (its blocked names), report (its device report), unlink, link (a code exchanged for a token).",
+    );
+    for (op, n) in wrendns_api::device_link::gate::counts() {
+        w.sample(name, &[("op", op)], n);
+    }
+}
+
 /// REQ: CLU-008 (T6.14) — where each peer runs, its load, cache, and restarts (per pod in
 /// Kubernetes: one series per member, which the expiry of gone pods bounds).
 fn peer_detail_metrics(peers: &[wrendns_cluster::net::Member], w: &mut PromWriter) {
@@ -959,6 +972,7 @@ pub(crate) fn render(src: &Sources) -> String {
         "Entries in the IP-to-MAC neighbor table used to recognize clients. It is read only while a [[client]] matches by MAC address, so 0 is normal without one.",
     )
     .sample("wrendns_neighbors", &[], src.pipeline.neighbors.len());
+    device_app_metrics(&mut w);
     // REQ: OBS-013 — device anomaly findings (alert rules count their increase).
     if let Some(a) = &src.anomalies {
         let (totals, devices, evicted) = a.counters();

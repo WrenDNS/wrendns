@@ -3899,6 +3899,14 @@ impl Backend for ApiBackend {
         reasons.extend(crate::health::listener_not_applied_reasons(
             &crate::gate_host::mismatched(&self.src.config.load().listen),
         ));
+        // REQ: CLD-927 (ADR-1180 point 7) — a listener that has no certificate yet.
+        reasons.extend(crate::health::hosted_certificate_waiting_reasons(
+            &self.src.config.load().listen,
+        ));
+        // REQ: CLD-927 (ADR-1180 point 6) — the DNS site's certificate was not renewed in time.
+        reasons.extend(self.src.cloud.hosted_health(std::path::Path::new(
+            self.src.config.load().node.data_dir.as_str(),
+        )));
         // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
         // empty when unlinked.
         reasons.extend(self.src.cloud.health_reasons());
@@ -6848,6 +6856,19 @@ impl Backend for ApiBackend {
         )
     }
 
+    // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
+    // refuses it.
+    fn device_link_write(
+        &self,
+        w: wrendns_api::device_link::ops::LinkWrite,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        detach_write(
+            false,
+            Box::pin(async move { crate::device_links::write(&src, w).await }),
+        )
+    }
+
     fn write_cmdb_hint(
         &self,
         w: wrendns_api::cmdb_hint_api::CmdbHintWrite,
@@ -7243,6 +7264,21 @@ fn device_named(src: &Sources, name: &str) -> bool {
         .any(|c| c.name.as_str() == name)
 }
 
+/// REQ: API-907 (T42.3) - a new name (a new device or a rename) can't read as another one.
+fn new_device_name(name: &str) -> Result<(), Problem> {
+    if name
+        .chars()
+        .any(wrendns_observation::safe_string::is_bidi_control)
+    {
+        return Err(Problem::invalid(
+            "the name holds characters that change the direction of text",
+        )
+        .field("name")
+        .hint("Type the name again without them."));
+    }
+    Ok(())
+}
+
 /// Checks a device write against the running configuration (ADR-040): files win, names are
 /// unique, and the resulting configuration must validate.
 fn plan_client(
@@ -7287,6 +7323,9 @@ fn plan_client(
         }
         Some(input) => {
             let name = input.name.as_deref().unwrap_or(&w.name).trim().to_owned();
+            if before.is_none() || name != w.name {
+                new_device_name(&name)?;
+            }
             if name != w.name && (in_files(&name) || is_managed(&name)) {
                 return Err(Problem::new(
                     Code::Conflict,
