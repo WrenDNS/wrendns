@@ -7,11 +7,11 @@ use x509_parser::certification_request::X509CertificationRequest;
 
 use super::*;
 
-const SITE: &str = "example-dns.wrendns.net";
-const NOW: u64 = 1_800_000_000;
+pub(in crate::cloud) const SITE: &str = "example-dns.wrendns.net";
+pub(in crate::cloud) const NOW: u64 = 1_800_000_000;
 const DAY: i64 = 86_400;
 
-struct Ca {
+pub(in crate::cloud) struct Ca {
     root: Vec<u8>,
     middle: Issuer<'static, KeyPair>,
     middle_der: Vec<u8>,
@@ -22,7 +22,7 @@ fn at(unix: i64) -> time::OffsetDateTime {
 }
 
 /// A root and an issuer below it, as a public authority has them.
-fn ca() -> Ca {
+pub(in crate::cloud) fn ca() -> Ca {
     let params = |name: &str| {
         let mut p = CertificateParams::new(vec![]).unwrap();
         p.distinguished_name.push(rcgen::DnType::CommonName, name);
@@ -45,14 +45,18 @@ fn ca() -> Ca {
 }
 
 impl Ca {
-    fn roots(&self) -> RootCertStore {
+    pub(in crate::cloud) fn roots(&self) -> RootCertStore {
         let mut r = RootCertStore::empty();
         r.add(CertificateDer::from(self.root.clone())).unwrap();
         r
     }
 
     /// A chain for `key`, of 90 days that began 30 days before `NOW`; `edit` changes it.
-    fn chain(&self, key: &KeyPair, edit: impl FnOnce(&mut CertificateParams)) -> Vec<Vec<u8>> {
+    pub(in crate::cloud) fn chain(
+        &self,
+        key: &impl rcgen::PublicKeyData,
+        edit: impl FnOnce(&mut CertificateParams),
+    ) -> Vec<Vec<u8>> {
         let mut p = CertificateParams::new(vec![SITE.into(), format!("*.{SITE}")]).unwrap();
         let begin = NOW.cast_signed() - 30 * DAY;
         (p.not_before, p.not_after) = (at(begin), at(begin + 90 * DAY));
@@ -60,6 +64,13 @@ impl Ca {
         let leaf = p.signed_by(key, &self.middle).unwrap().der().to_vec();
         vec![leaf, self.middle_der.clone()]
     }
+}
+
+/// The public key of a request, as the cloud reads it.
+pub(in crate::cloud) fn key_of(csr: &[u8]) -> rcgen::SubjectPublicKeyInfo {
+    let (_, csr) = X509CertificationRequest::from_der(csr).unwrap();
+    let spki = csr.certification_request_info.subject_pki.raw;
+    rcgen::SubjectPublicKeyInfo::from_der(spki).unwrap()
 }
 
 fn files(dir: &Path, ca: &Ca) -> HostedFiles {
@@ -91,8 +102,8 @@ fn cld_926_the_request_names_the_site_and_nothing_else() {
 #[test]
 fn cld_926_the_next_key_is_on_disk_before_it_is_used_and_survives_a_restart() {
     let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
-    let first = files(dir.path(), &ca).next_key().unwrap();
-    let again = files(dir.path(), &ca).next_key().unwrap();
+    let first = files(dir.path(), &ca).next_key(SITE).unwrap();
+    let again = files(dir.path(), &ca).next_key(SITE).unwrap();
     assert_eq!(first.serialize_der(), again.serialize_der());
     let path = dir.path().join("cloud").join(NEXT_KEY);
     #[cfg(unix)]
@@ -103,11 +114,11 @@ fn cld_926_the_next_key_is_on_disk_before_it_is_used_and_survives_a_restart() {
     }
     // A file with no key in it is replaced, and a key that was refused is given up.
     std::fs::write(&path, "cut off").unwrap();
-    let new = files(dir.path(), &ca).next_key().unwrap();
+    let new = files(dir.path(), &ca).next_key(SITE).unwrap();
     assert_ne!(first.serialize_der(), new.serialize_der());
     files(dir.path(), &ca).drop_next_key().unwrap();
     files(dir.path(), &ca).drop_next_key().unwrap();
-    let last = files(dir.path(), &ca).next_key().unwrap();
+    let last = files(dir.path(), &ca).next_key(SITE).unwrap();
     assert_ne!(new.serialize_der(), last.serialize_der());
 }
 
@@ -119,9 +130,12 @@ fn cld_926_a_good_chain_is_stored_with_its_key_and_used() {
     let f = files(dir.path(), &ca);
     assert!(!f.load().unwrap() && !f.shared.is_loaded());
     assert!(f.validity().is_none());
-    let key = f.next_key().unwrap();
+    let key = f.next_key(SITE).unwrap();
     let chain = ca.chain(&key, |_| {});
-    assert_eq!(f.install(&chain, SITE, NOW), Ok(Installed::New));
+    assert_eq!(
+        f.install(&chain, SITE, NOW, Asked::Next),
+        Ok(Installed::New)
+    );
     assert!(f.shared.is_loaded());
     assert!(!f.next_key.exists());
     let used = f.key_in_use().unwrap();
@@ -130,7 +144,10 @@ fn cld_926_a_good_chain_is_stored_with_its_key_and_used() {
     let v = f.validity().unwrap();
     assert_eq!((v.not_before, v.not_after), (begin, begin + 90 * DAY));
     let written = std::fs::metadata(&f.in_use).unwrap().modified().unwrap();
-    assert_eq!(f.install(&chain, SITE, NOW), Ok(Installed::Same));
+    assert_eq!(
+        f.install(&chain, SITE, NOW, Asked::Next),
+        Ok(Installed::Same)
+    );
     assert_eq!(
         std::fs::metadata(&f.in_use).unwrap().modified().unwrap(),
         written
@@ -141,13 +158,14 @@ fn cld_926_a_good_chain_is_stored_with_its_key_and_used() {
     assert!(restarted.load().unwrap() && restarted.shared.is_loaded());
 
     // A crash after the first of the two steps: the key is still waiting, and goes.
-    std::fs::write(&f.next_key, key.serialize_pem()).unwrap();
+    let waiting = format!("Site: {SITE}\n{}", key.serialize_pem());
+    std::fs::write(&f.next_key, waiting).unwrap();
     assert!(files(dir.path(), &ca).load().unwrap());
     assert!(!f.next_key.exists());
     // A key that waits for the next certificate stays.
-    let next = f.next_key().unwrap();
+    let next = f.next_key(SITE).unwrap();
     assert!(files(dir.path(), &ca).load().unwrap());
-    let kept = f.next_key().unwrap();
+    let kept = f.next_key(SITE).unwrap();
     assert_eq!(kept.serialize_der(), next.serialize_der());
 }
 
@@ -156,15 +174,15 @@ fn cld_926_a_good_chain_is_stored_with_its_key_and_used() {
 fn cld_926_a_chain_that_fails_a_check_replaces_nothing() {
     let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
     let f = files(dir.path(), &ca);
-    let key = f.next_key().unwrap();
+    let key = f.next_key(SITE).unwrap();
     let good = ca.chain(&key, |_| {});
     // No key waits: a chain for any other key than the one in use is not this node's.
-    f.install(&good, SITE, NOW).unwrap();
+    f.install(&good, SITE, NOW, Asked::Next).unwrap();
     let stranger = KeyPair::generate().unwrap();
-    let got = f.install(&ca.chain(&stranger, |_| {}), SITE, NOW);
+    let got = f.install(&ca.chain(&stranger, |_| {}), SITE, NOW, Asked::Next);
     assert_eq!(got, Err(ChainFault::WrongKey));
 
-    let next = f.next_key().unwrap();
+    let next = f.next_key(SITE).unwrap();
     let before = std::fs::read(&f.in_use).unwrap();
     let names = |list: &[&str]| {
         let list: Vec<_> = list.iter().map(|n| (*n).to_owned()).collect();
@@ -178,6 +196,16 @@ fn cld_926_a_chain_that_fails_a_check_replaces_nothing() {
     let cases = [
         ("no chain", vec![], ChainFault::Malformed),
         ("no certificate", vec![vec![0x30, 0]], ChainFault::Malformed),
+        (
+            "too many",
+            vec![whole[0].clone(); MAX_CHAIN + 1],
+            ChainFault::Malformed,
+        ),
+        (
+            "too large",
+            vec![whole[0].clone(), vec![0x30; MAX_CERT_BYTES + 1]],
+            ChainFault::Malformed,
+        ),
         (
             "the old key",
             ca.chain(&key, |p| p.serial_number = Some(7.into())),
@@ -230,13 +258,23 @@ fn cld_926_a_chain_that_fails_a_check_replaces_nothing() {
         ),
     ];
     for (what, chain, fault) in cases {
-        assert_eq!(f.install(&chain, SITE, NOW), Err(fault), "{what}");
+        assert_eq!(
+            f.install(&chain, SITE, NOW, Asked::Next),
+            Err(fault),
+            "{what}"
+        );
         assert_eq!(std::fs::read(&f.in_use).unwrap(), before, "{what}");
         assert!(f.next_key.exists() && f.shared.is_loaded(), "{what}");
     }
     // The clock is wrong now, and right later: the same chain is taken then.
-    assert_eq!(f.install(&whole, SITE, 0), Err(ChainFault::Dates));
-    assert_eq!(f.install(&whole, SITE, NOW), Ok(Installed::New));
+    assert_eq!(
+        f.install(&whole, SITE, 0, Asked::Next),
+        Err(ChainFault::Dates)
+    );
+    assert_eq!(
+        f.install(&whole, SITE, NOW, Asked::Next),
+        Ok(Installed::New)
+    );
 }
 
 // REQ: CLD-926 — the public roots are the default: a chain of an authority of its own is refused.
@@ -244,8 +282,113 @@ fn cld_926_a_chain_that_fails_a_check_replaces_nothing() {
 fn cld_926_only_a_public_authority_is_trusted() {
     let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
     let f = HostedFiles::new(dir.path(), Arc::default());
-    let key = f.next_key().unwrap();
-    let got = f.install(&ca.chain(&key, |_| {}), SITE, NOW);
+    let key = f.next_key(SITE).unwrap();
+    let got = f.install(&ca.chain(&key, |_| {}), SITE, NOW, Asked::Next);
     assert_eq!(got, Err(ChainFault::Untrusted));
     assert!(!f.in_use.exists());
+}
+
+// REQ: CLD-926 — the key in use can get another certificate, as when the cloud lost its record of the
+// first; a key that waits is not touched by that.
+#[test]
+fn cld_926_the_key_in_use_can_get_another_certificate() {
+    let (dir, ca) = (tempfile::tempdir().unwrap(), ca());
+    let f = files(dir.path(), &ca);
+    let key = f.next_key(SITE).unwrap();
+    let first = ca.chain(&key, |_| {});
+    f.install(&first, SITE, NOW, Asked::Next).unwrap();
+    let waiting = f.next_key(SITE).unwrap();
+    let second = ca.chain(&key, |p| p.serial_number = Some(7.into()));
+    let got = f.install(&second, SITE, NOW, Asked::Next);
+    assert_eq!(got, Err(ChainFault::WrongKey));
+    let got = f.install(&second, SITE, NOW, Asked::InUse);
+    assert_eq!(got, Ok(Installed::New));
+    assert_eq!(f.leaf_in_use().unwrap().as_ref(), second[0].as_slice());
+    let kept = f.next_key(SITE).unwrap();
+    assert_eq!(kept.serialize_der(), waiting.serialize_der());
+    assert!(f.validity_for(SITE).is_some());
+    assert!(f.validity_for("other-dns.wrendns.net").is_none());
+}
+
+// REQ: CLD-926 (ADR-1051 point 4, ADR-1180) — the files belong to one site. After a move they are gone
+// and the certificate is out of use; after an unlink it is served until it ends, and the waiting key
+// goes; the same site keeps both; a link that can't be read changes nothing.
+#[test]
+fn cld_926_another_site_gets_neither_the_certificate_nor_the_waiting_key() {
+    use super::super::binding::{BindingFile, CloudState, LinkBinding, UnlinkMarker};
+    let ca = ca();
+    let link = |slug: &str, unlink: Option<UnlinkReason>| {
+        let state = CloudState {
+            binding: LinkBinding {
+                tenant_id: "101112131415161718191a1b1c1d1e1f".into(),
+                slug: slug.into(),
+                suffix: "wrendns.net".into(),
+                tunnel_host: "tunnel.wrendns.net".into(),
+                issuer_url: "https://issuer.example/".into(),
+            },
+            portal_base: None,
+            linked_at: NOW,
+            linked_by: "fedcba9876543210".into(),
+            needs_new_key: vec![],
+            removals: vec![],
+            names_seq: 0,
+            names_result: None,
+            unlink: unlink.map(|reason| UnlinkMarker { reason }),
+            key_statements: Vec::new(),
+            cluster_key: None,
+        };
+        Some(BindingFile::new(1, 1, state))
+    };
+    let cases = [
+        ("the same site", link("example", None), (true, true)),
+        // Until the cloud confirms an unlink the node still has its place there.
+        (
+            "unlinking",
+            link("example", Some(UnlinkReason::Unlink)),
+            (true, true),
+        ),
+        (
+            "moved away",
+            link("example", Some(UnlinkReason::SlugMoved)),
+            (false, false),
+        ),
+        ("another slug", link("another", None), (false, false)),
+        ("no link", None, (true, false)),
+    ];
+    for (what, link, (serves, waits)) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let f = files(dir.path(), &ca);
+        let key = f.next_key(SITE).unwrap();
+        f.install(&ca.chain(&key, |_| {}), SITE, NOW, Asked::Next)
+            .unwrap();
+        let waiting = f.next_key(SITE).unwrap();
+        let binding = dir.path().join("cloud").join("binding.json");
+        std::fs::write(&binding, "cut off").unwrap();
+        f.settle(dir.path(), NOW);
+        assert!(f.shared.is_loaded() && f.in_use.exists() && f.next_key.exists());
+        std::fs::remove_file(&binding).unwrap();
+        if let Some(l) = &link {
+            let kind = NodeKind {
+                witness: false,
+                ephemeral: false,
+            };
+            let id = Identity::open(dir.path(), kind).unwrap();
+            id.save_binding(l).unwrap();
+        }
+        f.settle(dir.path(), NOW);
+        assert_eq!(f.shared.is_loaded(), serves, "{what}");
+        assert_eq!(f.in_use.exists(), serves, "{what}");
+        assert_eq!(f.next_key.exists(), waits, "{what}");
+        let same = f.next_key(SITE).unwrap().serialize_der() == waiting.serialize_der();
+        assert_eq!(same, waits, "{what}");
+        // After its end only a node that is still linked serves it on.
+        f.settle(dir.path(), NOW + 60 * DAY.cast_unsigned());
+        assert_eq!(f.shared.is_loaded(), serves && link.is_some(), "{what}");
+    }
+    // Even with no tidying in between, a key for one site is not used for another.
+    let dir = tempfile::tempdir().unwrap();
+    let f = files(dir.path(), &ca);
+    let first = f.next_key(SITE).unwrap();
+    let other = f.next_key("other-dns.wrendns.net").unwrap();
+    assert_ne!(first.serialize_der(), other.serialize_der());
 }
