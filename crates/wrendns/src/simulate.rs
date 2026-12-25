@@ -767,7 +767,9 @@ impl Decider {
             }
             None => {}
         }
-        if let Some(t) = wrendns_verdict::safe_search_target(q, group) {
+        if let Some(t) =
+            wrendns_verdict::safe_search_target(q, group, wrendns_verdict::SafeSearch::builtin())
+        {
             return Verdict::Answered(Arc::from(format!("safe search: {}", t.display())));
         }
         let names = self.policy.clients.group_names(ident);

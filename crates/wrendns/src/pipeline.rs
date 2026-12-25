@@ -318,6 +318,8 @@ pub(crate) struct Pipeline {
     pub(crate) telemetry: Arc<Hub>,
     /// REQ: DNS-901 (T36.2) — the known-ID gate's counters and refusal limits.
     pub(crate) keys: crate::key_gate::KeyGate,
+    /// REQ: FLT-011 — the safe-search table: the built-in one.
+    safe_search: &'static wrendns_verdict::SafeSearch,
     /// Queries dropped because they carried our own loop tag.
     loops: std::sync::atomic::AtomicU64,
     /// Per-process qname hash seed (keeps remote clients from precomputing collisions).
@@ -438,6 +440,7 @@ impl Pipeline {
             flights: Singleflight::new(),
             seed: rand::random(),
             keys: crate::key_gate::KeyGate::default(),
+            safe_search: wrendns_verdict::SafeSearch::builtin(),
             loops: std::sync::atomic::AtomicU64::new(0),
             rt: tokio::runtime::Handle::try_current().ok(),
             dnssec: ArcSwapOption::empty(),
@@ -1250,6 +1253,7 @@ impl Pipeline {
             pause: &self.pause,
             neighbors: &self.neighbors,
             workloads: &self.workloads,
+            safe_search: self.safe_search,
         }
     }
 

@@ -13,7 +13,7 @@ use wrendns_policy::{
 use wrendns_proto::{NameBuf, Query, Section, read_name, records, rtype};
 
 use crate::answer::answer_ip;
-use crate::{FilterState, ScheduleNow, Who, client_name, unix_now, workload_table};
+use crate::{FilterState, SafeSearch, ScheduleNow, Who, client_name, unix_now, workload_table};
 
 thread_local! {
     /// Per-thread regex caches for the matcher (allocated on first use and after swaps).
@@ -31,6 +31,8 @@ pub struct Rules<'a> {
     pub pause: &'a Pause,
     pub neighbors: &'a Neighbors,
     pub workloads: &'a Workloads,
+    /// REQ: FLT-011 — the engines that safe search answers for: the node's own table, or a view's.
+    pub safe_search: &'a SafeSearch,
 }
 
 /// What decided (REQ: FLT-013: every block or allow is attributed).
@@ -305,7 +307,7 @@ pub fn decide<'a>(
         None => {}
     }
     // REQ: FLT-011 (T7.11) — safe search: the engine's safe name instead.
-    if let Some(target) = safe_search_target(q, group) {
+    if let Some(target) = safe_search_target(q, group, rules.safe_search) {
         return Verdict {
             action: Action::Alias(target),
             cause,
@@ -397,8 +399,9 @@ pub fn inspect<'a>(
 /// search and the name is an engine's. Never allocates: the name is rebuilt in presentation
 /// form on the stack (the engine tables only hold letters, digits, and hyphens, so a label
 /// with anything else can't match), which is what the groups that use this feature (the
-/// kids' devices, typically) pay per query (review 02-06). Shared with `explain` (FLT-013).
-pub fn safe_search_target(q: &Query<'_>, group: &Group) -> Option<NameBuf> {
+/// kids' devices, typically) pay per query (review 02-06). Shared with `explain` (FLT-013) and the
+/// simulator, whichever `table` is in force.
+pub fn safe_search_target(q: &Query<'_>, group: &Group, table: &SafeSearch) -> Option<NameBuf> {
     let youtube = group.safe_search?;
     // A wire name is at most 255 bytes, its presentation form at most 253.
     let mut buf = [0u8; 255];
@@ -417,8 +420,9 @@ pub fn safe_search_target(q: &Query<'_>, group: &Group) -> Option<NameBuf> {
         }
     }
     let name = std::str::from_utf8(buf.get(..n)?).ok()?;
-    let target = wrendns_config::safesearch::target_in(name, youtube, &group.safe_search_engines)?;
-    NameBuf::from_presentation(target).ok()
+    table
+        .target(name, youtube, &group.safe_search_engines)
+        .copied()
 }
 
 /// REQ: DNS-901 (ADR-1090 point 3) — a list rewrite to an address that is not public. A rewrite
