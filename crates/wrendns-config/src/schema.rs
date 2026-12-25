@@ -555,7 +555,8 @@ pub struct Listener {
     /// URL path for DoH (default `/dns-query`; `/dns-query/{client-id}` also matches).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<SafeString>,
-    /// Certificate and key (required for dot/doh/doh3/doq; reloaded on change).
+    /// Certificate and key for dot/doh/doh3/doq, reloaded on change. Without them the listener uses the
+    /// certificate that the node gets from WrenDNS Cloud for its DNS site, and waits until it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls: Option<TlsFiles>,
     /// Accept PROXY protocol v2 (TCP-based listeners only).

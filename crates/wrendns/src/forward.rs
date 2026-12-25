@@ -113,6 +113,9 @@ pub(crate) enum Write {
     /// REQ: CLD-923 (T36.8a) - a device key made, rotated or revoked on the primary. It names what to do
     /// and holds no key. An older primary refuses the unknown write (the replica says 503).
     DeviceKey(wrendns_api::device_keys_api::DeviceKeyOp),
+    /// REQ: CLU-901 (T42.2, ADR-1123 point 4) - a write on device links, by an administrator, a linked
+    /// computer (`device:<deviceId>/<linkId>`) or a member. It holds no token and no code.
+    DeviceLink(wrendns_api::device_link::ops::LinkWrite),
 }
 
 /// REQ: API-014 (ADR-903 §4) — what forward logging shows of a write: everything but a
@@ -189,6 +192,7 @@ impl std::fmt::Debug for Write {
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
             // The hint's own fields are not logged.
             Self::DeviceKey(a) => f.debug_tuple("DeviceKey").field(a).finish(),
+            Self::DeviceLink(a) => f.debug_tuple("DeviceLink").field(a).finish(),
             Self::CmdbHint(a) => f
                 .debug_struct("CmdbHint")
                 .field("id", &a.id)
@@ -243,11 +247,18 @@ struct WireProblem {
     /// REQ: CLU-013 — a `cluster_pinned` refusal's diff (absent from older primaries).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diff: Option<Box<serde_json::Value>>,
+    /// REQ: CLU-901, API-907 (T42.2) - the problem's `reason` and `field` (absent from older primaries).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field: Option<String>,
 }
 
 impl From<Problem> for WireProblem {
     fn from(p: Problem) -> Self {
         Self {
+            reason: p.reason_of().map(str::to_owned),
+            field: p.field_of().map(str::to_owned),
             code: p.code,
             detail: p.detail,
             hint: p.hint,
@@ -261,6 +272,12 @@ impl From<WireProblem> for Problem {
         let mut p = Problem::new(w.code, w.detail);
         p.hint = w.hint;
         p.diff = w.diff;
+        if let Some(r) = w.reason {
+            p = p.reason(r);
+        }
+        if let Some(f) = w.field {
+            p = p.field(f);
+        }
         p
     }
 }
@@ -292,6 +309,8 @@ pub(crate) async fn handle(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| peer.clone());
         apply(&src, &local, &peer, &via, write).await
+    } else if matches!(write, Write::DeviceLink(_)) {
+        Answer::Err(crate::device_links::no_primary("this node isn't the primary any more").into())
     } else {
         Answer::Err(
             Problem::new(Code::Conflict, "this node isn't the primary any more")
@@ -447,6 +466,15 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
         Write::CmdbHint(w) => return apply_cmdb_hint(src, local, peer, via, w).await,
         Write::DeviceKey(w) => return apply_device_key(src, local, peer, via, w).await,
+        Write::DeviceLink(mut w) => {
+            // The entry node's name as this node knows it by its certificate. Who may do it, and the
+            // link token's state, are checked where it is performed.
+            via.clone_into(&mut w.node);
+            return match local.device_link_write(w).await {
+                Ok(()) => Answer::Ok(serde_json::Value::Null),
+                Err(p) => Answer::Err(p.into()),
+            };
+        }
     };
     match result {
         Ok(c) => {
@@ -1083,6 +1111,24 @@ pub(crate) async fn device_key(
     op: wrendns_api::device_keys_api::DeviceKeyOp,
 ) -> Result<wrendns_api::device_keys_api::DeviceKeyChange, Problem> {
     send(&cluster, primary, Write::DeviceKey(op)).await
+}
+
+/// REQ: CLU-901 (T42.2 AC 5) - forwards a write on device links to the primary. A 503 of any kind says
+/// that no primary took it.
+pub(crate) async fn device_link(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    w: wrendns_api::device_link::ops::LinkWrite,
+) -> Result<(), Problem> {
+    send(&cluster, primary, Write::DeviceLink(w))
+        .await
+        .map_err(|p: Problem| {
+            if p.code == Code::Unavailable && p.reason_of().is_none() {
+                p.reason(crate::device_links::NO_PRIMARY)
+            } else {
+                p
+            }
+        })
 }
 
 /// REQ: DSC-919 (T31.10a) - forwards a display hint (`cmdb_hint`) to the primary.

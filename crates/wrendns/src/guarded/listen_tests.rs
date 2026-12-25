@@ -160,7 +160,12 @@ fn api_902_listen_value_rules_and_round_trip() {
     assert!(bad(value(&[l("smtp", "0.0.0.0:25")])).contains("`proto` must be"));
     assert!(bad(value(&[l("udp", "nowhere")])).contains("`addr` must look like"));
     assert!(bad(value(&[l("udp", "0.0.0.0:0")])).contains("port must be 1 to 65535"));
-    assert!(bad(value(&[l("dot", "0.0.0.0:853")])).contains("`tls`"));
+    // REQ: CLD-927 — no files: the certificate of the node's DNS site. The check refuses it while there
+    // is none (`cld_927_a_listener_without_files_is_refused_until_there_is_a_certificate`).
+    for v in [l("dot", "0.0.0.0:853"), dot("0.0.0.0:853", "", " ")] {
+        assert_eq!(parse(&value(&[v])).unwrap()[0].tls, None);
+    }
+    assert!(bad(value(&[dot("0.0.0.0:853", "/c", "")])).contains("`tls.key` must be a path"));
     assert!(bad(value(&[dot("0.0.0.0:853", "", "/k")])).contains("`tls.cert` must be a path"));
     let mut u = l("udp", "0.0.0.0:53");
     u["tls"] = json!({"cert": "/c", "key": "/k"});
@@ -698,6 +703,35 @@ fn api_902_listen_certificate_symlink_refused() {
         &with(vec![dot("192.168.1.2:853", &link.to_string_lossy(), &k)]),
     );
     assert!(d.contains("symbolic link"), "{d}");
+}
+
+// REQ: CLD-927 — a listener with no files can't prove itself while the node has no certificate for its
+// DNS site, so the check refuses it, and takes it once there is one. One that runs already is kept.
+#[test]
+fn cld_927_a_listener_without_files_is_refused_until_there_is_a_certificate() {
+    let _one = crate::gate_host::isolate();
+    let hosted = crate::cloud::hosted_cert::shared();
+    hosted.clear();
+    let bare = l("dot", "192.168.1.2:853");
+    let d = err(&Config::default(), &with(vec![bare.clone()]));
+    assert!(d.contains("no certificate for its DNS site yet"), "{d}");
+    let mut kept = Config::default();
+    kept.listen = parse(&with(vec![bare.clone()])).unwrap();
+    assert!(run(&kept, &with(vec![bare.clone()]), PRIVATE4).is_ok());
+
+    let pki = Pki::new();
+    let (c, k) = pki.pair("hosted", &["example-dns.test"]);
+    let both = pki.dir.path().join("hosted.pem");
+    let read = |p: &str| std::fs::read_to_string(p).unwrap();
+    std::fs::write(&both, format!("{}{}", read(&c), read(&k))).unwrap();
+    hosted.load(&both).unwrap();
+    let ok = run(&Config::default(), &with(vec![bare]), PRIVATE4).unwrap();
+    let mut lines = ok.listeners.iter();
+    let line = lines
+        .find(|x| x.listener == "dot://192.168.1.2:853")
+        .unwrap();
+    assert!(line.certificate.as_deref().unwrap().contains("DNS site"));
+    hosted.clear();
 }
 
 #[test]

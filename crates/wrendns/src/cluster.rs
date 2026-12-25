@@ -24,6 +24,37 @@ fn data_dir(cfg: &wrendns_config::Config) -> &Path {
     Path::new(cfg.node.data_dir.as_str())
 }
 
+/// REQ: CLU-001 (T5.4c, ADR-066) — a CA rotation advances as members report in.
+/// REQ: CLD-921 (spec/14 §4.6) — while this node holds both keys, a linked cluster keeps the
+/// statement by which the cloud follows the rotation. It starts once `src` exists; the first step
+/// is 10 s later anyway.
+pub(crate) fn spawn_rotation(src: &Arc<crate::http::Sources>, mut stop: watch::Receiver<bool>) {
+    let Some(c) = src.cluster.clone() else {
+        return;
+    };
+    let src = Arc::clone(src);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = stop.changed() => return,
+                () = tokio::time::sleep(Duration::from_secs(10)) => {}
+            }
+            rotation_step(&src, &c);
+        }
+    });
+}
+
+/// One step of [`spawn_rotation`].
+pub(crate) fn rotation_step(src: &crate::http::Sources, c: &Cluster) {
+    let msg = wrendns_cluster::rotation::step_with(c, &|old, new| {
+        crate::cloud::cluster_key::keep_statement(src, c, old, new);
+    });
+    if let Some(msg) = msg {
+        info!("cluster: {msg}");
+        c.event("ca_rotation", &c.identity.meta.node_id, msg);
+    }
+}
+
 /// Loads this node's cluster identity and starts its listener and dialer; `None` when the
 /// node isn't clustered (or its identity is unreadable, which is logged).
 pub(crate) fn start(
@@ -102,20 +133,6 @@ pub(crate) fn start(
         Arc::clone(&cluster),
         stop.clone(),
     ));
-    // REQ: CLU-001 (T5.4c, ADR-066) — a CA rotation advances as members report in.
-    let (c, mut stop_rot) = (Arc::clone(&cluster), stop.clone());
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = stop_rot.changed() => return,
-                () = tokio::time::sleep(Duration::from_secs(10)) => {}
-            }
-            if let Some(msg) = wrendns_cluster::rotation::step(&c) {
-                info!("cluster: {msg}");
-                c.event("ca_rotation", &c.identity.meta.node_id, msg);
-            }
-        }
-    });
     // REQ: CLU-005 (ADR-048, review 05 q2) — a Git-managed node takes over from an emergency
     // primary by itself once it's back.
     tokio::spawn(takeover(

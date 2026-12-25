@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLD-926, CLD-927 (T36.7a; ADR-1180; spec/14 §4.7) — the certificate of the node's DNS site
+//! (`<slug>-dns.<suffix>` and every name one label below it): the node's own key and request, what
+//! is checked before a chain is used, and the file that every encrypted listener reads it from.
+//!
+//! * The key is made here and never leaves the node. A new one is on disk **before** it is asked
+//!   with, so a restart in the middle of an order goes on with the same key: another one would cost
+//!   one of the few certificates of the week.
+//! * Chain and key are one PEM file, so one rename replaces both, and a crash leaves the old pair or
+//!   the new one. Both files have mode 0600, as the cloud key ([`super::identity`]).
+//! * What is in use stays until something better has passed every check. Its dates are never a reason
+//!   to stop using it: a node whose clock is wrong after a power cut would lose it.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use rcgen::{CertificateParams, DistinguishedName, KeyPair, PublicKeyData as _};
+use rustls::RootCertStore;
+use rustls::client::WebPkiServerVerifier;
+use rustls::client::danger::ServerCertVerifier as _;
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use tracing::warn;
+use wrendns_config::Listener;
+use wrendns_net::HostedCert;
+use x509_parser::extensions::GeneralName;
+use x509_parser::prelude::{FromDer as _, X509Certificate};
+use zeroize::Zeroizing;
+
+use super::identity::write_atomic;
+
+/// The chain in use, the certificate first, and then its key.
+const IN_USE: &str = "hosted-tls.pem";
+/// The key that a certificate is asked for with, while there is none for it.
+const NEXT_KEY: &str = "hosted-tls-next-key.pem";
+
+/// The certificate that this process's listeners share.
+pub(crate) fn shared() -> Arc<HostedCert> {
+    static SHARED: LazyLock<Arc<HostedCert>> = LazyLock::new(Arc::default);
+    Arc::clone(&SHARED)
+}
+
+/// Whether `l` has no certificate at all yet, and so refuses every handshake.
+pub(crate) fn waits(l: &Listener) -> bool {
+    l.proto.needs_tls() && l.tls.is_none() && !shared().is_loaded()
+}
+
+/// Puts the stored certificate in use, if there is one, before the listeners start. It is used
+/// whatever its dates say. An unreadable one is a warning: DNS starts without it.
+pub(crate) fn load_at_start(data_dir: &Path) {
+    let files = HostedFiles::new(data_dir, shared());
+    match files.load() {
+        Ok(_) => {}
+        Err(e) => warn!("the certificate of this node's DNS site can't be used: {e}"),
+    }
+}
+
+/// Why a chain is not used (spec/14 §4.7 "What the node checks before use").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChainFault {
+    Malformed,
+    WrongKey,
+    Names,
+    Dates,
+    Untrusted,
+    Store,
+}
+
+impl std::fmt::Display for ChainFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Malformed => "it is not a chain of certificates",
+            Self::WrongKey => "it is for a key that this node did not ask with",
+            Self::Names => "it does not name exactly this node's DNS site and the names below it",
+            Self::Dates => "it is not valid at this node's time",
+            Self::Untrusted => {
+                "it does not lead to a public certificate authority that this node trusts"
+            }
+            Self::Store => "it could not be stored",
+        })
+    }
+}
+
+/// What became of a chain that passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Installed {
+    /// It is in use from now on.
+    New,
+    /// It is the one that is in use already.
+    Same,
+}
+
+/// When the certificate in use began and ends, Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Validity {
+    pub(crate) not_before: i64,
+    pub(crate) not_after: i64,
+}
+
+/// The two files, and where the certificate goes that they hold.
+pub(crate) struct HostedFiles {
+    in_use: PathBuf,
+    next_key: PathBuf,
+    shared: Arc<HostedCert>,
+    roots: Arc<RootCertStore>,
+}
+
+/// `<slug>-dns.<suffix>`.
+pub(crate) fn site_of(slug: &str, suffix: &str) -> String {
+    format!("{slug}-dns.{suffix}").to_ascii_lowercase()
+}
+
+/// The PKCS#10 request for `site` with `key`, DER, in the one form of spec/14 §4.7: no subject, the
+/// two names, and nothing else.
+pub(crate) fn request(key: &KeyPair, site: &str) -> Result<Vec<u8>, rcgen::Error> {
+    let mut p = CertificateParams::new(vec![site.to_owned(), format!("*.{site}")])?;
+    p.distinguished_name = DistinguishedName::new();
+    Ok(p.serialize_request(key)?.der().to_vec())
+}
+
+fn other(e: impl std::fmt::Display) -> io::Error {
+    io::Error::other(e.to_string())
+}
+
+impl HostedFiles {
+    /// The files below `data_dir`, for the certificate `shared`; a chain must lead to one of the web's
+    /// public roots.
+    pub(crate) fn new(data_dir: &Path, shared: Arc<HostedCert>) -> Self {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Self::with_roots(data_dir, shared, roots)
+    }
+
+    fn with_roots(data_dir: &Path, shared: Arc<HostedCert>, roots: RootCertStore) -> Self {
+        let dir = data_dir.join(super::identity::layout::DIR);
+        Self {
+            in_use: dir.join(IN_USE),
+            next_key: dir.join(NEXT_KEY),
+            shared,
+            roots: Arc::new(roots),
+        }
+    }
+
+    /// Puts the stored certificate in use. `false`: there is none. A key that is still waiting though
+    /// its certificate is in use (a crash between the two steps of [`Self::install`]) goes.
+    pub(crate) fn load(&self) -> io::Result<bool> {
+        if !self.in_use.exists() {
+            return Ok(false);
+        }
+        self.shared.load(&self.in_use)?;
+        let spki = |k: Option<KeyPair>| k.map(|k| k.subject_public_key_info());
+        let used = spki(self.key_in_use());
+        if used.is_some() && used == spki(read_key(&self.next_key)) {
+            let _ = std::fs::remove_file(&self.next_key);
+        }
+        Ok(true)
+    }
+
+    /// The key to ask for the next certificate with: the one that is waiting, else a new one, which is
+    /// on disk before this returns. A file that holds no key is replaced.
+    pub(crate) fn next_key(&self) -> io::Result<KeyPair> {
+        if let Some(k) = read_key(&self.next_key) {
+            return Ok(k);
+        }
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(other)?;
+        if let Some(dir) = self.next_key.parent() {
+            super::identity::create_dir(dir)?;
+        }
+        let pem = Zeroizing::new(key.serialize_pem());
+        write_atomic(&self.next_key, pem.as_bytes())?;
+        Ok(key)
+    }
+
+    /// Gives the waiting key up, after the cloud refused it.
+    pub(crate) fn drop_next_key(&self) -> io::Result<()> {
+        match std::fs::remove_file(&self.next_key) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// The key of the certificate in use.
+    pub(crate) fn key_in_use(&self) -> Option<KeyPair> {
+        read_key(&self.in_use)
+    }
+
+    /// The certificate in use, DER.
+    fn leaf_in_use(&self) -> Option<CertificateDer<'static>> {
+        CertificateDer::from_pem_file(&self.in_use).ok()
+    }
+
+    /// The dates of the certificate in use.
+    pub(crate) fn validity(&self) -> Option<Validity> {
+        let der = self.leaf_in_use()?;
+        let (_, cert) = X509Certificate::from_der(&der).ok()?;
+        Some(Validity {
+            not_before: cert.validity().not_before.timestamp(),
+            not_after: cert.validity().not_after.timestamp(),
+        })
+    }
+
+    /// Checks `chain` (DER, the certificate first) for `site` at `now` (Unix seconds), and only when
+    /// everything holds stores it with its key and puts it in use. On any fault nothing changes.
+    pub(crate) fn install(
+        &self,
+        chain: &[Vec<u8>],
+        site: &str,
+        now: u64,
+    ) -> Result<Installed, ChainFault> {
+        let leaf = chain.first().ok_or(ChainFault::Malformed)?;
+        if (self.leaf_in_use()).is_some_and(|l| l.as_ref() == leaf.as_slice()) {
+            return Ok(Installed::Same);
+        }
+        let key = read_key(&self.next_key).ok_or(ChainFault::WrongKey)?;
+        check_chain(
+            chain,
+            &key.subject_public_key_info(),
+            site,
+            now,
+            &self.roots,
+        )?;
+        let mut pem = Zeroizing::new(String::new());
+        for der in chain {
+            pem.push_str(&pem_block("CERTIFICATE", der));
+        }
+        pem.push_str(&Zeroizing::new(key.serialize_pem()));
+        let stored = write_atomic(&self.in_use, pem.as_bytes())
+            .and_then(|()| self.shared.load(&self.in_use));
+        stored.map_err(|e| {
+            warn!("the new certificate of this node's DNS site can't be stored: {e}");
+            ChainFault::Store
+        })?;
+        // From here on the key is in the other file too; if this fails, `load` takes it away.
+        let _ = self.drop_next_key();
+        Ok(Installed::New)
+    }
+}
+
+/// The private key of the PEM file `path`, when there is a good one.
+fn read_key(path: &Path) -> Option<KeyPair> {
+    let pem = Zeroizing::new(std::fs::read_to_string(path).ok()?);
+    // `KeyPair` reads the file's first block, and in the file in use that is a certificate.
+    let start = pem.find("-----BEGIN PRIVATE KEY-----")?;
+    KeyPair::from_pem(&pem[start..]).ok()
+}
+
+fn pem_block(label: &str, der: &[u8]) -> String {
+    use base64::Engine as _;
+    let text = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let (line, left) = rest.split_at(rest.len().min(64));
+        out.push_str(line);
+        out.push('\n');
+        rest = left;
+    }
+    out.push_str("-----END ");
+    out.push_str(label);
+    out.push_str("-----\n");
+    out
+}
+
+fn check_chain(
+    chain: &[Vec<u8>],
+    spki: &[u8],
+    site: &str,
+    now: u64,
+    roots: &Arc<RootCertStore>,
+) -> Result<(), ChainFault> {
+    let [leaf, issuers @ ..] = chain else {
+        return Err(ChainFault::Malformed);
+    };
+    let Ok(([], cert)) = X509Certificate::from_der(leaf) else {
+        return Err(ChainFault::Malformed);
+    };
+    if cert.public_key().raw != spki {
+        return Err(ChainFault::WrongKey);
+    }
+    let Ok(Some(san)) = cert.subject_alternative_name() else {
+        return Err(ChainFault::Names);
+    };
+    let mut names = Vec::new();
+    for n in &san.value.general_names {
+        let GeneralName::DNSName(n) = n else {
+            return Err(ChainFault::Names);
+        };
+        names.push(n.to_ascii_lowercase());
+    }
+    names.sort_unstable();
+    if names != [format!("*.{site}"), site.to_owned()] {
+        return Err(ChainFault::Names);
+    }
+    // The path to a root, the dates of every certificate on it, and its use for a server.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::clone(roots), provider)
+        .build()
+        .map_err(|_| ChainFault::Untrusted)?;
+    let der = |c: &Vec<u8>| CertificateDer::from(c.clone());
+    let issuers: Vec<_> = issuers.iter().map(der).collect();
+    let name = ServerName::try_from(site.to_owned()).map_err(|_| ChainFault::Names)?;
+    let at = UnixTime::since_unix_epoch(Duration::from_secs(now));
+    verifier
+        .verify_server_cert(&der(leaf), &issuers, &name, &[], at)
+        .map(|_| ())
+        .map_err(|e| {
+            use rustls::CertificateError as C;
+            match e {
+                rustls::Error::InvalidCertificate(
+                    C::Expired
+                    | C::ExpiredContext { .. }
+                    | C::NotValidYet
+                    | C::NotValidYetContext { .. },
+                ) => ChainFault::Dates,
+                rustls::Error::InvalidCertificate(C::BadEncoding) => ChainFault::Malformed,
+                _ => ChainFault::Untrusted,
+            }
+        })
+}
+
+#[cfg(test)]
+#[path = "hosted_cert_tests.rs"]
+mod tests;

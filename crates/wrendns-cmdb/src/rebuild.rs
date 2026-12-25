@@ -224,6 +224,27 @@ pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
             rusqlite::params![uid, name, class],
         )?;
     }
+    // REQ: DSC-904 (T31.14) - CI protection flags survive rebuilds.
+    let protects: Vec<(String, i64)> = {
+        let mut st = tx.c.prepare(
+            "SELECT uid, detail FROM decision WHERE kind = 'protect' AND uid IS NOT NULL ORDER BY id",
+        )?;
+        st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?
+        .filter_map(std::result::Result::ok)
+        .filter_map(|(u, d)| {
+            let v: serde_json::Value = serde_json::from_str(&d?).ok()?;
+            Some((u, i64::from(v.get("protected")?.as_bool()?)))
+        })
+        .collect()
+    };
+    for (uid, p) in protects {
+        tx.c.execute(
+            "UPDATE ci SET protected = ?2 WHERE uid = ?1",
+            rusqlite::params![uid, p],
+        )?;
+    }
     // The aliases the import of a node's CMDB made, for a CI still held under the old uid.
     crate::node_import::replay_aliases(tx)?;
     rep.cis =

@@ -247,6 +247,27 @@ pub(crate) struct NamesResult {
 /// The most entries a `NodeNames` set carries (ADR-1120 point 10).
 pub(crate) const MAX_NAME_ENTRIES: usize = 64;
 
+/// REQ: CLD-921 (spec/14 §4.6; ADR-1175 point 3) — one statement of a rotation of the cluster
+/// signing key, as it goes into `ClusterKey`: each part in base64. It is public data, kept in the
+/// cloud state so that a promoted primary has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StoredKeyStatement {
+    pub signed: String,
+    pub sig: String,
+    pub old_sig: String,
+}
+
+/// REQ: CLD-921 (spec/14 §4.6) — the cloud's latest answer about the cluster signing key, for every
+/// member's panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClusterKeyState {
+    /// `ClusterKeyResult.result` as it came; a code this build does not know is kept.
+    pub result: String,
+    /// The fingerprint of the key that the cloud holds as this cluster's pin, if it holds one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<String>,
+}
+
 /// Why the Unlink marker is set (ADR-1120 point 5: "an Unlink marker with its reason, `unlink` or
 /// "slug moved"").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,7 +289,8 @@ pub(crate) struct UnlinkMarker {
 /// `linked_by`, the node ID of the node that linked; `needs_new_key`, a list of node IDs;
 /// `removals`, each `{node_id, latest_answer}` [...]; `names_seq` and `names_result`, the rising
 /// `seq` of the newest `NodeNames` set and its latest `NodeNamesResult`; `unlink`, at most **one**
-/// marker with its reason, `unlink` or `slug_moved`; and the replication's fencing `epoch` and
+/// marker with its reason, `unlink` or `slug_moved`; and since ADR-1175 `key_statements` and
+/// `cluster_key`; and the replication's fencing `epoch` and
 /// rising `seq`. The cluster ID is **not** in it" (ADR-1120 point 13 (a); `epoch` and `seq` are
 /// [`BindingFile`]'s).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +316,13 @@ pub(crate) struct CloudState {
     /// At most one marker, with its reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlink: Option<UnlinkMarker>,
+    /// REQ: CLD-921 — the statements of the last rotations, oldest first, at most
+    /// [`wrendns_tunnel::cloud::MAX_KEY_STATEMENTS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_statements: Vec<StoredKeyStatement>,
+    /// REQ: CLD-921 — what the cloud last said about the cluster signing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_key: Option<ClusterKeyState>,
 }
 
 impl CloudState {
@@ -322,6 +351,20 @@ impl CloudState {
                 || !n.entries.iter().all(|(id, _)| hex_id(id, 16)))
         {
             return Err("malformed names_result");
+        }
+        if self.key_statements.len() > wrendns_tunnel::cloud::MAX_KEY_STATEMENTS
+            || !self
+                .key_statements
+                .iter()
+                .all(|s| super::cluster_key::decode(s).is_some())
+        {
+            return Err("malformed key_statements");
+        }
+        if let Some(k) = &self.cluster_key
+            && (!(1..=64).contains(&k.result.len())
+                || k.pinned.as_deref().is_some_and(|p| !hex_id(p, 64)))
+        {
+            return Err("malformed cluster_key");
         }
         Ok(())
     }

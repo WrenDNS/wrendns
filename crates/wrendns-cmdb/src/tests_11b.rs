@@ -1051,6 +1051,7 @@ async fn dsc_920_a_refused_import_is_shown_and_can_be_skipped() {
     let api = serve(crate::api::router(crate::api::App {
         db: db.clone(),
         dev_token: Some(tok.into()),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),

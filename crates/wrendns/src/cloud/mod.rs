@@ -11,9 +11,15 @@ pub(crate) mod api;
 #[allow(dead_code)]
 pub(crate) mod binding;
 pub(crate) mod cli;
+pub(crate) mod cluster_key;
+#[cfg(test)]
+mod cluster_key_tests;
 pub(crate) mod cluster_ops;
 #[cfg(test)]
 mod cluster_ops_tests;
+// REQ: CLD-926 — asked for and renewed by the request loop, the next step of T36.7a.
+#[allow(dead_code)]
+pub(crate) mod hosted_cert;
 #[allow(dead_code)]
 pub(crate) mod identity;
 #[allow(dead_code)]

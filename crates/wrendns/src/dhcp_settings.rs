@@ -22,8 +22,8 @@
 use wrendns_api::ManagedWrite;
 use wrendns_api::auth::Role;
 use wrendns_api::dhcp_config_api::{
-    DhcpPoolBody, DhcpPoolEntry, DhcpPoolList, DhcpReservationBody, DhcpReservationEntry,
-    DhcpReservationList,
+    DhcpBootBody, DhcpPoolBody, DhcpPoolEntry, DhcpPoolList, DhcpReservationBody,
+    DhcpReservationEntry, DhcpReservationList,
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::{Config, DhcpPoolConfig, DhcpReservation};
@@ -257,6 +257,21 @@ pub(crate) fn plan_pool(
     {
         return Err(Problem::new(Code::MembersTooOld, msg));
     }
+    // REQ: CLU-010, OPS-906 (T52.2) - the same for a pool with boot entries.
+    if let Err(msg) =
+        crate::upgrade_gate::enforce_dhcp_boot(src.cluster.as_deref(), &before_cfg, &merged)
+    {
+        return Err(Problem::new(Code::MembersTooOld, msg));
+    }
+    // REQ: OPS-906 (ADR-1210) - a boot entry decides what code a device runs, so the preview says so.
+    if let Some(p) = merged.dhcp.pool.iter().find(|p| p.name.as_str() == name)
+        && !p.boot.is_empty()
+        && before_pool.as_ref().is_none_or(|b| b.boot != p.boot)
+    {
+        warnings_extra.push(
+            "Network boot: a device on this network that boots from the network runs the file named here, with full control of that device. Check every server and file name. Devices that do not ask to boot are not affected.".to_owned(),
+        );
+    }
     let after = merged
         .dhcp
         .pool
@@ -368,6 +383,19 @@ fn pool_body(p: &DhcpPoolConfig) -> DhcpPoolBody {
         exclusions: p.exclusions.iter().map(ToString::to_string).collect(),
         listen_only_min_secs: Some(p.listen_only_min_secs),
         relay_agents: p.relay_agents.iter().map(ToString::to_string).collect(),
+        boot: p
+            .boot
+            .iter()
+            .map(|b| DhcpBootBody {
+                client: serde_json::to_value(b.client)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                server: b.server.map(|a| a.to_string()),
+                file: b.file.as_ref().map(ToString::to_string),
+                url: b.url.as_ref().map(ToString::to_string),
+            })
+            .collect(),
     }
 }
 

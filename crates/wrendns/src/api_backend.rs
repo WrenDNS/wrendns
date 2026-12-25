@@ -3899,6 +3899,10 @@ impl Backend for ApiBackend {
         reasons.extend(crate::health::listener_not_applied_reasons(
             &crate::gate_host::mismatched(&self.src.config.load().listen),
         ));
+        // REQ: CLD-927 (ADR-1180 point 7) — a listener that has no certificate yet.
+        reasons.extend(crate::health::hosted_certificate_waiting_reasons(
+            &self.src.config.load().listen,
+        ));
         // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
         // empty when unlinked.
         reasons.extend(self.src.cloud.health_reasons());
@@ -6716,6 +6720,19 @@ impl Backend for ApiBackend {
         detach_write(
             dry_run,
             Box::pin(async move { crate::device_key_ops::run(&src, op).await }),
+        )
+    }
+
+    // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
+    // refuses it.
+    fn device_link_write(
+        &self,
+        w: wrendns_api::device_link::ops::LinkWrite,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        detach_write(
+            false,
+            Box::pin(async move { crate::device_links::write(&src, w).await }),
         )
     }
 
