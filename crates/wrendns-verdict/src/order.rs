@@ -59,6 +59,33 @@ pub struct Block<'a> {
     pub reason: &'a str,
 }
 
+/// Which rewrites to an address a query may be answered with. A rewrite to a name is given in every
+/// case: its target is resolved like any name. One that is not given is passed over, and the
+/// name goes on to the next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answers {
+    /// Every one: a device at home, or one that proved itself with a key inside TLS.
+    All,
+    /// REQ: CLD-922 (spec/14 §6.4) — those to a public address, of a group and of a list: a resolver away
+    /// from home, for a key inside TLS. A private address means nothing there.
+    PublicOnly,
+    /// REQ: DNS-901 (ADR-1090 point 3) — the query carries a key that was sent in clear, at home and
+    /// away: no group's rewrite to any address, because it is an owner-set answer like a local
+    /// record, and of the lists' only those to a public one.
+    SentInClear,
+}
+
+impl Answers {
+    /// Whether a group's rewrite to `ip` is given.
+    fn gives(self, ip: IpAddr) -> bool {
+        match self {
+            Self::All => true,
+            Self::PublicOnly => wrendns_config::is_public_address(ip),
+            Self::SentInClear => false,
+        }
+    }
+}
+
 /// What to do with the query.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // the name stays on the stack: no allocation per query
@@ -188,8 +215,7 @@ impl<'a> Rules<'a> {
 /// 7. the group's rewrites;
 /// 8. safe search.
 ///
-/// `public_only`: the query carries a key that was sent in clear, so an answer that points at a
-/// private address is not given (REQ: DNS-901, ADR-1090 point 3).
+/// `answers` says which rewrites to an address may be given ([`Answers`]).
 ///
 /// Allocation-free unless a list rewrite answers or the name is a reverse name for a group with
 /// DNS64.
@@ -203,7 +229,7 @@ pub fn decide<'a>(
     q: &Query<'_>,
     ident: Identity,
     who: &Who,
-    public_only: bool,
+    answers: Answers,
 ) -> Verdict<'a> {
     let mut cause = None;
     // REQ: FLT-005 (T6.12, ADR-067) — quick rules decide before any list.
@@ -241,7 +267,7 @@ pub fn decide<'a>(
                         rules.pause,
                         rules.workloads,
                     )
-                    .filter(|(rw, _)| !(public_only && rewrite_is_private(rw)))
+                    .filter(|(rw, _)| answers == Answers::All || !rewrite_is_private(rw))
                 {
                     return Verdict {
                         action: Action::ListRewrite(rewrite),
@@ -288,10 +314,8 @@ pub fn decide<'a>(
         };
     }
     // REQ: FLT-014 (T7.20) — the group's rewrites (blocks above still win).
-    // REQ: DNS-901 (ADR-1090 point 3) — an address rewrite is an owner-set internal answer
-    // like a local record, so a key sent in clear does not get it.
     match group.rewrite_for(&q.qname) {
-        Some(RewriteTarget::Addr(_)) if public_only => {}
+        Some(RewriteTarget::Addr(ip)) if !answers.gives(ip) => {}
         Some(RewriteTarget::Addr(ip)) => {
             return Verdict {
                 action: Action::Address(ip),
