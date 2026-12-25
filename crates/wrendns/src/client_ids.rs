@@ -392,7 +392,12 @@ pub(crate) fn mint_in(state: &State, cfg: &Config, data_dir: &Path) -> bool {
                 return false;
             }
         };
-        let api = state.managed(crate::managed::CLIENT).unwrap_or_default();
+        // REQ: DSC-919 (ADR-1190) - what cannot be read may hold a device's ID.
+        let (api, kept) = (state.managed(crate::managed::CLIENT), state.managed(KIND));
+        let (Ok(api), Ok(_)) = (api, kept) else {
+            warn!("device IDs can't be given now: the stored ones can't be read");
+            return false;
+        };
         let map = map_of(state);
         let own = own_of(state);
         let p = match &lookup {

@@ -35,6 +35,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, Semaphore, watch};
 use tracing::{debug, info, warn};
 
+use crate::links::{Currency, LinksHead};
 use crate::node::{Identity, JoinRequest, JoinResponse, Role, TrustStep, TrustVersion};
 use crate::pki::{CLUSTER_NAME, CLUSTER_NAME_NEXT};
 use crate::sync::{BlobRef, BlobStore, ClusterManifest, Signed};
@@ -593,6 +594,9 @@ pub struct Member {
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of its stored
     /// `cloud_binding` copy, from its heartbeats (`None` when unlinked or from older nodes).
     pub cloud_binding_head: Option<CloudBindingHead>,
+    /// REQ: CLU-901 (T42.2, ADR-1123 point 5) - the version of its device-link rows, from its
+    /// heartbeats (`None` from an older node, and from one that can't read its rows).
+    pub links_head: Option<LinksHead>,
 }
 
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of a node's `cloud_binding`
@@ -721,6 +725,17 @@ pub struct SecretsMark {
     pub secret_refs: Vec<String>,
 }
 
+/// A digest of another length is no version this build can compare: none.
+fn links_of_wire(h: Option<crate::wire::LinksHeadMsg>) -> Option<LinksHead> {
+    h.and_then(|h| {
+        Some(LinksHead {
+            epoch: h.epoch,
+            seq: h.seq,
+            digest: h.digest.try_into().ok()?,
+        })
+    })
+}
+
 fn head_of_wire(h: Option<crate::wire::SecretsHeadMsg>) -> Option<SecretsHead> {
     h.map(|h| SecretsHead {
         epoch: h.epoch,
@@ -808,6 +823,8 @@ pub struct LocalState {
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — the `(epoch, seq)` head of this node's stored
     /// `cloud_binding` copy (heartbeats carry it).
     pub cloud_binding_head: Option<CloudBindingHead>,
+    /// REQ: CLU-901 (T42.2) - the version of the device-link rows this node has applied.
+    pub links_head: Option<LinksHead>,
 }
 
 /// REQ: CLU-013 (T13.2, ADR-116) — the canary head: a version sent only to these peers (node
@@ -1346,6 +1363,8 @@ pub struct Cluster {
     primary_heard_ms: AtomicU64,
     /// REQ: CLU-001 (ADR-960) — members this node has no stream to, as its peers last reported them.
     relayed: Mutex<HashMap<String, RelayedMember>>,
+    /// REQ: CLU-901 (T42.2) - whether this node's device-link rows are the primary's latest.
+    links: Mutex<crate::links::Clock>,
 }
 
 /// REQ: CLU-001 (ADR-960) — a member another node hears from and this one doesn't (a replica in
@@ -1607,6 +1626,7 @@ impl Cluster {
             defer_since_ms: AtomicU64::new(0),
             primary_heard_ms: AtomicU64::new(0),
             relayed: Mutex::new(HashMap::new()),
+            links: Mutex::default(),
         })
     }
 
@@ -3562,6 +3582,62 @@ impl Cluster {
         }
     }
 
+    /// REQ: CLU-901 (T42.2, ADR-1123 point 5) - sets the version of the device-link rows this node has
+    /// applied and, when it changed, sends a heartbeat at once.
+    pub fn set_links_head(&self, head: Option<LinksHead>) {
+        let changed = {
+            let mut l = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::replace(&mut l.links_head, head) != head
+        };
+        if changed {
+            self.links
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .applied(head);
+            self.local_changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// REQ: CLU-901 (AC 3) - `peer`'s heartbeat in `epoch`: it counts only when `peer` is the primary
+    /// this node believes in and no higher epoch was seen, so a deposed primary keeps no member
+    /// current.
+    fn note_links_heard(&self, peer: &str, epoch: u64) {
+        if self.is_primary() || epoch < self.elected_epoch() {
+            return;
+        }
+        let head = {
+            let members = self.members.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(m) = members.get(peer).filter(|m| m.primary) else {
+                return;
+            };
+            if !self.is_believed_primary_locked(peer, &members) {
+                return;
+            }
+            m.links_head
+        };
+        let own = self
+            .local
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .links_head;
+        self.links
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .heard(crate::clock::now_ms(), head, own);
+    }
+
+    /// REQ: CLU-901 (ADR-1123 point 5, ADR-1220) - what this node may say about a link token now. The
+    /// primary is current while it may write; one whose lease lapsed is a member that is cut off.
+    pub fn links_currency(&self) -> Currency {
+        let now = crate::clock::now_ms();
+        let mut c = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.is_primary() && self.may_publish() {
+            c.leads(now);
+            return Currency::Current;
+        }
+        c.at(now)
+    }
+
     /// Appends a peer's host sample to its history, once per sample (heartbeats repeat it).
     fn record_host(&self, node_id: &str, h: &crate::wire::HostStats) {
         let mut all = self
@@ -3733,6 +3809,12 @@ impl Cluster {
                         seq: h.seq,
                     }
                 }),
+                // REQ: CLU-901 (T42.2) - this node's device-link rows.
+                links_head: l.links_head.map(|h| crate::wire::LinksHeadMsg {
+                    epoch: h.epoch,
+                    seq: h.seq,
+                    digest: h.digest.to_vec(),
+                }),
             })),
         }
     }
@@ -3855,6 +3937,7 @@ impl Cluster {
                         // Kept across a new stream until a heartbeat says otherwise.
                         emergency: prev.as_ref().is_some_and(|p| p.emergency),
                         cloud_binding_head: prev.as_ref().and_then(|p| p.cloud_binding_head),
+                        links_head: prev.as_ref().and_then(|p| p.links_head),
                     },
                 );
                 drop(members);
@@ -3975,6 +4058,7 @@ impl Cluster {
                         epoch: h.epoch,
                         seq: h.seq,
                     });
+                    m.links_head = links_of_wire(hb.links_head.take());
                     m.qps = hb.qps;
                     m.queries_last_minute = hb
                         .queries_last_minute
@@ -4040,6 +4124,7 @@ impl Cluster {
                 }
                 self.note_relayed(&id, &hb.peers, now);
                 self.observe_epoch(hb.epoch, &id);
+                self.note_links_heard(&id, hb.epoch);
                 return Ok(());
             }
             Some(Body::RpcRequest(r)) => {
