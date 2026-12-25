@@ -20,8 +20,8 @@ use wrendns_tunnel::proto::{self, Body, BrokerHello, HeartbeatAck, frame};
 use wrendns_tunnel::relay::AddressTable;
 use wrendns_tunnel::tls::{CaKey, KeyType, PinSet};
 
-use super::binding::{CloudState, ClusterKeyState, LinkBinding};
-use super::cluster_key::{Owner, decode, signing_spki, state_word, statements_for};
+use super::binding::{CloudState, ClusterKeyState, LinkBinding, UnlinkMarker, UnlinkReason};
+use super::cluster_key::{Owner, decode, due, signing_spki, state_word, statements_for};
 use super::cluster_ops_tests::{
     NodeHarness, fast_timeouts, join_member, recv_matching, start_primary, wait_until,
 };
@@ -447,5 +447,30 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
     .await;
 
     stop.send(true).ok();
+    p.stop.send(true).ok();
+}
+
+// A cluster that is unlinking tells the cloud nothing more, and makes no statement for it.
+#[tokio::test]
+async fn cld_921_an_unlinking_cluster_sends_no_key() {
+    let (p, _) = start_primary("pi-a").await;
+    link(&p).await;
+    assert!(due(&p.src, &p.cluster, 7).unwrap().is_some());
+    let mut next = state(&p);
+    next.unlink = Some(UnlinkMarker {
+        reason: UnlinkReason::Unlink,
+    });
+    let meta = CommitMeta {
+        actor: Actor::system("test"),
+        action: "cloud.unlink",
+        detail: serde_json::json!({}),
+        allow_emergency: false,
+    };
+    sync::commit_binding(&p.src, &p.cluster, meta, move |_| Ok(Some(next)))
+        .await
+        .unwrap();
+    assert!(due(&p.src, &p.cluster, 7).unwrap().is_none());
+    rotate(&p, "one");
+    assert_eq!(stored(&p).key_statements, []);
     p.stop.send(true).ok();
 }
