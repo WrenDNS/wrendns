@@ -940,6 +940,9 @@ pub(crate) fn render(src: &Sources) -> String {
     render_upstreams(&mut w, &state.router);
     render_upstream_quality(&mut w, &src.pipeline.quality, &state.router);
     render_recursor(&mut w, &state.router);
+    if let Some(s) = wrendns_upstream::rootzone::shared().status() {
+        render_root_copy(&mut w, &s);
+    }
     render_exported(&mut w, src, &state);
     if let Some(l) = src.lists.load_full() {
         render_lists(&mut w, &l.fetcher);
@@ -1629,6 +1632,26 @@ fn render_recursor_stats(w: &mut PromWriter, s: &wrendns_upstream::RecursorStats
         "Zone cuts (delegations) the built-in resolver has cached.",
     )
     .sample("wrendns_recursor_zone_cuts_cached", &[], s.zone_cuts);
+}
+
+/// REQ: DNS-909, OBS-005 — the local copy of the root zone; nothing while no upstream uses one.
+fn render_root_copy(w: &mut PromWriter, s: &wrendns_upstream::rootzone::Status) {
+    w.family(
+        "wrendns_root_copy_usable",
+        "gauge",
+        "1 while the local copy of the root zone is verified and in date.",
+    )
+    .sample(
+        "wrendns_root_copy_usable",
+        &[],
+        u64::from(s.state == "active"),
+    );
+    w.family(
+        "wrendns_root_copy_answers_total",
+        "counter",
+        "Questions for the root answered from the local copy instead of a root server.",
+    )
+    .sample("wrendns_root_copy_answers_total", &[], s.answers);
 }
 
 /// REQ: CLU-007 — query-log ship mode, sending and receiving.

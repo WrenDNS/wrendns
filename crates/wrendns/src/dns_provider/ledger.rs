@@ -50,6 +50,39 @@ pub(crate) struct Owned {
     /// The provider's identifier of the write, when it gave one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) change_id: Option<String>,
+    /// REQ: CLD-919, DSC-915 (ADR-1230 point 5) - a digest of the values the node last wrote (or an admin
+    /// last adopted), never the values. When the record set at the provider no longer matches it,
+    /// someone else changed the record, and the node refuses to touch it until an admin adopts it
+    /// again. A row from before the field has none, and vouches for nothing until the record reads
+    /// back as the node would write it, or an admin adopts it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) wrote: Option<String>,
+}
+
+/// The digest of a record set's values (sorted, as [`super::RecordSet`] keeps them).
+pub(crate) fn digest(values: &[String]) -> String {
+    use std::fmt::Write as _;
+    let mut vs: Vec<&String> = values.iter().collect();
+    vs.sort();
+    let mut c = ring::digest::Context::new(&ring::digest::SHA256);
+    for v in vs {
+        c.update(&(v.len() as u64).to_be_bytes());
+        c.update(v.as_bytes());
+    }
+    c.finish().as_ref().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+impl Owned {
+    /// Whether `current`, as the provider holds it now, is what the node last wrote or an admin last
+    /// adopted. A row without a digest cannot say, so it does not match.
+    pub(crate) fn matches(&self, current: &super::RecordSet) -> bool {
+        self.wrote
+            .as_ref()
+            .is_some_and(|w| *w == digest(&current.values))
+    }
 }
 
 /// The row's name: the provider, the type and the name, so rows sort by provider.
@@ -104,10 +137,6 @@ impl Ledger<'_> {
             .map_err(|e| e.to_string())
     }
 
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// Forgets the record set (it was deleted at the provider). Not an error when it was not there.
     pub(crate) fn remove(
         &self,

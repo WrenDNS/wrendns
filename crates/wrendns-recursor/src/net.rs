@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpSocket, UdpSocket};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use wrendns_proto::{EdnsOut, HEADER_LEN, Header, NameBuf, build_query, read_name, summarize};
 
 use crate::SourceAddr;
@@ -223,13 +223,11 @@ async fn udp(
     }
 }
 
-async fn tcp(
+/// A TCP connection to `server`, from the source address when there is one.
+pub(crate) async fn connect(
     server: SocketAddr,
-    query: &[u8],
-    exact: bool,
     source: Option<&dyn SourceAddr>,
-    stats: &Stats,
-) -> Result<Vec<u8>, NetError> {
+) -> Result<TcpStream, NetError> {
     let bind = bind_addr(server, source)?;
     let sock = if server.is_ipv4() {
         TcpSocket::new_v4()
@@ -238,7 +236,17 @@ async fn tcp(
     }
     .map_err(|_| NetError::Io)?;
     bound(source, sock.bind(bind))?;
-    let mut s = sock.connect(server).await.map_err(|_| NetError::Io)?;
+    sock.connect(server).await.map_err(|_| NetError::Io)
+}
+
+async fn tcp(
+    server: SocketAddr,
+    query: &[u8],
+    exact: bool,
+    source: Option<&dyn SourceAddr>,
+    stats: &Stats,
+) -> Result<Vec<u8>, NetError> {
+    let mut s = connect(server, source).await?;
     let len = u16::try_from(query.len()).map_err(|_| NetError::Bad)?;
     let mut framed = Vec::with_capacity(query.len() + 2);
     framed.extend_from_slice(&len.to_be_bytes());
