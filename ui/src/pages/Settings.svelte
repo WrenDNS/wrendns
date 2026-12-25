@@ -1261,6 +1261,12 @@
     </details>
   {:else if tab === 'queries'}
     <DnssecCard />
+    <!-- REQ: DNS-908 (T40.7) — cookies, padding and keepalive in answers. -->
+    <section class="card" data-testid="edns-card">
+      <h2>Cookies, padding and keepalive</h2>
+      <p class="small">Extras a device can ask for in its queries. All are off until you turn them on; a device that does not ask gets the same answers as before.</p>
+      <TuningSettings which="edns" />
+    </section>
     <!-- REQ: DNS-006 (T6.15) — the cache has its own page now. -->
     <section class="card">
       <h2>Cache</h2>

@@ -3,13 +3,13 @@
 // (`[upstream_check]`), device anomaly settings, the query log's store, per-client metric series,
 // and dnstap output. Static field arrays and long prose live in `/data/ui-data.json` (ADR-1020
 // amendment); validators and one-line summaries stay here.
-export type TuningKey = 'slo' | 'probe' | 'upstream_check' | 'anomaly' | 'qlog' | 'metrics' | 'dnstap';
+export type TuningKey = 'slo' | 'probe' | 'upstream_check' | 'edns' | 'anomaly' | 'qlog' | 'metrics' | 'dnstap';
 
 export type TuningSpec = {
   /** The kind the server lists the entry under (`GET /config/entries?kind=`). */
-  kind: 'slo' | 'probe' | 'upstream_check' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings';
+  kind: 'slo' | 'probe' | 'upstream_check' | 'edns' | 'anomaly_settings' | 'qlog_settings' | 'metrics_settings' | 'dnstap_settings';
   /** The entry path (`PUT /{path}/default`). */
-  path: 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
+  path: 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'edns-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
   title: string;
   noun: string;
   /** Who may change it: the telemetry sections are an admin's (ADR-1007). */
@@ -81,6 +81,19 @@ export const TUNING: Record<TuningKey, TuningSpec> = {
     summary: 'Change the second opinions',
     describe: (d) =>
       num(d.sample_every) === 0 ? 'Off.' : `One answer in ${num(d.sample_every)} is checked against a second upstream.`,
+  },
+  // REQ: DNS-908 (T40.7)
+  edns: {
+    kind: 'edns',
+    path: 'edns-settings',
+    title: 'Cookies, padding and keepalive',
+    noun: 'EDNS options',
+    role: 'operator',
+    summary: 'Change cookies, padding and keepalive',
+    describe: (d) => {
+      const on = [d.cookies && 'cookies', d.padding && 'padding', d.keepalive && 'keepalive'].filter(Boolean);
+      return on.length ? `On: ${on.join(', ')}.` : 'All off.';
+    },
   },
   anomaly: {
     kind: 'anomaly_settings',
