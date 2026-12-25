@@ -6716,7 +6716,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * This computer's own state (the app on the computer).
+         * @description API-908. With the link token, over HTTPS. The state of the link, the device as the node knows it, whether
+         *     the node knows this call's address as the computer's, whether the computer used WrenDNS in the last
+         *     15 to 20 minutes, and where the node is reached. It names no other device, address or list. While the
+         *     link waits or is being removed the answer is short. At most 12 calls a minute for each token.
+         */
+        get: operations["read_self"];
         put?: never;
         post?: never;
         /**
@@ -19300,6 +19307,21 @@ export interface components {
             /** @description `starting`, `ready`, `locked`, or `ephemeral` (a resolver pod: it holds none). */
             state: string;
         };
+        /** @description Whether the node knows this call's address as this computer's. */
+        SelfAttribution: {
+            /**
+             * @description `client_id`, `mac`, `workload`, `address`, `network`, `router_name` or `default`; null when the
+             *     address is another device's. Left out on a managed link.
+             */
+            by?: string | null;
+            matched: boolean;
+        };
+        /** @description The device as its linked computer sees it. */
+        SelfDevice: {
+            /** @description Left out until the link is active. */
+            id?: string | null;
+            name: string;
+        };
         /** @description The device's name, until the link is confirmed. */
         SelfDeviceName: {
             name: string;
@@ -19316,6 +19338,56 @@ export interface components {
             state: components["schemas"]["DeviceLinkState"];
             /** @description Only on a managed link. */
             userMayStopDns?: boolean | null;
+        };
+        /** @description How the computer's blocked names are read. */
+        SelfRead: {
+            /** @description `shown` or `hidden`. */
+            names: string;
+            /** @description `shared_computer` when hidden. */
+            namesReason?: string | null;
+        };
+        /**
+         * @description `GET /api/v1/self`. While the link waits or is being removed, only `link`, `device.name`, `contracts`,
+         *     `apiAddresses` and `apiPins` are here.
+         */
+        SelfState: {
+            /** @description Every member's API address, to try in order. */
+            apiAddresses: string[];
+            /** @description Every member's certificate key, `sha256/` and base64. Empty: the certificates are checked by chain. */
+            apiPins: string[];
+            attribution?: components["schemas"]["SelfAttribution"] | null;
+            /**
+             * @description The versions this node serves of each contract, by its name.
+             * @example {
+             *       "link": [
+             *         1
+             *       ]
+             *     }
+             */
+            contracts: {
+                [key: string]: number[];
+            };
+            device: components["schemas"]["SelfDevice"];
+            /** @description The display name of the device's group, or null. Left out until the link is active, as is all below. */
+            group?: string | null;
+            link: components["schemas"]["SelfLink"];
+            /** @description The member that answered. */
+            node?: string | null;
+            read?: components["schemas"]["SelfRead"] | null;
+            /** @description The addresses the devices here should use for DNS. */
+            resolvers?: string[] | null;
+            usage?: components["schemas"]["SelfUsage"] | null;
+        };
+        /** @description Whether this computer used WrenDNS lately. */
+        SelfUsage: {
+            available: boolean;
+            /** @description `privacy_level`, `querylog_off`, `unmatched`, `shared_attribution` or `incomplete`. */
+            reason?: string | null;
+            /**
+             * @description A query in the current 5-minute step of the node's clock or the three before it. Only with
+             *     `available: true`.
+             */
+            recentQuery?: boolean | null;
         };
         /** @description Request body for `POST /api/v1/assistant/conversations/{id}/answers`. */
         SendAnswerRequest: {
@@ -36791,6 +36863,62 @@ export interface operations {
                 };
             };
             /** @description The node's secrets key can't be read (`secrets_locked`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_self: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The state of the link, and of the computer once the link is active. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfState"];
+                };
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a link token, or `insecure_transport`: over plain HTTP, and the link is ended. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 12 calls in a minute; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: identities_stale`: this node has not heard from the primary. */
             503: {
                 headers: {
                     [name: string]: unknown;
