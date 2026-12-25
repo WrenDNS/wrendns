@@ -9,6 +9,7 @@ pub mod clock;
 pub mod election;
 pub mod failover;
 pub mod gate;
+pub mod links;
 pub mod net;
 pub mod node;
 pub mod pki;

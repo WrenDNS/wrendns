@@ -9351,6 +9351,11 @@ export interface components {
             interval: number;
             /** @description Cluster full members included in the link request and any fingerprints they reported. */
             members: components["schemas"]["CloudLinkMemberPreview"][];
+            /**
+             * @description Grouped 8x8 SHA-256 fingerprint of the cluster signing key that the request carries
+             *     (`spec/14` §4.6), when this node could read it.
+             */
+            signingKeyFingerprint?: string | null;
             /** @description Verbatim RFC 8628 user code to enter in the portal confirmation page. */
             userCode: string;
             /** @description Verification URL to open in a browser. */
@@ -9619,6 +9624,18 @@ export interface components {
              * @description Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).
              */
             roundTripMs?: number | null;
+            /**
+             * @description SHA-256 fingerprint of the cluster signing key's SPKI, the key that signs what the cloud
+             *     takes from this cluster (`spec/14` §4.6), as eight groups of eight hex chars. Compare it
+             *     with the one that the portal shows before confirming it there.
+             */
+            signingKeyFingerprint?: string | null;
+            /**
+             * @description What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
+             *     it in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+             *     (no answer yet).
+             */
+            signingKeyState?: string | null;
             /** @description Cluster slug bound in WrenDNS Cloud when linked. */
             slug?: string | null;
             /** @description Tenant domain suffix (e.g. `wrendns.net`) when linked. */
@@ -10559,7 +10576,7 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale";
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -11503,6 +11520,23 @@ export interface components {
             remove: string;
             witnessJoin: string;
         };
+        /** @description What one kind of network boot client is told: `server` and `file`, or `url`. */
+        DhcpBootBody: {
+            /**
+             * @description `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most
+             *     once in a pool.
+             */
+            client: string;
+            /** @description The file name on `server`, at most 127 characters. */
+            file?: string | null;
+            /** @description The TFTP server's IPv4 address, with `file`. */
+            server?: string | null;
+            /**
+             * @description The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255
+             *     characters, with no user name or password.
+             */
+            url?: string | null;
+        };
         /** @description Result of `POST /api/v1/dhcp/check`. */
         DhcpCheckResponse: {
             /** @description Deterministic locally administered probe MAC used (`aa:bb:cc:dd:ee:ff`). */
@@ -11770,6 +11804,11 @@ export interface components {
          *     comes from the path). Addresses are IPv4 strings; times are seconds.
          */
         DhcpPoolBody: {
+            /**
+             * @description REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are
+             *     sent. A device that does not ask to boot gets the same reply with and without entries.
+             */
+            boot?: components["schemas"]["DhcpBootBody"][];
             /** @description DNS servers (option 6); empty: the serving nodes' own addresses. */
             dns?: string[];
             /** @description The domain name (option 15). */
@@ -13811,7 +13850,7 @@ export interface components {
              *     `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
              *     `discovery_agent_failing`,
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
-             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,
+             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
              */

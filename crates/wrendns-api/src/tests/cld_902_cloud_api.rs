@@ -62,6 +62,7 @@ impl CloudBackend for Fake {
             interval: 5,
             fingerprint: "d016df3d 83373617 c06b5e1d 6359caa0 6eeba8b3 af2c7077 234f109f 2194516c"
                 .into(),
+            signing_key_fingerprint: None,
             members: vec![CloudLinkMemberPreview {
                 node_id: "1122334455667788".into(),
                 name: "pi-02".into(),
@@ -209,6 +210,8 @@ fn sample_linked_status() -> CloudStatus {
         key_fingerprint: Some(
             "d016df3d 83373617 c06b5e1d 6359caa0 6eeba8b3 af2c7077 234f109f 2194516c".into(),
         ),
+        signing_key_fingerprint: None,
+        signing_key_state: None,
         cert_not_before: Some(1_800_000_000),
         cert_not_after: Some(1_802_592_000),
         renew_at: Some(1_801_728_000),

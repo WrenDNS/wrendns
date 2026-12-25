@@ -462,6 +462,7 @@ pub enum IdentityEvent {
     MoveSlugRequest(crate::proto::MoveSlugRequest),
     MoveSlugResult(crate::proto::MoveSlugResult),
     NodeNamesResult(crate::proto::NodeNamesResult),
+    ClusterKeyResult(crate::cloud::ClusterKeyResult),
     RenewCertReceived {
         request_id: Vec<u8>,
         node_id: Vec<u8>,

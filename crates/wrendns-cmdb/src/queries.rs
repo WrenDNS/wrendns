@@ -37,6 +37,9 @@ struct CiRow {
     quarantine_open: i64,
     review_open: i64,
     held_count: i64,
+    protected: bool,
+    conflict_count: usize,
+    fallback_count: usize,
     aliases: Vec<String>,
 }
 
@@ -52,6 +55,7 @@ struct RawCiRow {
     model: Option<String>,
     st_name: String,
     rand: bool,
+    protected: bool,
     created: i64,
 }
 
@@ -285,11 +289,14 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
         }
     }
 
+    let now_ms = crate::now_ms();
+    let rules = crate::resolve::load_precedence(tx)?;
+
     // Load CIs and enrich with crosswalk / identity values.
     let raw_cis: Vec<RawCiRow> = {
         let mut st = tx.c.prepare(
             "SELECT uid, category, class, name, confirmed_name, confirmed_class, location,
-                    manufacturer, model, state, randomised, created
+                    manufacturer, model, state, randomised, protected, created
              FROM ci",
         )?;
         st.query_map([], |r| {
@@ -305,7 +312,8 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
                 model: r.get(8)?,
                 st_name: r.get(9)?,
                 rand: r.get::<_, i64>(10)? != 0,
-                created: r.get(11)?,
+                protected: r.get::<_, i64>(11)? != 0,
+                created: r.get(12)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?
@@ -368,6 +376,7 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
         model,
         st_name,
         rand,
+        protected,
         created,
     } in raw_cis
     {
@@ -409,12 +418,22 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
         }
         let quarantine_open = q_counts.get(&uid).copied().unwrap_or(0);
         let review_open = r_counts.get(&uid).copied().unwrap_or(0);
+        let resolved = crate::resolve::resolve_ci_with_rules(tx, &uid, &rules, now_ms)?;
+        let conflict_count = resolved.as_ref().map_or(0, |r| r.conflict_count);
+        let fallback_count = resolved.as_ref().map_or(0, |r| r.fallback_count);
+        let resolved_name = resolved
+            .as_ref()
+            .and_then(|r| r.attributes.iter().find(|a| a.name == "name"))
+            .and_then(|a| a.value.clone());
         if let Some(bf) = q.badge.as_deref().filter(|s| !s.is_empty() && *s != "all") {
             let ok = match bf {
                 "quarantine" => quarantine_open > 0 || held > 0,
                 "review" => review_open > 0,
                 "randomised" => rand,
                 "confirmed" => cname.is_some() || confirmed_class.is_some(),
+                "conflict" => conflict_count > 0,
+                "fallback" => fallback_count > 0,
+                "protected" => protected,
                 _ => true,
             };
             if !ok {
@@ -423,7 +442,11 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
         }
         let aliases = alias_map.remove(&uid).unwrap_or_default();
         let idents = ident_map.remove(&uid).unwrap_or_default();
-        let display_name = cname.clone().or(name).unwrap_or_else(|| uid.clone());
+        let display_name = cname
+            .clone()
+            .or(resolved_name)
+            .or(name)
+            .unwrap_or_else(|| uid.clone());
         if let Some(needle) = &search_lower {
             let hit = uid.to_ascii_lowercase().contains(needle)
                 || display_name.to_ascii_lowercase().contains(needle)
@@ -466,6 +489,9 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
             quarantine_open,
             review_open,
             held_count: held,
+            protected,
+            conflict_count,
+            fallback_count,
             aliases,
         });
     }
@@ -525,6 +551,9 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
                 "quarantine_open": r.quarantine_open,
                 "review_open": r.review_open,
                 "held_count": r.held_count,
+                "protected": r.protected,
+                "conflict_count": r.conflict_count,
+                "fallback_count": r.fallback_count,
                 "aliases": r.aliases,
             })
         })
@@ -864,6 +893,29 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
         .collect::<rusqlite::Result<_>>()?
     };
 
+    let resolution = crate::resolve::resolve_ci(tx, &uid, crate::now_ms())?;
+    let protected = resolution.as_ref().is_some_and(|r| r.protected);
+    let override_sources = resolution
+        .as_ref()
+        .map_or_else(Vec::new, |r| r.override_sources.clone());
+    let pin_override_count = resolution.as_ref().map_or(0, |r| r.pin_override_count);
+    let pin_override_cap = resolution
+        .as_ref()
+        .map_or(crate::catalog::MAX_PINS_PER_CI, |r| r.pin_override_cap);
+    let manual_count = resolution.as_ref().map_or(0, |r| r.manual_count);
+    let manual_cap = resolution
+        .as_ref()
+        .map_or(crate::catalog::MAX_MANUAL_PER_CI, |r| r.manual_cap);
+    let conflict_count = resolution.as_ref().map_or(0, |r| r.conflict_count);
+    let fallback_count = resolution.as_ref().map_or(0, |r| r.fallback_count);
+    let resolved_name = resolution
+        .as_ref()
+        .and_then(|r| r.attributes.iter().find(|a| a.name == "name"))
+        .and_then(|a| a.value.clone());
+    let attributes_json = resolution
+        .as_ref()
+        .map_or_else(|| json!([]), |r| json!(r.attributes));
+
     Ok(Some(json!({
         "ci": {
             "uid": uid,
@@ -871,7 +923,7 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
             "aliased": uid_or_alias != uid,
             "category": cat.unwrap_or_else(|| "device".into()),
             "class": class.unwrap_or_else(|| "unknown".into()),
-            "name": cname.clone().or(name.clone()).unwrap_or_else(|| uid.clone()),
+            "name": cname.clone().or(resolved_name).or(name.clone()).unwrap_or_else(|| uid.clone()),
             "observed_name": name,
             "confirmed_name": cname,
             "confirmed_class": confirmed_class,
@@ -880,6 +932,9 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
             "model": model,
             "state": state,
             "randomised": rand,
+            "protected": protected,
+            "conflict_count": conflict_count,
+            "fallback_count": fallback_count,
             "created": created,
             "last_window": lw,
             "last_seen": (last_seen_max > 0).then_some(last_seen_max),
@@ -887,6 +942,12 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
             "aliases": aliases,
             "idents": idents,
         },
+        "attributes": attributes_json,
+        "override_sources": override_sources,
+        "pin_override_count": pin_override_count,
+        "pin_override_cap": pin_override_cap,
+        "manual_count": manual_count,
+        "manual_cap": manual_cap,
         "sources": sources,
         "diff_fields": diff_fields.into_iter().collect::<Vec<_>>(),
         "timeline": timeline,
@@ -1178,6 +1239,16 @@ pub fn list_sources(tx: &Tx<'_>) -> Result<Value> {
          GROUP BY s.source_system, s.source_instance
          ORDER BY s.source_system, s.source_instance",
     )?;
+    let silent_findings = crate::resolve::silent_findings(tx, crate::now_ms())?;
+    let silent_map: BTreeMap<(String, String), i64> = silent_findings
+        .iter()
+        .map(|f| {
+            (
+                (f.source_system.clone(), f.source_instance.clone()),
+                f.silent_secs,
+            )
+        })
+        .collect();
     let mut seen_keys = BTreeSet::new();
     let mut sources: Vec<Value> = st
         .query_map([], |r| {
@@ -1188,6 +1259,7 @@ pub fn list_sources(tx: &Tx<'_>) -> Result<Value> {
                 .copied()
                 .unwrap_or((None, None));
             let locked = sys == "wren_app";
+            let silent_secs = silent_map.get(&(sys.clone(), inst.clone())).copied();
             Ok((
                 (sys.clone(), inst.clone()),
                 json!({
@@ -1203,6 +1275,8 @@ pub fn list_sources(tx: &Tx<'_>) -> Result<Value> {
                     "authoritative_override": if locked { None } else { ov.0 },
                     "identity_serials_override": if locked { None } else { ov.1 },
                     "locked_non_auth": locked,
+                    "silent": silent_secs.is_some(),
+                    "silent_secs": silent_secs,
                 }),
             ))
         })?
@@ -1229,6 +1303,8 @@ pub fn list_sources(tx: &Tx<'_>) -> Result<Value> {
                 "authoritative_override": if locked { None } else { a },
                 "identity_serials_override": if locked { None } else { iser },
                 "locked_non_auth": locked,
+                "silent": false,
+                "silent_secs": null,
             }));
         }
     }
@@ -1256,5 +1332,6 @@ pub fn list_sources(tx: &Tx<'_>) -> Result<Value> {
     Ok(json!({
         "sources": sources,
         "locations": locations,
+        "silent_findings": silent_findings,
     }))
 }

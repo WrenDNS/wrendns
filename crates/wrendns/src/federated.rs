@@ -773,6 +773,13 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::cloud::sync::answer_fetch(src, cluster, peer, body).await;
             }
+            if kind == wrendns_cluster::wire::DEVICE_LINKS_FETCH {
+                // REQ: CLU-901 (T42.2) - a full member reads the primary's device-link rows.
+                if ephemeral {
+                    return Err("an ephemeral member holds no device links".into());
+                }
+                return crate::device_links::answer_fetch(&src, &cluster, &peer);
+            }
             if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
                 // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
                 // `move_applied` so the primary records the `slug_moved` unlink marker.
@@ -4406,6 +4413,22 @@ impl Backend for Federated {
             WriteRoute::NoLease => Box::pin(async { Err(no_lease()) }),
         }
     }
+    // REQ: CLU-901 (T42.2, ADR-1123 points 4 and 16) - runtime state of the primary: forwarded also under
+    // a GitOps authority, where `write_route` keeps a configuration write here to refuse it.
+    fn device_link_write(
+        &self,
+        w: wrendns_api::device_link::ops::LinkWrite,
+    ) -> BoxFuture<Result<(), Problem>> {
+        if self.cluster.is_primary() {
+            // It checks its lease itself.
+            return self.local.device_link_write(w);
+        }
+        Box::pin(crate::forward::device_link(
+            Arc::clone(&self.cluster),
+            self.cluster.reachable_primary(),
+            w,
+        ))
+    }
     // REQ: DSC-919 (T31.10a) - a hint is stored where the writes are taken: a replica forwards it
     // (an older primary refuses the write it does not know, and the replica says so).
     fn write_cmdb_hint(
@@ -5342,6 +5365,7 @@ mod bounded_tests {
             crate::cmdb::replication::KIND_FETCH,
             crate::assistant::cluster_ledger::KIND_USAGE,
             wrendns_cluster::wire::CLOUD_BINDING_FETCH,
+            wrendns_cluster::wire::DEVICE_LINKS_FETCH,
             wrendns_cluster::wire::CLOUD_KEY_QUERY,
         ] {
             assert!(!is_order_kind(k), "{k} is a read");
