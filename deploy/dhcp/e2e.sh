@@ -417,7 +417,7 @@ boot_ask() { # udhcpc arguments
       printf "#!/bin/sh\necho \"EVENT=\$1 SIADDR=\${siaddr:-} FILE=\${boot_file:-} OPT66=\${tftp:-} OPT67=\${bootfile:-}\"\n" >/tmp/s
       chmod +x /tmp/s
       udhcpc -i eth0 -f -n -q -t 5 -T 2 -O tftp -O bootfile -s /tmp/s "$@"
-    ' sh "$@" 2>&1
+    ' sh "$@" 2>&1 || true # what it printed decides, and shows why it failed
 }
 uefi_out=$(boot_ask -V PXEClient:Arch:00007:UNDI:003001 -x 0x5d:0007)
 echo "$uefi_out"

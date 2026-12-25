@@ -461,12 +461,12 @@ fn ops_906_a_file_entry_fills_the_header_and_the_options() {
         boot: Some(file_boot()),
         ..cfg()
     };
-    let r = build_reply(&c, &p, &OFFER);
-    assert!(!r.boot_left_out);
-    let b = r.bytes;
-    assert_eq!(b[20..24], [192, 0, 2, 20]);
-    assert_eq!(b[108..117], *b"ipxe.efi\0");
-    let o = options(&b);
+    let built = build_reply(&c, &p, &OFFER);
+    assert!(!built.boot_left_out);
+    let reply = built.bytes;
+    assert_eq!(reply[20..24], [192, 0, 2, 20]);
+    assert_eq!(reply[108..117], *b"ipxe.efi\0");
+    let o = options(&reply);
     assert_eq!(o[&66], b"192.0.2.20".to_vec());
     assert_eq!(o[&67], b"ipxe.efi".to_vec());
     assert_eq!(o[&97], id.to_vec());

@@ -984,7 +984,7 @@ relay_agents = ["10.20.0.1"]
 
     #[test]
     fn ops_906_boot_entries_load_and_default_to_none() {
-        assert!(load(POOL).unwrap().dhcp.pool[0].boot.is_empty());
+        assert_eq!(load(POOL).unwrap().dhcp.pool[0].boot, Vec::new());
         // Left out of what is stored, so an older member still reads a pool without entries.
         let text = serde_json::to_string(&load(POOL).unwrap().dhcp.pool[0]).unwrap();
         assert!(!text.contains("boot"));
