@@ -29,16 +29,30 @@ pub struct PublicNameConfig {
     pub name: SafeString,
     /// The `[[dns_provider]]` that writes the record (not a `delegated` one).
     pub provider: SafeString,
-    /// The `[[client]]` whose address is published, as the routers report it. Set this or `record`.
+    /// The `[[client]]` whose address is published, as the routers report it. Set this, `record` or
+    /// `location`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<SafeString>,
     /// With `device`: the MAC address the admin confirmed. When the device no longer has it, nothing
     /// more is published until an admin confirms the device again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<SafeString>,
-    /// The name of the `[[record]]` (A or AAAA) whose address is published. Set this or `device`.
+    /// The name of the `[[record]]` (A or AAAA) whose address is published. Set this, `device` or
+    /// `location`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<SafeString>,
+    /// REQ: DSC-917 (ADR-1231 point 12) - the slug of the `[[location]]` whose router's WAN address is
+    /// published, for port forwarding: the home's own public address. It is followed as dynamic DNS
+    /// follows it. Through the API only an admin's signed-in session sets it, never a token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<SafeString>,
+    /// With `location`: the `[[router]]` (UniFi or OPNsense) whose WAN address is used. Needed when
+    /// more than one could answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router: Option<SafeString>,
+    /// With `location`: the router's WAN interface, as in `[[dynamic_dns]]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan: Option<SafeString>,
     /// Off: nothing is written, and the record already published stays until an admin removes it.
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -99,38 +113,7 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
             );
         }
         writable(cfg, &at, name, name_ok, d.provider.as_str(), &mut err);
-        match (&d.device, &d.record) {
-            (Some(_), Some(_)) | (None, None) => err(
-                format!("{at}.device"),
-                "set `device` or `record`, one of them".into(),
-            ),
-            (Some(_), None)
-                if d.mac
-                    .as_ref()
-                    .is_none_or(|m| crate::dhcp::normalize_mac(m.as_str()).is_none()) =>
-            {
-                err(
-                    format!("{at}.mac"),
-                    "the MAC address of the device, as confirmed by an admin (aa:bb:cc:dd:ee:ff)"
-                        .into(),
-                );
-            }
-            (None, Some(r)) => {
-                if d.mac.is_some() {
-                    err(format!("{at}.mac"), "only with `device`".into());
-                }
-                // REQ: DSC-917 (ADR-1231 point 4) - a private location's name is never the source.
-                if let Some(l) = private_location_of(cfg, &canonical(r.as_str())) {
-                    err(
-                        format!("{at}.record"),
-                        format!(
-                            "a name of location `{l}`, which is private, so it is never published"
-                        ),
-                    );
-                }
-            }
-            (Some(_), None) => {}
-        }
+        sources(cfg, d, &at, &mut err);
         if !d.ipv4 && !d.ipv6 {
             err(
                 format!("{at}.ipv6"),
@@ -158,6 +141,68 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
         timing(&at, (d.ttl, d.debounce_secs, d.min_interval_secs), &mut err);
     }
     out
+}
+
+/// What an entry stands for: one source, with what belongs to it and nothing else.
+fn sources(cfg: &Config, d: &PublicNameConfig, at: &str, err: &mut impl FnMut(String, String)) {
+    let set = [&d.device, &d.record, &d.location];
+    if set.iter().filter(|x| x.is_some()).count() != 1 {
+        err(
+            format!("{at}.device"),
+            "set `device`, `record` or `location`, one of them".into(),
+        );
+        return;
+    }
+    if d.device.is_some() {
+        if d.mac
+            .as_ref()
+            .is_none_or(|m| crate::dhcp::normalize_mac(m.as_str()).is_none())
+        {
+            err(
+                format!("{at}.mac"),
+                "the MAC address of the device, as confirmed by an admin (aa:bb:cc:dd:ee:ff)"
+                    .into(),
+            );
+        }
+    } else if d.mac.is_some() {
+        err(format!("{at}.mac"), "only with `device`".into());
+    }
+    // REQ: DSC-917 (ADR-1231 point 4) - a private location's name is never the source.
+    if let Some(l) = d
+        .record
+        .as_ref()
+        .and_then(|r| private_location_of(cfg, &canonical(r.as_str())))
+    {
+        err(
+            format!("{at}.record"),
+            format!("a name of location `{l}`, which is private, so it is never published"),
+        );
+    }
+    if let Some(slug) = &d.location {
+        if !cfg.location.iter().any(|l| l.slug == *slug) {
+            err(
+                format!("{at}.location"),
+                format!("no location has the slug `{slug}`"),
+            );
+        }
+        for (field, on) in [
+            ("address4", d.address4.is_some()),
+            ("address6", d.address6.is_some()),
+        ] {
+            if on {
+                err(
+                    format!("{at}.{field}"),
+                    "not with `location`: the address is the one the router reports".into(),
+                );
+            }
+        }
+    } else {
+        for (field, on) in [("router", d.router.is_some()), ("wan", d.wan.is_some())] {
+            if on {
+                err(format!("{at}.{field}"), "only with `location`".into());
+            }
+        }
+    }
 }
 
 /// A record's or a device's name as it is compared: lowercase, no trailing dot.
@@ -221,6 +266,11 @@ provider = "main"
         let d = &c.public_name[0];
         assert_eq!((d.ttl, d.debounce_secs, d.min_interval_secs), (60, 120, 60));
         assert!(d.enabled && d.ipv6 && !d.ipv4);
+        load(&entry(
+            "game.example.net",
+            "location = \"home\"\nrouter = \"gw\"\nwan = \"wan1\"\nipv4 = true\nipv6 = false",
+        ))
+        .unwrap();
     }
 
     /// REQ: DSC-917 (ADR-1097 point 2) - what is refused when the entry is saved, by field.
@@ -308,6 +358,29 @@ provider = "main"
                 entry("nas.example.net", &format!("{DEVICE}ipv6 = false")),
                 "ipv6",
                 "both",
+            ),
+            (
+                entry("nas.example.net", "location = \"away\""),
+                "location",
+                "no location",
+            ),
+            (
+                entry("nas.example.net", &format!("{DEVICE}location = \"home\"")),
+                "device",
+                "one of them",
+            ),
+            (
+                entry(
+                    "nas.example.net",
+                    "location = \"home\"\naddress6 = \"2606:4700:4700::1111\"",
+                ),
+                "address6",
+                "not with `location`",
+            ),
+            (
+                entry("nas.example.net", &format!("{DEVICE}wan = \"wan1\"")),
+                "wan",
+                "only with `location`",
             ),
             (
                 entry("nas.example.net", &format!("{DEVICE}ttl = 5")),

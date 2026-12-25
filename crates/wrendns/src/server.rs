@@ -2373,6 +2373,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
         crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
         crate::upgrade_gate::enforce_public_names(cluster, current, new),
+        crate::upgrade_gate::enforce_public_wan_names(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_local_root(cluster, current, new),
         crate::upgrade_gate::enforce_edns_options(cluster, current, new),
