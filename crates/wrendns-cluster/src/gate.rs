@@ -150,11 +150,15 @@ pub enum Feature {
     /// `infra_memory`, `infra_temperature`, `ip_conflict`, `new_devices_burst`, `dhcp_pool_full`):
     /// older members reject unknown `AlertWhen` variants.
     NetworkAlertRules,
+    /// REQ: CLD-923, CLU-010 (T36.8a, ADR-1177) — the keys of roaming devices (the node-managed kind
+    /// `device_key`): an older member skips the kind, so it would refuse a key the others accept.
+    /// The first key waits until every member announces this; a revocation never waits.
+    DeviceKeys,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 34] = [
+    pub const ALL: [Feature; 35] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -189,6 +193,7 @@ impl Feature {
         Self::SnmpHealthTables,
         Self::DeviceQuiet,
         Self::NetworkAlertRules,
+        Self::DeviceKeys,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -228,6 +233,7 @@ impl Feature {
             Self::SnmpHealthTables => "snmp_health_tables",
             Self::DeviceQuiet => "device_quiet",
             Self::NetworkAlertRules => "network_alert_rules",
+            Self::DeviceKeys => "device_keys",
         }
     }
 
@@ -278,6 +284,7 @@ impl Feature {
             Self::NetworkAlertRules => {
                 "the network, health, inventory and DHCP pool alert conditions"
             }
+            Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
         }
     }
 }
@@ -292,7 +299,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 34] = [
+const ANNOUNCED: [Feature; 35] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -327,6 +334,7 @@ const ANNOUNCED: [Feature; 34] = [
     Feature::SnmpHealthTables,
     Feature::DeviceQuiet,
     Feature::NetworkAlertRules,
+    Feature::DeviceKeys,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -487,7 +495,8 @@ mod tests {
                 "per_node_assertion_keys".to_owned(),
                 "snmp_health_tables".to_owned(),
                 "device_quiet".to_owned(),
-                "network_alert_rules".to_owned()
+                "network_alert_rules".to_owned(),
+                "device_keys".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
@@ -820,6 +829,24 @@ mod tests {
         assert_eq!(
             r.to_string(),
             "node pi-b runs version 1.6.0, which does not know the network, health, inventory and DHCP pool alert conditions; upgrade it first"
+        );
+    }
+
+    // REQ: CLD-923, CLU-010 (T36.8a, ADR-1177) — this build announces `device_keys`, and a member
+    // without it blocks the first key.
+    #[test]
+    fn clu_010_device_keys_gate() {
+        assert!(knows(&own_features(), Feature::DeviceKeys));
+        let all = feats(&Feature::ALL);
+        let old = feats(&[Feature::NetworkAlertRules]);
+        let ms = [
+            ("pi-a", "1.8.0", all.as_slice()),
+            ("pi-b", "1.7.0", old.as_slice()),
+        ];
+        let r = check(ms, Feature::DeviceKeys).unwrap_err();
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.7.0, which does not know the DoH keys and DoT labels of roaming devices; upgrade it first"
         );
     }
 }

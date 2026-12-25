@@ -964,6 +964,20 @@ The same options are on the Upstreams page (Advanced view): they appear when the
 - Non-existent names that validated NSEC records already cover are answered without asking (RFC 8198; see DNSSEC below).
 - Moving from Pi-hole with unbound, or from Technitium without forwarders: the importers note it (Technitium's import uses `recursive://` directly).
 
+### Device keys
+WrenDNS can make the key that a device needs on a listener with `require_client_id` (CLD-923). In the web UI: **Clients**, **Keys** at the device (admins). The value is shown **once**: set it on the device before you close the panel.
+
+Over the API, `POST /api/v1/clients/{id}/keys` with `{"transport": "doh"}` or `{"transport": "dot"}` makes a key for a configured device (`{id}` is its registry ID, from `GET /api/v1/clients`). The answer holds the value, 26 characters, **once**: write it down or set it on the device at once.
+
+- A **DoH key** is the last part of the DoH address, `https://dns.example.net/dns-query/<key>`. It is sent inside TLS. The node keeps only its SHA-256.
+- A **DoT label** is the first label of the server name, `<label>.dns.example.net`, which is what a phone's Private DNS setting takes. A server name is sent in clear, so the label opens DoT and DoQ only, never DoH.
+- `GET /api/v1/clients/{id}/keys` lists a device's keys by key ID, without the values. A device has at most 8 keys, and a cluster 1,024.
+- `POST /api/v1/clients/{id}/keys/{keyId}/rotate` makes a new value. The old one works for `graceSecs` more (24 hours when absent, at most 30 days, 0 ends it at once).
+- `DELETE /api/v1/clients/{id}/keys/{keyId}` revokes a key. Every node refuses it as soon as it has the new configuration version, also while the cluster is pinned to a version. A revoked key cannot be taken back.
+- Only an admin can do this. An agent can list the keys and send `"dryRun": true` for a plan. The audit log has `device_key.create`, `device_key.rotate` and `device_key.revoke`, with the key ID.
+- In a cluster, the first key waits until every node runs a version that knows device keys.
+- A key belongs to the device: a new name keeps it, and removing the device ends it. A backup holds the DoT labels and the hashes, so restoring an old backup brings back keys that were revoked after it was made: revoke them again.
+
 ## Encrypted upstreams
 ```toml
 [[upstream]]

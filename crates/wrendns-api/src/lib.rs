@@ -27,6 +27,7 @@ pub mod companions_api;
 pub mod compare;
 pub mod config_api;
 pub mod device_backups_api;
+pub mod device_keys_api;
 pub mod dhcp_actions_api;
 pub mod dhcp_api;
 pub mod dhcp_config_api;
@@ -571,6 +572,26 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async {
             Err(Problem::unavailable(
                 "CMDB hints can't be written on this node",
+            ))
+        })
+    }
+    /// REQ: CLD-923 (T36.8a) - the keys of the registry device `id`; 404 when no device holds it.
+    fn device_keys(&self, id: &str) -> Result<device_keys_api::DeviceKeys, Problem> {
+        let _ = id;
+        Err(Problem::unavailable(
+            "device keys aren't available on this node",
+        ))
+    }
+    /// REQ: CLD-923 (T36.8a, ADR-1177) - makes, rotates or revokes a device key: on this node when it
+    /// takes the writes, else on the primary (a replica forwards).
+    fn device_key_op(
+        &self,
+        op: device_keys_api::DeviceKeyOp,
+    ) -> BoxFuture<Result<device_keys_api::DeviceKeyChange, Problem>> {
+        let _ = op;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "device keys aren't available on this node",
             ))
         })
     }
@@ -2349,6 +2370,11 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
         .merge(cache_api::read_routes(Arc::clone(&backend)))
         .merge(blocking_api::read_routes(Arc::clone(&backend)))
         .merge(plans::read_routes(Arc::clone(&auth)))
+        // REQ: CLD-923 (T36.8a) - a device's keys, without their values.
+        .merge(device_keys_api::read_routes(
+            Arc::clone(&backend),
+            Arc::clone(&auth),
+        ))
         // REQ: OBS-024 — a simulation changes nothing: viewers may run one.
         .merge(simulate_api::routes(Arc::clone(&backend)))
         // REQ: API-016 (T23.8) — the admin-only checks of a router draft.
@@ -2500,6 +2526,11 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 cmdb_hint_api::routes(Arc::clone(&backend), Arc::clone(&auth))
                     .route_layer(from_fn(auth::routes::require_operator)),
             )
+            // REQ: CLD-923 (T36.8a) - the keys of roaming devices: an admin (agents: a plan).
+            .merge(device_keys_api::write_routes(
+                Arc::clone(&backend),
+                Arc::clone(&auth),
+            ))
             // REQ: DSC-903 (T31.2) — link, unlink, merge and split: operators (no agent scope, T31.5).
             .merge(
                 cmdb_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
@@ -2850,6 +2881,8 @@ async fn fallback(
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
         auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         cmdb_hint_api::put_cmdb_hint,
+        device_keys_api::list_device_keys, device_keys_api::create_device_key,
+        device_keys_api::rotate_device_key, device_keys_api::revoke_device_key,
         local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
@@ -2879,6 +2912,8 @@ async fn fallback(
         TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob, updates_api::Secret, updates_api::UpdateStartRequest, updates_api::UpdateProofRequest, updates_api::UpdateTargetInfo, updates_api::UpdateNodeInfo, updates_api::UpdateStepInfo, updates_api::UpdateRolloutInfo, updates_api::UpdateOverview, updates_api::UpdatePlanStep, updates_api::UpdatePlanSkip, updates_api::UpdatePlan, updates_api::UpdateOidcBeginRequest, updates_api::UpdateOidcBegun, updates_api::UpdateCodeRequest,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,
         ExplainLine, ExplainRoute, ListInfo, GroupInfo, ClientInfo, ClientInput, ClientChange, LocalName, RecordInput, RecordsInput, ForwardInfo, ForwardInput, ZoneInput, ZoneRecordInput, ConfigChange, AnomalyFinding, model::AnomalyAckInfo, model::AnomalyAckRequest, model::AnomalyAckResult, model::Annotation, model::AnnotationPage, model::NoteRequest, model::Health, model::HealthReason, model::NodeMaintenance, model::MaintenanceRequest, model::MaintenanceResult, model::DrillAll, model::DrillTargets, model::DrillRequest, model::DrillMode, model::DrillCheck, model::DrillTargetDevice, model::DrillStart, model::ActiveDrill, model::DrillDevice, model::DrillNodeCount, model::DrillSummary, model::DrillReport, model::DrillPage, model::AffinityNode, model::AffinityRow, model::AffinityPage, model::GuardReadings, model::ClusterPin, model::ClusterRollout, model::RolloutFailure, model::RolloutNode, model::RolloutStatus, model::ClusterVersion, model::ClusterVersions, model::PinRequest, model::RolloutAction, model::NodeRemoval, model::SupportPackageRequest, secrets_api::SecretPut, assistant_api::AssistantSettingsView, assistant_api::AssistantStatus, assistant_api::AssistantUsage, assistant_api::AssistantPersonDay, assistant_api::AssistantPrice, assistant_api::InitialReadRequest, assistant_api::CreateConversationRequest, assistant_api::AssistantConversationSummary, assistant_api::AssistantConversationList, assistant_api::AssistantReadEntry, assistant_api::AssistantQuestionOption, assistant_api::AssistantQuestionView, assistant_api::AssistantEvidenceView, assistant_api::AssistantFindingView, assistant_api::AssistantChatItem, assistant_api::AssistantConversationDetail, assistant_api::SendMessageRequest, assistant_api::SendAnswerRequest, assistant_api::AssistantSentCall, assistant_api::AssistantSentView, assistant_api::AssistantDeviceMatch, assistant_api::AssistantUndoInfo, assistant_api::AssistantProposalView, assistant_api::AssistantLinkView, assistant_api::ApproveProposalRequest, assistant_api::RejectProposalRequest, assistant_api::AssistantProposalDecision, pihole_api::PiholeApiStatus, pihole_api::PiholeApiSettings, pihole_api::PiholeApiToken, pihole_api::LoginBody, pihole_api::BlockingBody, secrets_api::SecretStamp, secrets_api::SecretsHead, secrets_api::SecretUse, secrets_api::SecretNode, secrets_api::SecretMeta, secrets_api::CredentialField, secrets_api::SecretsStore, secrets_api::SecretsStatus, secrets_api::SecretChange, model::DeviceIdentity, model::IdentityEvidence, model::WorkloadEvidence, model::ExplainWorkload, model::WorkloadInfo, model::WorkloadPod, model::WorkloadPage, model::KubernetesStatus, model::MatchedDomain, model::IdentityRunnerUp, model::Simulation, model::SimulatedClass, model::SimulatedName, model::SimulatedDevice, model::SimulatedGroup, model::SimulateRequest, model::SloStatus, attribution::SloAttribution, attribution::AttributionBudget, attribution::AttributionPoint, attribution::AttributionRow, attribution::AttributionCoverage, heatmap::Heatmap, flow::QueryFlow, flow::FlowNode, flow::FlowLink, compare::NodeCompare, queries_compare::DeviceCompare, queries_compare::CompareDevice, queries_compare::CompareName, queries_compare::CompareBlock, compare::NodeNumbers, compare::NodeSeries, compare::NodeFinding, rhythm_api::ClientRhythm, rhythm_api::RhythmDomain, categories_api::CategoryEnv, categories_api::GroupContentInfo, categories_api::ContentInput, categories_api::TierView, categories_api::CategoryView, categories_api::CategoryGroupView, categories_api::SourceState, categories_api::SourceView, categories_api::PresetView, categories_api::NotOfferedView, categories_api::GroupSelection, categories_api::CategoriesView, categories_api::BudgetView, categories_api::GroupContentView, categories_api::ProfileSource, categories_api::ProfileKey, categories_api::ProfileDevices, model::ListOwner, policy_api::ClientPolicy, policy_api::PolicySection, policy_api::PolicyItem, policy_api::PolicyLink, policy_api::PolicyRung, timeline::DeviceTimeline, timeline::TimelineLane, timeline::TimelineEvent, latency_heatmap::LatencyHeatmap, latency_heatmap::LatencyExemplar, latency_heatmap::LatencyExemplars, model::SloObjective, model::SloBurn, model::ProbeResult, model::NetworkDnsCheck, model::UpstreamChecks, model::UpstreamQuality, model::EdeCount, model::UpstreamDisagreement, model::ShadowListStats, model::NameCount, model::OverblockSuspect, NewDomain, VqlogResult, VqlogCost, ZoneInfo, model::RewriteInfo, model::AlertsStatus, cmdb_api::CmdbStatus, cmdb_api::CmdbCount, cmdb_api::CmdbSourceStatus, cmdb_api::CmdbDropped, cmdb_api::CmdbCaps, cmdb_api::CmdbCi, cmdb_api::CmdbCiPage, cmdb_api::CmdbRecord, cmdb_api::CmdbProposal, cmdb_api::CmdbPin, cmdb_api::CmdbAlias, cmdb_api::CmdbCiDetail, cmdb_api::CmdbRecordRef, cmdb_api::CmdbLinkRequest, cmdb_api::CmdbUnlinkRequest, cmdb_api::CmdbMergeRequest, cmdb_api::CmdbSplitRequest, cmdb_api::CmdbMove, cmdb_api::CmdbChange, observations_api::ObservationPage, observations_api::ObservationSnapshot, observations_api::ObservationStatus, observations_api::Puller, observations_api::SourceBatchStatus, observations_api::LiveDeviceHealth, observations_api::LivePortHealth, observations_api::LiveWifiHealth, observations_api::ObservationLive, observations_api::DiscoveryHealthResponse, model::DiscoveryStatus, model::DiscoveryWorker, model::DiscoveryRead, model::DiscoveryAgent, model::DiscoveryAgentTable, model::AgentCapability, model::AgentCapabilityPart, model::DiscoveryAgentCounts, model::SnmpTestRequest, model::SnmpTestOid, model::SnmpTestResult, model::FiringAlert, model::AlertDelivery, model::AlertTest, model::CheckResult, ListShare, DhcpLease, model::StaleRouterName, model::NetworkInfo, model::UpstreamPresets, model::UpstreamPreset, model::UpstreamPresetEndpoint, UpstreamInfo, Step, TopKind,
+        device_keys_api::DeviceKeyInput, device_keys_api::DeviceKeyRotateInput, device_keys_api::DeviceKeyInfo,
+        device_keys_api::DeviceKeys, device_keys_api::DeviceKeyChange, device_keys_api::DeviceKeyTransport,
         cmdb_hint_api::CmdbHintInput, cmdb_hint_api::CmdbHintInfo, cmdb_hint_api::CmdbHintChange,
         Hour, model::TopHour, LatencyBy, NameMatch, auth::Role, auth::Scope, auth::routes::Me,
         auth::routes::AuthStatus, auth::routes::SetupRequest, auth::routes::LoginRequest,
