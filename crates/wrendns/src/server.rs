@@ -2000,6 +2000,13 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         cfg.clients.mdns,
         http_stopped.clone(),
     ));
+    // REQ: CLD-927 (ADR-1180 point 8) — the names of the node's DNS site at home, off the query path.
+    let names_src = Arc::clone(&sources);
+    tokio::spawn(crate::cloud::hosted_names::run(
+        Arc::clone(&pipeline),
+        move || names_src.config.load_full(),
+        http_stopped.clone(),
+    ));
     // REQ: DSC-908 (ADR-1104 point 5) - the start-up hold ends without a restart once the gate passes.
     if crate::upgrade_gate::HOLD.active() {
         crate::upgrade_gate::ensure_release_loop(&sources, &http_stopped);
@@ -2356,6 +2363,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_edns_options(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),

@@ -8,7 +8,7 @@ use std::net::Ipv4Addr;
 
 use libfuzzer_sys::fuzz_target;
 use wrendns_dhcp::wire::{
-    BootReply, MessageType, Reply, ReplyConfig, build, destination, parse,
+    BootReply, MessageType, Reply, ReplyConfig, VendorReply, build, destination, parse,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -41,6 +41,12 @@ fuzz_target!(|data: &[u8]| {
         },
         t1_secs: u32::try_from(n).unwrap_or(0),
         t2_secs: u32::MAX,
+        // REQ: OPS-907 - vendor fields, sent when there is no boot entry; they may not fit.
+        vendor: (n % 2 == 0).then(|| VendorReply {
+            sub_options: data.iter().copied().take(255).collect(),
+            tftp_name: p.hostname.clone(),
+            tftp_servers: vec![Ipv4Addr::new(192, 0, 2, 31); n % 5],
+        }),
     };
     for t in [MessageType::Offer, MessageType::Ack, MessageType::Nak] {
         let reply = Reply {

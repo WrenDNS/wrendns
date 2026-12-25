@@ -14,13 +14,16 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use wrendns_store::state::State;
 
-use super::ops::TokenOf;
-use super::rows::{Link, MAX_BYTES, Rows, Stamp};
+use super::ops::{TokenOf, Use};
+use super::rows::{LastUse, Link, MAX_BYTES, Rows, Stamp};
 use crate::auth::crypto;
+use crate::auth::routes::now;
 use crate::problem::{Code, Problem};
 
 /// Where the rows are in `state.db` (and so in a backup).
 const KEY: &str = "device_links.rows";
+/// The tokens this node got in clear, by their public parts, until their links are over.
+const EXPOSED_KEY: &str = "device_links.exposed";
 
 /// Whether this node may say that a token is unknown (`wrendns_cluster::links`, seen from here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +112,9 @@ pub struct LinkStore {
     /// here at once, until the rows say that their links ended.
     exposed: Mutex<BTreeMap<String, TokenOf>>,
     wake: tokio::sync::Notify,
+    /// REQ: API-909 (ADR-1123 points 13 and 15) - the last call of each token this node answered, until
+    /// the primary has it.
+    uses: Mutex<BTreeMap<String, Use>>,
 }
 
 impl std::fmt::Debug for LinkStore {
@@ -148,8 +154,16 @@ impl LinkStore {
             held: arc_swap::ArcSwapOption::from(held.map(Arc::new)),
             write: Mutex::new(None),
             currency: OnceLock::new(),
-            exposed: Mutex::default(),
+            exposed: Mutex::new(
+                state
+                    .meta_get(EXPOSED_KEY)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default(),
+            ),
             wake: tokio::sync::Notify::new(),
+            uses: Mutex::default(),
         }
     }
 
@@ -283,32 +297,88 @@ impl LinkStore {
     }
 
     /// REQ: API-907 (ADR-1123 point 6) - `presented` crossed the network in clear. If it is a link's
-    /// token, this node takes it no more, and the link is ended as soon as a primary can.
-    pub fn expose(&self, presented: &str) {
+    /// token, this node takes it no more, also after a restart, and the link is ended as soon as a
+    /// primary can. Blocking.
+    pub fn expose(&self, state: &State, presented: &str) {
         let Some(l) = self.held.load().as_ref().and_then(|h| find(h, presented)) else {
             return;
         };
-        self.exposed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(l.token_id.clone(), TokenOf::from(&l));
+        {
+            let mut e = self.exposed.lock().unwrap_or_else(PoisonError::into_inner);
+            e.insert(l.token_id.clone(), TokenOf::from(&l));
+            keep_exposed(state, &e);
+        }
         self.wake.notify_one();
     }
 
     /// The exposed tokens whose links have not ended yet by the rows held here; the others are done
-    /// with and forgotten.
-    pub fn still_exposed(&self) -> Vec<TokenOf> {
+    /// with and forgotten. Blocking when one is.
+    pub fn still_exposed(&self, state: &State) -> Vec<TokenOf> {
         let held = self.held.load();
         let mut e = self.exposed.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(h) = held.as_ref() {
+            let before = e.len();
             e.retain(|id, _| h.tokens.contains_key(id));
+            if e.len() != before {
+                keep_exposed(state, &e);
+            }
         }
         e.values().cloned().collect()
+    }
+
+    /// Notes a call made with the token of `l`. One from another install goes to the primary at once.
+    pub fn note_use(&self, l: &Linked, last: LastUse, other_install: bool) {
+        let first = {
+            let mut uses = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+            let u = uses.entry(l.token_id.clone()).or_insert_with(|| Use {
+                token: TokenOf::from(l),
+                last: last.clone(),
+                other_install: false,
+            });
+            u.last = last;
+            let news = other_install && !u.other_install && !l.link.install_conflict;
+            u.other_install |= other_install;
+            news
+        };
+        if first {
+            self.wake.notify_one();
+        }
+    }
+
+    /// The calls noted since the last time.
+    pub fn take_uses(&self) -> Vec<Use> {
+        let mut uses = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *uses).into_values().collect()
+    }
+
+    /// Whether a call from another install waits to be passed on.
+    pub fn install_waits(&self) -> bool {
+        let uses = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+        uses.values().any(|u| u.other_install)
+    }
+
+    /// Gives back calls that no primary took; a later one of the same token wins.
+    pub fn return_uses(&self, uses: Vec<Use>) {
+        let mut now = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+        for u in uses {
+            let e = now.entry(u.token.token.clone());
+            let e = e.or_insert_with(|| u.clone());
+            e.other_install |= u.other_install;
+        }
     }
 
     /// Resolves when a link has to be ended soon ([`Self::expose`]).
     pub async fn woken(&self) {
         self.wake.notified().await;
+    }
+}
+
+fn keep_exposed(state: &State, exposed: &BTreeMap<String, TokenOf>) {
+    let text = (!exposed.is_empty()).then(|| serde_json::to_string(exposed).unwrap_or_default());
+    if let Err(e) = state.meta_set(EXPOSED_KEY, text.as_deref()) {
+        tracing::error!(
+            "a link token that crossed the network in clear can't be noted, so a restart may forget it: {e}"
+        );
     }
 }
 
@@ -318,7 +388,11 @@ fn find(held: &Held, presented: &str) -> Option<Linked> {
     let (token_id, secret) = rest.split_at_checked(16)?;
     let secret = secret.strip_prefix('_')?;
     let id = held.tokens.get(token_id)?;
-    let link = held.rows.links.get(id).filter(|l| l.live())?;
+    let link = held
+        .rows
+        .links
+        .get(id)
+        .filter(|l| l.live() && l.over(now()).is_none())?;
     let hash = crypto::hex(&crypto::secret_hash(secret));
     let good = crypto::ct_eq(hash.as_bytes(), link.token.as_ref()?.hash.as_bytes());
     good.then(|| Linked {

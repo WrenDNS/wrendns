@@ -2809,6 +2809,88 @@
         }
       }
     },
+    "/api/v1/auth/link": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Exchange a one-time code for a link token (the app on the computer).",
+        "description": "API-909, API-907. HTTPS only. The link then waits for an administrator, who types the fingerprint of\nthe install into the device's page. While it waits and the code lives, the same code and `installId`\ngive a fresh token and end the earlier one, so a lost answer costs nothing. Every other code gets the\nsame 401. After more than 10 failures from one address in 15 minutes a wrong code gets 429; a right\none still works. Audited as `device.link.open`.",
+        "operationId": "exchange_link_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkExchange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The link token (shown only now). The link is `pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A malformed code or `installId`, a missing field or a wrong type; `field` names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The code is not accepted. The answer never says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`insecure_transport`: over plain HTTP. The code is spent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed codes from this address; `Retry-After` says when.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: primary_unreachable`. The code is not used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -5160,6 +5242,667 @@
         }
       }
     },
+    "/api/v1/clients/{id}/links": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Device links.",
+        "description": "API-909. The links of a configured device, and what an administrator should look at. A link that\nwaits for its confirmation never shows its fingerprint: it is typed from the computer's screen.\nViewers and agents (`config:read`) get no claimed account, host name or address.",
+        "operationId": "list_device_links",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The device's links, the ended ones included.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinks"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured device with a registry ID answers to this.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This node's device links can't be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Link a computer's profile to a device (admin).",
+        "description": "API-909. Makes a link and its one-time code. Give `linkString` to the person at the computer, who\npastes it into the Wren app; then confirm the link here with the fingerprint that the app shows. A\ndevice's first link needs the answers `sharedUse` and `childUse`. The code works once and for 15\nminutes unless `expiresInMinutes` says otherwise. A device has at most 8 links, unused codes included, and 5 unused codes.\nNeeds a signed-in admin session. Audited as `device.link.create`.",
+        "operationId": "create_device_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLinkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The link, with its link string and code (shown only now).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewDeviceLink"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An answer is missing or not allowed here; `field` names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator (API tokens, Basic credentials and agents included).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured device with a registry ID answers to this.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The device has its most links or codes, `reason: no_https_address`, or `upgrade_required`: a member's build does not know device links.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: primary_unreachable`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Change the answers about a computer (admin).",
+        "description": "API-909. `sharedUse` hides the names in the read of every profile; `childUse` makes every link of the\ncomputer managed. `sharedUse: false` is refused while the device has two or more links. Needs a\nsigned-in admin session. Audited as `device.link.answers`.",
+        "operationId": "patch_device_answers",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceAnswersInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Changed."
+          },
+          "400": {
+            "description": "`field: sharedUse`: the computer has two or more links.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device has no link yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/links/{link_id}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Revoke a link at once (admin).",
+        "description": "API-909. For a lost or stolen computer, a link you don't recognise, or to complete a removal. Its token\nends within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.\nIt can't be taken back. Needs a signed-in admin session. Audited as `device.link.revoke`.",
+        "operationId": "revoke_device_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "The link's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The link, ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device has no such link, or it is over.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Let the person stop the app's DNS part, or no longer (admin).",
+        "description": "API-909. Only on a managed link, off by default. The app learns it at its next read. Nothing on the\nnode changes, and the finding about 24 hours of silence stays. Needs a signed-in admin session.\nAudited as `device.link.update` with the old and the new value.",
+        "operationId": "patch_device_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "The link's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLinkPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The link as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Another member in the body, or a link that is not managed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device has no such link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/links/{link_id}/clear-installs": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Clear the finding of two installs (admin).",
+        "description": "API-909. Two installs of the app used this link's token. If you know why, clear it, and the computer's\nreports are taken again; if not, revoke the link. Needs a signed-in admin session. Audited as\n`device.link.installs.clear`.",
+        "operationId": "clear_device_link_installs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "The link's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The link, without the finding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device has no such link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The link has no such finding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/links/{link_id}/confirm": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Confirm a link that waits (admin).",
+        "description": "API-909. Type the fingerprint that the app shows on the computer you made the link for. If the app\nthere shows none, someone else used the code: revoke the link. A link that nobody confirms ends 24\nhours after the code was used. Needs a signed-in admin session. Audited as `device.link.confirm`.",
+        "operationId": "confirm_device_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "The link's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLinkConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The link, active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`field: fingerprint`: not the app that used the code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device has no such link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The link does not wait for a confirmation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/links/{link_id}/conflict": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Settle a change under Conflicts (admin).",
+        "description": "CLU-901. An earlier primary made or ended a link, and the current one never saw it. `apply: true` does\nit now; `apply: false` drops it. Needs a signed-in admin session. Audited.",
+        "operationId": "settle_device_link_conflict",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "The link's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceLinkConflictInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Settled."
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such conflict.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not as you saw it (`version`), the link is over since, or the device has its most links.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/links/{link_id}/remove": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Remove a link: the normal way to end one (admin).",
+        "description": "API-909. The app deletes what it holds, ends the link and says so on its screen. The node completes\nthe removal after 14 days, or at once with `DELETE`. Needs a signed-in admin session. Audited as\n`device.link.remove`.",
+        "operationId": "remove_device_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID, or its configured name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "link_id",
+            "in": "path",
+            "description": "The link's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The link, in removal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceLinkInfo"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a signed-in administrator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The device has no such link.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The code is not used yet, or the removal has begun.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/clients/{id}/policy": {
       "get": {
         "tags": [
@@ -6350,8 +7093,8 @@
         "tags": [
           "cloud"
         ],
-        "summary": "Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).",
-        "description": "Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the\n`Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or\nthis node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin\ninteractive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the\ncloud relay (`403 remote_not_allowed`) unless opted in.",
+        "summary": "Update guarded WrenDNS Cloud settings (`[cloud]` and node-local relay opt-ins).",
+        "description": "Updates the replicated `[cloud] lan_networks` and `home_addresses` lists (stored as\n`cloud_settings` behind an upgrade gate each; config files win for a key that they set) and/or\nthis node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin\ninteractive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the\ncloud relay (`403 remote_not_allowed`) unless opted in.",
         "operationId": "cloud_update_settings",
         "requestBody": {
           "content": {
@@ -6375,7 +7118,7 @@
             }
           },
           "400": {
-            "description": "Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32.",
+            "description": "Invalid CIDR, prefix shorter than IPv4 /8 or IPv6 /32, or invalid home address.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6395,7 +7138,7 @@
             }
           },
           "409": {
-            "description": "Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`.",
+            "description": "Config files set the same key of `[cloud]`, node is not primary, or a cluster member lacks `Feature::Cloud`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20343,6 +21086,51 @@
         }
       }
     },
+    "/api/v1/self": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "End this computer's own link (the app on the computer).",
+        "description": "API-909, API-907. With the link token, over HTTPS. A managed link is ended by an administrator: here it\nis accepted only once they started the removal. A repeat after success gets the common 401. Audited as\n`device.link.revoke` by `device:<deviceId>/<linkId>`.",
+        "operationId": "unlink_self",
+        "responses": {
+          "204": {
+            "description": "The link is over, and the token with it."
+          },
+          "401": {
+            "description": "The token is not accepted. The answer never says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`managed_link`, or not a link token, or `insecure_transport`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: primary_unreachable` or `identities_stale`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/services": {
       "get": {
         "tags": [
@@ -28898,6 +29686,16 @@
             ],
             "description": "Optional guarded confirmation phrase (`<node> cloud-settings`)."
           },
+          "homeAddresses": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Replicated `[cloud] home_addresses`: the address that the names of the DNS site get at home, one\nIPv4 and one IPv6 address at most. An empty list takes the setting away; omit to leave unchanged."
+          },
           "lanNetworks": {
             "type": [
               "array",
@@ -28942,6 +29740,13 @@
               "type": "string"
             },
             "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "homeAddresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The cluster's setting for the address that the names of its DNS site get at home (`[cloud]\nhome_addresses`); empty: each node answers with its own address."
           },
           "lanNetworks": {
             "type": "array",
@@ -29019,6 +29824,13 @@
               "type": "string"
             },
             "description": "Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is\nsevere; plain DNS is not affected."
+          },
+          "homeAddresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The cluster's setting for the address that the names of its DNS site get at home (`[cloud]\nhome_addresses`); empty: each node answers with its own address."
           },
           "hostedCertificate": {
             "oneOf": [
@@ -33374,6 +34186,25 @@
           }
         }
       },
+      "DeviceAnswersInput": {
+        "type": "object",
+        "description": "`PATCH /api/v1/clients/{id}/links`.",
+        "properties": {
+          "childUse": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "sharedUse": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "DeviceBackupDeleteResponse": {
         "type": "object",
         "description": "Response for `DELETE /api/v1/routers/{name}/config-backups`.",
@@ -33983,6 +34814,444 @@
             "format": "int32",
             "description": "The most keys that a device may have.",
             "minimum": 0
+          }
+        }
+      },
+      "DeviceLinkClaims": {
+        "type": "object",
+        "description": "What the app says about its computer. The node has not checked any of it.",
+        "required": [
+          "osFamily",
+          "appVersion"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string"
+          },
+          "hostName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "osAccount": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "osFamily": {
+            "type": "string"
+          },
+          "osVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "DeviceLinkConfirm": {
+        "type": "object",
+        "description": "`POST /api/v1/clients/{id}/links/{linkId}/confirm`.",
+        "properties": {
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The fingerprint typed from the computer's screen; case and the `-` don't matter.",
+            "example": "OURA-7ZCF"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceLinkConflict": {
+        "type": "object",
+        "description": "A change that the current primary never saw.",
+        "required": [
+          "linkId",
+          "label",
+          "kind",
+          "version"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`linked` (applying it brings the link back) or `ended` (applying it ends the link)."
+          },
+          "label": {
+            "type": "string"
+          },
+          "linkId": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string",
+            "description": "What you see, to send back when you settle it.",
+            "example": "9f86d081884c7d65"
+          }
+        }
+      },
+      "DeviceLinkConflictInput": {
+        "type": "object",
+        "description": "`POST /api/v1/clients/{id}/links/{linkId}/conflict`.",
+        "required": [
+          "kind",
+          "version",
+          "apply"
+        ],
+        "properties": {
+          "apply": {
+            "type": "boolean",
+            "description": "`true` applies the change now, `false` drops it."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`linked` or `ended`, as the list names it."
+          },
+          "version": {
+            "type": "string",
+            "description": "`version` from the list: 409 when the link or the change is not as you saw it.",
+            "example": "9f86d081884c7d65"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceLinkFinding": {
+        "type": "string",
+        "description": "Something about a link that an administrator should look at.",
+        "enum": [
+          "exposed",
+          "other_source",
+          "late_repeat",
+          "two_installs",
+          "silent",
+          "unseen",
+          "maker_gone"
+        ]
+      },
+      "DeviceLinkInfo": {
+        "type": "object",
+        "description": "A device link, as the device's page shows it.",
+        "required": [
+          "id",
+          "label",
+          "state",
+          "managed",
+          "userMayStopDns",
+          "createdAt",
+          "findings"
+        ],
+        "properties": {
+          "claimed": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeviceLinkClaims",
+                "description": "Operators and administrators only."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "codeExpiresAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "endReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`revoked`, `unlinked`, `exposed`, `unconfirmed`, `removed`, `ended` or `device_deleted`."
+          },
+          "endedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endsAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceLinkFinding"
+            }
+          },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The install's fingerprint, once the link is confirmed. A link that waits never shows it: it is\ntyped from the computer's screen."
+          },
+          "id": {
+            "type": "string",
+            "example": "ln_3f9a1c2b4d5e6f708192a3b4c5d6e7f8"
+          },
+          "label": {
+            "type": "string",
+            "description": "The profile's label.",
+            "example": "Sam's account"
+          },
+          "lapsesAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "While it waits: when it ends if nobody confirms it."
+          },
+          "lastSource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operators and administrators only."
+          },
+          "lastUsedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last contact with this link's token. Not proof that the app is installed or running."
+          },
+          "linkedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first use of the code."
+          },
+          "managed": {
+            "type": "boolean",
+            "description": "Decided as managed: a child's profile, or one treated like it."
+          },
+          "managedReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why: `own`, `child_uses_computer` or `other_link_managed`."
+          },
+          "offeredMatcher": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeviceLinkMatcher",
+                "description": "On a link that waits: a matcher to give the device. Administrators only."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "removalEndsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In a removal: when the node completes it by itself."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceLinkSource"
+            },
+            "description": "Where the code was used from. Operators and administrators only."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeviceLinkState"
+          },
+          "userMayStopDns": {
+            "type": "boolean",
+            "description": "The person may stop the app's DNS part. Only on a managed link."
+          }
+        }
+      },
+      "DeviceLinkInput": {
+        "type": "object",
+        "description": "`POST /api/v1/clients/{id}/links`.",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "childUse": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Required with a device's first link, refused after it: does a child use this computer?"
+          },
+          "endsAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the link ends (RFC 3339). Absent or null: no end."
+          },
+          "expiresInMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How long the one-time code lives: 1 to 60, 15 when absent.",
+            "minimum": 0
+          },
+          "label": {
+            "type": "string",
+            "description": "The profile as people know it: 1 to 64 characters.",
+            "example": "Sam's account"
+          },
+          "managed": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Required: is this a child's profile?"
+          },
+          "sharedUse": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Required with a device's first link, refused after it: does more than one person use this\ncomputer?"
+          },
+          "userMayStopDns": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only on a managed link: the person may stop the app's DNS part. Absent: no."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceLinkMatcher": {
+        "type": "object",
+        "description": "A matcher the administrator may give the device, from what the node itself saw.",
+        "required": [
+          "matcher",
+          "randomised"
+        ],
+        "properties": {
+          "matcher": {
+            "type": "string",
+            "description": "A MAC, or the address when the node holds no MAC for it.",
+            "example": "02:00:5e:00:53:01"
+          },
+          "randomised": {
+            "type": "boolean",
+            "description": "The MAC is one that the computer makes up and may change."
+          }
+        }
+      },
+      "DeviceLinkPatch": {
+        "type": "object",
+        "description": "`PATCH /api/v1/clients/{id}/links/{linkId}`.",
+        "required": [
+          "userMayStopDns"
+        ],
+        "properties": {
+          "userMayStopDns": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceLinkSource": {
+        "type": "object",
+        "description": "One use of a link's code.",
+        "required": [
+          "address",
+          "at",
+          "attributed"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "example": "192.0.2.70"
+          },
+          "at": {
+            "type": "string"
+          },
+          "attributed": {
+            "type": "boolean",
+            "description": "Whether the node knows the address as this computer's."
+          }
+        }
+      },
+      "DeviceLinkState": {
+        "type": "string",
+        "description": "Where a device link is in its life.",
+        "enum": [
+          "offered",
+          "pending",
+          "active",
+          "removing",
+          "ended"
+        ]
+      },
+      "DeviceLinks": {
+        "type": "object",
+        "description": "The links of one device.",
+        "required": [
+          "id",
+          "perHostMatcher",
+          "links",
+          "conflicts",
+          "max"
+        ],
+        "properties": {
+          "childUse": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A child uses this computer. Null before its first link."
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceLinkConflict"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "The device's registry ID."
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceLinkInfo"
+            }
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most links a device may have.",
+            "minimum": 0
+          },
+          "perHostMatcher": {
+            "type": "boolean",
+            "description": "The device has a matcher of one host, so that its own data can be told from others'."
+          },
+          "sharedUse": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "More than one person uses this computer. Null before its first link."
           }
         }
       },
@@ -34873,6 +36142,13 @@
             "format": "int32",
             "description": "The rebinding time T2 in seconds (option 59).",
             "minimum": 0
+          },
+          "vendor": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpVendorBody"
+            },
+            "description": "REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.\nNo other device's reply changes."
           }
         }
       },
@@ -35430,6 +36706,103 @@
               "null"
             ],
             "description": "Why cluster DHCP serving is currently refused (e.g., manual pair with `< 3` voters or an\nolder member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`)."
+          }
+        }
+      },
+      "DhcpSubOptionBody": {
+        "type": "object",
+        "description": "One sub-option of option 43: a code (1 to 254) and exactly one typed value.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The code, each once in an entry.",
+            "minimum": 0
+          },
+          "ipv4": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IPv4 addresses, at most 8."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text, at most 64 characters."
+          },
+          "u16": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number of two bytes.",
+            "minimum": 0
+          },
+          "u32": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number of four bytes.",
+            "minimum": 0
+          },
+          "u8": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number of one byte.",
+            "minimum": 0
+          }
+        }
+      },
+      "DhcpVendorBody": {
+        "type": "object",
+        "description": "What devices of one vendor class are told: `controller` or `sub_options` (option 43),\n`tftp_name` (66), `tftp_servers` (150); at least one of them.",
+        "required": [
+          "class"
+        ],
+        "properties": {
+          "class": {
+            "type": "string",
+            "description": "Matches a device whose option 60 starts with it (case matters; the longest match wins). At\nmost 64 characters, each class once in a pool."
+          },
+          "controller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`."
+          },
+          "sub_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpSubOptionBody"
+            },
+            "description": "The sub-options of option 43, at most 16 and 255 bytes in all."
+          },
+          "tftp_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The TFTP server name (option 66)."
+          },
+          "tftp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The TFTP server addresses (option 150), at most 4."
           }
         }
       },
@@ -43756,6 +45129,84 @@
           }
         }
       },
+      "LinkExchange": {
+        "type": "object",
+        "description": "`POST /api/v1/auth/link`, from the app on the computer.",
+        "required": [
+          "code",
+          "installId",
+          "appVersion",
+          "os"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "The one-time code, as issued."
+          },
+          "hostName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "installId": {
+            "type": "string",
+            "description": "Made by the app before the exchange: 22 to 64 characters of `A-Z a-z 0-9 - _`."
+          },
+          "os": {
+            "$ref": "#/components/schemas/LinkExchangeOs"
+          },
+          "osAccount": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LinkExchangeOs": {
+        "type": "object",
+        "description": "The computer's operating system, as the app says.",
+        "required": [
+          "family"
+        ],
+        "properties": {
+          "family": {
+            "type": "string",
+            "description": "`windows`, `macos` or `linux`."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LinkToken": {
+        "type": "object",
+        "description": "The answer to an exchange. The token is **shown only here**.",
+        "required": [
+          "token",
+          "link",
+          "device"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/SelfDeviceName"
+          },
+          "link": {
+            "$ref": "#/components/schemas/SelfLink"
+          },
+          "token": {
+            "type": "string",
+            "description": "The link token: it reads and reports this computer's own state, and nothing else."
+          }
+        }
+      },
       "ListCover": {
         "type": "object",
         "description": "REQ: FLT-004 (T24.28, ADR-992) - names a list shares with another list that does the same\nthing, as a share of this list's own entries.",
@@ -46427,6 +47878,28 @@
             ],
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "NewDeviceLink": {
+        "type": "object",
+        "description": "A new link. The link string and the code are **shown only here**.",
+        "required": [
+          "linkString",
+          "code",
+          "info"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The one-time code, which is also in the link string."
+          },
+          "info": {
+            "$ref": "#/components/schemas/DeviceLinkInfo"
+          },
+          "linkString": {
+            "type": "string",
+            "description": "One line to paste into the app on the computer."
           }
         }
       },
@@ -50615,6 +52088,68 @@
           "state": {
             "type": "string",
             "description": "`starting`, `ready`, `locked`, or `ephemeral` (a resolver pod: it holds none)."
+          }
+        }
+      },
+      "SelfDeviceName": {
+        "type": "object",
+        "description": "The device's name, until the link is confirmed.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SelfLink": {
+        "type": "object",
+        "description": "A link as its own computer sees it.",
+        "required": [
+          "id",
+          "label",
+          "managed",
+          "state"
+        ],
+        "properties": {
+          "endsAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "lapsesAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "managed": {
+            "type": "boolean"
+          },
+          "managedReason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeviceLinkState",
+            "description": "`pending`, `active` or `removing`."
+          },
+          "userMayStopDns": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only on a managed link."
           }
         }
       },

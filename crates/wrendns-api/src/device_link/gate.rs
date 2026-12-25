@@ -22,8 +22,11 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use super::store::unknown;
-use crate::auth::routes::{TlsConnection, blocking, now, presented};
+use super::ops::{Caller, LinkOp, LinkWrite};
+use super::rows::LastUse;
+use super::store::{Linked, unknown};
+use crate::Shared;
+use crate::auth::routes::{TlsConnection, blocking, now, presented, remote};
 use crate::auth::{Auth, Presented, in_network, is_relayed};
 use crate::problem::{Code, Problem};
 
@@ -85,7 +88,7 @@ fn insecure() -> Problem {
 }
 
 /// What the checks before the handler say.
-async fn admit(auth: &Arc<Auth>, req: &mut Request) -> Result<(), Problem> {
+async fn admit(backend: &Shared, auth: &Arc<Auth>, req: &mut Request) -> Result<(), Problem> {
     // The cloud never sees a link token, and no address of a link leads through it.
     if is_relayed(req.extensions()) {
         return Err(Problem::new(
@@ -97,8 +100,11 @@ async fn admit(auth: &Arc<Auth>, req: &mut Request) -> Result<(), Problem> {
     let secure = encrypted(auth, req.extensions(), req.headers());
     let (session, bearer, basic) = presented(req.headers(), secure);
     if !secure {
-        if let Some(t) = &bearer {
-            auth.links().expose(t);
+        if let Some(t) = bearer {
+            expose(auth, t).await?;
+        }
+        if exchange {
+            spend_code(backend, req).await;
         }
         return Err(insecure());
     }
@@ -133,8 +139,60 @@ async fn admit(auth: &Arc<Auth>, req: &mut Request) -> Result<(), Problem> {
         })
     })
     .await?;
+    note_use(backend, auth, req, &linked);
     req.extensions_mut().insert(linked);
     Ok(())
+}
+
+/// Notes that the token `t` crossed the network in clear, off the async workers.
+pub(crate) async fn expose(auth: &Arc<Auth>, t: String) -> Result<(), Problem> {
+    let auth = Arc::clone(auth);
+    blocking(move || {
+        auth.links().expose(auth.state(), &t);
+        Ok(())
+    })
+    .await
+}
+
+/// REQ: API-909 (ADR-1123 points 13 and 15) - notes the call: when, from where, whether that address is the
+/// device's, and whether it named the install that used the code.
+fn note_use(backend: &Shared, auth: &Auth, req: &Request, l: &Linked) {
+    let ip = remote(auth, req.extensions(), req.headers());
+    let named = req
+        .headers()
+        .get("wren-install-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(super::api::install_hash);
+    let last = LastUse {
+        at: now(),
+        from: ip.to_string(),
+        attributed: backend.device_link_source(&l.link.device, ip).attributed,
+    };
+    let other = named.is_none() || named != l.link.install;
+    auth.links().note_use(l, last, other);
+}
+
+/// A one-time code in a request over plain HTTP is spent, whoever sent it.
+async fn spend_code(backend: &Shared, req: &mut Request) {
+    let body = std::mem::replace(req.body_mut(), Body::empty());
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024).await else {
+        return;
+    };
+    let Some(code) = super::api::code_in(&bytes) else {
+        return;
+    };
+    let w = LinkWrite {
+        op: LinkOp::ExposeCode { code },
+        caller: Caller::Node,
+        remote: None,
+        node: String::new(),
+    };
+    if let Err(p) = backend.device_link_write(w).await {
+        tracing::warn!(
+            "a link code came over plain HTTP and can't be ended now; it runs out by itself: {}",
+            p.detail
+        );
+    }
 }
 
 fn not_a_link() -> Problem {
@@ -146,9 +204,13 @@ fn not_a_link() -> Problem {
 }
 
 /// REQ: API-907 - the layer around the routes of a linked computer.
-pub async fn guard(State(auth): State<Arc<Auth>>, mut req: Request, next: Next) -> Response {
+pub async fn guard(
+    State((backend, auth)): State<(Shared, Arc<Auth>)>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let op = op(req.method(), req.uri().path());
-    let answer = match admit(&auth, &mut req).await {
+    let answer = match admit(&backend, &auth, &mut req).await {
         Ok(()) => next.run(req).await,
         Err(p) => p.into_response(),
     };

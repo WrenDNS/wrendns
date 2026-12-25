@@ -6,7 +6,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::super::rows::{EndReason, LinkState, TokenHash};
+use super::super::rows::{CodeHash, EndReason, LinkState, TokenHash};
 use super::*;
 
 fn state() -> State {
@@ -22,17 +22,21 @@ fn token() -> (String, TokenHash) {
 
 fn row(t: TokenHash) -> Link {
     Link {
-        device: "dev_1".into(),
-        label: "Sam".into(),
-        managed: false,
         state: LinkState::Active,
-        created: 1,
-        created_by: "root".into(),
         token: Some(t),
-        install_conflict: false,
-        ended: None,
+        code: None,
         changed: Stamp::default(),
         line: 0,
+        ..Link::offered(
+            "dev_1".into(),
+            "Sam".into(),
+            "root".into(),
+            1,
+            CodeHash {
+                hash: String::new(),
+                until: 0,
+            },
+        )
     }
 }
 

@@ -885,7 +885,7 @@ pub async fn authenticate(
         && auth.links().knows(t)
     {
         if !relayed && !crate::device_link::gate::encrypted(&auth, req.extensions(), &headers) {
-            auth.links().expose(t);
+            let _ = crate::device_link::gate::expose(&auth, t.clone()).await;
         }
         return Problem::new(
             Code::Forbidden,

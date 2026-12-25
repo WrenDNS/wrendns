@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// REQ: API-909, API-907 (T42.4, ADR-1123, ADR-1222) — the Links card of a device. The tests start a node of their own,
+// because a link needs an https:// address: this one has a public_url and trusts a proxy on this machine, and a call that
+// says `X-Forwarded-Proto: https` stands for one through that proxy. The test plays the app on the computer.
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { E2E_ROOT, portOf } from './ports';
+
+test.describe.configure({ mode: 'serial' });
+
+const BIN = process.env.WRENDNS_BIN ?? resolve(import.meta.dirname, '../../../target/debug/wrendns');
+const NODE = `http://127.0.0.1:${portOf('links')}`;
+const DIR = resolve(E2E_ROOT, 'links');
+const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+
+let proc: ChildProcess | undefined;
+let log = '';
+let ctx: BrowserContext;
+let page: Page;
+const problems: string[] = [];
+
+/** One API call as the signed-in page. */
+const api = (method: string, path: string, body?: unknown) =>
+  page.evaluate(
+    async ([m, p, b]) => {
+      const me = await (await fetch('/api/v1/auth/status')).json();
+      const r = await fetch(`/api/v1${p}`, {
+        method: m as string,
+        headers: { 'content-type': 'application/json', 'x-csrf-token': me.csrfToken ?? '' },
+        body: b === null ? undefined : JSON.stringify(b),
+      });
+      return { status: r.status, json: await r.json().catch(() => null) };
+    },
+    [method, path, body ?? null] as const,
+  );
+
+const install = () => randomBytes(18).toString('base64url');
+
+/** What the app shows on its screen: the first 40 bits of the install ID's SHA-256, in base32. */
+function fingerprint(id: string): string {
+  const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const h = createHash('sha256').update(id).digest();
+  let bits = 0n;
+  for (const b of h.subarray(0, 5)) bits = (bits << 8n) | BigInt(b);
+  const s = Array.from({ length: 8 }, (_, i) => abc[Number((bits >> BigInt(35 - 5 * i)) & 31n)]).join('');
+  return `${s.slice(0, 4)}-${s.slice(4)}`;
+}
+
+/** The app uses the code in a link string, through the TLS proxy. */
+async function redeem(linkString: string, id: string) {
+  const [, version, data] = linkString.split(':');
+  expect(version).toBe('1');
+  const { api: origins, code } = JSON.parse(Buffer.from(data, 'base64url').toString());
+  expect(origins).toContain('https://dns.example.test');
+  const r = await fetch(`${NODE}/api/v1/auth/link`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+    body: JSON.stringify({ code, installId: id, appVersion: '0.1.0', os: { family: 'windows', version: '11' }, hostName: 'STUDY-PC', osAccount: 'sam' }),
+  });
+  expect(r.status).toBe(200);
+  return (await r.json()).token as string;
+}
+
+const unlink = (token: string, proxied = true) =>
+  fetch(`${NODE}/api/v1/self`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${token}`, ...(proxied ? { 'x-forwarded-proto': 'https' } : {}) },
+  });
+
+async function device(name: string, match: string) {
+  const r = await api('PUT', `/clients/${encodeURIComponent(name)}`, { match: [match] });
+  expect(r.status, JSON.stringify(r.json)).toBe(200);
+}
+
+async function open(name: string) {
+  await page.goto(`${NODE}/#/clients?tab=devices`);
+  await page.reload();
+  await page.getByRole('button', { name: `Links of ${name}` }).click();
+  return page.getByTestId('device-links');
+}
+
+type Answers = { child?: boolean; shared?: boolean; childUse?: boolean; mayStop?: boolean };
+
+/** Makes a link in the open panel and gives its link string. */
+async function make(label: string, a: Answers) {
+  const panel = page.getByTestId('device-links');
+  await panel.getByRole('button', { name: 'Link a profile' }).click();
+  const form = panel.getByTestId('device-link-form');
+  await form.getByRole('textbox', { name: 'Profile' }).fill(label);
+  const say = (q: string, yes: boolean) => form.getByRole('group', { name: q }).getByRole('button', { name: yes ? 'Yes' : 'No' }).click();
+  const submit = form.getByRole('button', { name: 'Make the link' });
+  // No question has a default.
+  await expect(submit).toBeDisabled();
+  await say("Is this a child's profile?", a.child ?? false);
+  if (a.shared !== undefined) {
+    await expect(submit).toBeDisabled();
+    await say('Does more than one person use this computer?', a.shared);
+    await say('Does a child use this computer?', a.childUse ?? false);
+  }
+  if (a.mayStop) await form.getByLabel('The user may stop the DNS part').check();
+  await submit.click();
+  const shown = panel.getByTestId('device-link-string');
+  await expect(shown).toContainText('Send it to the computer');
+  await expect(shown).toContainText('trusted_proxies');
+  return (await shown.locator('code').first().innerText()).trim();
+}
+
+const row = (label: string) => page.getByTestId('device-link').filter({ hasText: label });
+
+test.beforeAll(async ({ browser }) => {
+  rmSync(DIR, { recursive: true, force: true });
+  mkdirSync(resolve(DIR, 'data'), { recursive: true });
+  const cfg = resolve(DIR, 'wrendns.toml');
+  writeFileSync(
+    cfg,
+    `[node]
+data_dir = "${resolve(DIR, 'data')}"
+name = "links-dns"
+
+[[listen]]
+proto = "udp"
+addr = "127.0.0.1:${portOf('links')}"
+
+[[upstream]]
+name = "nowhere"
+url = "udp://127.0.0.1:9"
+
+[[upstream_group]]
+name = "default"
+members = ["nowhere"]
+
+[api]
+listen = "127.0.0.1:${portOf('links')}"
+public_url = "https://dns.example.test"
+trusted_proxies = ["127.0.0.1/32"]
+`,
+  );
+  proc = spawn(BIN, ['run', '-c', cfg], { stdio: ['ignore', 'pipe', 'pipe'] });
+  proc.stdout?.on('data', (d) => (log += d));
+  proc.stderr?.on('data', (d) => (log += d));
+  await expect.poll(() => fetch(`${NODE}/livez`).then((r) => r.ok, () => log.slice(-2000)), { timeout: 20_000 }).toBe(true);
+
+  ctx = await browser.newContext();
+  page = await ctx.newPage();
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !/status of (40[0134]|409|422|429|503) \(/.test(m.text())) {
+      problems.push(`console: ${m.text()} ${m.location().url}`);
+    }
+  });
+  await page.goto(NODE);
+  await expect(page.getByRole('heading', { name: 'Welcome to WrenDNS' })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel('Setup token').fill(readFileSync(resolve(DIR, 'data/setup-token'), 'utf8').trim());
+  await page.getByLabel('Admin username').fill(ADMIN.user);
+  await page.getByLabel('Password (at least 10 characters)').fill(ADMIN.pass);
+  await page.getByLabel('Repeat password').fill(ADMIN.pass);
+  await page.getByRole('button', { name: 'Create admin and sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+});
+
+test.afterEach(async () => {
+  expect(problems, 'no page errors or CSP violations').toEqual([]);
+});
+
+test.afterAll(async () => {
+  await ctx?.close();
+  proc?.kill('SIGTERM');
+});
+
+test('api_909 link a profile and confirm with the fingerprint', async () => {
+  await device('Study PC', '127.0.0.1');
+  const panel = await open('Study PC');
+  await expect(panel.getByText('This device has no link.')).toBeVisible();
+  const line = await make("Sam's account", { shared: false });
+  expect(line).toMatch(/^wrendns-link:1:[A-Za-z0-9_-]+$/);
+  await expect(row("Sam's account")).toContainText('code not used yet');
+
+  // The app uses the code: the open page shows it by itself.
+  const id = install();
+  await redeem(line, id);
+  const l = row("Sam's account");
+  const pending = l.getByTestId('device-link-pending');
+  await expect(pending).toContainText('Confirm only if the app showing a fingerprint on the computer you made this link for (Study PC, Sam\'s account) is waiting for you', { timeout: 15_000 });
+  await expect(l.getByTestId('device-link-source')).toContainText("127.0.0.1");
+  await expect(l.getByTestId('device-link-source')).toContainText("this computer's address");
+  await expect(l.getByTestId('device-link-warning')).toHaveCount(0);
+  // The long link string scrolls in its own box: the panel is no wider than the drawer.
+  expect(await panel.evaluate((e) => e.parentElement!.scrollWidth - e.parentElement!.clientWidth)).toBe(0);
+  // Claimed values are in boxes of their own, with the mark outside them.
+  const claims = l.getByTestId('device-link-claims');
+  await expect(claims.locator('dt')).toHaveText('claimed by the app');
+  await expect(claims.locator('dd')).toHaveText(['STUDY-PC', 'windows 11', 'sam', '0.1.0']);
+
+  // The page never shows the fingerprint of a link that waits; the button needs 8 characters, the node the right ones.
+  const print = fingerprint(id);
+  expect(await page.content()).not.toContain(print);
+  const confirm = pending.getByRole('button', { name: 'Confirm the link' });
+  const box = pending.getByLabel('Fingerprint');
+  await expect(confirm).toBeDisabled();
+  await box.fill('AAAA-AAA');
+  await expect(confirm).toBeDisabled();
+  await box.fill(print.startsWith('AAAA') ? 'BBBB-BBBB' : 'AAAA-AAAA');
+  await confirm.click();
+  await expect(panel.getByRole('alert')).toBeVisible();
+  await expect(l).toContainText('waits for you');
+  await box.fill(print.replace('-', '').toLowerCase());
+  await confirm.click();
+  await expect(l.locator('.badge').first()).toHaveText('active');
+  await expect(l).toContainText(print);
+
+  // Shown once: the panel opened again has no link string.
+  await open('Study PC');
+  await expect(row("Sam's account")).toHaveCount(1);
+  await expect(page.getByTestId('device-link-string')).toHaveCount(0);
+  expect(await page.content()).not.toContain(line);
+});
+
+test('api_909 remove and revoke a link', async () => {
+  const panel = await open('Study PC');
+  const l = row("Sam's account");
+  await l.getByRole('button', { name: /^Remove the link/ }).click();
+  await expect(l.getByTestId('device-link-ask')).toContainText('after 14 days');
+  await l.getByRole('button', { name: 'Start the removal' }).click();
+  await expect(l).toContainText('being removed');
+  await l.getByRole('button', { name: /^Complete the removal of the link/ }).click();
+  await l.getByRole('button', { name: 'End the link now' }).click();
+  await expect(l.locator('.badge').first()).toHaveText('removed');
+
+  // The two questions about the computer are not asked again.
+  const line = await make('Work profile', {});
+  const token = await redeem(line, install());
+  const w = row('Work profile');
+  await expect(w).toContainText('waits for you', { timeout: 15_000 });
+  await w.getByRole('button', { name: /^Revoke the link/ }).click();
+  const ask = w.getByTestId('device-link-ask');
+  await expect(ask).toContainText('For a lost or stolen computer');
+  await expect(ask).toContainText('within 30 seconds');
+  await expect(ask).toContainText('within 16 minutes');
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(w).toContainText('waits for you');
+  await w.getByRole('button', { name: /^Revoke the link/ }).click();
+  await ask.getByRole('button', { name: 'End the link now' }).click();
+  await expect(w.locator('.badge').first()).toHaveText('revoked');
+  expect((await unlink(token)).status).toBe(401);
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+});
+
+test('api_907 exposed link finding', async () => {
+  await open('Study PC');
+  const token = await redeem(await make('Kim', { child: true }), install());
+  // The same call without the proxy: the token crossed the network in clear.
+  expect((await unlink(token, false)).status).toBe(403);
+  await open('Study PC');
+  const finding = row('Kim').getByTestId('device-link-finding');
+  await expect(finding).toContainText('crossed the network without encryption');
+  await expect(finding).toContainText('trusted_proxies');
+  await expect(finding).toContainText('a deliberate unlink from this profile');
+});
+
+test('api_909 allow the user to stop the DNS part', async () => {
+  await open('Study PC');
+  const label = 'Child profile';
+  const token = await redeem(await make(label, { child: true }), install());
+  const l = row(label);
+  await expect(l).toContainText("managed: a child's profile", { timeout: 15_000 });
+  const box = l.getByLabel('The user may stop the DNS part');
+  await expect(box).not.toBeChecked();
+  await expect(l).toContainText("Off by default. It does not remove the link");
+  await box.click();
+  await expect(box).toBeChecked();
+  await open('Study PC');
+  await expect(row(label).getByLabel('The user may stop the DNS part')).toBeChecked();
+  // It allows no more than that: the computer cannot end a managed link.
+  const r = await unlink(token);
+  expect([r.status, (await r.json()).code]).toEqual([403, 'managed_link']);
+  // One managed profile makes the others on that computer managed, and the page says why.
+  await make('Guest', {});
+  await expect(row('Guest')).toContainText('managed: another profile here is managed');
+});
+
+test('api_909 offered matcher wording', async () => {
+  // A new computer: its device is matched by a network only, so its address is not known as its own.
+  await device('New laptop', '198.51.100.0/24');
+  await api('DELETE', '/clients/Study%20PC');
+  await open('New laptop');
+  await redeem(await make('Alex', { shared: false }), install());
+  const l = row('Alex');
+  await expect(l.getByTestId('device-link-warning')).toContainText('expected for a new computer', { timeout: 15_000 });
+  // Not managed: no switch for the DNS part.
+  await expect(l.getByLabel('The user may stop the DNS part')).toHaveCount(0);
+  await l.getByRole('button', { name: 'Match this computer to New laptop' }).click();
+  const ask = l.getByTestId('device-link-ask');
+  await expect(ask).toContainText("The computer at 127.0.0.1 will get New laptop's rules. Adopt only if that is the computer you meant.");
+  await expect(ask).not.toContainText('makes up');
+  await ask.getByRole('button', { name: 'Adopt the match' }).click();
+  await expect(l.getByRole('button', { name: /^Match this computer/ })).toHaveCount(0);
+  const d = await api('GET', '/clients/New%20laptop');
+  expect(d.json.match).toEqual(['198.51.100.0/24', '127.0.0.1']);
+
+  // A MAC that the computer makes up: the node of this test sees none, so its answer is changed on the way.
+  await page.route('**/api/v1/clients/*/links', async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const answer = await r.fetch();
+    const body = await answer.json();
+    for (const x of body.links) if (x.state === 'pending') x.offeredMatcher = { matcher: '02:00:5e:00:53:01', randomised: true };
+    await r.fulfill({ response: answer, json: body });
+  });
+  await open('New laptop');
+  await l.getByRole('button', { name: 'Match this computer to New laptop' }).click();
+  await expect(ask).toContainText('02:00:5e:00:53:01');
+  await expect(ask).toContainText('one the computer makes up and may change');
+  await page.unroute('**/api/v1/clients/*/links');
+});
+
+test('clu_901 a lost revoke is applied first and dropped only after a question', async () => {
+  // One node has no failover: its list is changed on the way, and what the page sends is read instead of sent.
+  const sent: unknown[] = [];
+  await page.route('**/api/v1/clients/*/links', async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const answer = await r.fetch();
+    const body = await answer.json();
+    body.conflicts = [{ linkId: 'ln_lost', label: 'Old profile', kind: 'ended', version: '9f86d081884c7d65' }];
+    const l = body.links.find((x: { state: string }) => x.state !== 'ended');
+    l.findings = ['two_installs'];
+    await r.fulfill({ response: answer, json: body });
+  });
+  await page.route('**/links/ln_lost/conflict', async (r) => {
+    sent.push(r.request().postDataJSON());
+    await r.fulfill({ status: 204 });
+  });
+  await open('New laptop');
+  const c = page.getByTestId('device-link-conflict');
+  await expect(c).toContainText('An earlier primary ended the link “Old profile”');
+  await c.getByRole('button', { name: 'Keep the link…' }).click();
+  await expect(c).toContainText('goes on working, although an administrator ended it');
+  expect(sent).toEqual([]);
+  await c.getByRole('button', { name: 'Cancel' }).click();
+  await c.getByRole('button', { name: 'End it now' }).click();
+  await expect.poll(() => sent).toEqual([{ kind: 'ended', version: '9f86d081884c7d65', apply: true }]);
+
+  // Two installs: what it can mean, and both answers beside it.
+  const finding = page.getByTestId('device-link-finding').filter({ hasText: 'may have been copied' });
+  await expect(finding.getByRole('button', { name: 'I know why: clear this' })).toBeVisible();
+  await finding.getByRole('button', { name: 'Revoke' }).click();
+  await expect(page.getByTestId('device-link-ask')).toContainText('lost or stolen');
+  await page.unrouteAll();
+});
