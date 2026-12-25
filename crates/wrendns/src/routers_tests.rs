@@ -1179,3 +1179,93 @@ async fn dns_023_home_assistant_name_takes_unifi_ipv6_addresses() {
     assert_eq!(leases["items"][0]["ipv6"], json!(["2001:db8:1::9"]));
     let _ = stop_tx.send(true);
 }
+
+/// REQ: DSC-915 (T36.10e, ADR-1083 points 1 and 2) — the poll reads a router's WAN interfaces only when
+/// dynamic DNS needs them, from the router and nowhere else, and a router whose last read failed has
+/// no current address.
+#[tokio::test]
+async fn dsc_915_the_poll_reads_the_wan_only_when_it_is_needed() {
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let log = Arc::clone(&seen);
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let log = Arc::clone(&log);
+        async move {
+            log.lock().unwrap().push(uri.path().to_owned());
+            axum::Json(match uri.path() {
+                "/proxy/network/api/s/default/stat/device" => {
+                    json!({"data": [{"type": "udm", "wan1": {"ip": "8.8.8.8", "up": true}}]})
+                }
+                "/api/dnsmasq/leases/search" => json!({"rows": []}),
+                "/api/interfaces/overview/interfaces_info" => {
+                    json!({"rows": [{"identifier": "wan", "addr4": "9.9.9.9/24", "status": "up"}]})
+                }
+                _ => json!({"data": []}),
+            })
+        }
+    });
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
+    std::fs::write(&key, "k").unwrap();
+    let router = |name: &str, kind: &str| -> RouterConfig {
+        serde_json::from_value(json!({"name": name, "type": kind, "url": url,
+            "api_key_file": key.to_str().unwrap(),
+            "api_secret_file": (kind == "opnsense").then(|| key.to_str().unwrap())}))
+        .unwrap()
+    };
+    let store = crate::secrets::SecretStore::read_only(
+        &wrendns_config::Config::default(),
+        Arc::new(|_: &str| None),
+    );
+    let resolver: Arc<dyn wrendns_filter::fetch::Resolve> = crate::node_resolver::shared();
+    let board = super::Board::default();
+    for (kind, path, address) in [
+        ("unifi", "stat/device", "8.8.8.8"),
+        ("opnsense", "interfaces/overview", "9.9.9.9"),
+    ] {
+        let r = router("gw", kind);
+        for wan in [false, true] {
+            seen.lock().unwrap().clear();
+            let keep = super::Keep {
+                wan,
+                ..super::Keep::default()
+            };
+            let super::Read::Routed(p) =
+                super::read_one(&r, &resolver, &store, keep).await.unwrap()
+            else {
+                panic!("not a router's answer");
+            };
+            let asked = seen.lock().unwrap().iter().any(|u| u.contains(path));
+            assert_eq!(asked, wan, "{kind}: {:?}", seen.lock().unwrap());
+            assert_eq!(p.wan.is_some(), wan);
+            if !wan {
+                continue;
+            }
+            let links = p.wan.clone().unwrap().unwrap();
+            assert_eq!(links[0].v4, Some(address.parse().unwrap()));
+            // On the board while it is needed; a failed read takes the address away.
+            let (mut slots, mut order, mut generation) = (HashMap::new(), Vec::new(), 0);
+            super::reconcile(
+                &mut slots,
+                &mut order,
+                std::slice::from_ref(&r),
+                false,
+                Instant::now(),
+                &mut generation,
+                &board,
+            );
+            let s = slots.get_mut("gw").unwrap();
+            s.part = p;
+            super::publish(&slots, &board);
+            assert!(board.wan("gw").is_none(), "no entry needs it");
+            slots.get_mut("gw").unwrap().wan_wanted = true;
+            super::publish(&slots, &board);
+            assert_eq!(board.wan("gw").unwrap().links.unwrap(), links);
+            slots.get_mut("gw").unwrap().error = Some("timed out".to_owned());
+            super::publish(&slots, &board);
+            assert!(board.wan("gw").unwrap().links.is_err());
+        }
+    }
+}

@@ -107,6 +107,9 @@ pub(crate) enum Write {
     /// on the primary, which owns the ownership ledger. Gated by `Feature::DnsProviderLedger` before it
     /// is sent (an older primary refuses the unknown write).
     DnsProvider(DnsProviderOp),
+    /// REQ: DSC-915 (T36.10e) - the state of dynamic DNS, an update now or a withdrawal: the primary's.
+    /// Gated by `Feature::DynamicDns` before it is sent.
+    DynamicDns(wrendns_api::DynamicDnsOp),
     /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
     /// here, never read: an older primary refuses the unknown write (the replica says 503).
     CmdbHint(wrendns_api::cmdb_hint_api::CmdbHintWrite),
@@ -184,6 +187,7 @@ impl std::fmt::Debug for Write {
             Self::ListsRefresh(a) => f.debug_tuple("ListsRefresh").field(a).finish(),
             Self::SnmpTest(a) => f.debug_tuple("SnmpTest").field(a).finish(),
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
+            Self::DynamicDns(a) => f.debug_tuple("DynamicDns").field(a).finish(),
             // The hint's own fields are not logged.
             Self::CmdbHint(a) => f
                 .debug_struct("CmdbHint")
@@ -337,6 +341,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Zone => "zone",
                 ManagedKind::Location => "location",
                 ManagedKind::DnsProvider => "dns_provider",
+                ManagedKind::DynamicDns => "dynamic_dns",
                 ManagedKind::DhcpPool => "dhcp_pool",
                 ManagedKind::DhcpReservation => "dhcp_reservation",
                 ManagedKind::Rule => "rule",
@@ -440,6 +445,14 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
         Write::ListsRefresh(w) => return apply_lists_refresh(src, local, peer, via, w).await,
         Write::SnmpTest(w) => return apply_snmp_test(src, local, peer, via, w).await,
         Write::DnsProvider(w) => return apply_dns_provider(local, peer, via, w).await,
+        Write::DynamicDns(mut w) => {
+            w.by = format!("{} via {via}", w.by);
+            w.remote = Some(format!("node {peer}"));
+            return match local.dynamic_dns_op(w).await {
+                Ok(v) => Answer::Ok(v),
+                Err(p) => Answer::Err(p.into()),
+            };
+        }
         Write::CmdbHint(w) => return apply_cmdb_hint(src, local, peer, via, w).await,
     };
     match result {
@@ -833,6 +846,7 @@ fn settings_kinds_understood(
             | ManagedKind::Filter
             | ManagedKind::Access
             | ManagedKind::DnsProvider
+            | ManagedKind::DynamicDns
     ) {
         return Ok(());
     }
@@ -846,6 +860,7 @@ fn settings_kinds_understood(
         // REQ: CLD-904 (T36.10b) - a DNS provider goes only to a primary whose build knows the
         // table (an older one fails on the unknown kind of the forwarded write).
         ManagedKind::DnsProvider => Some(wrendns_cluster::gate::Feature::DnsProviders),
+        ManagedKind::DynamicDns => Some(wrendns_cluster::gate::Feature::DynamicDns),
         _ => None,
     };
     if let Some(feature) = gated {
@@ -1010,6 +1025,21 @@ pub(crate) async fn dns_provider_op(
         })?;
     }
     send(&cluster, primary, Write::DnsProvider(op)).await
+}
+
+/// REQ: DSC-915 (T36.10e) - forwards a dynamic DNS action to the primary, once every member's build
+/// knows it.
+pub(crate) async fn dynamic_dns_op(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    op: wrendns_api::DynamicDnsOp,
+) -> Result<serde_json::Value, Problem> {
+    crate::upgrade_gate::enforce(Some(&cluster), wrendns_cluster::gate::Feature::DynamicDns)
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
+        })?;
+    send(&cluster, primary, Write::DynamicDns(op)).await
 }
 
 /// Forwards a device write.

@@ -30,7 +30,7 @@ use serde_json::json;
 use wrendns_api::auth::{Actor, Auth};
 use wrendns_config::DnsProviderConfig;
 
-use super::ledger::{Ledger, Owned, Owner};
+use super::ledger::{Ledger, Owned, Owner, digest};
 use super::registry::Handle;
 use super::{ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope};
 
@@ -40,15 +40,7 @@ const DEFAULT_BACKOFF: Duration = Duration::from_secs(30);
 const MAX_UNHINTED: Duration = Duration::from_mins(15);
 /// The longest a provider's `Retry-After` is honoured.
 const MAX_BACKOFF: Duration = Duration::from_secs(3600);
-#[allow(
-    dead_code,
-    reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-)]
 const MINUTE: Duration = Duration::from_secs(60);
-#[allow(
-    dead_code,
-    reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-)]
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// Who asked for a change: the audit log's actor.
@@ -61,10 +53,6 @@ pub(crate) enum Who {
         remote: Option<String>,
         reason: Option<String>,
     },
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// The node itself, for a cause (`acme renewal of cert.cluster`, `dynamic DNS for lan`).
     System { cause: String },
 }
@@ -101,10 +89,6 @@ impl Who {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-)]
 /// What a change would be, or was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Plan {
@@ -127,10 +111,6 @@ pub(crate) struct Released {
     pub(crate) at: u64,
 }
 
-#[allow(
-    dead_code,
-    reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-)]
 /// What an engine call did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -150,18 +130,11 @@ pub(crate) enum Outcome {
 pub(crate) enum EngineError {
     /// The request itself is not allowed: outside the zone, another type, a bad value.
     Refused(String),
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
-    /// The record set exists and the node does not own it: an admin adopts it first.
+    /// The record set exists and the node does not own it, or someone changed it since the node wrote
+    /// it: an admin adopts it first.
     NotOwned(String),
     /// The record set is not in the ledger, so there is nothing to release (CLD-919, release).
     NotInLedger(String),
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// The entry's own limit on writes: come back after `retry_after`.
     Limited {
         retry_after: Duration,
@@ -218,10 +191,6 @@ pub(crate) struct RecordView {
 
 #[derive(Debug, Default)]
 struct Slot {
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// When the entry's writes were attempted, within the last hour.
     writes: VecDeque<Instant>,
     /// A 429's Retry-After: no write before this.
@@ -333,10 +302,6 @@ impl Engine {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// Forgets an entry that left the table.
     pub(crate) fn forget(&self, name: &str) {
         lock(&self.slots).remove(name);
@@ -366,10 +331,6 @@ impl Engine {
         slot.backoff_until = Some(self.now() + d);
     }
 
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// Takes a place in the entry's per-minute and per-hour limits (ADR-1112 point 3).
     fn take_place(&self, cfg: &DnsProviderConfig) -> Result<(), EngineError> {
         let now = self.now();
@@ -447,7 +408,40 @@ impl Engine {
         let _ = blocking(move || auth.record(&actor, action, &target, &detail)).await;
     }
 
-    async fn owned(
+    /// REQ: CLD-919, DSC-915 (ADR-1230 point 5) - refuses a change to an owned record set that someone
+    /// else changed since the node wrote it (or an admin adopted it).
+    fn unchanged_since(
+        owned: Option<&Owned>,
+        current: Option<&RecordSet>,
+    ) -> Result<(), EngineError> {
+        match (owned, current) {
+            (Some(o), Some(c)) if !o.matches(c) => Err(EngineError::NotOwned(format!(
+                "`{}` {} was changed at the provider since this node wrote it, so it is left alone: an admin adopts it again to let the node change it",
+                c.name,
+                c.rtype.as_str()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Stores `row` with the digest of what the record set holds now.
+    async fn keep(
+        ctx: &Arc<Auth>,
+        mut row: Owned,
+        values: &[String],
+        change_id: Option<String>,
+    ) -> Result<(), EngineError> {
+        row.wrote = Some(digest(values));
+        if change_id.is_some() {
+            row.change_id = change_id;
+        }
+        let auth = Arc::clone(ctx);
+        blocking(move || Ledger(auth.state()).put(&row))
+            .await?
+            .map_err(EngineError::Store)
+    }
+
+    pub(crate) async fn owned(
         ctx: &Arc<Auth>,
         provider: &str,
         rtype: RecordType,
@@ -457,10 +451,6 @@ impl Engine {
         blocking(move || Ledger(auth.state()).get(&p, rtype, &n)).await
     }
 
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// Makes the record set exactly `want`.
     #[allow(clippy::too_many_lines)] // one pass of the numbered steps in the module comment
     pub(crate) async fn ensure(
@@ -485,10 +475,15 @@ impl Engine {
             .await?
             .into_iter()
             .find(|s| s.name == want.name && s.rtype == want.rtype);
+        let owned = Self::owned(ctx, cfg.name.as_str(), want.rtype, &want.name).await?;
         if current.as_ref() == Some(&want) {
+            // A write whose answer or ledger row was lost: the record is as asked, so the row
+            // follows it. A record set the node does not own stays unowned.
+            if let Some(o) = owned.filter(|o| !o.matches(&want)) {
+                Self::keep(ctx, o, &want.values, None).await?;
+            }
             return Ok(Outcome::Unchanged);
         }
-        let owned = Self::owned(ctx, cfg.name.as_str(), want.rtype, &want.name).await?;
         if current.is_some() && owned.is_none() {
             return Err(EngineError::NotOwned(format!(
                 "`{}` {} exists at the provider and was not made by this node: an admin adopts it first (it is then changed, never before)",
@@ -496,6 +491,7 @@ impl Engine {
                 want.rtype.as_str()
             )));
         }
+        Self::unchanged_since(owned.as_ref(), current.as_ref())?;
         let plan = Plan {
             action: if current.is_some() {
                 "update"
@@ -545,21 +541,18 @@ impl Engine {
                             "old": set_json(plan.old.as_ref()), "new": set_json(plan.new.as_ref()) }),
                 )
                 .await;
-                if owned.is_none() {
-                    let row = Owned {
-                        provider: cfg.name.as_str().to_owned(),
-                        name: want.name.clone(),
-                        rtype: want.rtype,
-                        owner: Owner::Created,
-                        by: who.by(),
-                        at: now_secs(),
-                        change_id: change.id.clone(),
-                    };
-                    let auth = Arc::clone(ctx);
-                    blocking(move || Ledger(auth.state()).put(&row))
-                        .await?
-                        .map_err(EngineError::Store)?;
-                }
+                // The row of an owned set keeps who made it; only what was written changes.
+                let row = owned.unwrap_or_else(|| Owned {
+                    provider: cfg.name.as_str().to_owned(),
+                    name: want.name.clone(),
+                    rtype: want.rtype,
+                    owner: Owner::Created,
+                    by: who.by(),
+                    at: now_secs(),
+                    change_id: None,
+                    wrote: None,
+                });
+                Self::keep(ctx, row, &want.values, change.id.clone()).await?;
                 Ok(Outcome::Written {
                     plan,
                     change_id: change.id,
@@ -568,10 +561,6 @@ impl Engine {
         }
     }
 
-    #[allow(
-        dead_code,
-        reason = "unused until the provider kinds (T36.10b b4) and their callers (T36.10d, T36.10e) land; the tests use it"
-    )]
     /// Removes the record set of this name and type, when the node owns it.
     pub(crate) async fn delete(
         &self,
@@ -605,6 +594,7 @@ impl Engine {
                 rtype.as_str()
             )));
         }
+        Self::unchanged_since(owned.as_ref(), Some(&current))?;
         let plan = Plan {
             action: "delete",
             old: Some(current),
@@ -684,7 +674,11 @@ impl Engine {
                     rtype.as_str()
                 ))
             })?;
-        if let Some(o) = Self::owned(ctx, cfg.name.as_str(), rtype, &name).await? {
+        // Adopting an owned set again accepts what it holds now (someone changed it); as it was
+        // written, there is nothing to do.
+        if let Some(o) = Self::owned(ctx, cfg.name.as_str(), rtype, &name).await?
+            && o.matches(&current)
+        {
             return Ok(o);
         }
         let row = Owned {
@@ -695,6 +689,7 @@ impl Engine {
             by: who.by(),
             at: now_secs(),
             change_id: None,
+            wrote: Some(digest(&current.values)),
         };
         let (auth, r) = (Arc::clone(ctx), row.clone());
         blocking(move || Ledger(auth.state()).put(&r))

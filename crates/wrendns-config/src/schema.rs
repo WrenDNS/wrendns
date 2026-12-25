@@ -55,6 +55,10 @@ pub struct Config {
     /// know the table (the compatibility gate). A provider is written to only through the write
     /// engine: dry run until the first successful test, an ownership ledger, per-entry rate limits.
     pub dns_provider: Vec<crate::dns_provider::DnsProviderConfig>,
+    /// REQ: DSC-915 (T36.10e, ADR-1083, ADR-1230) - dynamic DNS: a location's public name that follows
+    /// the router's WAN address, written through a DNS provider. Shared by the cluster, admin only,
+    /// empty by default; the first entry waits for every member's build to know the table.
+    pub dynamic_dns: Vec<crate::dynamic_dns::DynamicDnsConfig>,
     /// REQ: API-906 (T31.20, ADR-1121 point 2) — companion products framed inside the WrenDNS
     /// shell under their own trusted HTTPS name. Shared by the cluster; the first entry waits for
     /// every member's build to announce the `companions` feature (CLU-010).
@@ -212,6 +216,7 @@ impl Default for Config {
             schedule: Vec::new(),
             location: Vec::new(),
             dns_provider: Vec::new(),
+            dynamic_dns: Vec::new(),
             companion: Vec::new(),
             anomaly_mute: Vec::new(),
             zone: Vec::new(),

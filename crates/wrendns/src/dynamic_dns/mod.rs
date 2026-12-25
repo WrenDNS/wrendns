@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: DSC-915, CLU-004 (T36.10e; ADR-1083, ADR-1230) - dynamic DNS: a location's public name follows the
+//! WAN address its router reports.
+//!
+//! - **Source.** The address comes from the router poll ([`wan`]). No outside service is asked.
+//! - **Refusals.** An address that is not public is never written (`wrendns_config::publishable`);
+//!   it is checked when the address is chosen and again under the write lock.
+//! - **One writer.** [`writer`]: the node `[discovery]` designates, when it is also the primary (which
+//!   holds the ownership ledger) with its lease. In doubt, no node writes.
+//! - **Changes.** A new address stands for the debounce before it is written; a record is written at
+//!   most once in its minimum interval; a failure backs off.
+//! - **Writes** go through the DNS-provider engine only (ownership, dry run, limits, audit). Nothing
+//!   is ever deleted by the background task: only an admin's withdraw deletes ([`ops`]).
+//!
+//! It runs on its own task off the query path, and a failure is a health reason only.
+
+pub(crate) mod ops;
+pub(crate) mod settings;
+#[cfg(test)]
+mod tests;
+pub(crate) mod wan;
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
+
+use wrendns_config::{Config, DynamicDnsConfig, RouterKind};
+
+use crate::dns_provider::engine::{EngineError, Outcome, Who, engine};
+use crate::dns_provider::{RecordSet, RecordType};
+use crate::http::Sources;
+use wan::Wanted;
+
+/// How often the task looks (memory only, unless a record is due).
+const TICK: Duration = Duration::from_secs(10);
+/// How long a record that is not this node's to change is left before it is looked at again.
+const NOT_OWNED_RETRY: Duration = Duration::from_mins(10);
+/// The first and the longest wait after a failure; each one in a row doubles it.
+const FIRST_RETRY: Duration = Duration::from_secs(30);
+const MAX_RETRY: Duration = Duration::from_mins(15);
+
+/// Where one record stands.
+#[derive(Debug, Clone)]
+struct Track {
+    /// The entry and its provider when this was decided: a change of either starts again.
+    settings: String,
+    state: &'static str,
+    reason: Option<String>,
+    /// What the router reports now, publishable or not.
+    current: Option<IpAddr>,
+    /// A new address and since when it stands.
+    pending: Option<(IpAddr, Instant)>,
+    /// The address that needs no further write, and the state it gave (`published`, `dry_run`).
+    settled: Option<(IpAddr, &'static str)>,
+    published: Option<(IpAddr, u64)>,
+    last_write: Option<Instant>,
+    retry_at: Option<Instant>,
+    failures: u32,
+}
+
+impl Track {
+    fn new(settings: String) -> Self {
+        Self {
+            settings,
+            state: "waiting",
+            reason: None,
+            current: None,
+            pending: None,
+            settled: None,
+            published: None,
+            last_write: None,
+            retry_at: None,
+            failures: 0,
+        }
+    }
+
+    fn set(&mut self, state: &'static str, reason: Option<String>) {
+        self.state = state;
+        self.reason = reason;
+    }
+
+    /// Takes the router's latest word in, and says which address is due to be written now.
+    fn observe(&mut self, d: &DynamicDnsConfig, wanted: Wanted, now: Instant) -> Option<IpAddr> {
+        let ip = match wanted {
+            Wanted::Address(ip) => ip,
+            Wanted::Refused { address, why } => {
+                self.current = Some(address);
+                self.pending = None;
+                self.set("refused", Some(self.with_stale(why)));
+                return None;
+            }
+            Wanted::None(why) => {
+                self.current = None;
+                self.pending = None;
+                self.set("no_read", Some(self.with_stale(why)));
+                return None;
+            }
+        };
+        self.current = Some(ip);
+        if let Some((settled, state)) = self.settled
+            && settled == ip
+        {
+            self.pending = None;
+            if self.state != state {
+                self.set(state, None);
+            }
+            return None;
+        }
+        let since = match self.pending {
+            Some((p, since)) if p == ip => since,
+            _ => {
+                self.pending = Some((ip, now));
+                self.retry_at = None;
+                self.failures = 0;
+                self.set("waiting", None);
+                now
+            }
+        };
+        if now.saturating_duration_since(since) < Duration::from_secs(d.debounce_secs.into()) {
+            self.set(
+                "waiting",
+                Some(format!(
+                    "a new address must stand for {} seconds before it is published",
+                    d.debounce_secs
+                )),
+            );
+            return None;
+        }
+        // A failure's own words stay until the next try.
+        if self.retry_at.is_some_and(|t| t > now) {
+            return None;
+        }
+        let gap = Duration::from_secs(d.min_interval_secs.into());
+        if self
+            .last_write
+            .is_some_and(|t| now.saturating_duration_since(t) < gap)
+        {
+            self.set(
+                "waiting",
+                Some(format!(
+                    "the record is written at most once in {} seconds",
+                    d.min_interval_secs
+                )),
+            );
+            return None;
+        }
+        Some(ip)
+    }
+
+    /// Adds that the old record is still public, when this node knows of one.
+    fn with_stale(&self, why: String) -> String {
+        if self.published.is_some() {
+            format!(
+                "{why}. The address published before is still at the DNS host: turn the entry off and remove the record if it must go"
+            )
+        } else {
+            why
+        }
+    }
+
+    /// Takes the outcome of a write in.
+    fn wrote(&mut self, ip: IpAddr, r: &Result<Done, EngineError>, now: Instant, unix: u64) {
+        match r {
+            Ok(done) => {
+                self.failures = 0;
+                self.retry_at = None;
+                self.pending = None;
+                if *done == Done::Written {
+                    self.last_write = Some(now);
+                }
+                let (state, reason) = match done {
+                    Done::Written | Done::Unchanged => {
+                        self.published = Some((ip, unix));
+                        ("published", None)
+                    }
+                    Done::DryRun => (
+                        "dry_run",
+                        Some("the provider is in dry run: the change is in the audit log and nothing was sent. Test the provider to end it".to_owned()),
+                    ),
+                };
+                self.settled = Some((ip, state));
+                self.set(state, reason);
+            }
+            Err(e) => {
+                let wait = match e {
+                    EngineError::Limited { retry_after, .. }
+                    | EngineError::Backoff(retry_after) => {
+                        self.set("waiting", Some(e.to_string()));
+                        *retry_after
+                    }
+                    EngineError::NotOwned(why) => {
+                        self.set("not_owned", Some(why.clone()));
+                        NOT_OWNED_RETRY
+                    }
+                    EngineError::Refused(_)
+                    | EngineError::NotInLedger(_)
+                    | EngineError::Provider(_)
+                    | EngineError::Store(_) => {
+                        self.last_write = Some(now);
+                        let wait = FIRST_RETRY
+                            .saturating_mul(1 << self.failures.min(5))
+                            .min(MAX_RETRY);
+                        self.failures = self.failures.saturating_add(1);
+                        self.set("failed", Some(e.to_string()));
+                        wait
+                    }
+                };
+                self.retry_at = Some(now + wait);
+            }
+        }
+    }
+}
+
+/// What a write did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    Written,
+    /// The record already held the address, and it is this node's.
+    Unchanged,
+    DryRun,
+}
+
+type Key = (String, RecordType);
+
+/// The dynamic DNS worker: where each record stands, and the lock that keeps the task and an admin's
+/// action from writing at once.
+#[derive(Debug, Default)]
+pub(crate) struct Worker {
+    tracks: Mutex<HashMap<Key, Track>>,
+    writing: tokio::sync::Mutex<()>,
+}
+
+/// The process's worker.
+pub(crate) fn worker() -> &'static Worker {
+    static W: OnceLock<Worker> = OnceLock::new();
+    W.get_or_init(Worker::default)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The families an entry publishes.
+fn families(d: &DynamicDnsConfig) -> impl Iterator<Item = RecordType> {
+    [(d.ipv4, RecordType::A), (d.ipv6, RecordType::Aaaa)]
+        .into_iter()
+        .filter_map(|(on, t)| on.then_some(t))
+}
+
+/// REQ: DSC-915 (ADR-1083 point 4 as amended, ADR-1112 point 1, ADR-1230 point 3) - whether this node
+/// writes the public records, or why not. It must be the node `[discovery]` designates and also the
+/// one that holds the ownership ledger: the primary with its lease, or a standalone node. An
+/// emergency primary never writes, because the real one may still be alive.
+pub(crate) fn writer(src: &Sources, cfg: &Config) -> Result<(), String> {
+    let own = crate::discovery::runtime::own_of(src.cluster.as_deref(), cfg);
+    if let Some(c) = src.cluster.as_deref() {
+        if c.role().0 != wrendns_cluster::node::Role::Primary {
+            return Err("only the cluster's primary publishes addresses".to_owned());
+        }
+        if !c.may_publish() {
+            return Err(
+                "the primary has lost touch with the cluster, so it publishes nothing until it is back"
+                    .to_owned(),
+            );
+        }
+        for f in [
+            wrendns_cluster::gate::Feature::DnsProviderLedger,
+            wrendns_cluster::gate::Feature::DynamicDns,
+        ] {
+            crate::upgrade_gate::judge(Some(c), f).map_err(|r| r.to_string())?;
+        }
+    }
+    if !crate::discovery::gate::designated(&cfg.discovery, own.me()) {
+        return Err(
+            "`[discovery] node` names another node, and only the primary keeps the record of what it may change at a DNS provider: clear that setting (Settings, Network inventory) to publish addresses"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+/// The router an entry reads: the one it names, or the only one that can report a WAN address.
+fn router_of<'a>(
+    cfg: &'a Config,
+    d: &DynamicDnsConfig,
+) -> Result<&'a wrendns_config::RouterConfig, String> {
+    let mut able = cfg
+        .router
+        .iter()
+        .filter(|r| matches!(r.kind, RouterKind::Unifi | RouterKind::Opnsense));
+    if let Some(name) = &d.router {
+        return able.find(|r| r.name == *name).ok_or_else(|| {
+            format!(
+                "no UniFi or OPNsense router is named `{name}`, so there is no address to publish"
+            )
+        });
+    }
+    match (able.next(), able.next()) {
+        (Some(r), None) => Ok(r),
+        (None, _) => Err(
+            "no router integration reports a WAN address (UniFi and OPNsense do), so there is no address to publish"
+                .to_owned(),
+        ),
+        (Some(_), Some(_)) => {
+            Err("more than one router could report the address: choose one".to_owned())
+        }
+    }
+}
+
+/// REQ: DSC-915 - the routers whose WAN address this node needs: none unless an entry is on and this
+/// node is the writer, so nobody pays for a read that no one uses.
+pub(crate) fn routers_needed(src: &Sources, cfg: &Config) -> HashSet<String> {
+    if cfg.dynamic_dns.iter().all(|d| !d.enabled) || writer(src, cfg).is_err() {
+        return HashSet::new();
+    }
+    cfg.dynamic_dns
+        .iter()
+        .filter(|d| d.enabled)
+        .filter_map(|d| router_of(cfg, d).ok())
+        .map(|r| r.name.to_string())
+        .collect()
+}
+
+/// The address `d` should have now, from the router's latest read.
+fn wanted_now(
+    src: &Sources,
+    cfg: &Config,
+    d: &DynamicDnsConfig,
+    rtype: RecordType,
+    keep: Option<IpAddr>,
+) -> Wanted {
+    let router = match router_of(cfg, d) {
+        Ok(r) => r,
+        Err(why) => return Wanted::None(why),
+    };
+    match src.routers.wan(router.name.as_str()) {
+        Some(read) => wan::wanted(&read, d.wan.as_deref(), rtype == RecordType::Aaaa, keep),
+        None => Wanted::None("the router has not been read yet".to_owned()),
+    }
+}
+
+/// What decides a record: a change of any of it starts the record's track again.
+fn settings_of(cfg: &Config, d: &DynamicDnsConfig) -> String {
+    let p = cfg.dns_provider.iter().find(|p| p.name == d.provider);
+    serde_json::to_string(&(d, p)).unwrap_or_default()
+}
+
+impl Worker {
+    fn tracks(&self) -> MutexGuard<'_, HashMap<Key, Track>> {
+        self.tracks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One look at every entry: takes the routers' reads in, and writes what is due.
+    pub(crate) async fn tick(&self, src: &Arc<Sources>, now: Instant) {
+        let cfg = src.config.load_full();
+        let on: Vec<&DynamicDnsConfig> = cfg.dynamic_dns.iter().filter(|d| d.enabled).collect();
+        self.tracks().retain(|(loc, t), _| {
+            on.iter()
+                .any(|d| d.location.as_str() == loc && families(d).any(|f| f == *t))
+        });
+        if on.is_empty() {
+            return;
+        }
+        if writer(src, &cfg).is_err() {
+            // Another node may write from here on: what this one knew is out of date.
+            self.tracks().clear();
+            return;
+        }
+        for d in on {
+            for rtype in families(d) {
+                let due = self.look(src, &cfg, d, rtype, now);
+                if let Some(ip) = due {
+                    let r = self.write(src, d, rtype, ip).await;
+                    if let Some(t) = self.tracks().get_mut(&(d.location.to_string(), rtype)) {
+                        t.wrote(ip, &r, now, unix_now());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes the router's latest read in for one record; the address that is due, if any.
+    fn look(
+        &self,
+        src: &Sources,
+        cfg: &Config,
+        d: &DynamicDnsConfig,
+        rtype: RecordType,
+        now: Instant,
+    ) -> Option<IpAddr> {
+        let settings = settings_of(cfg, d);
+        let mut g = self.tracks();
+        let t = g
+            .entry((d.location.to_string(), rtype))
+            .or_insert_with(|| Track::new(settings.clone()));
+        if t.settings != settings {
+            // The limit between writes outlives a change of settings.
+            *t = Track {
+                last_write: t.last_write,
+                ..Track::new(settings)
+            };
+        }
+        let wanted = wanted_now(src, cfg, d, rtype, t.settled.map(|(ip, _)| ip));
+        t.observe(d, wanted, now)
+    }
+
+    /// Writes one record through the provider engine. Everything that lets it write is checked again
+    /// here, under the lock: the entry, the writer, the router's word and the address itself.
+    async fn write(
+        &self,
+        src: &Arc<Sources>,
+        d: &DynamicDnsConfig,
+        rtype: RecordType,
+        ip: IpAddr,
+    ) -> Result<Done, EngineError> {
+        let _one = self.writing.lock().await;
+        let cfg = src.config.load_full();
+        if !cfg.dynamic_dns.iter().any(|x| x == d && x.enabled) {
+            return Err(EngineError::Refused(
+                "the entry changed before the write".to_owned(),
+            ));
+        }
+        writer(src, &cfg).map_err(EngineError::Refused)?;
+        if wanted_now(src, &cfg, d, rtype, Some(ip)) != Wanted::Address(ip) {
+            return Err(EngineError::Refused(
+                "the router's address changed before the write".to_owned(),
+            ));
+        }
+        let who = Who::System {
+            cause: format!("dynamic DNS for {}", d.location),
+        };
+        let o = send(src, d, rtype, ip, &who, false).await?;
+        Ok(match o {
+            Outcome::Unchanged => Done::Unchanged,
+            Outcome::DryRun(_) => Done::DryRun,
+            Outcome::Written { .. } => Done::Written,
+        })
+    }
+
+    /// REQ: CLU-004 - the locations whose record could not be written, for health. A provider that fails
+    /// has its own reason.
+    pub(crate) fn failures(&self, cfg: &Config) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = self
+            .tracks()
+            .iter()
+            .filter(|((loc, _), t)| {
+                matches!(t.state, "failed" | "not_owned")
+                    && cfg
+                        .dynamic_dns
+                        .iter()
+                        .any(|d| d.enabled && d.location.as_str() == loc)
+            })
+            .map(|((loc, _), t)| (loc.clone(), t.reason.clone().unwrap_or_default()))
+            .collect();
+        out.sort();
+        out.dedup_by(|a, b| a.0 == b.0);
+        out
+    }
+}
+
+/// The one call that puts an address in a public zone: the address is checked here whatever the
+/// caller checked. `preview` computes the change and sends nothing.
+async fn send(
+    src: &Arc<Sources>,
+    d: &DynamicDnsConfig,
+    rtype: RecordType,
+    ip: IpAddr,
+    who: &Who,
+    preview: bool,
+) -> Result<Outcome, EngineError> {
+    if let Some(why) = wrendns_config::publishable::unpublishable(ip) {
+        return Err(EngineError::Refused(format!(
+            "the address is {why}, so it is not published"
+        )));
+    }
+    let refused = |p: wrendns_api::problem::Problem| EngineError::Refused(p.detail);
+    let mut provider = crate::dns_provider_ops::find(src, d.provider.as_str()).map_err(refused)?;
+    provider.dry_run |= preview;
+    let h = crate::dns_provider_ops::handle(src, &provider).map_err(refused)?;
+    let auth = src
+        .auth
+        .get()
+        .cloned()
+        .ok_or_else(|| EngineError::Store("the audit log isn't ready yet".to_owned()))?;
+    let want = RecordSet {
+        name: d.name.to_string(),
+        rtype,
+        ttl: d.ttl,
+        values: vec![ip.to_string()],
+    };
+    let o = engine().ensure(&auth, &provider, &h, who, &want).await?;
+    // The right address in a record someone else made: it is left alone, and the admin is told now
+    // rather than at the next change.
+    if o == Outcome::Unchanged
+        && crate::dns_provider::engine::Engine::owned(
+            &auth,
+            provider.name.as_str(),
+            rtype,
+            &want.name,
+        )
+        .await?
+        .is_none()
+    {
+        return Err(EngineError::NotOwned(format!(
+            "`{}` {} already holds this address but was not made by this node: an admin adopts it so that it can follow the next change",
+            want.name,
+            rtype.as_str()
+        )));
+    }
+    Ok(o)
+}
+
+/// Runs the worker until `stop`.
+pub(crate) fn spawn(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(TICK) => {}
+                _ = stop.wait_for(|s| *s) => return,
+            }
+            worker().tick(&src, Instant::now()).await;
+        }
+    });
+}

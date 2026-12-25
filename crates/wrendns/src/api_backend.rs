@@ -460,6 +460,10 @@ impl ApiBackend {
         out.extend(crate::health::dns_delegation_reasons(
             &crate::dns_provider::delegation::failures_among(&cfg),
         ));
+        // REQ: DSC-915, CLU-004 (T36.10e) - a public address record that could not be written.
+        out.extend(crate::health::dynamic_dns_reasons(
+            &crate::dynamic_dns::worker().failures(&cfg),
+        ));
         out
     }
 
@@ -4175,6 +4179,18 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::dns_provider_ops::run(&src, op).await })
     }
 
+    // REQ: DSC-915 (T36.10e) - dynamic DNS runs on the primary (a replica forwards).
+    fn dynamic_dns_op(
+        &self,
+        op: wrendns_api::DynamicDnsOp,
+    ) -> BoxFuture<Result<serde_json::Value, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::dynamic_dns::ops::run(&src, op).await })
+    }
+    fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
+        crate::dynamic_dns::settings::list(&self.src)
+    }
+
     // REQ: CLD-904 (T36.10b) - the DNS providers in effect, and whether the start-up hold keeps them
     // out of what this node serves.
     fn dns_providers(&self) -> wrendns_api::model::DnsProviderList {
@@ -7342,6 +7358,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Zone => crate::managed::ZONE,
         ManagedKind::Location => crate::managed::LOCATION,
         ManagedKind::DnsProvider => crate::managed::DNS_PROVIDER,
+        ManagedKind::DynamicDns => crate::managed::DYNAMIC_DNS,
         ManagedKind::DhcpPool => crate::managed::DHCP_POOL,
         ManagedKind::DhcpReservation => crate::managed::DHCP_RESERVATION,
         ManagedKind::Rule => crate::managed::RULE,
@@ -8109,6 +8126,8 @@ pub(crate) fn managed_impact(
         (ManagedKind::DnsProvider, _) => {
             "Stored and shared by the cluster with no restart. No DNS answer changes: a provider is called only to write a record at the DNS host when an admin or a certificate or dynamic-DNS task asks, always through the write engine (dry run, ownership ledger, rate limits), and never on the query path.".into()
         }
+        // REQ: DSC-915 (T36.10e) - the plan of the kind writes its own impact.
+        (ManagedKind::DynamicDns, _) => String::new(),
         // REQ: OPS-008 (T51.3) - pools and reservations are stored; this build serves no address.
         (ManagedKind::DhcpPool | ManagedKind::DhcpReservation, _) => {
             "Stored and shared by the cluster with no restart. This build serves no DHCP address: nothing on the DNS path changes.".into()
@@ -8236,6 +8255,10 @@ fn plan_managed(
     // REQ: CLD-904 (T36.10b) - DNS providers: admin-only, shared, files win, secrets by reference.
     if w.kind == ManagedKind::DnsProvider {
         return crate::dns_provider_settings::plan(src, state, w);
+    }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS: admin-only, shared, files win.
+    if w.kind == ManagedKind::DynamicDns {
+        return crate::dynamic_dns::settings::plan(src, state, w);
     }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations: admin-only, shared, files win.
     if w.kind == ManagedKind::DhcpPool {
@@ -10859,6 +10882,7 @@ fn keep_in_git(
         ManagedKind::Zone => "zone",
         ManagedKind::Location => "location",
         ManagedKind::DnsProvider => "dns_provider",
+        ManagedKind::DynamicDns => "dynamic_dns",
         ManagedKind::DhcpPool => "dhcp.pool",
         ManagedKind::DhcpReservation => "dhcp.reservation",
         ManagedKind::Rule => "rule",

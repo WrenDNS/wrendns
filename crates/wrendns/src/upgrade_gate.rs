@@ -28,7 +28,7 @@ pub(crate) fn forget_held() {
 /// The peers heard from and the full members the identity registry names (this node and removed
 /// nodes left out): a registered member this process has not heard from since it started has
 /// not reported its build, and the gate counts it as not knowing the feature.
-fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::Refusal> {
+pub(crate) fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::Refusal> {
     let Some(c) = cluster else {
         return gate::check_members(&[], &[], f);
     };
@@ -212,6 +212,25 @@ pub(crate) fn enforce_dns_delegation(
     enforce(cluster, Feature::DnsProviderDelegation)
 }
 
+/// REQ: DSC-915, CLU-010 (T36.10e) - whether a configuration uses `[[dynamic_dns]]`, which an older
+/// replica refuses to read.
+pub(crate) fn uses_dynamic_dns(cfg: &wrendns_config::Config) -> bool {
+    !cfg.dynamic_dns.is_empty()
+}
+
+/// REQ: DSC-915, CLU-010 (T36.10e) - the gate for the first dynamic DNS entry, judged as
+/// [`enforce_dns_providers`] is.
+pub(crate) fn enforce_dynamic_dns(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_dynamic_dns(after) || uses_dynamic_dns(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DynamicDns)
+}
+
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
@@ -378,12 +397,13 @@ pub(crate) fn enforce_network_alert_rules(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 5] = [
+pub(crate) const HOLDABLE: [Feature; 6] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
     Feature::Cloud,
     Feature::Companions,
+    Feature::DynamicDns,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -394,6 +414,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::DnsProviderDelegation => uses_dns_delegation(cfg),
         Feature::Cloud => uses_cloud(cfg),
         Feature::Companions => uses_companions(cfg),
+        Feature::DynamicDns => uses_dynamic_dns(cfg),
         _ => false,
     }
 }
@@ -406,8 +427,16 @@ pub(crate) fn features_used(cfg: &wrendns_config::Config) -> Vec<Feature> {
 /// Takes the entries of `f` out of `cfg`.
 pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
     match f {
-        Feature::Locations => strip_locations(cfg),
-        Feature::DnsProviders => cfg.dns_provider.clear(),
+        // A dynamic DNS entry names a location and a provider: it goes when either table does.
+        Feature::Locations => {
+            strip_locations(cfg);
+            cfg.dynamic_dns.clear();
+        }
+        Feature::DnsProviders => {
+            cfg.dns_provider.clear();
+            cfg.dynamic_dns.clear();
+        }
+        Feature::DynamicDns => cfg.dynamic_dns.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
         Feature::Cloud => cfg.cloud.lan_networks.clear(),
         Feature::Companions => cfg.companion.clear(),
@@ -416,7 +445,7 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16).
+/// companions 16, dynamic DNS 32).
 const fn bit(f: Feature) -> u8 {
     match f {
         Feature::Locations => 1,
@@ -424,6 +453,7 @@ const fn bit(f: Feature) -> u8 {
         Feature::DnsProviderDelegation => 4,
         Feature::Cloud => 8,
         Feature::Companions => 16,
+        Feature::DynamicDns => 32,
         _ => 0,
     }
 }
@@ -662,6 +692,14 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
     }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));
+    }
+    if !cfg.dynamic_dns.is_empty() {
+        let names: Vec<&str> = cfg
+            .dynamic_dns
+            .iter()
+            .map(|d| d.location.as_str())
+            .collect();
+        parts.push(format!("dynamic DNS: {}", names.join(", ")));
     }
     if parts.is_empty() {
         return "none known".to_owned();

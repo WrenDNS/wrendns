@@ -236,6 +236,8 @@ For a provider that cannot scope a token, or has no API:
 
 ### 4.6 Dynamic DNS for a location's WAN address
 
+> **Built 2026-12-25 as ADR-1230 (Proposed) says,** which differs from this section in three points: the setting is a `[[dynamic_dns]]` table (not `public_name` in §2.1), the route is `/api/v1/dynamic-dns`, and the public name is not answered locally yet (T36.10f).
+
 ADR-1083 and DSC-915 decide the rules; this section adds what the code needs.
 - **New read.** T36.10e adds the WAN address read: UniFi's gateway entry in `stat/device` (its WAN interfaces' addresses), and the equivalent for the other router kinds where they expose it. The address is stored with the router's other reads; the CMDB shows it on the router's CI.
 - One writer, the CMDB's designated node (ADR-1083 point 4); a debounce of 2 minutes; at most one update a minute per record, TTL 60 s by default.

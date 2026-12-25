@@ -433,6 +433,21 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. Dynamic DNS: for each location that has it, the public name, the DNS provider, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the router's WAN address may not be published (carrier-grade NAT, private or reserved). `not_owned` means that an administrator must adopt the record first. `blocked` says why nothing is published at all. The router's current WAN address is not in the answer unless it was published. There is no tool to add, change, update or remove dynamic DNS, and no plan tool: an admin does that on the Locations page. Needs config:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "name": "get_dynamic_dns_status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. The registered companion pages visible to this caller: each companion's id, label, section, pages, origin, health state, and open mode (never any companion token). There is no tool to discover, register, edit, or remove a companion: an administrator does that in Settings, Companions. Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,

@@ -393,6 +393,13 @@ pub fn tools() -> Vec<Tool> {
                 )])
             },
         },
+        // REQ: DSC-915 (T36.10e, ADR-1083 point 6) - the state of dynamic DNS; no tool writes or plans it.
+        Tool {
+            name: "get_dynamic_dns_status",
+            description: "Read-only. Dynamic DNS: for each location that has it, the public name, the DNS provider, and for each record (A, AAAA) its state (`off`, `waiting`, `published`, `dry_run`, `refused`, `no_read`, `not_owned` or `failed`), the reason, and the address and time last published. `refused` means that the router's WAN address may not be published (carrier-grade NAT, private or reserved). `not_owned` means that an administrator must adopt the record first. `blocked` says why nothing is published at all. The router's current WAN address is not in the answer unless it was published. There is no tool to add, change, update or remove dynamic DNS, and no plan tool: an admin does that on the Locations page. Needs config:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("dynamicDns".into(), "/api/v1/dynamic-dns".into())]),
+        },
         // REQ: API-906 (T31.20, ADR-1121) — registered companion pages (read-only, no tokens; no
         // tool adds, edits, discovers or removes a companion).
         Tool {

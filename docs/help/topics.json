@@ -368,6 +368,16 @@
       "docs": "locations"
     },
     {
+      "id": "dynamic-dns",
+      "title": "Keep a public name on this location's changing address",
+      "term": "Dynamic DNS",
+      "summary": "A public name in your own domain follows the WAN address your router reports, through one of your DNS providers. The address comes from the router integration (UniFi or OPNsense); no outside service is asked what your address is. A new address must stand for two minutes before it is published, and a record is written at most once a minute.",
+      "when": "Your internet address changes and you want one name, for a VPN for example, that always leads home.",
+      "example": "wan.example.net through the Cloudflare provider: the router gets a new address, and two minutes later the A record holds it, with an entry in the audit log.",
+      "caution": "The name and address are public: anyone can look them up. An address behind carrier-grade NAT, or a private or reserved one, is never published, and the card says so. A record WrenDNS did not make, or that someone changed since, is left alone until an admin adopts it (Settings, DNS providers, Records). Turning it off, or an address that can no longer be published, leaves the old record at the DNS host: turn it off and use Remove the record to delete it. The name can't be inside a location's own names. Only an admin can set this up, never an agent. In a cluster the primary does the writing, and [discovery] node must not name another node. UniFi gives the gateway read to administrators only, and OPNsense needs the Status: Interfaces privilege.",
+      "docs": "locations"
+    },
+    {
       "id": "network-group",
       "title": "Make a group from a network",
       "term": "Group",
