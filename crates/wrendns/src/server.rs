@@ -2967,7 +2967,7 @@ pub(crate) fn changed_paths(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use wrendns_net::{QueryHandler, RequestMeta, Response, Transport};
     use wrendns_proto::{EdnsOut, NameBuf, build_query, records, rtype};
 
@@ -3110,6 +3110,37 @@ mod tests {
             window_cancelled: false,
             after_close: None,
         }
+    }
+
+    /// DoT, DoH and plain TCP listeners on free ports of this host, answering from `cfg`; the two
+    /// encrypted ones have no certificate files. They run as long as the first value is kept.
+    pub(crate) async fn listeners_without_files(
+        cfg: &Config,
+    ) -> (impl Sized, [Listener; 3], [u16; 3]) {
+        let mut all = test_listeners();
+        all.handler = Arc::new(Handler(crate::pipeline::tests_support::pipeline_from(cfg)));
+        let on = |proto| Listener {
+            proto,
+            addr: "127.0.0.1:0".parse().unwrap(),
+            path: None,
+            tls: None,
+            proxy_protocol: false,
+            max_connections: None,
+            max_connections_per_address: None,
+            require_client_id: Some(false),
+        };
+        let wanted = [ListenProto::Dot, ListenProto::Doh, ListenProto::Tcp].map(on);
+        all.apply(&wanted).await.unwrap();
+        let port = |proto: ListenProto| {
+            let (_, s) = all.streams.iter().find(|(l, _)| l.proto == proto).unwrap();
+            match s {
+                Stream::Tcp(s, _) => s.local_addr().port(),
+                Stream::Doh(s, _) => s.local_addr().port(),
+                Stream::Doq(..) | Stream::Doh3(..) => unreachable!("neither is asked for"),
+            }
+        };
+        let ports = wanted.each_ref().map(|l| port(l.proto));
+        (all, wanted, ports)
     }
 
     fn dot_port(l: &Listeners) -> u16 {
