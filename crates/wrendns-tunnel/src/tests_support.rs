@@ -18,6 +18,7 @@ pub fn broker_hello() -> BrokerHello {
         slug: SLUG.into(),
         ca_rollover: None,
         renew_only: false,
+        ..Default::default()
     }
 }
 

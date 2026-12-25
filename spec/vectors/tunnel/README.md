@@ -8,7 +8,7 @@ These are **test data**. They are licensed under the **Apache License, Version 2
 
 **The binding form is [`spec/14-cloud-protocol.md`](../../14-cloud-protocol.md).** If a vector and the specification disagree, the specification wins and the vector is wrong. Where a vector's bytes also stand in the specification (V1 to V8, F1, F2, the framing table of section 14.3, R1 to R3), a test checks that they are identical.
 
-**Every key is a fixed test-only key and a secret of nothing.** An Ed25519 key is the 32-byte seed with every byte equal to one value: `01`, `02`, `03` and `04` are the CA keys of the rollover vectors (R1 to R3), `0a` is the node's cloud key that signs leases. The P-256 keys of R2 are the scalars `11` and `12` of section 14.7. The P-384 key in the key-type vectors was made once and its private half discarded; the RSA key there is a hand-made SubjectPublicKeyInfo.
+**Every key is a fixed test-only key and a secret of nothing.** An Ed25519 key is the 32-byte seed with every byte equal to one value: `01`, `02`, `03` and `04` are the CA keys of the rollover vectors (R1 to R3), `0a` is the node's cloud key that signs leases, and `0b` and `0c` are cluster signing keys, before and after a rotation. The P-256 keys of R2 are the scalars `11` and `12` of section 14.7. The P-384 key in the key-type vectors was made once and its private half discarded; the RSA key there is a hand-made SubjectPublicKeyInfo.
 
 ## The files
 
@@ -28,11 +28,21 @@ One file per frame type (or per kind of input), each holding an array of vectors
 | `member_removed.json` | T36.5's `MemberRemoved`, `MemberRemovedResult` and `Disconnect` (tags 19 to 21) |
 | `move_slug.json` | T36.5's Move slug frames (tags 22 to 24): `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult` |
 | `node_names.json` | T36.5's `NodeNames` and `NodeNamesResult` (tags 25 and 26) |
+| `device_keys.json` | `DeviceKeyRegistered`, `DeviceKeyRevoked`, `DeviceKeyResult` (tags 36 to 38, section 6.6) |
+| `list_source.json` | `ListBlobRequest` and `ListBlobResult` (tags 52 and 53, section 6.5), and one `list_source` blob in the key `blob` |
+| `cluster_key.json` | the statements of the cluster signing key, `ClusterKey` and `ClusterKeyResult` (tags 72 and 73, section 4.6) |
+| `cloud_view.json` | the signed cloud view and `CloudViewStatus` (tag 74, section 6.4) |
+| `accepted.json` | the Accepted statement (tag 75, section 6.4) |
+| `cloud_sync_off.json` | switching off: `CloudSyncOff` and `CloudSyncOffResult` (tags 76 and 77, section 6.4) |
 | `framing.json` | the control-stream framing and its faults (section 14.3), F1, F2 |
 | `proxy_v2.json` | PROXY v2 headers V1 to V8 and their variants (section 14.1) |
 | `proxy_sanity.json` | the caller-address table of section 14.2 |
 
 Every frame type of the tunnel's first task (tags 1 to 7) and of T36.5's feature group `identity-v1` (tags 16 to 26, the four files above; 116 vectors) has, besides its ordinary vectors, one with an **unknown field number appended** (it must be skipped: `expect` is `accept`) and at least one with **a field out of its range** (refused as the specification says).
+
+The same holds for the frames of `device-keys-v1` and `cloud-view-v1` (tags 36 to 38, 52, 53 and 72 to 77). The sealed events (`roaming_events.json`) and the shared verdict cases (`verdict.json`) of section 14.10 are not written yet; they come with their code.
+
+**Signed objects of the cluster signing key.** In `cluster_key.json`, `cloud_view.json`, `accepted.json` and `cloud_sync_off.json`, a vector whose `frame` is `(object)` is judged as an object, not as a frame. It has `object` (`ClusterKeySigned`, `CloudViewSigned`, `AcceptedSigned` or `CloudSyncSigned`), `domain`, `key_spki_der_hex` (the pin), `signed_hex` and `sig_hex`; a rotation has `old_key_spki_der_hex` (the pin, which `old_sig_hex` must verify under) as well. For a `ClusterKeySigned`, `sig_hex` verifies under the key that the statement names, and `key_spki_der_hex` is only the key of seed `0b`. The expected owner is the tenant and cluster of the other files. `expect` is `accept`, `bad_signature` (nothing inside is trusted), `wrong_identity`, `unsupported` (another `format`) or `malformed`; these are outcomes for the test, not codes of the protocol. None of them closes the tunnel.
 
 ## The format
 
@@ -44,7 +54,7 @@ Each file is a JSON object `{"format": 1, "spdx_license_identifier": "Apache-2.0
 | `spec` | the section of `spec/14` that fixes the rule (`A` is Appendix A, the field tables) |
 | `adr` | the ADR point that fixed it (`ADR-1117 p58` is point 58 of ADR-1117), or `null` |
 | `direction` | `up`: node to cloud, read by the broker; `down`: cloud to node, read by the node |
-| `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`, and for T36.5 `MemberCertRequest`, `CloudCertRenew`, `CloudCert`, `MemberRemoved`, `MemberRemovedResult`, `Disconnect`, `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult`, `NodeNames`, `NodeNamesResult`), `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
+| `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`, and for T36.5 `MemberCertRequest`, `CloudCertRenew`, `CloudCert`, `MemberRemoved`, `MemberRemovedResult`, `Disconnect`, `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult`, `NodeNames`, `NodeNamesResult`, and the frames of the six files above), `(object)` for a signed object judged alone, `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
 | `description` | what the vector shows |
 | `fields` | the frame's fields as a JSON object, named as in Appendix A, bytes as hex; a key left out is the proto3 default; `null` for raw bytes |
 | `unknown_field_appended_hex` | present when bytes were appended to the end of the message: a field no version-1 frame defines, which must be skipped |

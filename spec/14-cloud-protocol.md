@@ -1674,7 +1674,7 @@ Tags 16 to 26 of `TunnelFrame` (§2.4), the feature group `identity-v1` (§4.5);
 **`NodeNameResult`**: 1 `node_id` (bytes (8), ID: an entry of the request), 2 `result` (string, code: `name_applied`, `name_invalid`, `name_reserved`, `name_taken`, `name_unknown` or `name_removed` [ADR-1117 p70]; an unknown code is shown as "unknown (<code>)").
 
 ### The cloud view, its key, lists, device keys and events [ADR-1173 to ADR-1178]
-The rules at the top of this appendix and §2.4's "Field rules" apply. **Inside a signed object, a sealed one or a blob, a fault is judged by that object's own answer** (`view_refused`, `key_refused`, `sync_off_refused`, `blob_invalid`) and never closes the tunnel. `generation` is a uint64, at least 1. A Request ID is that of §4.5.
+The rules at the top of this appendix and §2.4's "Field rules" apply. **Inside a signed object, a sealed one or a blob, a fault is judged by that object's own answer** (`view_refused`, `key_refused`, `sync_off_refused`, `blob_invalid`) and never closes the tunnel. A `sig` or `old_sig` of any length other than 64 bytes is a signature that fails, as in `Lease` (§2.4), not a malformed frame. `generation` is a uint64, at least 1. A Request ID is that of §4.5.
 
 **`ClusterKey`** (tag 72, up, from the primary): 1 `request_id` (Request ID), 2 `statements` (repeated `KeyStatement`, 1 to 8, oldest first).
 **`KeyStatement`**: 1 `signed` (bytes, a `ClusterKeySigned`, at most 512 bytes), 2 `sig` (bytes (64), by the new key), 3 `old_sig` (bytes (64) by the old key, or empty in a first statement).
