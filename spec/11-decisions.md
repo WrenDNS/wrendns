@@ -8505,11 +8505,11 @@ The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certif
 
 **Consequences.** Two version gates for the new configuration fields. Networks that need boot answers beside another DHCP server, or prefixes for devices, are not served. Rejected: raw option bytes (they could replace the mask, the DNS servers or the lease time), an entry that applies to every client, a built-in TFTP server (an unauthenticated service on the DNS host), and one server identifier shared by the cluster (it changes who answers a renewal, which the simulator has not covered).
 
-## ADR-1211 — Details of the DHCPv6 answers that the design left open (Proposed 2026-12-25; OPS-908, OPS-905, CLU-903, CLU-010; M52, T52.5; completes ADR-1210)
+## ADR-1211 — Details of the DHCPv6 answers that the design left open (Accepted 2026-12-25, owner decision; OPS-908, OPS-905, CLU-903, CLU-010; M52, T52.5; completes ADR-1210)
 
 **Context.** Building T52.5 met points that `docs/design/dhcp-options-and-v6.md` section 5.1 does not settle. Each was decided the conservative way and is listed here for the owner.
 
-**Decision.**
+**Decision (owner, 2026-12-25: points 2 and 3, each accepted by name as built; the other five are details of the build and were not put to the owner one by one).**
 1. **A cluster member's server identifier is computed** from the cluster's ID and the node's ID, both made once and kept. A node without a cluster makes a UUID once and keeps it in its data directory, as the design says. Every member can then tell the others from a foreign server; with a random identifier per node, a member's "Check now" would report the active node.
 2. **An own address is given only when this node's DNS answers there:** a `udp` listener on port 53 covers it and `[access] allowed_networks` contains it. The default list has no global IPv6 network, so without this rule a node with only a global address would send devices to a server that refuses them.
 3. **After the answers began, another server raises the alert and does not stop them,** as for DHCPv4. Otherwise one forged message on the network would silence the node for a day. Every start, and every switch-on, is checked in full.
