@@ -147,7 +147,7 @@ fn add_statement(
 pub(crate) fn keep_statement(src: &Sources, cluster: &Cluster, old_pem: &str, new_pem: &str) {
     let kept = (|| {
         let id = sync::identity_of(src, cluster)?;
-        // Never touches `<data_dir>/cloud/` of a node that is not linked.
+        // Not linked: nothing to do, and nothing to say in the log.
         if !id.has_binding() {
             return Ok(false);
         }
