@@ -125,7 +125,7 @@ impl Listener {
                     self.joined.insert(*index);
                 }
                 Err(e) => {
-                    tracing::debug!(interface = %name, error = %e, "DHCPv6: group not joined")
+                    tracing::debug!(interface = %name, error = %e, "DHCPv6: group not joined");
                 }
             }
         }
@@ -330,12 +330,21 @@ impl Runtime {
                 .iter()
                 .filter(|_| level < 2)
                 .map(|(id, t)| DhcpV6Server {
-                    identifier: id.iter().map(|b| format!("{b:02x}")).collect(),
+                    identifier: hex(id),
                     last_seen_secs_ago: ago(*t),
                 })
                 .collect(),
         })
     }
+}
+
+fn hex(id: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(id.len().saturating_mul(2));
+    for b in id {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 /// The interfaces and what the router says on each, as published.
