@@ -584,6 +584,88 @@ async fn clu_901_a_restored_primary_learns_of_the_revoke() {
     .await;
 }
 
+// REQ: API-907 (T42.3 AC 4) - a token sent in clear to a member: the member refuses it at once, and the
+// link ends on every node, with the reason in the audit log and never the token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_907_an_exposed_token_ends_its_link_everywhere() {
+    let [a, b, c] = three().await;
+    let token = a.link("l1");
+    until("the members take the token", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    b.auth.links().expose(&token);
+    assert!(!b.accepts(&token));
+    until("the link is over everywhere", 30, || {
+        [&a, &c].iter().all(|n| !n.accepts(&token)) && b.auth.links().still_exposed().is_empty()
+    })
+    .await;
+    let ended = a.auth.links().held().unwrap().rows.links["l1"].ended;
+    assert_eq!(
+        ended.unwrap().reason,
+        wrendns_api::device_link::rows::EndReason::Exposed
+    );
+    let log = audit(&a);
+    assert!(
+        log.contains("device.link.revoke") && log.contains("exposed"),
+        "{log}"
+    );
+    assert!(!log.contains(&token[20..]));
+}
+
+// REQ: API-907 (T42.3 AC 7) - a device's new name can't hold a character that turns the text around; one
+// that has such a name already keeps it, and can be changed in every other field.
+#[tokio::test]
+async fn api_907_a_new_device_name_reads_as_it_is_typed() {
+    let bad = "Office\u{202e}retnirp";
+    let toml = format!("[[client]]\nname = \"{bad}\"\nmatch = [\"192.0.2.70\"]\n");
+    let loaded = wrendns_config::Loader::new()
+        .toml_str("t.toml", &toml)
+        .env(Vec::<(String, String)>::new())
+        .load()
+        .unwrap();
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| w.contains("client[0].name") && w.contains("direction")),
+        "{:?}",
+        loaded.warnings
+    );
+
+    let h = crate::credential_tests::harness("");
+    let api = crate::api_backend::ApiBackend {
+        src: Arc::clone(&h.src),
+    };
+    let write = |path: &str, name: &str| {
+        wrendns_api::Backend::write_client(
+            &api,
+            wrendns_api::ClientWrite {
+                name: path.into(),
+                input: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "name": name, "match": ["192.0.2.71"]
+                    }))
+                    .unwrap(),
+                ),
+                dry_run: false,
+                expect: None,
+                by: "root".into(),
+                simulate: None,
+                origin: None,
+                id: None,
+                role: Some(Role::Admin),
+                role_name: None,
+            },
+        )
+    };
+    let p = write(bad, bad).await.unwrap_err();
+    assert_eq!((p.status, p.field_of()), (400, Some("name")));
+    write("printer", "printer").await.unwrap();
+    let p = write("printer", bad).await.unwrap_err();
+    assert_eq!((p.status, p.field_of()), (400, Some("name")));
+}
+
 // REQ: CLU-901, API-007 (T42.2) - the rows are in a backup, and in force on the node it is restored to.
 #[test]
 fn clu_901_the_rows_are_kept_in_backups() {

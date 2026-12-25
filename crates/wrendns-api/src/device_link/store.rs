@@ -9,11 +9,12 @@
 //! version, so the members stop being current, and every link token gets 503: a damaged row must
 //! not end anyone's link, and must not let anyone in either.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use wrendns_store::state::State;
 
+use super::ops::TokenOf;
 use super::rows::{Link, MAX_BYTES, Rows, Stamp};
 use crate::auth::crypto;
 use crate::problem::{Code, Problem};
@@ -103,6 +104,10 @@ pub struct LinkStore {
     write: Mutex<()>,
     /// How a cluster member knows whether it is current. Unset on a standalone node, which always is.
     currency: OnceLock<Box<CurrencyFn>>,
+    /// REQ: API-907 (ADR-1123 point 6) - tokens that crossed the network in clear, by token ID: refused
+    /// here at once, until the rows say that their links ended.
+    exposed: Mutex<BTreeMap<String, TokenOf>>,
+    wake: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for LinkStore {
@@ -142,6 +147,8 @@ impl LinkStore {
             held: arc_swap::ArcSwapOption::from(held.map(Arc::new)),
             write: Mutex::new(()),
             currency: OnceLock::new(),
+            exposed: Mutex::default(),
+            wake: tokio::sync::Notify::new(),
         }
     }
 
@@ -243,11 +250,58 @@ impl LinkStore {
         if currency == Currency::CutOff {
             return Err(stale());
         }
-        match find(&held, presented) {
+        match find(&held, presented).filter(|l| !self.is_exposed(&l.token_id)) {
             Some(l) => Ok(l),
             None if currency == Currency::Current => Err(unknown()),
             None => Err(stale()),
         }
+    }
+}
+
+impl LinkStore {
+    fn is_exposed(&self, token_id: &str) -> bool {
+        self.exposed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(token_id)
+    }
+
+    /// Whether `presented` is the token of a live link, current or not.
+    #[must_use]
+    pub fn knows(&self, presented: &str) -> bool {
+        self.held
+            .load()
+            .as_ref()
+            .is_some_and(|h| find(h, presented).is_some())
+    }
+
+    /// REQ: API-907 (ADR-1123 point 6) - `presented` crossed the network in clear. If it is a link's
+    /// token, this node takes it no more, and the link is ended as soon as a primary can.
+    pub fn expose(&self, presented: &str) {
+        let Some(l) = self.held.load().as_ref().and_then(|h| find(h, presented)) else {
+            return;
+        };
+        self.exposed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(l.token_id.clone(), TokenOf::from(&l));
+        self.wake.notify_one();
+    }
+
+    /// The exposed tokens whose links have not ended yet by the rows held here; the others are done
+    /// with and forgotten.
+    pub fn still_exposed(&self) -> Vec<TokenOf> {
+        let held = self.held.load();
+        let mut e = self.exposed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(h) = held.as_ref() {
+            e.retain(|id, _| h.tokens.contains_key(id));
+        }
+        e.values().cloned().collect()
+    }
+
+    /// Resolves when a link has to be ended soon ([`Self::expose`]).
+    pub async fn woken(&self) {
+        self.wake.notified().await;
     }
 }
 

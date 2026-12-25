@@ -34,6 +34,8 @@ use crate::http::Sources;
 pub(crate) const NO_PRIMARY: &str = "primary_unreachable";
 /// How often a member looks at the primary's version, and the primary at its members'.
 const TICK: Duration = Duration::from_millis(500);
+/// The same on a node that is in no cluster: it has only the hour's key to make.
+const TICK_ALONE: Duration = Duration::from_secs(10);
 const FETCH_DEADLINE: Duration = Duration::from_secs(5);
 /// The longest wait after failed reads: well inside the 30-second bound.
 const BACKOFF_MAX: Duration = Duration::from_secs(8);
@@ -195,14 +197,48 @@ async fn fetch(auth: &Arc<Auth>, cluster: &Arc<Cluster>, primary: &Member) -> Re
     .map_err(|e| format!("the device-link worker failed: {e}"))?
 }
 
+/// `w` from this node itself: on the node that takes the writes, or sent to it.
+async fn send(src: &Arc<Sources>, w: LinkWrite) -> Result<(), Problem> {
+    match &src.cluster {
+        Some(c) if !c.is_primary() => {
+            crate::forward::device_link(Arc::clone(c), c.reachable_primary(), w).await
+        }
+        _ => write(src, w).await,
+    }
+}
+
+/// This node, as the caller of its own writes.
+fn by_node(src: &Sources, op: LinkOp) -> LinkWrite {
+    LinkWrite {
+        op,
+        caller: Caller::Node,
+        remote: None,
+        node: src.cluster.as_ref().map_or_else(
+            || src.config.load().node.name.to_string(),
+            |c| c.identity.meta.node_id.clone(),
+        ),
+    }
+}
+
+/// REQ: API-907 (ADR-1123 point 6) - ends the links whose token crossed the network in clear. Until a
+/// primary has done it, this node refuses the token and tries again.
+async fn end_exposed(src: &Arc<Sources>, auth: &Auth) {
+    for token in auth.links().still_exposed() {
+        let link = token.link.clone();
+        match send(src, by_node(src, LinkOp::Expose { token })).await {
+            Ok(()) => {
+                warn!(%link, "a link token crossed the network in clear over plain HTTP: the link was ended");
+            }
+            // The primary ended it already; its rows are on their way here.
+            Err(p) if p.status == 401 => {}
+            Err(p) => debug!(%link, "an exposed device link can't be ended yet: {}", p.detail),
+        }
+    }
+}
+
 /// Hands the kept writes to the primary (or takes them here, on a node that became it), and forgets
 /// them once it has them.
-async fn hand_over(
-    src: &Arc<Sources>,
-    auth: &Arc<Auth>,
-    cluster: &Arc<Cluster>,
-    st: &mut Progress,
-) {
+async fn hand_over(src: &Arc<Sources>, auth: &Arc<Auth>, st: &mut Progress) {
     if st.handed {
         return;
     }
@@ -214,18 +250,7 @@ async fn hand_over(
         st.handed = true;
         return;
     }
-    let w = LinkWrite {
-        op: LinkOp::KeepLost { lost },
-        caller: Caller::Node,
-        remote: None,
-        node: cluster.identity.meta.node_id.clone(),
-    };
-    let sent = if cluster.is_primary() {
-        write(src, w).await
-    } else {
-        crate::forward::device_link(Arc::clone(cluster), cluster.reachable_primary(), w).await
-    };
-    if let Err(p) = sent {
+    if let Err(p) = send(src, by_node(src, LinkOp::KeepLost { lost })).await {
         debug!(
             "the kept changes to device links stay here for now: {}",
             p.detail
@@ -289,6 +314,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
     let Some(auth) = src.auth.get().cloned() else {
         return;
     };
+    end_exposed(src, &auth).await;
     // The primary marks itself current as of now, so that it has a time to count from when it is not.
     let _ = cluster.links_currency();
     cluster.set_links_head(head(auth.links()));
@@ -298,7 +324,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
             debug!("the device links can't be published: {}", p.detail);
         }
         cluster.set_links_head(head(auth.links()));
-        hand_over(src, &auth, cluster, st).await;
+        hand_over(src, &auth, st).await;
         return;
     }
     // Nothing to read, by what the heartbeats said: the usual case, without a look at the disk.
@@ -309,7 +335,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
             handed: st.handed,
             ..Progress::default()
         };
-        hand_over(src, &auth, cluster, st).await;
+        hand_over(src, &auth, st).await;
         return;
     }
     if st.next_try.is_some_and(|t| Instant::now() < t) {
@@ -330,24 +356,59 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
         debug!(primary = %primary.node_id, "reading the device links failed: {why}");
         return;
     }
-    hand_over(src, &auth, cluster, st).await;
+    hand_over(src, &auth, st).await;
 }
 
-/// Keeps this node's device links with the cluster's, on a full member.
-pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
-    let Some(cluster) = src.cluster.clone() else {
+/// One pass on a node of its own.
+async fn tick_alone(src: &Arc<Sources>) {
+    let Some(auth) = src.auth.get().cloned() else {
         return;
     };
-    if cluster.identity.meta.witness || cluster.is_ephemeral() {
+    end_exposed(src, &auth).await;
+    let done = tokio::task::spawn_blocking(move || {
+        let now = wrendns_verdict::unix_now();
+        if !auth.links().held()?.rows.keys_due(now) {
+            return Ok(());
+        }
+        auth.links().change(auth.state(), 0, |rows| {
+            rows.rotate_keys(now, hour_key);
+            Ok(())
+        })
+    });
+    if let Ok(Err(p)) = done.await {
+        let p: Problem = p;
+        debug!("the device links can't be kept up: {}", p.detail);
+    }
+}
+
+/// Keeps this node's device links: with the cluster's on a full member, and by itself on a node alone.
+pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
+    let cluster = src.cluster.clone();
+    if cluster
+        .as_ref()
+        .is_some_and(|c| c.identity.meta.witness || c.is_ephemeral())
+    {
         return;
     }
+    let every = if cluster.is_some() { TICK } else { TICK_ALONE };
     tokio::spawn(async move {
         let mut st = Progress::default();
         loop {
-            tick(&src, &cluster, &mut st).await;
+            match &cluster {
+                Some(c) => tick(&src, c, &mut st).await,
+                None => tick_alone(&src).await,
+            }
+            let auth = src.auth.get().cloned();
+            let woken = async {
+                match &auth {
+                    Some(a) => a.links().woken().await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 _ = stop.changed() => return,
-                () = tokio::time::sleep(TICK) => {}
+                () = tokio::time::sleep(every) => {}
+                () = woken => {}
             }
         }
     });

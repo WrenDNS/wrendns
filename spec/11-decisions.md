@@ -8428,3 +8428,17 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 9. **`wrendns_cluster::gate` gains `device_links`:** the first link waits until every member knows them (T42.4); ending one never waits.
 
 **Consequences.** Nothing is stored or sent before the first link is made, except the empty version in the heartbeat (some 20 octets). A node with `[api] enabled = false` holds no link rows; as the primary it names no version, so no member is current.
+
+## ADR-1221 — The gate in front of a linked computer's routes: what it refuses, and what every answer looks like (Proposed 2026-12-25; T42.3, API-907; completes ADR-1123 points 1, 2, 6, 7 and 8)
+
+**Context.** ADR-1123 fixes the rules that all device-link operations share. T42.3 builds them once, as a layer that each later route sits behind.
+
+**Decision (Proposed).**
+1. **One layer, and the link comes from the token.** `device_link::gate::guard` finds the link and puts it in the request. A handler reads the device from there, never from the caller. Every other route refuses a link token with 403 `forbidden`, `/mcp` included.
+2. **A password is never looked at on these paths.** HTTP Basic gets 403 `forbidden`, right or wrong. Because failures here count in no sign-in lockout, checking one would give a way to guess it.
+3. **A token in clear is spent on whatever route it was sent to.** The node that got it refuses it from that moment, and ends the link on the primary as soon as one can be reached. If the node restarts before a primary could be reached, the token counts again there: this is the one gap, and it needs a cluster without a primary.
+4. **Not through the cloud.** A request that came through the cloud's tunnel gets 403 `remote_not_allowed`: no address of a link leads there, and the cloud must not see a link token.
+5. **The layer writes the 401.** Whatever a handler answers with 401 becomes the one fixed body, so a later handler can't tell a caller why. Texts of a problem are cut to their maxima, and an answer over 64 KiB becomes a 500.
+6. **Direction characters in a device's name:** the API refuses them in a new name (a new device or a rename). A name that is in place, or in a configuration file, goes on working with a warning, because a file can't say which of its names are new. In answers to a linked computer they are removed with the other hidden characters.
+
+**Consequences.** The counts of `wrendns_device_app_requests_total{op}` are of the node that answered. The client's vectors are in `spec/vectors/device-link/`.
