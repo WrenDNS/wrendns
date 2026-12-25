@@ -308,7 +308,7 @@ async fn handle_post(
             )
                 .into_response();
         }
-        let mut responses = Vec::with_capacity(batch.len());
+        let mut responses = Vec::new();
         let mut issued_session = None;
         for item in batch {
             let (maybe_resp, sid) = dispatch_one(&state, &who, mcp_client.as_deref(), item).await;
