@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use wrendns_config::device_key::KeySecret;
 use wrendns_config::{
     BlockMode, Cidr, ClientConfig, Config, FilterConfig, FilterList, GroupConfig, RuleConfig,
-    ScheduleAction, ScheduleConfig, SpecialConfig, categories, safesearch, services,
+    SafeString, ScheduleAction, ScheduleConfig, SpecialConfig, categories, safesearch, services,
 };
 use wrendns_tunnel::cloud::{
     CloudViewSigned, Omitted, Owner, SafeSearchEngine, VIEW_FORMAT, VIEW_REVISION, ViewDevice,
@@ -346,12 +346,12 @@ impl Builder<'_> {
         self.list_code = None;
         let lists: Vec<&str> = lists
             .iter()
-            .map(|l| l.as_str())
+            .map(SafeString::as_str)
             .filter(|l| self.list(l, &users))
             .collect();
         let blocked: Vec<&str> = blocked
             .iter()
-            .map(|x| x.as_str())
+            .map(SafeString::as_str)
             .filter(|x| self.list(&services::list_name(x), &users))
             .collect();
         let nothing = match action {
@@ -420,16 +420,16 @@ impl Builder<'_> {
         let lists: Option<Vec<&str>> = if let Some(l) = lists {
             Some(
                 l.iter()
-                    .map(|l| l.as_str())
+                    .map(SafeString::as_str)
                     .filter(|l| self.list(l, &me))
                     .collect(),
             )
         } else {
-            let scheduled: HashSet<&str> = self
+            let timed: HashSet<&str> = self
                 .cfg
                 .schedule
                 .iter()
-                .flat_map(|s| s.lists.iter().map(|l| l.as_str()))
+                .flat_map(|s| s.lists.iter().map(SafeString::as_str))
                 .collect();
             let every: Vec<String> = self
                 .known
@@ -437,7 +437,7 @@ impl Builder<'_> {
                 .filter(|l| {
                     services::of_list(l).is_none()
                         && !categories::is_category_list(l)
-                        && !scheduled.contains(l.as_str())
+                        && !timed.contains(l.as_str())
                 })
                 .cloned()
                 .collect();
@@ -448,7 +448,7 @@ impl Builder<'_> {
         };
         let blocked: Vec<&str> = blocked_services
             .iter()
-            .map(|s| s.as_str())
+            .map(SafeString::as_str)
             .filter(|s| self.list(&services::list_name(s), &me))
             .collect();
         let of_categories: Vec<Value> = categories::group_selection(g, self.cfg.filter.ads_tier)
@@ -494,7 +494,7 @@ impl Builder<'_> {
             .collect();
         let wanted: Vec<&str> = wanted
             .iter()
-            .map(|s| s.as_str())
+            .map(SafeString::as_str)
             .filter(|s| schedules.contains(*s))
             .collect();
         self.entry(

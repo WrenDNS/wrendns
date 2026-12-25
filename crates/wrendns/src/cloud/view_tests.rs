@@ -369,6 +369,7 @@ fn cld_922_only_a_public_https_list_goes_without_a_tick() {
         ("url = \"https://lists.example.org/a.txt?k=1\"", false),
         ("url = \"https://lists.example.org/a.txt#k\"", false),
         ("url = \"https://me:pw@lists.example.org/a.txt\"", false),
+        ("url = \"https://my.token@lists.example.org/a.txt\"", false),
         ("url = \"https://192.0.2.1/a.txt\"", false),
         ("url = \"https://[2001:db8::1]/a.txt\"", false),
         ("url = \"https://nas/a.txt\"", false),
