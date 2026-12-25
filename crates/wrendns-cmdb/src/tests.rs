@@ -1085,6 +1085,7 @@ async fn dsc_918_the_api_takes_observations_and_refuses_outbound() {
     let app = crate::api::App {
         db: std::sync::Arc::new(db),
         dev_token: Some(tok.into()),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),
@@ -1590,6 +1591,7 @@ async fn dsc_918_the_body_is_read_only_after_the_sign_in() {
     let app = crate::api::App {
         db: std::sync::Arc::new(db),
         dev_token: Some(key.into()),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: None,
         settings: std::sync::Arc::default(),

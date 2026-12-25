@@ -49,10 +49,12 @@ export function postJson<T>(path: string, body: unknown, idempotencyKey?: string
   return call<T>(path, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 
-export function putJson<T>(path: string, body: unknown): Promise<T> {
+export function putJson<T>(path: string, body: unknown, idempotencyKey?: string): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   return call<T>(path, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
 }
@@ -131,6 +133,10 @@ export interface Status {
   review_overflow: number;
   quarantine_open: number;
   quarantine_overflow: number;
+  conflicts_open: number;
+  conflicts_muted: number;
+  silent_sources: number;
+  precedence_rules: number;
   matching: MatchingSettings;
   outbound_capped: number;
   used_bytes: number;
@@ -168,6 +174,9 @@ export interface CiSummary {
   model: string | null;
   state: string;
   randomised: boolean;
+  protected: boolean;
+  conflict_count: number;
+  fallback_count: number;
   created: number;
   last_seen: number | null;
   source_count: number;
@@ -274,6 +283,144 @@ export interface ReviewItem {
   members: ReviewMember[];
 }
 
+export interface CatalogAttr {
+  ci_type: string;
+  name: string;
+  cardinality: 'single' | 'set';
+  value_type: 'text' | 'mac' | 'ip' | 'cidr' | 'port' | 'bool';
+  allow_manual: boolean;
+  manual_only: boolean;
+  admin_only: boolean;
+  detect: boolean;
+  history: boolean;
+  default_precedence: string[];
+}
+
+export interface CatalogResponse {
+  attributes: CatalogAttr[];
+  limits: {
+    precedence_rules: number;
+    pins_per_ci: number;
+    manual_per_ci: number;
+    conflict_mutes: number;
+    default_hold_days: number;
+  };
+}
+
+export interface PrecedenceRule {
+  id?: number | null;
+  position: number;
+  ci_type: string;
+  attribute: string;
+  scope: string;
+  sources: string[];
+  silent: 'next' | 'hold';
+  hold_days: number;
+}
+
+export interface PrecedenceResponse {
+  rules: PrecedenceRule[];
+  cap: number;
+}
+
+export interface FallbackInfo {
+  definitive_source: string;
+  definitive_value: string;
+  age_secs: number;
+}
+
+export interface DifferingValue {
+  source: string;
+  source_system: string;
+  source_instance: string;
+  value: string;
+  norm: string;
+  last_seen: number;
+}
+
+export interface MuteInfo {
+  reason: string;
+  created_at: number;
+  created_by: string;
+  expires_at: number | null;
+}
+
+export interface OpenMacdInfo {
+  id: number;
+  to_value: string | null;
+  source: string;
+  state: string;
+  created_at: number;
+}
+
+export interface AttrConflict {
+  definitive_source: string;
+  definitive_value: string;
+  differing: DifferingValue[];
+  muted: MuteInfo | null;
+  open_macd: OpenMacdInfo | null;
+  oldest_seen: number;
+}
+
+export interface ResolvedAttr {
+  name: string;
+  cardinality: 'single' | 'set';
+  value_type: 'text' | 'mac' | 'ip' | 'cidr' | 'port' | 'bool';
+  allow_manual: boolean;
+  manual_only: boolean;
+  admin_only: boolean;
+  value: string | null;
+  values: string[];
+  deciding_source: string | null;
+  decided_by_step: number | null;
+  step_label: string | null;
+  silent_mode: string;
+  hold_days: number;
+  stale: boolean;
+  held: boolean;
+  fallback: FallbackInfo | null;
+  pin_source: string | null;
+  manual_value: string | null;
+  attr_protected: boolean;
+  conflict: AttrConflict | null;
+}
+
+export interface ConflictItem {
+  uid: string;
+  ci_name: string;
+  ci_type: string;
+  protected: boolean;
+  attribute: string;
+  definitive_source: string;
+  definitive_value: string;
+  differing: DifferingValue[];
+  muted: MuteInfo | null;
+  open_macd: OpenMacdInfo | null;
+  oldest_seen: number;
+  age_secs: number;
+}
+
+export interface SilentFinding {
+  kind: string;
+  source_system: string;
+  source_instance: string;
+  last_seen: number;
+  silent_secs: number;
+}
+
+export interface ConflictsResponse {
+  items: ConflictItem[];
+  total_open: number;
+  total_muted: number;
+  mute_cap: number;
+  silent_findings: SilentFinding[];
+  facets: {
+    attributes: string[];
+    ci_types: string[];
+    sources: string[];
+  };
+}
+
 export interface CiDetailResponse {
   ci: {
     uid: string;
@@ -290,6 +437,9 @@ export interface CiDetailResponse {
     model: string | null;
     state: string;
     randomised: boolean;
+    protected: boolean;
+    conflict_count: number;
+    fallback_count: number;
     created: number;
     last_window: number;
     last_seen: number | null;
@@ -297,6 +447,12 @@ export interface CiDetailResponse {
     aliases: { alias: string; at_ms: number; by_who: string; reverted: boolean }[];
     idents: { kind: string; value: string }[];
   };
+  attributes: ResolvedAttr[];
+  override_sources: string[];
+  pin_override_count: number;
+  pin_override_cap: number;
+  manual_count: number;
+  manual_cap: number;
   sources: CiSourceView[];
   diff_fields: string[];
   timeline: {
@@ -366,6 +522,8 @@ export interface SourceSummary {
   authoritative_override: boolean | null;
   identity_serials_override: boolean | null;
   locked_non_auth: boolean;
+  silent: boolean;
+  silent_secs: number | null;
 }
 
 export interface LocationMapping {
@@ -382,6 +540,7 @@ export interface LocationMapping {
 export interface SourcesResponse {
   sources: SourceSummary[];
   locations: LocationMapping[];
+  silent_findings: SilentFinding[];
 }
 
 export const DEVICE_CLASSES = [
@@ -406,6 +565,13 @@ export function when(ms: number | null | undefined): string {
 
 export function whenSec(sec: number | null | undefined): string {
   return sec ? new Date(sec * 1000).toLocaleString() : '-';
+}
+
+export function ageLabel(secs: number): string {
+  if (secs < 60) return `${Math.max(0, Math.floor(secs))}s`;
+  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h`;
+  return `${Math.floor(secs / 86400)}d`;
 }
 
 export function bytes(n: number): string {

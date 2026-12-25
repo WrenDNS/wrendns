@@ -19,6 +19,7 @@ pub(crate) fn app_with(settings: crate::config::Settings, dev: Option<&str>) -> 
     crate::api::App {
         db: Arc::new(db),
         dev_token: dev.map(Into::into),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: None,
         settings: Arc::new(settings),
