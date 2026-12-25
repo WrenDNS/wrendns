@@ -404,6 +404,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Slo => "slo",
                 ManagedKind::Probe => "probe",
                 ManagedKind::UpstreamCheck => "upstream_check",
+                ManagedKind::Edns => "edns",
                 ManagedKind::Assistant => "assistant",
                 ManagedKind::TelemetryAnomaly => "anomaly_settings",
                 ManagedKind::TelemetryQlog => "qlog_settings",
@@ -905,6 +906,7 @@ fn settings_kinds_understood(
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog

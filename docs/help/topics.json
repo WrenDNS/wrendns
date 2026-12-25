@@ -2643,6 +2643,16 @@
       "docs": "recursive-resolution-no-forwarder"
     },
     {
+      "id": "edns-options",
+      "title": "DNS cookies, padding and keepalive",
+      "term": "EDNS options (RFC 7873, RFC 7830, RFC 7828)",
+      "summary": "Three extras of modern DNS. A cookie is a short code that a device and the server repeat to each other, so an attacker who can't see their traffic can't forge an answer. Padding fills encrypted messages up to fixed sizes, so their length doesn't give the name away. Keepalive tells a device how long it may keep a connection open for its next question.",
+      "when": "Your devices or a forwarder in front of WrenDNS use plain DNS on a network you don't fully trust (cookies), or you use DoT, DoH or DoQ and want message sizes to say less (padding).",
+      "example": "dig +cookie example.com shows a COOKIE line that ends in (good) from the second query on.",
+      "caution": "All are off by default, and each works only with devices that ask for it. Padding makes encrypted messages larger. In a cluster each node makes its own cookies: a device that moves to another node gets a fresh one, and no query is refused.",
+      "docs": "dns-cookies-padding-and-keepalive"
+    },
+    {
       "id": "recursive-options",
       "title": "How a recursive upstream asks",
       "term": "QNAME minimisation, 0x20 and IPv6 (recursive upstream)",

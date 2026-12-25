@@ -142,6 +142,8 @@ const MAX_QUERIES: u32 = 96;
 const MAX_MINIMIZE: usize = 10;
 /// Servers tried for one question before giving up.
 const MAX_TRIES: usize = 4;
+/// REQ: DNS-908 — the extended RCODE of RFC 7873 §8.
+const BADCOOKIE: u16 = 23;
 /// Zones whose refused server lists are remembered (REQ: DNS-902).
 const REFUSALS_KEPT: usize = 16;
 
@@ -176,6 +178,8 @@ pub struct Settings {
     /// under a stub zone, not a CNAME target or a server-name lookup outside it (on by
     /// default; only tests whose whole fixture tree is on loopback turn it off).
     pub scope_local_to_stubs: bool,
+    /// REQ: DNS-908 — send DNS cookies to authoritative servers (off by default).
+    pub cookies: bool,
     /// REQ: DNS-903 — how long what is known of a server (its RTT, its notes) is kept after
     /// its last answer or failure (Unbound's `infra-host-ttl`, 900 s).
     pub infra_ttl: Duration,
@@ -232,6 +236,7 @@ impl Default for Settings {
             allow_local_servers: false,
             allow_private_servers: false,
             scope_local_to_stubs: true,
+            cookies: false,
             infra_ttl: Duration::from_mins(15),
             infra_probe: Duration::from_secs(10),
             infra_max_hosts: 20_000,
@@ -441,6 +446,11 @@ impl Recursor {
             dnssec_ok,
             mix_case,
             edns: !server.no_edns,
+            cookie: self.settings.cookies.then(|| {
+                let source = self.settings.source.as_ref();
+                self.caches
+                    .cookie(server.ip, source.and_then(|s| s.current().ok()))
+            }),
             tcp: server.tcp,
             source: self.settings.source.as_deref(),
             stats: &self.stats,
@@ -1226,6 +1236,23 @@ impl Recursor {
             // first leg's).
         }
         let mut parsed = res.as_ref().ok().and_then(|r| msg::parse(r));
+        // REQ: DNS-908 — the server's cookie is kept for the next question; BADCOOKIE with a new
+        // one means "ask again with this" (RFC 7873 §5.3), over TCP if that is refused too.
+        if let (Some(sent), Ok(r)) = (how.cookie, &res)
+            && let Some(got) = net::cookie_of(r)
+        {
+            self.caches.learn_cookie(ip, got);
+            if parsed.as_ref().is_some_and(|p| p.rcode == BADCOOKIE) && got != sent.as_slice() {
+                how.cookie = Some(sent.with_theirs(got.get(8..).unwrap_or_default()));
+                res = self.exchange(addr, qn, qt, how, timeout).await;
+                parsed = res.as_ref().ok().and_then(|r| msg::parse(r));
+                if !how.tcp && parsed.as_ref().is_some_and(|p| p.rcode == BADCOOKIE) {
+                    how.tcp = true;
+                    res = self.exchange(addr, qn, qt, how, timeout).await;
+                    parsed = res.as_ref().ok().and_then(|r| msg::parse(r));
+                }
+            }
+        }
         // REQ: DNS-903 — FORMERR or NOTIMP to a query with EDNS: once more without it; a
         // server that then answers is remembered as one that takes no EDNS.
         // A server seen answering EDNS is not downgraded by one FORMERR (a glitch, or a

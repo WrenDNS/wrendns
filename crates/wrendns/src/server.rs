@@ -472,6 +472,17 @@ async fn root_copy_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::R
     }
 }
 
+/// REQ: DNS-908 (T40.7) — a new cookie secret every day (RFC 9018 §5). A cookie lives an hour, so
+/// keeping the secret before is enough.
+async fn cookie_secret_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_hours(24)) => pipeline.edns.rotate(),
+            _ = stop.changed() => return,
+        }
+    }
+}
+
 fn spawn_health_checks(router: &Router) -> JoinHandle<()> {
     tokio::spawn(wrendns_upstream::active_health_checks(
         router.upstreams().to_vec(),
@@ -1132,6 +1143,7 @@ fn build_pipeline(
     p.set_dnssec(cfg);
     // REQ: OBS-019 (T11.4)
     p.set_upstream_check(cfg);
+    p.set_edns(cfg);
     p
 }
 
@@ -1941,6 +1953,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources.pipeline),
         http_stopped.clone(),
     ));
+    // REQ: DNS-908 (T40.7)
+    tokio::spawn(cookie_secret_task(
+        Arc::clone(&sources.pipeline),
+        http_stopped.clone(),
+    ));
     // REQ: FLT-010 (T7.10) — schedules: which are on, every 15 s.
     tokio::spawn(schedule_ticker(Arc::clone(&sources), http_stopped.clone()));
     // REQ: OBS-010 (T7.12)
@@ -2344,6 +2361,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_local_root(cluster, current, new),
+        crate::upgrade_gate::enforce_edns_options(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
@@ -2462,6 +2480,7 @@ async fn reload(
     // REQ: API-016 (T23.7, ADR-922) — the router poll loop reads the new list at once.
     sources.routers_changed.notify_one();
     pipeline.set_upstream_check(&new);
+    pipeline.set_edns(&new);
     let stats = listeners.stats();
     sources.udp.store(Arc::new(stats.udp));
     sources.tcp.store(Arc::new(stats.tcp));

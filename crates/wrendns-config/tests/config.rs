@@ -3848,3 +3848,21 @@ fn dns_909_local_root_is_off_and_left_out_by_default() {
     assert!(on.recursive.local_root);
     assert!(serde_json::to_string(&on).unwrap().contains("local_root"));
 }
+
+/// REQ: DNS-908, CLU-010 — cookies, padding and keepalive are off by default, and neither the
+/// section nor the upstream's field is written while off: an older cluster member refuses both.
+#[test]
+fn dns_908_edns_options_are_off_and_left_out_by_default() {
+    let text = |extra: &str| {
+        let toml = format!(
+            "[[upstream]]\nname = \"r\"\nurl = \"recursive://\"\n[upstream.recursive]\nipv6 = true\n{extra}"
+        );
+        serde_json::to_value(load_str(&toml).unwrap().config).unwrap()
+    };
+    let off = text("");
+    assert!(off.get("edns").is_none());
+    assert!(off["upstream"][0]["recursive"].get("cookies").is_none());
+    let on = text("cookies = true\n[edns]\npadding = true\n");
+    assert_eq!(on["edns"]["padding"], true);
+    assert_eq!(on["upstream"][0]["recursive"]["cookies"], true);
+}
