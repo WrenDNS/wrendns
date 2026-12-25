@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
+use wrendns_config::device_key::KeySecret;
 use wrendns_config::{BlockMode, Cidr, Config, EdeKind, GroupConfig, MatchKey};
 
 /// A client group (FLT-005).
@@ -423,12 +424,31 @@ pub fn is_router_key(s: &str) -> bool {
         .is_some_and(|b| b.eq_ignore_ascii_case(b"hostname:"))
 }
 
+/// A device key's ID, and the Unix second it ends at (0: no end).
+#[derive(Debug, Clone, Copy)]
+struct KeyRef {
+    key_id: [u8; 16],
+    until: u64,
+}
+
+impl KeyRef {
+    /// The clock is read only for a key that was rotated and is in its grace.
+    fn valid(self, now: impl FnOnce() -> u64) -> Option<[u8; 16]> {
+        (self.until == 0 || now() < self.until).then_some(self.key_id)
+    }
+}
+
 /// Every configured group and client, indexed for identification.
 #[derive(Debug, Clone)]
 pub struct ClientTable {
     groups: Vec<Group>,
     clients: Vec<Client>,
     by_id: HashMap<Box<str>, u16>,
+    /// REQ: CLD-923 (T36.8a, ADR-1177) — the DoT labels and the SHA-256 of the DoH keys of the
+    /// configured devices. Apart from each other: a label is sent in clear, so it must not open
+    /// the DoH path. A device's key IDs are in `by_id` as `key:<hex>`, which no client can send.
+    by_label: HashMap<Box<str>, KeyRef>,
+    by_doh: HashMap<[u8; 32], KeyRef>,
     by_mac: HashMap<[u8; 6], u16>,
     by_ip: HashMap<IpAddr, u16>,
     /// Most specific first.
@@ -642,6 +662,8 @@ impl ClientTable {
         let any_dns64 = groups.iter().any(|g| g.dns64.is_some());
         let mut t = Self {
             by_id: HashMap::new(),
+            by_label: HashMap::new(),
+            by_doh: HashMap::new(),
             by_mac: HashMap::new(),
             by_ip: HashMap::new(),
             cidrs: Vec::new(),
@@ -708,6 +730,7 @@ impl ClientTable {
                 }
             }
         }
+        t.index_device_keys(cfg);
         t.cidrs.sort_by_key(|(n, _)| std::cmp::Reverse(n.prefix));
         for (i, g) in groups.iter().enumerate() {
             let Ok(gi) = u16::try_from(i) else { break };
@@ -817,6 +840,60 @@ impl ClientTable {
     /// log's `hostname:` filter).
     pub fn router_name_addresses(&self, label: &str) -> Vec<IpAddr> {
         self.router_names.addresses(label)
+    }
+
+    /// REQ: CLD-923 (T36.8a) — the device keys of the devices in this table. A key whose device is
+    /// gone identifies nobody.
+    fn index_device_keys(&mut self, cfg: &Config) {
+        if cfg.device_key.is_empty() {
+            return;
+        }
+        let owners: HashMap<&str, u16> = cfg
+            .client
+            .iter()
+            .zip(0u16..)
+            .filter_map(|(c, i)| Some((c.id.as_ref()?.as_str(), i)))
+            .collect();
+        for k in &cfg.device_key {
+            let Some(&ci) = owners.get(&*k.device) else {
+                continue;
+            };
+            let r = KeyRef {
+                key_id: k.key_id,
+                until: k.until,
+            };
+            match &k.secret {
+                KeySecret::Label(l) => {
+                    self.by_label.insert(l.clone(), r);
+                }
+                KeySecret::DohSha256(h) => {
+                    self.by_doh.insert(*h, r);
+                }
+            }
+            let id = format!("key:{:032x}", u128::from_be_bytes(k.key_id));
+            self.by_id.insert(id.into(), ci);
+        }
+    }
+
+    /// REQ: CLD-923, NFR-001 — whether any device key is in force.
+    #[inline]
+    pub fn has_device_keys(&self) -> bool {
+        !(self.by_label.is_empty() && self.by_doh.is_empty())
+    }
+
+    /// REQ: CLD-923 (ADR-1177) — the key ID of a DoT label in force.
+    pub fn key_of_label(&self, label: &str, now: impl FnOnce() -> u64) -> Option<[u8; 16]> {
+        self.by_label.get(label)?.valid(now)
+    }
+
+    /// REQ: CLD-923 (ADR-1177) — whether any DoH key is in force, so whether a path is worth hashing.
+    pub fn has_doh_keys(&self) -> bool {
+        !self.by_doh.is_empty()
+    }
+
+    /// REQ: CLD-923 (ADR-1177) — the key ID of a DoH key in force, by the key's SHA-256.
+    pub fn key_of_doh(&self, sha256: &[u8; 32], now: impl FnOnce() -> u64) -> Option<[u8; 16]> {
+        self.by_doh.get(sha256)?.valid(now)
     }
 
     /// REQ: DNS-901 (T36.2) — whether a device is configured with the match key `id:<id>`

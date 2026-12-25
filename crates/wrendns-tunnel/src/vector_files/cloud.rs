@@ -32,13 +32,13 @@ const NEXT: u8 = 0x0c;
 /// The P-256 key of R2 (§14.7): well formed, and not a cluster signing key.
 const P256_SPKI: &str = "3059301306072a8648ce3d020106082a8648ce3d030107034200040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794";
 
-type Row = (&'static str, String, Value, &'static str);
+pub(super) type Row = (&'static str, String, Value, &'static str);
 
-fn row(n: &'static str, d: &str, f: Value, e: &'static str) -> Row {
+pub(super) fn row(n: &'static str, d: &str, f: Value, e: &'static str) -> Row {
     (n, d.to_owned(), f, e)
 }
 
-fn frame(
+pub(super) fn frame(
     file_name: &str,
     adr: &'static str,
     name: &'static str,
@@ -1494,7 +1494,8 @@ fn view_file() -> Value {
             with(with(with(refused.clone(), "limit", json!("lists")), "limit_value", json!(64)), "actual_value", json!(80)), "accept"),
         row("compile_failed", "The list is named in detail.",
             with(with(refused.clone(), "reason", json!("compile_failed")), "detail", json!("ads")), "accept"),
-        row("detail_257_bytes", "detail is at most 256 bytes.", with(refused.clone(), "detail", json!("a".repeat(257))), FAULT),
+        row("detail_257_bytes", "detail is at most 256 bytes.", 
+            with(with(refused.clone(), "reason", json!("view_unsupported")), "detail", json!("a".repeat(257))), FAULT),
         row("limit_without_view_limit", "limit comes only with view_limit.",
             with(with(refused, "reason", json!("view_stale")), "limit", json!("lists")), FAULT),
         row("reason_without_refusal", "A reason comes only with view_refused.", with(st.clone(), "reason", json!("view_stale")), FAULT),

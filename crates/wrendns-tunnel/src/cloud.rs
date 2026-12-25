@@ -740,8 +740,8 @@ fn key_ids(ids: &[Vec<u8>]) -> bool {
     ids.len() <= MAX_DEVICE_KEYS && ids.iter().all(|i| is_id(i, 16) && seen.insert(i))
 }
 
-/// REQ: CLD-921 to CLD-924 (Appendix A) — the field rules of a control frame of these groups. A
-/// frame of another group is not judged here. The length of a signature is left to the signed
+/// REQ: CLD-921 to CLD-924 (Appendix A) — the field rules of a control frame of these groups, and
+/// (CLD-926) of `hosted-certs-v1`. A frame of another group is not judged here. The length of a signature is left to the signed
 /// object's own answer: a signature of another length is one that fails.
 pub fn check_cloud_frame(b: &Body) -> Result<(), Fault> {
     match b {
@@ -862,6 +862,6 @@ pub fn check_cloud_frame(b: &Body) -> Result<(), Fault> {
             must(is_id(&m.request_id, 16), "request_id of CloudSyncOffResult")?;
             must(is_code(&m.result), "result of CloudSyncOffResult")
         }
-        _ => Ok(()),
+        other => crate::hosted::check_hosted_frame(other),
     }
 }

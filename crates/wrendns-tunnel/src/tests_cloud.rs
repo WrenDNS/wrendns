@@ -343,16 +343,23 @@ async fn cld_921_frames_of_a_group_not_listed_are_ignored() {
         result: "keys_recorded".into(),
         ..Default::default()
     };
+    // REQ: CLD-926 — the same for `hosted-certs-v1`.
+    let chain = crate::hosted::CertChain {
+        request_id: vec![9; 16],
+        status: crate::hosted::status::PENDING.into(),
+        ..Default::default()
+    };
     for b in [
         Body::ListBlobRequest(ask.clone()),
         Body::CloudViewStatus(status),
         Body::DeviceKeyResult(keys),
+        Body::CertChain(chain),
     ] {
         ctl.send(&frame(b)).await;
     }
     let m = &f.tunnel.status.metrics;
-    until("three frames counted as ignored", || {
-        Metrics::get(&m.frames_ignored) == 3
+    until("four frames counted as ignored", || {
+        Metrics::get(&m.frames_ignored) == 4
     })
     .await;
     assert_eq!(state(&f), State::Up);

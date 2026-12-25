@@ -65,6 +65,7 @@ pub mod client;
 pub mod cloud;
 pub mod conn;
 pub mod frame;
+pub mod hosted;
 mod pipe_body;
 pub mod proto;
 pub mod relay;

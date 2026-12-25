@@ -15,3 +15,6 @@ commit 3af44eb40f5d crates/wrendns/src/update_rollout/tests.rs: pattern #5
 commit 02c8649e801c crates/wrendns/src/companion_origins_tests.rs: pattern #5
 # Accepted by maintainer on 2026-12-23 (#438): scrubbed in 61f4f1d; tree is clean.
 commit e97d46839deb crates/wrendns/src/assistant_conversations_tests.rs: pattern #3
+# Accepted by the maintainer on 2026-12-25 (#450): scrubbed in e2508988 and 6ab03db0; the tree is clean.
+commit c26466df4e13 crates/wrendns/src/network_alerts.rs: pattern #36
+commit da43692913b4 crates/wrendns/src/routers.rs: pattern #1

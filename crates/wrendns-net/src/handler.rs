@@ -102,6 +102,20 @@ impl ClientId {
         })
     }
 
+    /// REQ: CLD-923 (T36.8a, ADR-1177) — the ID a query goes by once its device key was recognised:
+    /// `key:` and the key ID in hexadecimal. The `:` keeps it apart from everything a client can
+    /// send ([`Self::new`] refuses it), and the key itself goes no further than the check.
+    pub fn of_key(key_id: &[u8; 16]) -> Self {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut bytes = [0u8; 63];
+        bytes[..4].copy_from_slice(b"key:");
+        for (i, b) in key_id.iter().enumerate() {
+            bytes[4 + 2 * i] = HEX[usize::from(b >> 4)];
+            bytes[5 + 2 * i] = HEX[usize::from(b & 15)];
+        }
+        Self { len: 36, bytes }
+    }
+
     pub fn as_str(&self) -> &str {
         // Built from ASCII only.
         std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()

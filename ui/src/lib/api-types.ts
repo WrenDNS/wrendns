@@ -1850,6 +1850,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clients/{id}/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The keys of a device.
+         * @description CLD-923. Each key's ID, which value it is, when it was made and, after a rotation, when the old
+         *     value ends. Neither a value nor its hash is in the answer. A revoked key is not listed.
+         */
+        get: operations["list_device_keys"];
+        put?: never;
+        /**
+         * Make a DoH key or a DoT label for a device.
+         * @description CLD-923, FLT-006. The answer holds the value, 26 random characters, **once**: the node keeps the
+         *     SHA-256 of a DoH key, and no later call returns either value. The key identifies the device on a
+         *     listener that asks for a key and through the home relay, from any network. A device has at most 8
+         *     keys and a cluster 1,024. The first key waits until every cluster member's build knows device
+         *     keys. Admin only; an agent may send `dryRun: true` for a plan. Audited as `device_key.create`.
+         */
+        post: operations["create_device_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke a device key.
+         * @description CLD-923. The key is refused from the next query on, on every node that has the new configuration
+         *     version. It cannot be taken back: make a new key instead. It works while the cluster is pinned to
+         *     a version, too. Admin only, never for agents. Audited as `device_key.revoke`.
+         */
+        delete: operations["revoke_device_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clients/{id}/keys/{key_id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate a device key: make a new value, and let the old one end after a grace.
+         * @description CLD-923 (ADR-1177 point 4). Both values work until `graceSecs` is over (24 hours when absent), so
+         *     that the device can be changed in between; 0 ends the old value at once. The answer holds the new
+         *     value once. A key that is in its grace already cannot be rotated again. Admin only; an agent may
+         *     send `dryRun: true` for a plan. Audited as `device_key.rotate`.
+         */
+        post: operations["rotate_device_key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clients/{id}/policy": {
         parameters: {
             query?: never;
@@ -11314,6 +11388,82 @@ export interface components {
             suggestedGroup?: string | null;
             /** @description The MAC's registered vendor. */
             vendor?: string | null;
+        };
+        /** @description What a call did, or with `dryRun` would do. */
+        DeviceKeyChange: {
+            /** @description `false` for a dry run. */
+            applied: boolean;
+            /**
+             * Format: int64
+             * @description The configuration version after the call.
+             */
+            configVersion?: number | null;
+            /** @description The device's registry ID. */
+            id: string;
+            key?: components["schemas"]["DeviceKeyInfo"] | null;
+            /** @description What happens, in one sentence. */
+            summary: string;
+            /**
+             * @description The new key's value: 26 characters. **Shown only here**: the node keeps a DoH key's hash
+             *     alone, and no other call returns either value.
+             */
+            value?: string | null;
+        };
+        /** @description A device key as every answer but the first shows it: never its value. */
+        DeviceKeyInfo: {
+            /**
+             * Format: int64
+             * @description When it was made (Unix seconds).
+             * @example 1800000000
+             */
+            created: number;
+            /**
+             * @description The key's ID: 32 hexadecimal characters that mean nothing else.
+             * @example a0a1a2a3a4a5a6a7a8a9aaabacadaeaf
+             */
+            keyId: string;
+            transport: components["schemas"]["DeviceKeyTransport"];
+            /**
+             * Format: int64
+             * @description After a rotation: when the old value ends (Unix seconds). Absent: it has no end.
+             */
+            until?: number | null;
+        };
+        /** @description `POST /api/v1/clients/{id}/keys`. */
+        DeviceKeyInput: {
+            /** @description Say what would be made, and make nothing. The only form that an agent may send. */
+            dryRun?: boolean;
+            transport: components["schemas"]["DeviceKeyTransport"];
+        };
+        /** @description `POST /api/v1/clients/{id}/keys/{keyId}/rotate`. */
+        DeviceKeyRotateInput: {
+            /** @description Say what would be made, and make nothing. The only form that an agent may send. */
+            dryRun?: boolean;
+            /**
+             * Format: int64
+             * @description How long the old value still works, in seconds: 0 to 2592000 (30 days). Absent: 86400.
+             * @example 86400
+             */
+            graceSecs?: number | null;
+        };
+        /**
+         * @description Which of the two values a key is.
+         * @enum {string}
+         */
+        DeviceKeyTransport: "dot" | "doh";
+        /** @description The keys of one device. */
+        DeviceKeys: {
+            /**
+             * @description The device's registry ID.
+             * @example dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60
+             */
+            id: string;
+            keys: components["schemas"]["DeviceKeyInfo"][];
+            /**
+             * Format: int32
+             * @description The most keys that a device may have.
+             */
+            max: number;
         };
         /** @description REQ: OBS-034 — one device's window as lanes and events. */
         DeviceTimeline: {
@@ -23958,6 +24108,200 @@ export interface operations {
             };
             /** @description No named device by that name, and not an address. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_device_keys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The device's keys in force. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeys"];
+                };
+            };
+            /** @description No configured device has this registry ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_device_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceKeyInput"];
+            };
+        };
+        responses: {
+            /** @description The key with its value, or the plan of a dry run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeyChange"];
+                };
+            };
+            /** @description Only an admin can make a key (an agent gets a plan with `dryRun`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No configured device has this registry ID. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The device or the cluster has its most keys, or `upgrade_required`: a member's build does not know device keys. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_device_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+                /** @description The key's ID. */
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key that was revoked. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeyChange"];
+                };
+            };
+            /** @description Only an admin can revoke a key. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such device, or no such key in force. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rotate_device_key: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's registry ID (`ci_…` or `dev_…`). */
+                id: string;
+                /** @description The key's ID. */
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceKeyRotateInput"];
+            };
+        };
+        responses: {
+            /** @description The new key with its value, or the plan of a dry run. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceKeyChange"];
+                };
+            };
+            /** @description A grace of more than 30 days. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Only an admin can rotate a key (an agent gets a plan with `dryRun`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such device, or no such key in force. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The key is in its grace already, or the device or the cluster has its most keys. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
