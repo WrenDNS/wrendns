@@ -258,7 +258,7 @@ Nothing leaves the node to a public DNS host unless an operator configured that 
 
 **Publishing a chosen local name publicly** (#110's third use) is a separate opt-in per name, off by default, admin only, audited, with dry run, built after dynamic DNS (DSC-917, T36.10f). A publicly published local name may not point at a private, CGNAT, link-local or reserved address (decision 8): the same ranges dynamic DNS refuses (§4.6), checked when the name is saved and again before every write, with the reason shown.
 
-> **Built 2026-12-25 as ADR-1231 (Proposed) says:** the `[[public_name]]` table, for configured devices and records only, with what an admin confirmed kept in the entry.
+> **Built 2026-12-25 as ADR-1231 says:** the `[[public_name]]` table, for configured devices and records only, with what an admin confirmed kept in the entry.
 
 ## 6. API, MCP and UI
 
