@@ -651,6 +651,17 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async { device_link::api::Addresses::default() })
     }
 
+    /// REQ: API-908 (T42.5) - the keys of this node's API certificate. Blocking.
+    fn api_key(&self) -> Result<device_link::keys::ApiKey, Problem> {
+        Err(Problem::not_found("this node has no API certificate"))
+    }
+
+    /// REQ: API-908 (T42.5) - changes them; the pins it was about. Blocking.
+    fn api_key_change(&self, op: device_link::keys::ApiKeyOp) -> Result<Vec<String>, Problem> {
+        let _ = op;
+        Err(Problem::not_found("this node has no API certificate"))
+    }
+
     /// REQ: API-908 (T42.5) - what the cluster knows of the device with the registry ID `device`, whose linked
     /// computer calls from `from`.
     fn device_link_self(
@@ -2765,6 +2776,68 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 Arc::clone(&backend),
                 Arc::clone(&auth),
             ))
+            // REQ: API-908 (T42.5) - the keys of the API certificate: admin only, changes with a session.
+            .merge(
+                device_link::keys::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
+            // REQ: DSC-903 (T31.2) — link, unlink, merge and split: operators (no agent scope, T31.5).
+            .merge(
+                cmdb_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-918 (T31.9b, ADR-1118) — the observation feed: operators (agents: `cmdb:observe`,
+            // in no default or wildcard grant).
+            .merge(
+                observations_api::routes(Arc::clone(&backend))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-918 (T31.9c, ADR-1118 point 10) — the CMDB export for the companion's import:
+            // an admin, or a token holding `ops:cmdb_export` (checked in the handler).
+            .merge(
+                cmdb_api::export_routes(Arc::clone(&backend))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DSC-004 (T25.6, ADR-1002) — the SNMP test sends packets to a device: admin (agents:
+            // ops:discovery_test).
+            .merge(
+                discovery_api::routes(Arc::clone(&backend), Arc::clone(&auth)).route_layer(
+                    from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    ),
+                ),
+            )
+            // REQ: FLT-004 (T24.28) — turning the lists a prune plan names off needs operator, and a
+            // person: agent tokens only read the plan.
+            .merge(
+                lists_overlap::write_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: DNS-006 (T6.13) — flushing the cache needs operator (agents: ops:cache).
+            .merge(
+                cache_api::flush_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: AGT-007 (T7.1) — operators approve or reject agents' plans.
+            .merge(
+                plans::decide_routes(Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: OBS-014 — acknowledging anomalies needs operator (agents: ops:anomalies).
+            .merge(
+                anomaly_api::routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn(auth::routes::require_operator)),
+            )
+            // REQ: OBS-033 — change markers: viewers read, operators add notes (agents:
+            // ops:annotate).
+            .merge(annotations_api::routes(
+                Arc::clone(&backend),
+                Arc::clone(&auth),
+            ))
             // REQ: FLT-009 (T7.1) — pausing blocking needs operator (agents: ops:pause).
             .merge(
                 blocking_api::write_routes(Arc::clone(&backend), Arc::clone(&auth))
@@ -3073,7 +3146,7 @@ async fn fallback(
         device_link::api::list_device_links, device_link::api::create_device_link, device_link::api::patch_device_answers,
         device_link::api::patch_device_link, device_link::api::confirm_device_link, device_link::api::remove_device_link,
         device_link::api::revoke_device_link, device_link::api::clear_device_link_installs, device_link::api::settle_device_link_conflict,
-        device_link::api::exchange_link_code, device_link::api::read_self, device_link::api::unlink_self,
+        device_link::api::exchange_link_code, device_link::api::read_self, device_link::api::unlink_self, device_link::keys::get_api_key, device_link::keys::make_next_api_key, device_link::keys::cancel_next_api_key, device_link::keys::announce_api_keys, device_link::keys::dismiss_api_key_warning,
         local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_v6_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_edns_settings, config_api::delete_edns_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
@@ -3109,7 +3182,7 @@ async fn fallback(
         device_link::api::DeviceLinkSource, device_link::api::DeviceLinkClaims, device_link::api::DeviceLinkMatcher, device_link::api::DeviceLinkConflict,
         device_link::api::DeviceLinkInput, device_link::api::NewDeviceLink, device_link::api::DeviceAnswersInput, device_link::api::DeviceLinkPatch,
         device_link::api::DeviceLinkConfirm, device_link::api::DeviceLinkConflictInput, device_link::api::LinkExchange, device_link::api::LinkExchangeOs,
-        device_link::api::LinkToken, device_link::api::SelfLink, device_link::api::SelfDeviceName, device_link::api::SelfState, device_link::api::SelfDevice, device_link::api::SelfAttribution, device_link::api::SelfUsage, device_link::api::SelfRead,
+        device_link::api::LinkToken, device_link::api::SelfLink, device_link::api::SelfDeviceName, device_link::api::SelfState, device_link::api::SelfDevice, device_link::api::SelfAttribution, device_link::api::SelfUsage, device_link::api::SelfRead, device_link::keys::ApiKey, device_link::keys::ApiKeyNext, device_link::keys::ApiKeyAnnounced, device_link::keys::ApiKeyUnannounced, device_link::keys::ApiKeyAnnounce,
         cmdb_hint_api::CmdbHintInput, cmdb_hint_api::CmdbHintInfo, cmdb_hint_api::CmdbHintChange,
         model::CompanionAlertRequest, model::CompanionAlertReply, model::CompanionAlertsClosed,
         Hour, model::TopHour, LatencyBy, NameMatch, auth::Role, auth::Scope, auth::routes::Me,

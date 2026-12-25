@@ -1062,6 +1062,15 @@ keepalive = false   # tell TCP and DoT clients the idle timeout (RFC 7828)
 - **Cookies towards authoritative servers** are a switch of their own: `cookies = true` under `[upstream.recursive]`, or **Send DNS cookies to servers** on a `recursive://` upstream. A reply that carries another cookie is dropped, and a server that insists on cookies (BADCOOKIE) is asked again with the one it gave. Servers without cookies are asked as before.
 - **In a cluster** the settings are shared, and wait until every node runs a build that knows them.
 
+#### The key that linked computers know
+A linked computer recognises each node by the key of its API certificate. The link string and every answer to the computer carry these keys as pins (`sha256/…`).
+
+- **The node's own certificate** (`tls = { self_signed = true }`): the key stays the same when the certificate is made again. Its files are `api-tls/key.pem` and `api-tls/cert.pem` in the data directory. If you delete `key.pem`, the node makes a new key and every linked computer loses this node.
+- **To change that key:** **Settings → System → Key for linked computers → Change the key**. The node makes the new key and announces it at once. It changes to it by itself when linked computers could read the new pin for 30 days. A computer that does not connect in that time needs a new link.
+- **Your own certificate** (`tls = { cert = "…", key = "…" }`): announce its key on the same card 30 days before you install it (paste the certificate or its pin), and keep the key when you renew the certificate. Linked computers then follow. If you don't announce it, they check the certificate by its chain, which works only for computers that were linked while it was in use and that trust its issuer.
+- If a key comes into use that was not announced, the card and the log warn. Put the earlier certificate back and announce the new key, or make new links.
+- Each node has its own key and its own card. Only an admin's signed-in session on the local network can change this. Over the API: `GET /api/v1/api-key`, `POST` and `DELETE /api/v1/api-key/next`, `PUT /api/v1/api-key/announced`, `DELETE /api/v1/api-key/unannounced`. The audit log has `api_key.next.create`, `.cancel`, `api_key.announce` and `api_key.warning.dismiss`.
+
 ## Encrypted upstreams
 ```toml
 [[upstream]]

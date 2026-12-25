@@ -6918,6 +6918,18 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::device_links::addresses(&src).await })
     }
 
+    fn api_key(&self) -> Result<wrendns_api::device_link::keys::ApiKey, Problem> {
+        let node = crate::device_links::this_node(&self.src);
+        crate::api_pins::status(&self.src.config.load(), node)
+    }
+
+    fn api_key_change(
+        &self,
+        op: wrendns_api::device_link::keys::ApiKeyOp,
+    ) -> Result<Vec<String>, Problem> {
+        crate::api_pins::change(&self.src.config.load(), op, wrendns_verdict::unix_now())
+    }
+
     fn device_link_self(
         &self,
         device: String,

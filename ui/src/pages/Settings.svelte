@@ -14,6 +14,7 @@
   import WallDisplays from '../lib/components/WallDisplays.svelte';
   // REQ: API-004 (T36.3) — custom RBAC roles editor (admins).
   import RolesEditor from '../lib/components/RolesEditor.svelte';
+  import ApiKeyCard from '../lib/components/ApiKeyCard.svelte';
   import BackupCard from '../lib/components/BackupCard.svelte';
   // REQ: OPS-011, OPS-012 (T27.11) — this node's support-log and update switches (admins).
   import NodeSwitches from '../lib/components/NodeSwitches.svelte';
@@ -1209,6 +1210,8 @@
       <WebApi web={info?.api} probes={probes ?? []} onChanged={() => api.info().then((i) => (info = i)).catch(() => {})} />
     {/if}
     {#if can('admin')}
+      <!-- REQ: API-908 (T42.5) — the key linked computers know this node by. -->
+      <ApiKeyCard />
       <!-- REQ: API-902 (T27.13, ADR-956) - the guarded settings' state, the restart, and the recovery steps. -->
       <GuardedCard />
       <!-- REQ: API-007 (T6.7, T23.9) -->
