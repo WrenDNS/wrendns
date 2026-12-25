@@ -879,6 +879,8 @@ export const api = {
   cloudStatus: () => get<S['CloudStatus']>('/cloud/status'),
   cloudLinkStart: (b: S['CloudLinkStartRequest'] = {}) => post<S['CloudLinkStartResponse']>('/cloud/link/start', b),
   cloudLinkPoll: (attemptId: string) => get<S['CloudLinkPollResponse']>(`/cloud/link/poll/${enc(attemptId)}`),
+  cloudCtWatch: () => get<S['CloudCtWatch']>('/cloud/ct-watch'),
+  cloudCtAck: (ids: string[]) => post<S['CloudCtWatch']>('/cloud/ct-watch/ack', { ids }),
   cloudHostedDevices: () => get<S['CloudHostedDevices']>('/cloud/hosted-devices'),
   cloudUnlink: (b: S['CloudActionRequest'] = {}) => post<S['CloudUnlinkResponse']>('/cloud/unlink', b),
   cloudNewKey: (b: S['CloudActionRequest'] = {}) => post<S['CloudNewKeyResponse']>('/cloud/key/new', b),

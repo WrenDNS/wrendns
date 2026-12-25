@@ -254,8 +254,9 @@ fn note_present(data_dir: &Path, now: u64) {
     }
 }
 
-/// Asks every member that can be reached for its records, and keeps them.
-pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
+/// Asks every member that can be reached for its records, and keeps them. Returns the members whose newest
+/// keys are not known now, by their names.
+pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) -> Vec<String> {
     let primary = cluster.reachable_primary();
     let mut told = Vec::new();
     for peer in cluster.reachable_peers() {
@@ -269,6 +270,14 @@ pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
         let dir = Path::new(dir.as_str());
         note_present(dir, now);
         let present = present(&cluster);
+        let me = &cluster.identity.meta.node_id;
+        let members = cluster.members();
+        let away = (present.iter())
+            .filter(|id| *id != me && !told.iter().any(|(_, peer, _)| peer == *id))
+            // Resolver pods and witnesses ask for no certificate.
+            .filter(|id| super::sync::is_full_member(&cluster, id))
+            .map(|id| crate::federated::label_in(&members, id))
+            .collect();
         let new: Vec<_> = told
             .into_iter()
             .flat_map(|(is_primary, peer, rows)| admissible(rows, &peer, is_primary, &present))
@@ -293,8 +302,9 @@ pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
         if let Err(e) = kept {
             warn!("the certificates of the other members can't be written down: {e}");
         }
+        away
     });
-    let _ = done.await;
+    done.await.unwrap_or_default()
 }
 
 /// Gathers every 10 minutes until `stop`, on a node of a cluster.

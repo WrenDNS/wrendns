@@ -1048,6 +1048,7 @@ pub(crate) async fn update_hosted_settings(
     responses(
         (status = 200, body = HostedAuthState, description = "CT alert acknowledged; relayed sign-in re-enabled."),
         (status = 403, body = Problem, description = "Requires a LAN interactive admin session."),
+        (status = 409, body = Problem, description = "The certificate watch raised it: acknowledge the certificate itself."),
     )
 )]
 pub(crate) async fn ack_ct_alert(
@@ -1078,6 +1079,21 @@ pub(crate) async fn ack_ct_alert(
     let (ip, why) = (remote(&auth, &req_ext, &headers), reason(&headers));
     blocking(move || {
         let ts = now();
+        // REQ: CLD-929 (ADR-1183 point 9) — an alarm of the certificate watch ends with the certificate it
+        // is about; ended here it would come back within a minute.
+        let alert = auth.hosted_settings()?;
+        if alert.ct_alert_active
+            && (alert.ct_alert_reason)
+                .is_some_and(|r| r.starts_with(crate::cloud_api::CT_WATCH_ALARM))
+        {
+            return Err(Problem::new(
+                Code::Conflict,
+                "this alert is about a certificate that the watch found",
+            )
+            .hint(
+                "Acknowledge the certificate itself: Settings → WrenDNS Cloud → Certificate watch.",
+            ));
+        }
         auth.state().ack_ct_alert(&p.username, ts).map_err(db)?;
         auth.record(
             &auth.actor(&p, ip, why),

@@ -8441,6 +8441,21 @@ The other half is there: `raise_ct_alert` blocks relayed sign-in and ends relaye
     - ~~**(b) Without an account, on by default** for a linked cluster, only if the operator agrees to it.~~ Dropped by the owner.
 12. **The clock.** Dates come from the certificates and from the node's clock. A clock that is set back makes certificates live longer in the list, and never hides one.
 
+**What holds until the signed log exists** (built 2026-12-25; points 1 to 4 and the log's rows of point 6 are not). The home cannot tell the cloud resolver's own certificate from another one for the DNS site, so a certificate that is for the DNS site only and has no known key does **not** block remote sign-in. It is not silent either: health and an event name its SHA-256, its names and its dates until an admin on the local network acknowledges exactly that one.
+- **While this home sends its policy to the cloud resolver,** one such certificate is to be expected: a warning that says so.
+- **While it does not,** nobody should have ordered one: severe health, and the text says that whoever has its key can pose as this home's DNS site until it ends.
+
+The alarm that blocks stays for a UI name, for `*.<suffix>` and for every certificate that is good for names that are not this home's. **To do with the log (the cloud part, CLD-928):** the last row of point 6 takes its place again, so that a certificate for the DNS site that the log does not explain is an alarm that blocks, whether the resolver is used or not. The policy sync is not in the node yet either; until it is, every home counts as not using the resolver (`policy_sync_on` in `ct_watch.rs`).
+
+**Changed while building:**
+- The key is the stored secret `cloud.ct_search_key`: entered, replaced and cleared like any other, encrypted, replicated, never shown, refused through the relay and to agents. Only the watch can read it. **The key is the switch,** so there is no `[cloud] ct_watch` setting and no gated feature.
+- The first question goes out when the key is entered and not at a random minute, since each home's key comes at a time of its own; after a restart the hour goes on.
+- A round reads at most 4 pages of each name, so at most 8 questions an hour, and goes on in the next hour where it stopped. An answer with a certificate that cannot be read counts as a failure and passes nothing over.
+- `ct_watch_off` is a note in the health report that leaves the level as it is, because nothing is on by default.
+- Every member copies the watch from the primary once a minute, so an alarm and its acknowledgement reach all of them within about two minutes.
+- The acknowledgement of T36.6, which names no certificate, is refused for an alarm of the watch (`409`): it would come back a minute later.
+- An acknowledgement holds up to the level that it was given at. A certificate whose level rises needs a new one.
+
 **What it does not do.** It notices, it does not prevent: a certificate shows up in the search within minutes to a day, plus up to an hour. A home that uses the cloud resolver cannot tell the resolver's own certificate from a second one that a cloud that turned bad logs as the resolver's; that cloud reads the roaming queries anyway, and gains the ones at home. The watch sees only what CT sees, and trusts one operator to show it.
 
 **Consequences.** Certificates that a home did not ask for become visible to it within about a day. The cloud gets one more key and signs about once a day for each home. The API and MCP show the list, and the acknowledgement stays with a LAN admin. The web UI's size budget has room for a small panel: the list with each end date, the acknowledgement, the setting and the API key. The pull request that adds it reports its bytes.
