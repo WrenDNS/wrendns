@@ -105,6 +105,8 @@ pub struct Config {
     pub max_disk_mib: u64,
     /// The development-only sign-in: a bearer token that signs in as an admin. Debug builds only.
     pub dev_token: Option<String>,
+    /// The development-only sign-in for Operator role testing (debug + `dev-signin` builds only).
+    pub dev_operator_token: Option<String>,
     /// REQ: DSC-920 (T31.11b review, item 1) - start pulling without the first start's import of
     /// the node's CMDB (`--skip-node-import`, `WRENDNS_CMDB_SKIP_NODE_IMPORT=1`); the choice is
     /// recorded, as `wrendns-cmdb skip-node-import` records it.
@@ -127,6 +129,10 @@ impl std::fmt::Debug for Config {
             .field("node_token", &self.node_token.as_ref().map(|_| "set"))
             .field("node_token_state", &self.node_token_state)
             .field("dev_token", &self.dev_token.as_ref().map(|_| "set"))
+            .field(
+                "dev_operator_token",
+                &self.dev_operator_token.as_ref().map(|_| "set"),
+            )
             .field("skip_node_import", &self.skip_node_import)
             .field("tls_cert", &self.tls_cert)
             .field("transport", &self.transport)
@@ -183,7 +189,11 @@ impl Config {
             .transpose()?
             .unwrap_or(DEFAULT_MAX_DISK_MIB);
         let dev_token = flag("--dev-token", "WRENDNS_CMDB_DEV_TOKEN").filter(|t| !t.is_empty());
-        if dev_token.is_some() && !dev_signin_allowed(release_build) {
+        let dev_operator_token = flag("--dev-operator-token", "WRENDNS_CMDB_DEV_OPERATOR_TOKEN")
+            .filter(|t| !t.is_empty());
+        if (dev_token.is_some() || dev_operator_token.is_some())
+            && !dev_signin_allowed(release_build)
+        {
             return Err(
                 "the development-only sign-in is only in a debug build made with `--features dev-signin`; the sign-in through the node follows ADR-1121"
                     .into(),
@@ -193,6 +203,11 @@ impl Config {
             && t.len() < 16
         {
             return Err("the development token is at least 16 characters".into());
+        }
+        if let Some(t) = &dev_operator_token
+            && t.len() < 16
+        {
+            return Err("the development operator token is at least 16 characters".into());
         }
         let skip_node_import = switch(
             args,
@@ -216,6 +231,7 @@ impl Config {
             node_ca: flag("--node-ca", "WRENDNS_CMDB_NODE_CA").map(PathBuf::from),
             max_disk_mib,
             dev_token,
+            dev_operator_token,
             skip_node_import,
             tls_cert: https.cert,
             tls_key: https.key,

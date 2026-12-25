@@ -72,6 +72,7 @@ fn input(i: &Identity) -> LinkRequestInput {
         node_version: "1.0.0".into(),
         cluster_id: "0123456789abcdef".into(),
         cluster_name: "home".into(),
+        signing_spki: None,
         node_id: NODE_ID.into(),
         node_name: "pi-a".into(),
         csr: i.csr(NODE_ID).unwrap(),
@@ -94,6 +95,7 @@ fn ctx<'a>(spki: &'a [u8], full: &'a [String], now: u64) -> SuccessContext<'a> {
         full_members: full,
         now,
         requested: requested(),
+        signing_spki: None,
     }
 }
 
@@ -853,6 +855,7 @@ fn cld_902_sixteen_requested_nodes_get_sixteen_members_in_request_order() {
         node_version: "1.0.0".into(),
         cluster_id: "0123456789abcdef".into(),
         cluster_name: "home".into(),
+        signing_spki: None,
         node_id: NODE_ID.into(),
         node_name: "pi-a".into(),
         csr: Vec::new(),
@@ -879,6 +882,7 @@ fn cld_902_sixteen_requested_nodes_get_sixteen_members_in_request_order() {
     let full: Vec<String> = Vec::new();
     let c = SuccessContext {
         requested: &requested,
+        signing_spki: None,
         ..ctx(&spki, &full, NOW)
     };
     let body = l3_with(|v| v["members"] = json!(answer));
@@ -1074,6 +1078,7 @@ mod portal_exchange_tests {
             node_version: "1.0.0".into(),
             cluster_id: "0123456789abcdef".into(),
             cluster_name: "home".into(),
+            signing_spki: None,
             node_id: NODE_ID.into(),
             node_name: "pi-a".into(),
             csr: unhex(CSR_HEX),
@@ -1548,4 +1553,46 @@ mod portal_exchange_tests {
         );
         assert_eq!(err.to_string(), "unknown (slug_held)");
     }
+}
+
+// REQ: CLD-921 (spec/14 §4.4, §4.6; T36.16a AC 1) — the request carries the cluster signing key when
+// the node has it, and the answer pins that key only by saying so.
+#[test]
+fn cld_921_the_link_request_carries_the_signing_key_and_the_answer_may_pin_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let i = identity_with_seed(tmp.path(), 4);
+    let mut inp = input(&i);
+    let v: Value = serde_json::from_slice(&build_link_request(&inp).unwrap()).unwrap();
+    assert!(v["cluster"].get("signing_spki").is_none());
+    let key = unhex(SPKI_05);
+    inp.signing_spki = Some(key.clone());
+    let v: Value = serde_json::from_slice(&build_link_request(&inp).unwrap()).unwrap();
+    let want = base64::engine::general_purpose::STANDARD.encode(&key);
+    assert_eq!(v["cluster"]["signing_spki"], Value::String(want));
+
+    let (spki, full) = (unhex(SPKI_04), members());
+    let pinned = |answer: Option<Value>, sent: Option<&[u8]>| {
+        let body = l3_with(|b| {
+            if let Some(a) = answer {
+                b["signing_key_pinned"] = a;
+            }
+        });
+        let c = SuccessContext {
+            signing_spki: sent,
+            ..ctx(&spki, &full, NOW)
+        };
+        parse_success(&body, &c).map(|s| s.signing_key_pinned)
+    };
+    // A portal from before the field links as before.
+    assert_eq!(pinned(None, Some(&key)).unwrap(), None);
+    assert_eq!(pinned(Some(Value::Bool(false)), Some(&key)).unwrap(), None);
+    assert_eq!(
+        pinned(Some(Value::Bool(true)), Some(&key)).unwrap(),
+        Some(super::identity::Fingerprint::of_spki(&key))
+    );
+    assert_eq!(pinned(Some(Value::Bool(true)), None).unwrap(), None);
+    assert!(matches!(
+        pinned(Some(Value::String("yes".into())), Some(&key)),
+        Err(LinkError::Malformed(_))
+    ));
 }

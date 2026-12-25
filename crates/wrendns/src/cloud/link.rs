@@ -18,10 +18,12 @@ use wrendns_tunnel::tls::{CaKey, PinSet};
 use zeroize::Zeroizing;
 
 use super::binding::{
-    BUILTIN_PORTAL_BASE, BindingFile, BindingStore, CloudState, LinkBinding, hex_id, https_url,
-    portal_base_ok,
+    BUILTIN_PORTAL_BASE, BindingFile, BindingStore, CloudState, ClusterKeyState, LinkBinding,
+    hex_id, https_url, portal_base_ok,
 };
-use super::identity::{CertRefusal, Clock, Identity, IdentityError, Validity, check_chain};
+use super::identity::{
+    CertRefusal, Clock, Fingerprint, Identity, IdentityError, Validity, check_chain,
+};
 use super::requests::Requests;
 use super::sync::{self, CommitMeta};
 use crate::http::Sources;
@@ -58,6 +60,9 @@ pub(crate) struct LinkRequestInput {
     pub node_version: String,
     pub cluster_id: String,
     pub cluster_name: String,
+    /// REQ: CLD-921 (spec/14 §4.4, §4.6) — the cluster signing key's public half (DER
+    /// `SubjectPublicKeyInfo`); left out when this node cannot read it.
+    pub signing_spki: Option<Vec<u8>>,
     pub node_id: String,
     pub node_name: String,
     /// The DER PKCS#10 request, signed by the linking node's cloud key.
@@ -106,6 +111,8 @@ impl std::error::Error for LinkRequestError {}
 struct ClusterJson<'a> {
     id: &'a str,
     name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signing_spki: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -183,6 +190,7 @@ pub(crate) fn build_link_request(input: &LinkRequestInput) -> Result<Vec<u8>, Li
         cluster: ClusterJson {
             id: &input.cluster_id,
             name: &input.cluster_name,
+            signing_spki: input.signing_spki.as_ref().map(|k| b64().encode(k)),
         },
         node: NodeJson {
             id: &input.node_id,
@@ -275,6 +283,9 @@ pub(crate) struct LinkSuccess {
     /// Entries whose node ID the request did not name (or named twice): "ignored, shown and
     /// audited, and the attempt goes on" (ADR-1120 point 14).
     pub ignored_members: Vec<String>,
+    /// REQ: CLD-921 (spec/14 §4.4, §4.6) — the cluster signing key that the portal says it pinned
+    /// at this linking: the one that the request carried.
+    pub signing_key_pinned: Option<Fingerprint>,
 }
 
 /// What the node knows when it reads the answer.
@@ -291,6 +302,8 @@ pub(crate) struct SuccessContext<'a> {
     /// The node IDs the request named: the linking node, then each listed member, in the request's
     /// order (at most 16).
     pub requested: &'a [String],
+    /// The cluster signing key that the request carried.
+    pub signing_spki: Option<&'a [u8]>,
 }
 
 /// Why a success answer is refused, with the code of spec/14 §11.
@@ -360,6 +373,8 @@ struct SuccessBody {
     certificate_chain: Vec<String>,
     needs_new_key: Vec<String>,
     members: Vec<MemberBody>,
+    #[serde(default)]
+    signing_key_pinned: Option<bool>,
 }
 
 /// Parses and checks a success answer (HTTP 200) with the six checks "in this order; the first
@@ -472,6 +487,10 @@ pub(crate) fn parse_success(
         ignored_needs_new_key,
         members,
         ignored_members,
+        signing_key_pinned: ctx
+            .signing_spki
+            .filter(|_| b.signing_key_pinned == Some(true))
+            .map(Fingerprint::of_spki),
     })
 }
 
@@ -1287,6 +1306,7 @@ impl PortalClient {
                         full_members,
                         now: clock.now_unix(),
                         requested: &requested_ids,
+                        signing_spki: request_input.signing_spki.as_deref(),
                     };
                     return Ok(parse_success(&bytes, &ctx)?);
                 }
@@ -1431,6 +1451,7 @@ impl PortalClient {
                         full_members,
                         now: clock.now_unix(),
                         requested: &requested_ids,
+                        signing_spki: request_input.signing_spki.as_deref(),
                     };
                     return Ok(parse_success(&bytes, &ctx)?);
                 }
@@ -1501,6 +1522,13 @@ fn build_cloud_state(
         names_seq: 0,
         names_result: None,
         unlink: None,
+        // REQ: CLD-921 (spec/14 §4.6) — a new link starts a new chain: statements name the tenant
+        // that they were made for.
+        key_statements: Vec::new(),
+        cluster_key: success.signing_key_pinned.map(|f| ClusterKeyState {
+            result: super::cluster_key::KEY_PINNED.to_owned(),
+            pinned: Some(f.to_hex()),
+        }),
     }
 }
 

@@ -8295,6 +8295,9 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 3. **A rotation** is proved by a statement that both keys sign, made in the phase in which the primary holds both. Statements are chained by the old key's hash, so no counter can go backwards after a restore.
 4. **Linking again starts a new chain,** and no chain leads back to a replaced key. A replaced key that comes without a chain, as after a restore, waits for a tenant admin, who is told when it was replaced.
 5. **No chain, no move:** a lost key, or a restore from before a rotation, needs the tenant admin's confirmation again.
+6. **A new key is told once it signs** (added 2026-12-25 with T36.16a). The statement is made and kept as soon as the primary holds both keys, so a member promoted during the rotation has it. It goes out after the switch, because a pin that moved earlier would refuse a view that the old key signs.
+7. **The key is sent also while sync is off** (added 2026-12-25 with T36.16a). It is a public key; the linking request already carries it, and with the pin in place, turning sync on needs no further confirmation in the portal. "Nothing leaves the node while sync is off" (T36.16b) is about the view, the lists, the events and the DoH key IDs. The page must not say that nothing at all is sent while sync is off: it names the public key in one short sentence.
+8. **A statement that cannot be written never holds a rotation** (added 2026-12-25 with T36.16a). The primary logs it, tries again while it holds both keys, and after that a tenant admin confirms the key as a first one.
 
 **Consequences.** Linking stays one step for a new cluster. An already linked cluster needs one confirmation before sync works. Rejected: signing the new key with the primary's cloud key (a stolen cloud key would then decide the policy), and pinning on first use without a confirmation.
 
@@ -8411,6 +8414,22 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 **Alternatives rejected.** Keeping 560 KiB and trimming existing UI first: the savings measured in `docs/design/ui-bundle-audit.md` are a few KiB each and not certain, and the next feature would use them up. Settings without a screen: API-901 does not allow it.
 
 **Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 600. The raise adds no code, so the UI and the image are the same size as before. The image gate (25 MiB per architecture, ADR-916) is unaffected: if all 40 KiB is used, that is under 0.2 % of it.
+
+## ADR-1181 — T31.14 CMDB definitive sources, precedence, silence, conflicts, and RBAC test seam (Proposed 2026-12-25; DSC-904; M31, T31.14; ADR-1004 §§5–6, ADR-1118)
+
+**Context.** `T31.14` implements `T31.3` steps 1–5 & 7 and ACs 1–9 & 11 inside `wrendns-cmdb` and `ui/src/cmdb/` (with step 6 / AC 10 conditional on `T25.18`, which is not built yet). Six implementation details were not fixed verbatim by `ADR-1004` or `docs/design/cmdb.md`; this record documents the conservative choices for owner confirmation.
+
+**Decision (Proposed).**
+1. **Per-pin `accepted_values` for conflict Accept.** `ci_attr_pin` stores `accepted_values` (JSON array of normalised strings observed when an operator clicked **Accept**). When that Step 1 pin wins, differing fresh values already in `accepted_values` do not re-open the conflict, avoiding wasting a `conflict_mute` slot while still alerting if a source later reports a brand-new value.
+2. **Conflict mute cap (`1,024`) defaults to `409` with opt-in `evict_oldest`.** `POST /api/v1/conflicts/{uid}/{attribute}/keep` prunes expired mutes first, refuses a new mute past `1,024` active mutes with `409 Conflict` naming the cap (`ADR-1004` §6), and supports `evict_oldest: true` to evict the oldest row (`ORDER BY created_at ASC, id ASC`) explicitly (`ADR-924` / `T31.3` AC 9).
+3. **Conflict-raised MACD staging table.** Because `T31.15` (full MACD lifecycle) lands after `T31.14`, **Raise a MACD** writes to an authored `conflict_macd_request` table (deduplicated per open `(uid, attribute)`) and records a `conflict_macd` decision row so `T31.15` can promote or display them cleanly without losing user intent.
+4. **Development operator token behind `dev-signin`.** `Config` adds optional `dev_operator_token` (`--dev-operator-token` / `WRENDNS_CMDB_DEV_OPERATOR_TOKEN`, min 16 chars), gated by the exact same `dev_signin_allowed(release_build)` refusal as `dev_token`, so Playwright tests can verify Operator UI hiding and `403` refusals on `protected` and `PUT /api/v1/precedence` against the real binary with zero release-build exposure.
+5. **Conditional `T25.18` mirror deferral.** `T25.18` (`[[group_link]]`) is not built yet, so per `ADR-1118` note (f) `T31.14` closes without step 6 / AC 10 while implementing `member_of` as a `set` union that never conflicts. Whichever of `T31.14` and `T25.18` lands second adds the read-only mirror line.
+6. **Backward-compatible backup `CORE_AUTHORED`.** Migration `#4` adds `precedence`, `ci_attr_pin`, `ci_manual_attr`, `ci_override`, `conflict_mute`, and `conflict_macd_request` to `AUTHORED` and `WIPE`, while `backup::parse()` requires only `CORE_AUTHORED` (`decision`, `ci_alias`, `xwalk`, `site_xwalk`) so older schema v1–v3 backups remain restorable.
+
+**Consequences.** Zero new runtime crates, zero node or hot-path changes, zero `ui/dist` changes, full ADR-910 default parity for `device.name` and `interface.addresses`, and deterministic five-step resolution, silence fallback/hold, conflict workflows, and admin-only `protected` and precedence enforcement.
+
+REQ: DSC-904, ADR-1004, ADR-1118.
 
 ## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 

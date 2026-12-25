@@ -76,6 +76,26 @@ pub fn router() -> Router<App> {
             put(put_location).delete(delete_location),
         )
         .route("/api/v1/settings", get(get_settings).put(put_settings))
+        .route("/api/v1/catalog", get(get_catalog))
+        .route(
+            "/api/v1/precedence",
+            get(get_precedence).put(put_precedence),
+        )
+        .route("/api/v1/cis/{uid}/attributes/{name}", put(put_ci_attribute))
+        .route("/api/v1/cis/{uid}/override", put(put_ci_override))
+        .route("/api/v1/conflicts", get(get_conflicts))
+        .route(
+            "/api/v1/conflicts/{uid}/{attribute}/accept",
+            post(post_conflict_accept),
+        )
+        .route(
+            "/api/v1/conflicts/{uid}/{attribute}/keep",
+            post(post_conflict_keep).delete(delete_conflict_keep),
+        )
+        .route(
+            "/api/v1/conflicts/{uid}/{attribute}/macd",
+            post(post_conflict_macd),
+        )
 }
 
 async fn blocking<T: Send + 'static>(
@@ -1121,6 +1141,586 @@ async fn put_settings(State(app): State<App>, req: Request) -> Response {
     .await
     {
         Ok(s) => Json(s).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+// -- T31.14: attribute catalog, precedence, CI attributes/overrides, and conflicts ----------------
+
+async fn get_catalog(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    Json(json!({
+        "attributes": crate::catalog::CATALOG,
+        "limits": {
+            "precedence_rules": crate::catalog::MAX_PRECEDENCE_RULES,
+            "pins_per_ci": crate::catalog::MAX_PINS_PER_CI,
+            "manual_per_ci": crate::catalog::MAX_MANUAL_PER_CI,
+            "conflict_mutes": crate::catalog::MAX_CONFLICT_MUTES,
+            "default_hold_days": crate::catalog::DEFAULT_HOLD_DAYS,
+        }
+    }))
+    .into_response()
+}
+
+async fn get_precedence(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    let db = app.db.clone();
+    match blocking(move || db.read(crate::resolve::load_precedence)).await {
+        Ok(rules) => Json(json!({
+            "rules": rules,
+            "cap": crate::catalog::MAX_PRECEDENCE_RULES,
+        }))
+        .into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PrecedencePutInput {
+    rules: Vec<crate::resolve::PrecedenceRule>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn put_precedence(State(app): State<App>, req: Request) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<PrecedencePutInput>(&app, req, Role::Admin).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    let route = "PUT /api/v1/precedence";
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    let dry = input.dry_run;
+    let res = blocking(move || {
+        let why = input.reason.as_deref().unwrap_or("");
+        if dry {
+            db.read(|tx| {
+                crate::resolve::replace_precedence(
+                    tx,
+                    &input.rules,
+                    &actor,
+                    why,
+                    true,
+                    crate::now_ms(),
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::resolve::replace_precedence(
+                    tx,
+                    &input.rules,
+                    &actor,
+                    why,
+                    false,
+                    crate::now_ms(),
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    route,
+                    &who.name,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err((s, m))) => problem_from_pair(s, m).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn put_ci_attribute(
+    State(app): State<App>,
+    Path((uid, name)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<crate::resolve::AttrEditInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    let route = format!("PUT /api/v1/cis/{uid}/attributes/{name}");
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    let is_admin = who.role == Role::Admin;
+    let dry = input.dry_run;
+    let res = blocking(move || {
+        if dry {
+            db.read(|tx| {
+                crate::resolve::put_ci_attribute(
+                    tx,
+                    &uid,
+                    &name,
+                    &input,
+                    is_admin,
+                    &actor,
+                    crate::now_ms(),
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::resolve::put_ci_attribute(
+                    tx,
+                    &uid,
+                    &name,
+                    &input,
+                    is_admin,
+                    &actor,
+                    crate::now_ms(),
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    &route,
+                    &who.name,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err((s, m))) => problem_from_pair(s, m).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct OverrideInput {
+    sources: Vec<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn put_ci_override(
+    State(app): State<App>,
+    Path(uid): Path<String>,
+    req: Request,
+) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<OverrideInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    let route = format!("PUT /api/v1/cis/{uid}/override");
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    let is_admin = who.role == Role::Admin;
+    let dry = input.dry_run;
+    let res = blocking(move || {
+        let why = input.reason.as_deref().unwrap_or("");
+        if dry {
+            db.read(|tx| {
+                crate::resolve::put_ci_override(
+                    tx,
+                    &uid,
+                    &input.sources,
+                    is_admin,
+                    &actor,
+                    why,
+                    true,
+                    crate::now_ms(),
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::resolve::put_ci_override(
+                    tx,
+                    &uid,
+                    &input.sources,
+                    is_admin,
+                    &actor,
+                    why,
+                    false,
+                    crate::now_ms(),
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    &route,
+                    &who.name,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err((s, m))) => problem_from_pair(s, m).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn get_conflicts(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<crate::resolve::ConflictFilter>,
+) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    let db = app.db.clone();
+    match blocking(move || db.read(|tx| crate::resolve::list_conflicts(tx, &q, crate::now_ms())))
+        .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ConflictAcceptInput {
+    source: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn post_conflict_accept(
+    State(app): State<App>,
+    Path((uid, attribute)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<ConflictAcceptInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    if !input.dry_run && !is_human(&who) {
+        return Problem::new(
+            403,
+            Code::Forbidden,
+            "agents may only propose conflict accepts (set dry_run: true); a person must apply them",
+        )
+        .into_response();
+    }
+    let route = format!("POST /api/v1/conflicts/{uid}/{attribute}/accept");
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    let is_admin = who.role == Role::Admin;
+    let dry = input.dry_run;
+    let res = blocking(move || {
+        let why = input.reason.as_deref().unwrap_or("");
+        if dry {
+            db.read(|tx| {
+                crate::resolve::accept_conflict(
+                    tx,
+                    &uid,
+                    &attribute,
+                    &input.source,
+                    is_admin,
+                    &actor,
+                    why,
+                    true,
+                    crate::now_ms(),
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::resolve::accept_conflict(
+                    tx,
+                    &uid,
+                    &attribute,
+                    &input.source,
+                    is_admin,
+                    &actor,
+                    why,
+                    false,
+                    crate::now_ms(),
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    &route,
+                    &who.name,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err((s, m))) => problem_from_pair(s, m).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConflictKeepInput {
+    #[serde(default)]
+    expires_at: Option<i64>,
+    #[serde(default)]
+    expires_in_hours: Option<u64>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    evict_oldest: bool,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn post_conflict_keep(
+    State(app): State<App>,
+    Path((uid, attribute)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<ConflictKeepInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    if input.expires_at.is_none() && input.expires_in_hours == Some(0) {
+        return Problem::invalid("expires_in_hours must be at least 1").into_response();
+    }
+    let route = format!("POST /api/v1/conflicts/{uid}/{attribute}/keep");
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    let dry = input.dry_run;
+    let res = blocking(move || {
+        let now_ms = crate::now_ms();
+        let expires_at = input.expires_at.or_else(|| {
+            input.expires_in_hours.map(|h| {
+                now_ms.saturating_add(i64::try_from(h).unwrap_or(87_600).saturating_mul(3_600_000))
+            })
+        });
+        let why = input.reason.as_deref().unwrap_or("");
+        if dry {
+            db.read(|tx| {
+                crate::resolve::keep_conflict(
+                    tx,
+                    &uid,
+                    &attribute,
+                    expires_at,
+                    why,
+                    input.evict_oldest,
+                    &actor,
+                    true,
+                    now_ms,
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::resolve::keep_conflict(
+                    tx,
+                    &uid,
+                    &attribute,
+                    expires_at,
+                    why,
+                    input.evict_oldest,
+                    &actor,
+                    false,
+                    now_ms,
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    &route,
+                    &who.name,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err((s, m))) => problem_from_pair(s, m).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn delete_conflict_keep(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path((uid, attribute)): Path<(String, String)>,
+) -> Response {
+    let who = match signed_in(&app, &h, Role::Operator, true).await {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    match blocking(move || {
+        db.write(|tx| {
+            crate::resolve::unmute_conflict(tx, &uid, &attribute, &actor, crate::now_ms())
+        })
+    })
+    .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConflictMacdInput {
+    #[serde(default)]
+    to_value: Option<String>,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn post_conflict_macd(
+    State(app): State<App>,
+    Path((uid, attribute)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<ConflictMacdInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    let route = format!("POST /api/v1/conflicts/{uid}/{attribute}/macd");
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    let dry = input.dry_run;
+    let res = blocking(move || {
+        let why = input.reason.as_deref().unwrap_or("");
+        if dry {
+            db.read(|tx| {
+                crate::resolve::raise_conflict_macd(
+                    tx,
+                    &uid,
+                    &attribute,
+                    input.to_value.as_deref(),
+                    &input.source,
+                    why,
+                    &actor,
+                    true,
+                    crate::now_ms(),
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::resolve::raise_conflict_macd(
+                    tx,
+                    &uid,
+                    &attribute,
+                    input.to_value.as_deref(),
+                    &input.source,
+                    why,
+                    &actor,
+                    false,
+                    crate::now_ms(),
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    &route,
+                    &who.name,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err((s, m))) => problem_from_pair(s, m).into_response(),
         Err(p) => p.into_response(),
     }
 }

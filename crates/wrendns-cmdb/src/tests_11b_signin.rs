@@ -415,6 +415,7 @@ async fn rig_with(transport: crate::transport::Transport) -> Rig {
     let app = crate::api::App {
         db: db.clone(),
         dev_token: None,
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: Some(signin.clone()),
         // The sign-in endpoints answer only over HTTPS (T31.24): the rig's server is plain TCP
@@ -1598,6 +1599,7 @@ async fn dsc_918_a_paired_companion_on_plain_http_has_no_signin() {
     let app = crate::api::App {
         db: r.db.clone(),
         dev_token: None,
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: Some(r.signin.clone()),
         settings: std::sync::Arc::default(),
