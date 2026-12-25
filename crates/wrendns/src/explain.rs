@@ -636,7 +636,9 @@ fn rewrite_step(e: &mut Explanation, q: &Query<'_>, group: &wrendns_policy::Grou
         }
         None => {}
     }
-    if let Some(target) = wrendns_verdict::safe_search_target(q, group) {
+    if let Some(target) =
+        wrendns_verdict::safe_search_target(q, group, wrendns_verdict::SafeSearch::builtin())
+    {
         e.outcome = Outcome::Resolved;
         e.summary = format!(
             "safe search for group {}: answered as CNAME {}, which is resolved like any name (HTTPS and SVCB get no data)",
