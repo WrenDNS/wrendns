@@ -154,6 +154,9 @@ pub struct ClusterKeyResult {
     pub result: String,
     #[prost(bytes = "vec", tag = "3")]
     pub pinned_spki_sha256: Vec<u8>,
+    /// Only with `key_refused`: `not_primary`, or empty for every other cause.
+    #[prost(string, tag = "4")]
+    pub reason: String,
 }
 
 /// Down (74): what the cloud did with a view, or what it serves.
@@ -841,6 +844,10 @@ pub fn check_cloud_frame(b: &Body) -> Result<(), Fault> {
             must(
                 matches!(m.pinned_spki_sha256.len(), 0 | 32),
                 "pinned_spki_sha256 of ClusterKeyResult",
+            )?;
+            must(
+                m.reason.is_empty() || (m.result == "key_refused" && is_code(&m.reason)),
+                "reason of ClusterKeyResult",
             )
         }
         Body::CloudViewStatus(m) => {

@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLU-901, API-907 (T42.2) - this node's copy: what it answers for a token, what it refuses to
+//! replace, and what a log may show of it.
+
+#![allow(clippy::many_single_char_names)] // stores, states and tokens, by letter
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use super::super::rows::{EndReason, LinkState, TokenHash};
+use super::*;
+
+fn state() -> State {
+    State::in_memory().unwrap()
+}
+
+/// A token and its row.
+fn token() -> (String, TokenHash) {
+    let (id, secret) = (crypto::random_id(), crypto::random_secret());
+    let hash = crypto::hex(&crypto::secret_hash(&secret));
+    (format!("tt_{id}_{secret}"), TokenHash { id, hash })
+}
+
+fn row(t: TokenHash) -> Link {
+    Link {
+        device: "dev_1".into(),
+        label: "Sam".into(),
+        managed: false,
+        state: LinkState::Active,
+        created: 1,
+        created_by: "root".into(),
+        token: Some(t),
+        install_conflict: false,
+        ended: None,
+        changed: Stamp::default(),
+    }
+}
+
+fn add(s: &LinkStore, st: &State, id: &str, l: Link) {
+    s.change(st, 1, |r| {
+        r.links.insert(id.into(), l);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A store whose currency the test sets: 0 current, 1 stale, 2 cut off.
+fn on_member(st: &State) -> (LinkStore, Arc<AtomicU8>) {
+    let s = LinkStore::load(st);
+    let c = Arc::new(AtomicU8::new(0));
+    let c2 = Arc::clone(&c);
+    s.set_currency(move || match c2.load(Ordering::SeqCst) {
+        0 => Currency::Current,
+        1 => Currency::Stale,
+        _ => Currency::CutOff,
+    });
+    (s, c)
+}
+
+// REQ: CLU-901 (AC 2) - a member that is not current never says 401 to a token it does not know, and
+// one cut off for 15 minutes takes no token, known or not.
+#[test]
+fn clu_901_stale_member_answers_503() {
+    let st = state();
+    let (s, currency) = on_member(&st);
+    let (known, t) = token();
+    let (other, _) = token();
+    add(&s, &st, "l1", row(t));
+
+    assert_eq!(s.authenticate(&known).unwrap().id, "l1");
+    let p = s.authenticate(&other).unwrap_err();
+    assert_eq!((p.code, p.reason_of()), (Code::Unauthorized, None));
+
+    currency.store(1, Ordering::SeqCst);
+    assert_eq!(s.authenticate(&known).unwrap().id, "l1");
+    for t in [other.as_str(), "", "tt_", "tt_AAAAAAAAAAAAAAAA_x"] {
+        let p = s.authenticate(t).unwrap_err();
+        assert_eq!(
+            (p.status, p.reason_of()),
+            (503, Some("identities_stale")),
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn clu_901_cut_off_member_stops_after_15_minutes() {
+    let st = state();
+    let (s, currency) = on_member(&st);
+    let (known, t) = token();
+    add(&s, &st, "l1", row(t));
+    currency.store(2, Ordering::SeqCst);
+    let p = s.authenticate(&known).unwrap_err();
+    assert_eq!((p.status, p.reason_of()), (503, Some("identities_stale")));
+}
+
+// REQ: API-907 (ADR-1123 point 7) - a wrong secret, a link that ended and a link never confirmed look the
+// same as a token that never existed.
+#[test]
+fn clu_901_an_ended_link_is_an_unknown_token() {
+    let st = state();
+    let s = LinkStore::load(&st);
+    let (known, t) = token();
+    add(&s, &st, "l1", row(t));
+    let wrong = format!(
+        "{}{}",
+        &known[..known.len() - 1],
+        if known.ends_with('A') { 'B' } else { 'A' }
+    );
+    let a = s.authenticate(&wrong).unwrap_err();
+    s.change(&st, 1, |r| {
+        r.links.get_mut("l1").unwrap().end(9, EndReason::Revoked);
+        Ok(())
+    })
+    .unwrap();
+    let b = s.authenticate(&known).unwrap_err();
+    let c = s.authenticate("not a token").unwrap_err();
+    let said = |p| serde_json::to_string(&p).unwrap();
+    let a = said(a);
+    assert_eq!(a, said(b));
+    assert_eq!(a, said(c));
+    let kept = s.held().unwrap();
+    assert!(!kept.text().contains("hash"), "an ended row keeps no hash");
+}
+
+// REQ: CLU-901 (ADR-1220) - rows that do not read: no token counts, no write replaces them, and they are
+// still there afterwards. The primary's own document does replace them on a member.
+#[test]
+fn clu_901_unreadable_rows_are_never_replaced_by_a_write() {
+    let st = state();
+    let good = {
+        let s = LinkStore::load(&st);
+        let (_, t) = token();
+        add(&s, &st, "l1", row(t));
+        s.held().unwrap().text().to_owned()
+    };
+    st.meta_set(KEY, Some("{\"stamp\":[1,")).unwrap();
+    let s = LinkStore::load(&st);
+    assert_eq!(s.authenticate("tt_x").unwrap_err().status, 503);
+    let r = s.change(&st, 1, |r| {
+        r.links.clear();
+        Ok(())
+    });
+    assert_eq!(r.unwrap_err().status, 503);
+    assert_eq!(st.meta_get(KEY).unwrap().unwrap(), "{\"stamp\":[1,");
+    assert!(s.take(&st, good, |_, _| Ok(())).unwrap());
+    assert_eq!(s.held().unwrap().rows.links.len(), 1);
+}
+
+// REQ: CLU-901 - a member takes a later document, or another one with the same stamp, and never an
+// older one; a new primary's first write records what it may have missed.
+#[test]
+fn clu_901_a_member_takes_only_later_rows() {
+    let (a, b) = (state(), state());
+    let (p, m) = (LinkStore::load(&a), LinkStore::load(&b));
+    let (_, t) = token();
+    add(&p, &a, "l1", row(t.clone()));
+    let first = p.held().unwrap().text().to_owned();
+    assert!(m.take(&b, first.clone(), |_, _| Ok(())).unwrap());
+    assert!(!m.take(&b, first.clone(), |_, _| Ok(())).unwrap(), "again");
+    add(&p, &a, "l2", row(t));
+    let second = p.held().unwrap().text().to_owned();
+    assert!(m.take(&b, second.clone(), |_, _| Ok(())).unwrap());
+    assert!(!m.take(&b, first, |_, _| Ok(())).unwrap(), "older");
+    assert_eq!(m.held().unwrap().version, p.held().unwrap().version);
+    // What must be kept could not be: the old rows stay.
+    add(&p, &a, "l3", row(token().1));
+    let third = p.held().unwrap().text().to_owned();
+    assert!(m.take(&b, third, |_, _| Err("disk".into())).is_err());
+    assert_eq!(m.held().unwrap().text(), second);
+
+    m.change(&b, 2, |r| {
+        r.links.remove("l2");
+        Ok(())
+    })
+    .unwrap();
+    let rows = &m.held().unwrap().rows;
+    assert_eq!(rows.stamp, Stamp(2, 3));
+    // The first is from a node on its own (epoch 0) to the first primary.
+    let gaps: Vec<_> = rows.gaps.iter().map(|g| (g.after, g.from)).collect();
+    assert_eq!(
+        gaps,
+        [(Stamp(0, 0), Stamp(1, 1)), (Stamp(1, 2), Stamp(2, 3))]
+    );
+    let late = m.change(&b, 1, |r| {
+        r.links.clear();
+        Ok(())
+    });
+    assert_eq!(late.unwrap_err().reason_of(), Some("primary_unreachable"));
+}
+
+// REQ: API-907 - neither a token nor its hash reaches a log through the rows.
+#[test]
+fn clu_901_the_rows_debug_shows_no_hash() {
+    let st = state();
+    let s = LinkStore::load(&st);
+    let (secret, t) = token();
+    let hash = t.hash.clone();
+    add(&s, &st, "l1", row(t));
+    let shown = format!("{:?} {:?}", s, s.authenticate(&secret).unwrap());
+    assert!(
+        !shown.contains(&hash) && !shown.contains(&secret[20..]),
+        "{shown}"
+    );
+}

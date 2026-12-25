@@ -56,8 +56,9 @@ boot = [
 | `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64` | vendor class starts with `PXEClient`; architecture 0; 6; 7 or 9; 11 |
 
 7 and 9 are both taken as x64, because RFC 4578 and the IANA registry swap them. A client of another
-architecture matches nothing and gets no boot options. The numbers must be checked against the IANA
-table in T52.2; that site was not reachable while this note was written.
+architecture matches nothing and gets no boot options. T52.2 checked the numbers against EDK2
+(`MdePkg/Include/IndustryStandard/Dhcp.h`, which has all seven) and iPXE (`src/include/ipxe/dhcp.h`, the
+PXE ones). iPXE sends its user class as the plain bytes `iPXE` (`src/net/udp/dhcp.c`).
 
 **Checks on an entry.** `server` and `file` together, or `url` alone. `server` is a unicast IPv4
 literal. `file` is 1 to 127 printable ASCII characters. `url` is at most 255, with scheme `http`,
@@ -189,7 +190,8 @@ it needs the owner's decision, its own record and a simulator run first.
 
 ## 6. Cluster, API and UI
 
-- **Version gates** (CLU-010): `boot` and `vendor` share one feature, `[dhcp.v6]` has its own. A write
+- **Version gates** (CLU-010): `boot`, `vendor` and `[dhcp.v6]` each have their own feature, because a
+  build can know one and not the next (changed in T52.2; the first text gave `boot` and `vendor` one). A write
   that uses them waits until every member announces the feature; removing them is never held.
 - **API:** the pool body of `/api/v1/dhcp/pools/{name}` gains `boot` and `vendor`. DHCPv6 gets its
   settings, state and switch-on under `/api/v1/dhcp/v6`. The MCP tool `get_dhcp_status` reports the

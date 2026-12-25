@@ -13,7 +13,7 @@
 //!   enforced before reading any application bytes.
 //! * **UPS-009:** outbound tunnel hostnames are resolved through [`crate::node_resolver::shared`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -110,6 +110,8 @@ const REMOVAL_RESEND_SECS: u64 = 600;
 const NAMES_RETRY_SECS: u64 = 600;
 /// REQ: CLD-921 — how often a `ClusterKey` that is not the pin yet goes out again (`spec/14` §4.6).
 const KEY_RESEND_SECS: u64 = 600;
+/// REQ: CLD-921 — the first wait after `not_primary`; it doubles up to [`KEY_RESEND_SECS`].
+const KEY_RETRY_MIN_SECS: u64 = 60;
 /// Periodic check interval for certificate renewal and `NodeNames` transitions.
 const HOOK_TICK: Duration = Duration::from_secs(30);
 
@@ -265,6 +267,12 @@ struct HookState {
     /// for, and when. The ID stays the same for the same key, because the cloud answers a pending
     /// one again with that ID once a tenant admin confirms it.
     sent_key: Option<([u8; 16], Fingerprint, u64)>,
+    /// REQ: CLD-921 (spec/14 §4.6) — after `not_primary`: the seconds until the key goes out again,
+    /// and the members that this node could reach when it was sent. `None` after any other answer.
+    key_retry: Option<u64>,
+    /// The tunnel (its number of reconnects) on which the key last went out.
+    key_tunnel: Option<u64>,
+    key_members: BTreeSet<String>,
     last_lease_ok: bool,
     last_tunnel_reconnects: u64,
     saw_tunnel_up: bool,
@@ -2263,9 +2271,19 @@ async fn on_cluster_key_result(
     res: ClusterKeyResult,
 ) {
     let ours = {
-        let h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        h.sent_key
-            .is_some_and(|(id, _, _)| id.as_slice() == res.request_id)
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let ours = h
+            .sent_key
+            .is_some_and(|(id, _, _)| id.as_slice() == res.request_id);
+        if ours {
+            let again =
+                res.result == cluster_key::KEY_REFUSED && res.reason == cluster_key::NOT_PRIMARY;
+            h.key_retry = again.then(|| {
+                h.key_retry
+                    .map_or(KEY_RETRY_MIN_SECS, |w| (w * 2).min(KEY_RESEND_SECS))
+            });
+        }
+        ours
     };
     let cluster = sources.cluster.as_ref();
     let (true, Some(cluster)) = (ours, cluster) else {
@@ -2274,12 +2292,15 @@ async fn on_cluster_key_result(
     };
     let said = ClusterKeyState {
         pinned: (!res.pinned_spki_sha256.is_empty()).then(|| hex_bytes(&res.pinned_spki_sha256)),
+        reason: (!res.reason.is_empty()).then_some(res.reason),
         result: res.result,
     };
     let meta = CommitMeta {
         actor: Actor::system("cloud"),
         action: "cloud.cluster_key_result",
-        detail: serde_json::json!({ "result": said.result, "pinned": said.pinned }),
+        detail: serde_json::json!({
+            "result": said.result, "reason": said.reason, "pinned": said.pinned,
+        }),
         allow_emergency: true,
     };
     let done = sync::commit_binding(sources, cluster, meta, move |cur| {
@@ -2297,13 +2318,17 @@ async fn on_cluster_key_result(
 }
 
 /// REQ: CLD-921 (spec/14 §4.6, §3 "The broker's features") — the primary tells the cloud the cluster
-/// signing key when the cloud does not hold it: on each lease that becomes `ok` (so on each new
-/// tunnel), when the key changes, and every 10 minutes while it is not the pin.
+/// signing key: once on each tunnel (`tunnel`) also when it is the pin, because a cloud that was
+/// restored from a backup may have lost it; and while it is not the pin, on each lease that becomes `ok` (so on each new
+/// tunnel), when the key changes, and every 10 minutes while it is not the pin. After
+/// `not_primary` it asks sooner: when a member joins, leaves or can be reached again, and otherwise
+/// after 1 minute, doubling to 10.
 async fn send_cluster_key(
     active: &Arc<ActiveRuntime>,
     sources: &Arc<Sources>,
     now: u64,
     became_ok: bool,
+    tunnel: u64,
 ) {
     let Some(cluster) = sources.cluster.clone() else {
         return;
@@ -2311,9 +2336,14 @@ async fn send_cluster_key(
     if sync::write_epoch(&cluster, true).is_err() {
         return;
     }
+    let members: BTreeSet<String> = cluster.reachable_peers().into_iter().collect();
     let src = Arc::clone(sources);
     let found = tokio::task::spawn_blocking(move || cluster_key::due(&src, &cluster, now)).await;
-    let (key, statements) = match found {
+    let cluster_key::Due {
+        key,
+        statements,
+        pinned,
+    } = match found {
         Ok(Ok(Some(d))) => d,
         Ok(Ok(None)) | Err(_) => return,
         Ok(Err(why)) => {
@@ -2321,11 +2351,21 @@ async fn send_cluster_key(
             return;
         }
     };
-    let last = {
-        let h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
-        h.sent_key.filter(|(_, sent, _)| *sent == key)
+    let (last, wait, joined) = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let joined = h.key_retry.is_some() && h.key_members != members;
+        if joined {
+            // Another view of the members: the waiting starts again from the shortest.
+            h.key_retry = None;
+        }
+        let last = h.sent_key.filter(|(_, sent, _)| *sent == key);
+        if pinned && last.is_some() && h.key_tunnel == Some(tunnel) {
+            return;
+        }
+        (last, h.key_retry.unwrap_or(KEY_RESEND_SECS), joined)
     };
-    if !became_ok && last.is_some_and(|(_, _, at)| now.saturating_sub(at) < KEY_RESEND_SECS) {
+    let early = !pinned && last.is_some_and(|(_, _, at)| now.saturating_sub(at) < wait);
+    if early && !became_ok && !joined {
         return;
     }
     let request_id = last.map_or_else(random_16, |(id, _, _)| id);
@@ -2340,6 +2380,8 @@ async fn send_cluster_key(
     {
         let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
         h.sent_key = Some((request_id, key, now));
+        h.key_members = members;
+        h.key_tunnel = Some(tunnel);
     }
 }
 
@@ -2621,7 +2663,7 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
 
     // The cluster signing key (`spec/14` §4.6), to a broker that knows its frames only.
     if lease_ok && snap.broker_features.iter().any(|f| f == CLOUD_VIEW_V1) {
-        send_cluster_key(active, sources, now, became_ok).await;
+        send_cluster_key(active, sources, now, became_ok, snap.reconnects).await;
     }
 
     // The certificate of this node's DNS site (`spec/14` §4.7), on every full member.

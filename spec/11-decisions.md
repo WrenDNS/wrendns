@@ -8298,6 +8298,8 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 6. **A new key is told once it signs** (added 2026-12-25 with T36.16a). The statement is made and kept as soon as the primary holds both keys, so a member promoted during the rotation has it. It goes out after the switch, because a pin that moved earlier would refuse a view that the old key signs.
 7. **The key is sent also while sync is off** (added 2026-12-25 with T36.16a). It is a public key; the linking request already carries it, and with the pin in place, turning sync on needs no further confirmation in the portal. "Nothing leaves the node while sync is off" (T36.16b) is about the view, the lists, the events and the DoH key IDs. The page must not say that nothing at all is sent while sync is off: it names the public key in one short sentence.
 8. **A statement that cannot be written never holds a rotation** (added 2026-12-25 with T36.16a). The primary logs it, tries again while it holds both keys, and after that a tenant admin confirms the key as a first one.
+9. **A refusal that ends by itself is told apart** (added 2026-12-25). `ClusterKeyResult` has a `reason`, and with `not_primary` the primary sends the key again when its members change, and otherwise after 1 minute, doubling to 10. Before, a home of two nodes that starts one after the other waited for 10 minutes. An older node ignores the field and does as before.
+10. **A pinned key is told once on each new tunnel** (added 2026-12-25). Without it a cloud restored from a backup without the pin would refuse every view, and the node would go on showing `pinned`.
 
 **Consequences.** Linking stays one step for a new cluster. An already linked cluster needs one confirmation before sync works. Rejected: signing the new key with the primary's cloud key (a stolen cloud key would then decide the policy), and pinning on first use without a confirmation.
 
@@ -8336,6 +8338,7 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 4. **Rotation** registers the new value, keeps both for a grace that the admin chooses (24 h by default), then revokes the old one.
 5. **At the broker:** ordered sets, a revocation that applies whatever its order, and key IDs that are never used again, so a late set cannot bring a key back. Nor can a restored cluster: the cloud keeps the revoked IDs as long as its mark, takes the set or view without them and names them, and the panel offers to revoke them at home too. A cluster has at most 1,024 keys. Without sync only DoT labels are registered, so that Private DNS works through the home relay. The hash of a DoH key travels only in the signed view, because only the cloud resolver needs it.
 6. **While the tenant is suspended or without the resolver,** what takes power away is always applied, and registrations are recorded.
+7. **A label that another key holds** (added 2026-12-25) is refused as `label`. The node makes a new label for its own key and never drops the other one, because the other key can be a phone that works today. With 130 random bits this does not happen by chance; a restored backup or a copied node can do it.
 
 **Consequences.** A lost DoH key cannot be shown again; the admin rotates it. The new storage waits until every member knows it (the gate of ADR-1096). Rejected: one value for both transports, and keys derived from one secret per device (one leak would give all).
 
@@ -8388,6 +8391,14 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 
 **Consequences.** Phones can use the DNS site at home as soon as the node has its first certificate. A rebuilt node uses one of the four places of the week. A cloud that is broken for long leaves home with a certificate that runs out, and the severe reason comes 7 days before. The figures of the authority's limits and lifetimes are those of ADR-1051 and hosted.md; they are read again where the cloud counts them. Rejected: one key for all members (ADR-1051), the node's own name in this certificate (power over a UI name, only to get another name set), a push of early renewals (a frame that an old node would miss, when asking twice a day is enough), and no local answer while there is no valid certificate.
 
+## ADR-1190 — A node gives a device an ID only when it knows its whole configuration (Proposed 2026-12-25; completes ADR-1118 point 3 and ADR-1179 point 8; DSC-919, CLD-923)
+
+**Context.** The node that takes the writes gives every configured device without a registry ID a new one. A build can fall back: the UI's entries do not merge, the Git commit or the inherited cluster version cannot be used, or a promoted primary has not taken over its rows yet. In such a build a device of a file can be without the ID that it has. A new ID would replace the old one for good, and the device keys go by the ID, so a phone would lose its access without a word.
+
+**Decision.** A node gives IDs only when the configuration just built is the whole one of its own source, as ADR-1179 point 8 defines it, both at its start and at a reload. It gives none either when the stored devices or IDs cannot be read. Until then such a device is served by its name and its matchers, without an ID. The CMDB hints of missing devices are not dropped after a fallback either.
+
+**Consequences.** A new device in a file gets its ID only after the error is repaired, and a key can be made for it only then.
+
 ## ADR-1210 — DHCP boot and vendor options are typed and matched by client, and DHCPv6 begins stateless (Accepted 2026-12-25, owner decision; OPS-906 to OPS-909, OPS-008, OPS-905, CLU-903, CLU-010; GitHub issue 316; M52, T52.1; implements ADR-1138 point 5; design `docs/design/dhcp-options-and-v6.md`)
 
 **Context.** ADR-1138 point 5 ended ADR-1132's deferral of PXE, vendor options and DHCPv6. A wrong DHCP answer can take a network down or make a device run foreign code, and existing DHCPv4 users must see no change until they set an option. ADR-1132 point 9 already asked for a typed, admin-only list.
@@ -8430,3 +8441,20 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 **Consequences.** Zero new runtime crates, zero node or hot-path changes, zero `ui/dist` changes, full ADR-910 default parity for `device.name` and `interface.addresses`, and deterministic five-step resolution, silence fallback/hold, conflict workflows, and admin-only `protected` and precedence enforcement.
 
 REQ: DSC-904, ADR-1004, ADR-1118.
+
+## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
+
+**Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.
+
+**Decision (Proposed).**
+1. **One document in `state.db`, not rows of the `tokens` table.** That table needs an owning user and travels in the identities blob, which waits for a rollout bake (ADR-045); a link token has no owner and may not wait. The token keeps the form `tt_…`, and only its hash is stored. An older member never receives a link token, so it can't mistake one for an agent's. The document is at most 900 KiB, so that it always fits one cluster message; a write that would pass that is refused.
+2. **The version is a stamp and a digest.** `(epoch, seq)` orders the versions. The digest tells two documents with one stamp apart, which a restore from a backup can make. The text travels as the primary wrote it, so an older member keeps, compares and hands on fields it does not know.
+3. **Members read; the primary does not push.** The heartbeat goes out at once when the version changes, and a member reads the rows when they differ from its own (every 500 ms it looks at what it heard).
+4. **After a restart a member accepts no link token until it is current.** Otherwise each restart would start the 15 minutes of ADR-1123 point 5 again, and a revoked link would live on a member that is cut off. The times are kept on the clock of the elections, which never steps.
+5. **A primary without its lease is not current.** ADR-1123 says that the primary is always current. An isolated old primary in automatic failover would then accept links that the new one revoked, without end; so it is judged as a member that is cut off: from that moment an unknown token gets 503, and 15 minutes later every token does. In manual failover a primary has no lease to lose, and stays current until it hears of a higher epoch.
+6. **An unreadable document is not an empty one.** The node then names no version and answers 503, and its own writes are refused, so a damaged row neither ends a link nor lets anyone in. On a member the primary's document replaces it.
+7. **A lost write is handed to the new primary, and an administrator decides there.** Two kinds are kept: a link that was made, and a link that ended. They are part of the rows, so every node shows the same Conflicts. A link that ended since is not brought back.
+8. **A backup that is older than a revoke brings the link back, and the administrator must revoke it again.** The rows are in the backup as they were. In a cluster a restored primary goes above its members, which still hold the end of the link and hand it in: it waits under Conflicts, and re-applying it ends the link. A node of its own has nobody to ask: after a restore, look at the links of each device and revoke what should not be there. The guide says so (T42.9). Ending every link at a restore was rejected: each computer of the house would need a new link after a disk change.
+9. **`wrendns_cluster::gate` gains `device_links`:** the first link waits until every member knows them (T42.4); ending one never waits.
+
+**Consequences.** Nothing is stored or sent before the first link is made, except the empty version in the heartbeat (some 20 octets). A node with `[api] enabled = false` holds no link rows; as the primary it names no version, so no member is current.

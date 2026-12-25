@@ -816,3 +816,49 @@ async fn clu_010_t51_8_relayed_pool_api_networks_and_gate() {
     )
     .expect("member with dhcp_relay passes");
 }
+
+/// REQ: OPS-906, CLU-010 (T52.2 AC4, AC5) — boot entries round-trip through the pool API with a
+/// warning when they change, a bad entry is refused with its field, only an admin may write them,
+/// and `Feature::DhcpBoot` refuses a member that does not announce `dhcp_boot`.
+#[tokio::test]
+async fn ops_906_t52_2_boot_entries_api_warning_and_gate() {
+    use wrendns_cluster::gate::{Feature, check};
+
+    let h = harness("");
+    let boot = json!([
+        { "client": "uefi-x64", "server": "192.0.2.20", "file": "ipxe.efi" },
+        { "client": "ipxe", "url": "http://192.0.2.20/menu.ipxe" }
+    ]);
+    let mut pool = json!({
+        "network": "192.0.2.0/24",
+        "range_start": "192.0.2.100",
+        "range_end": "192.0.2.199",
+        "boot": boot
+    });
+    let path = "/api/v1/dhcp/pools/lab";
+    let warned = |v: &serde_json::Value| v["warnings"].to_string().contains("Network boot");
+    let (s, _, v) = h.call("PUT", path, Some(&pool)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(warned(&v), "{v}");
+    let (_, _, list) = h.call("GET", "/api/v1/dhcp/pools", None).await;
+    assert_eq!(list["items"][0]["pool"]["boot"], boot);
+    // The warning is for a change of the entries, not for every later edit.
+    pool["domain"] = json!("lab.example");
+    let (s, _, v) = h.call("PUT", path, Some(&pool)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!warned(&v), "{v}");
+    pool["boot"][0]["file"] = json!("two words");
+    let (s, _, v) = h.call("PUT", path, Some(&pool)).await;
+    assert!(s.is_client_error(), "{v}");
+    assert!(v.to_string().contains("boot[0].file"), "{v}");
+
+    // Boot entries are part of a pool, so an operator and an agent are refused as for any pool.
+    assert!(super::may_change_pool(Some(auth::Role::Operator), None).is_err());
+    assert!(super::may_change_pool(Some(auth::Role::Admin), Some("agent")).is_err());
+
+    let old = vec!["dhcp_relay".to_owned()];
+    let err = check([("node-b", "1.1.0", old.as_slice())], Feature::DhcpBoot).unwrap_err();
+    assert!(err.to_string().contains("DHCP boot options"), "{err}");
+    let new = vec!["dhcp_boot".to_owned()];
+    check([("node-b", "1.1.0", new.as_slice())], Feature::DhcpBoot).unwrap();
+}

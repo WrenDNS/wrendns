@@ -2269,6 +2269,84 @@
         }
       ]
     },
+    "DhcpBootClient": {
+      "description": "REQ: OPS-906 — the kinds of network boot client an entry can answer.",
+      "oneOf": [
+        {
+          "description": "A BIOS PXE ROM.",
+          "type": "string",
+          "const": "bios"
+        },
+        {
+          "description": "UEFI PXE, 32-bit x86.",
+          "type": "string",
+          "const": "uefi-x86"
+        },
+        {
+          "description": "UEFI PXE, x64.",
+          "type": "string",
+          "const": "uefi-x64"
+        },
+        {
+          "description": "UEFI PXE, 64-bit ARM.",
+          "type": "string",
+          "const": "uefi-arm64"
+        },
+        {
+          "description": "UEFI HTTP boot, x64.",
+          "type": "string",
+          "const": "http-x64"
+        },
+        {
+          "description": "UEFI HTTP boot, 64-bit ARM.",
+          "type": "string",
+          "const": "http-arm64"
+        },
+        {
+          "description": "iPXE, on any architecture.",
+          "type": "string",
+          "const": "ipxe"
+        }
+      ]
+    },
+    "DhcpBootEntry": {
+      "description": "REQ: OPS-906 — what one kind of boot client is told: `server` and `file`, or `url`. WrenDNS\nserves no boot files itself.",
+      "type": "object",
+      "properties": {
+        "client": {
+          "description": "The client type: `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or\n`ipxe`. Each at most once in a pool.",
+          "$ref": "#/$defs/DhcpBootClient"
+        },
+        "file": {
+          "description": "The file name on `server`: 1 to 127 printable ASCII characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "server": {
+          "description": "The TFTP server's IPv4 address, with `file` (`bios`, the `uefi` types and `ipxe`).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "url": {
+          "description": "The boot URL instead of `server` and `file` (the `http` types and `ipxe`): `http`, `https`\nor, for `ipxe`, `tftp`; at most 255 characters, with no user name or password.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "client"
+      ]
+    },
     "DhcpConfig": {
       "description": "The `[dhcp]` section.",
       "type": "object",
@@ -2310,6 +2388,13 @@
       "description": "One address pool (the options of `docs/design/dhcp.md` section 5).",
       "type": "object",
       "properties": {
+        "boot": {
+          "description": "REQ: OPS-906 (T52.2, ADR-1210) — network boot: one entry per client type. Only a device that\nsays it is of that type gets the boot fields; every other device's reply is unchanged.\nEmpty: no boot fields are sent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpBootEntry"
+          }
+        },
         "dns": {
           "description": "DNS servers (option 6). Empty: the serving nodes' own addresses.",
           "type": "array",

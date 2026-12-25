@@ -1297,6 +1297,8 @@ fn register_auth_hooks(
             })
             .collect(),
     );
+    // REQ: CLU-901 (T42.2) - before the API answers: a member must not say that a token is unknown.
+    crate::device_links::attach(sources, auth);
     let _ = sources.auth.set(Arc::clone(auth));
     // REQ: OBS-906 (T55.1, ADR-1139 point 10) — bounded, non-blocking audit feed to event sinks.
     let mgr = Arc::clone(&sources.sinks);
@@ -1807,6 +1809,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         // REQ: CLD-902 (T36.5, ADR-1120 point 5) — replicates `cloud_binding` from the primary to
         // full members outside the configuration manifest (push on connect/change, fetch on lag).
         crate::cloud::sync::spawn(Arc::clone(&sources), http_stopped.clone());
+        // REQ: CLU-901 (T42.2, ADR-1123 point 5) - the device links' own path between the nodes.
+        crate::device_links::spawn(Arc::clone(&sources), http_stopped.clone());
         // REQ: DSC-906 (T31.2, ADR-1021) — the CMDB's authored data on the standby nodes.
         crate::cmdb::replication::spawn(Arc::clone(&sources), http_stopped.clone());
     }
@@ -2276,6 +2280,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dns_delegation(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
