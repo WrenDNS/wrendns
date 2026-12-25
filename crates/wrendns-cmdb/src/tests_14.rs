@@ -1016,9 +1016,7 @@ fn dsc_904_backup_and_rebuild_preserve_precedence_pins_and_mutes() {
         .read(|tx| {
             Ok(tx
                 .c
-                .query_row("SELECT COUNT(*) FROM conflict_macd_request", [], |r| {
-                    r.get(0)
-                })?)
+                .query_row("SELECT COUNT(*) FROM macd", [], |r| r.get(0))?)
         })
         .unwrap();
     assert_eq!(mutes, 1);

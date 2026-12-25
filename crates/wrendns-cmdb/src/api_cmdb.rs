@@ -96,6 +96,21 @@ pub fn router() -> Router<App> {
             "/api/v1/conflicts/{uid}/{attribute}/macd",
             post(post_conflict_macd),
         )
+        .route("/api/v1/macd", get(get_macd_list).post(post_macd_create))
+        .route("/api/v1/macd/bulk-approve", post(post_macd_bulk_approve))
+        .route(
+            "/api/v1/macd/settings",
+            get(get_macd_settings).put(put_macd_settings),
+        )
+        .route("/api/v1/macd/{id}", get(get_macd_one))
+        .route("/api/v1/macd/{id}/approve", post(post_macd_approve))
+        .route("/api/v1/macd/{id}/reject", post(post_macd_reject))
+        .route("/api/v1/macd/{id}/close", post(post_macd_close))
+        .route(
+            "/api/v1/cis/{uid}/attributes/{name}/clear-flag",
+            post(post_clear_flag),
+        )
+        .route("/api/v1/cis/{uid}/history", get(get_ci_history))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -1721,6 +1736,476 @@ async fn post_conflict_macd(
             Json(v).into_response()
         }
         Ok(Err((s, m))) => problem_from_pair(s, m).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+// REQ: DSC-905 - MACD lifecycle, clear-flag, merged-value history, and MACD settings handlers.
+
+fn problem_from_macd(e: crate::macd::MacdError) -> Problem {
+    let mut p = Problem::new(e.status, e.code, e.detail);
+    if let Some(secs) = e.retry_after {
+        p = p.retry_after(secs);
+    }
+    p
+}
+
+async fn signed_in_json_or_empty<T: serde::de::DeserializeOwned + Default>(
+    app: &App,
+    req: Request,
+    need: Role,
+) -> Result<(Principal, HeaderMap, T, String), Problem> {
+    let (parts, body) = req.into_parts();
+    let who = signed_in(app, &parts.headers, need, true).await?;
+    let bytes: Bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| {
+        Problem::new(
+            413,
+            Code::PayloadTooLarge,
+            format!("the body is more than {MAX_BODY} bytes"),
+        )
+    })?;
+    let hash = sha256_hex(&bytes);
+    let parsed: T = if bytes.iter().all(u8::is_ascii_whitespace) {
+        T::default()
+    } else {
+        serde_json::from_slice(&bytes)
+            .map_err(|e| Problem::invalid(format!("invalid JSON body: {e}")))?
+    };
+    Ok((who, parts.headers, parsed, hash))
+}
+
+async fn get_macd_list(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<crate::macd::MacdFilter>,
+) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    let db = app.db.clone();
+    match blocking(move || db.read(|tx| crate::macd::list_macd(tx, &q, crate::now_ms()))).await {
+        Ok(v) => Json(v).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn get_macd_one(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    let db = app.db.clone();
+    match blocking(move || db.read(|tx| crate::macd::get_macd(tx, id, crate::now_ms()))).await {
+        Ok(Some(v)) => Json(v).into_response(),
+        Ok(None) => Problem::not_found(format!("no MACD record `{id}`")).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn post_macd_create(State(app): State<App>, req: Request) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<crate::macd::MacdRequestInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    let route = "POST /api/v1/macd";
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let dry = input.dry_run;
+    let actor = who.name.clone();
+    let res = blocking(move || {
+        let now_ms = crate::now_ms();
+        if dry {
+            db.read(|tx| crate::macd::request_planned(tx, &input, &who, now_ms))
+        } else {
+            db.write(|tx| crate::macd::request_planned(tx, &input, &who, now_ms))
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            let status = if dry {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            };
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    route,
+                    &actor,
+                    &body_hash,
+                    status.as_u16(),
+                    &v,
+                );
+            }
+            (status, Json(v)).into_response()
+        }
+        Ok(Err(e)) => problem_from_macd(e).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MacdActionInput {
+    #[serde(default)]
+    comment: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn run_macd_action(
+    app: &App,
+    id: i64,
+    action: crate::macd::Action,
+    req: Request,
+) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json_or_empty::<MacdActionInput>(app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    if !is_human(&who) {
+        return Problem::new(
+            403,
+            Code::Forbidden,
+            "agent tokens cannot approve, reject, or close MACD records",
+        )
+        .into_response();
+    }
+    let route = format!("POST /api/v1/macd/{id}/{}", action.as_str());
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let dry = input.dry_run;
+    let actor = who.name.clone();
+    let note = input.comment.or(input.reason);
+    let res = blocking(move || {
+        let now_ms = crate::now_ms();
+        if dry {
+            db.read(|tx| {
+                crate::macd::transition(tx, id, action, note.as_deref(), &who, true, now_ms)
+            })
+        } else {
+            db.write(|tx| {
+                crate::macd::transition(tx, id, action, note.as_deref(), &who, false, now_ms)
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    &route,
+                    &actor,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err(e)) => problem_from_macd(e).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn post_macd_approve(State(app): State<App>, Path(id): Path<i64>, req: Request) -> Response {
+    run_macd_action(&app, id, crate::macd::Action::Approve, req).await
+}
+
+async fn post_macd_reject(State(app): State<App>, Path(id): Path<i64>, req: Request) -> Response {
+    run_macd_action(&app, id, crate::macd::Action::Reject, req).await
+}
+
+async fn post_macd_close(State(app): State<App>, Path(id): Path<i64>, req: Request) -> Response {
+    run_macd_action(&app, id, crate::macd::Action::Close, req).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct BulkApproveInput {
+    #[serde(default)]
+    ids: Option<Vec<i64>>,
+    #[serde(default)]
+    comment: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn post_macd_bulk_approve(State(app): State<App>, req: Request) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json_or_empty::<BulkApproveInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    if !is_human(&who) {
+        return Problem::new(
+            403,
+            Code::Forbidden,
+            "agent tokens cannot approve MACD records",
+        )
+        .into_response();
+    }
+    let route = "POST /api/v1/macd/bulk-approve";
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let dry = input.dry_run;
+    let actor = who.name.clone();
+    let res = blocking(move || {
+        let now_ms = crate::now_ms();
+        if dry {
+            db.read(|tx| {
+                crate::macd::bulk_approve_adds(
+                    tx,
+                    input.ids.as_deref(),
+                    input.comment.as_deref(),
+                    &who,
+                    true,
+                    now_ms,
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::macd::bulk_approve_adds(
+                    tx,
+                    input.ids.as_deref(),
+                    input.comment.as_deref(),
+                    &who,
+                    false,
+                    now_ms,
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(&app.db, ikey.as_deref(), route, &actor, &body_hash, 200, &v);
+            }
+            Json(v).into_response()
+        }
+        Ok(Err(e)) => problem_from_macd(e).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ClearFlagInput {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn post_clear_flag(
+    State(app): State<App>,
+    Path((uid, name)): Path<(String, String)>,
+    req: Request,
+) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json_or_empty::<ClearFlagInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    if !is_human(&who) {
+        return Problem::new(
+            403,
+            Code::Forbidden,
+            "agent tokens cannot clear unexpected-change flags",
+        )
+        .into_response();
+    }
+    let route = format!("POST /api/v1/cis/{uid}/attributes/{name}/clear-flag");
+    let ikey = idem_key(&headers);
+    if !input.dry_run {
+        match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
+            Ok(Some(r)) => return r,
+            Ok(None) => {}
+            Err(p) => return p.into_response(),
+        }
+    }
+    let db = app.db.clone();
+    let dry = input.dry_run;
+    let actor = who.name.clone();
+    let res = blocking(move || {
+        let now_ms = crate::now_ms();
+        if dry {
+            db.read(|tx| {
+                crate::macd::clear_flag(
+                    tx,
+                    &uid,
+                    &name,
+                    input.source.as_deref(),
+                    input.reason.as_deref(),
+                    &who,
+                    true,
+                    now_ms,
+                )
+            })
+        } else {
+            db.write(|tx| {
+                crate::macd::clear_flag(
+                    tx,
+                    &uid,
+                    &name,
+                    input.source.as_deref(),
+                    input.reason.as_deref(),
+                    &who,
+                    false,
+                    now_ms,
+                )
+            })
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => {
+            if !dry {
+                store_idem(
+                    &app.db,
+                    ikey.as_deref(),
+                    &route,
+                    &actor,
+                    &body_hash,
+                    200,
+                    &v,
+                );
+            }
+            Json(v).into_response()
+        }
+        Ok(Err(e)) => problem_from_macd(e).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct HistoryQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn get_ci_history(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(uid): Path<String>,
+    Query(q): Query<HistoryQuery>,
+) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    let db = app.db.clone();
+    let lim = q.limit.unwrap_or(100);
+    let target = uid.clone();
+    match blocking(move || {
+        db.read(|tx| {
+            let resolved = identity::resolve(tx, &target)?;
+            let exists: bool =
+                tx.c.query_row("SELECT 1 FROM ci WHERE uid = ?1", [&resolved], |_| Ok(true))
+                    .optional()?
+                    .unwrap_or(false);
+            if !exists {
+                return Ok(None);
+            }
+            let items = crate::macd::list_ci_history(tx, &resolved, lim)?;
+            Ok(Some(json!({ "uid": resolved, "items": items })))
+        })
+    })
+    .await
+    {
+        Ok(Some(v)) => Json(v).into_response(),
+        Ok(None) => Problem::not_found(format!("no configuration item `{uid}`")).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn get_macd_settings(State(app): State<App>, h: HeaderMap) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    let db = app.db.clone();
+    match blocking(move || db.read(crate::macd::MacdSettings::load)).await {
+        Ok(s) => Json(s).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn put_macd_settings(State(app): State<App>, req: Request) -> Response {
+    let (who, headers, input, body_hash) =
+        match signed_in_json::<crate::macd::MacdSettings>(&app, req, Role::Admin).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    if let Err(e) = input.validate() {
+        return Problem::invalid(e).into_response();
+    }
+    let route = "PUT /api/v1/macd/settings";
+    let ikey = idem_key(&headers);
+    match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
+        Ok(Some(r)) => return r,
+        Ok(None) => {}
+        Err(p) => return p.into_response(),
+    }
+    let db = app.db.clone();
+    let actor = who.name.clone();
+    match blocking(move || {
+        db.write(|tx| {
+            input.save(tx)?;
+            identity::decide(
+                tx,
+                crate::now_ms(),
+                "cmdb.macd.settings",
+                None,
+                None,
+                Some("manual"),
+                &actor,
+                Some(&serde_json::to_string(&input).unwrap_or_default()),
+            )?;
+            Ok(input)
+        })
+    })
+    .await
+    {
+        Ok(s) => {
+            let v = serde_json::to_value(&s).unwrap_or_else(|_| json!({}));
+            store_idem(
+                &app.db,
+                ikey.as_deref(),
+                route,
+                &who.name,
+                &body_hash,
+                200,
+                &v,
+            );
+            Json(s).into_response()
+        }
         Err(p) => p.into_response(),
     }
 }

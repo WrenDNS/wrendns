@@ -8552,6 +8552,22 @@ REQ: DSC-904, ADR-1004, ADR-1118.
 
 REQ: DSC-926, ADR-1118, ADR-1131.
 
+## ADR-1184 — T31.15 Wave 2 companion MACD lifecycle, value history, and alert caller (Proposed 2026-12-25; DSC-905, DSC-926; M31, T31.15; ADR-1004 §§7–10, ADR-1118)
+
+**Context.** Wave 2 of `T31.15` implements the companion side of `DSC-905` (MACD lifecycle, per-source change detection, acknowledged baselines and unexpected-change flags, CI-level presence tracking for `delete`, merged-value history, approval rights, agent caps, expiry, retention, Changes & History UI) and the companion caller for `DSC-926` (`POST /api/v1/alerts/companion`). Six implementation choices needed recording for owner review.
+
+**Decision (Proposed).**
+1. **Separate `/api/v1/macd/settings` route.** Kept `GET/PUT /api/v1/settings` scoped strictly to `MatchingSettings` so existing clients and tests remain unchanged, and added `GET/PUT /api/v1/macd/settings` (Viewer read, Admin write, `Idempotency-Key` and `cmdb.macd.settings` audit) for the seven `MacdSettings` thresholds (`disappear_after_days`, `detect_settle_secs`, `unconfirmed_alert_hours`, `plan_expiry_days`, `history_days`, `macd_retention_days`, `require_second_approver`).
+2. **`Principal.owner` from node introspect.** Extended `Principal` in `wrendns-cmdb` with `owner: Option<String>` populated from `CompanionIntrospectAnswer.owner` (clamped to 64 bytes) so agent-submitted MACD requests store `agent:<name> (owner: <owner>)` as their origin.
+3. **`Batch.replaying` flag and source-change-only history.** Rebuilds set `Batch.replaying = true` so `record_presence` still reconstructs `ci.last_seen_ms` / `ci.days_seen` / `ci.has_presence_source`, while `macd::on_observation` and `macd::on_outbound` are skipped during replay. Merged-value history (`ci_attr_history`) records only actual value changes on the deciding source (plus manual edits), so silent-source fallbacks and deciding-source flips write no spurious history rows and raise no MACDs.
+4. **`AlertSink` trait, immediate failover re-fire, and local delivery status.** Abstracted `POST /api/v1/alerts/companion` delivery behind `AlertSink` (implemented for `HttpFeed` with `421` primary redirect tracking across paired members and `401 token_rotated` single retry). A change in `pull.epoch` or primary URL marks all open `companion_alert` rows `needs_resend = 1` for immediate re-fire in the same pass, alongside a 24-hour keepalive. Delivery state (`ok`, `suppressed`, `privacy_blocked`, `error`, `off`, `idle`) persists in `meta["alerts.*"]` and surfaces on `GET /api/v1/status` and **Status → Alerts to WrenDNS**.
+5. **`dev-signin`-gated `--dev-learning-secs` test seam.** Added `--dev-learning-secs` / `WRENDNS_CMDB_DEV_LEARNING_SECS` (`0..=86,400`), strictly gated by `config::dev_signin_allowed(!cfg!(debug_assertions))` so release builds always enforce the 24-hour learning period.
+6. **Schema migration `#5` migrating `conflict_macd_request`.** Added `ci` presence columns, `macd`, `macd_event`, `macd_baseline`, `macd_pending`, `ci_attr_history`, and `companion_alert` in migration `#5`, migrating existing `conflict_macd_request` rows into `macd` plus initial `macd_event` rows and emptying `conflict_macd_request`.
+
+**Consequences.** Zero new runtime crates, zero node crate edits, zero `Cargo.lock` changes, zero `ui/dist` or OpenAPI changes, and full separation between companion-side MACD detection/history and node-side DNS/alerting.
+
+REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
+
 ## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 
 **Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.

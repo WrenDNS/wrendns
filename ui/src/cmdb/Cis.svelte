@@ -138,6 +138,8 @@
             <option value="all">All</option>
             <option value="conflict">Conflict</option>
             <option value="fallback">Fallback</option>
+            <option value="macd">Open MACD</option>
+            <option value="flagged">Unexpected change</option>
             <option value="protected">Protected</option>
             <option value="quarantine">Quarantine</option>
             <option value="review">In review</option>
@@ -237,6 +239,8 @@
                 {#if ci.location}<span class="badge accent">{ci.location}</span>{/if}
                 {#if ci.conflict_count > 0}<span class="badge warn">Conflict ({ci.conflict_count})</span>{/if}
                 {#if ci.fallback_count > 0}<span class="badge">Fallback ({ci.fallback_count})</span>{/if}
+                {#if ci.macd_open > 0}<span class="badge accent" data-testid="cmdb-ci-badge-macd">MACD ({ci.macd_open})</span>{/if}
+                {#if ci.unexpected_flags > 0}<span class="badge bad" data-testid="cmdb-ci-badge-flagged">Unexpected ({ci.unexpected_flags})</span>{/if}
                 {#if ci.protected}<span class="badge accent">Protected</span>{/if}
                 {#if ci.quarantine_open > 0 || ci.held_count > 0}<span class="badge bad">Quarantine</span>{/if}
                 {#if ci.review_open > 0}<span class="badge warn">Review ({ci.review_open})</span>{/if}
