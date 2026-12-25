@@ -956,8 +956,9 @@ mod tests {
         None
     }
 
-    /// REQ: OPS-008 - a pool's `t1_secs` and `t2_secs` reach the client in options 58 and 59, in the
-    /// OFFER and the ACK; a pool without them keeps one half and seven eighths of the lease.
+    /// REQ: OPS-008 - a pool's `t1_secs` and `t2_secs` reach the client in options 58 and 59 with
+    /// the first full lease. The first grant (15 minutes, rule 4) and a pool without them keep one
+    /// half and seven eighths of the time granted.
     #[test]
     fn ops_008_configured_t1_t2_reach_the_client() {
         for (t1, t2, want) in [
@@ -976,7 +977,7 @@ mod tests {
             let mut book = LeaseBook::default();
             let mut gate = WriteGate::default();
             let mac = [0x02, 0, 0, 0, 0, 0x31];
-            let mut ask = |frame: &Packet| {
+            let mut ask = |frame: &Packet, at: BootMs| {
                 let out = serve_at(
                     &mut node,
                     &mut book,
@@ -985,19 +986,25 @@ mod tests {
                     &cfg.pool[0],
                     server_ip,
                     frame,
-                    now,
+                    at,
                 );
                 out.immediate_reply.or(out.queued_reply).unwrap().payload
             };
             let none = Ipv4Addr::UNSPECIFIED;
-            let offer = ask(&pkt(MessageType::Discover, mac, none, None, None));
+            let offer = ask(&pkt(MessageType::Discover, mac, none, None, None), now);
             let addr = Ipv4Addr::new(offer[16], offer[17], offer[18], offer[19]);
             let sel = pkt(MessageType::Request, mac, none, Some(addr), Some(server_ip));
-            let ack = ask(&sel);
-            for reply in [&offer, &ack] {
-                assert_eq!(option_u32(reply, 51), Some(86_400));
-                let got = (option_u32(reply, 58), option_u32(reply, 59));
-                assert_eq!(got, (Some(want.0), Some(want.1)), "t1 {t1:?}, t2 {t2:?}");
+            let ack = ask(&sel, now);
+            let renew = pkt(MessageType::Request, mac, addr, None, None);
+            let renewed = ask(&renew, now.plus(450_000));
+            for (reply, times) in [
+                (&offer, (900, 450, 784)),
+                (&ack, (900, 450, 784)),
+                (&renewed, (86_400, want.0, want.1)),
+            ] {
+                let got = [51, 58, 59].map(|code| option_u32(reply, code));
+                let times = [times.0, times.1, times.2].map(Some);
+                assert_eq!(got, times, "t1 {t1:?}, t2 {t2:?}");
             }
         }
     }
