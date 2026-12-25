@@ -7624,7 +7624,7 @@ What the simulator found and what it shows (exactly, from `FINDINGS.md`, "State 
 
 **Alternatives rejected:** leaving DHCP descoped (Pi-hole users and weak routers stay unanswered); managing the router's DHCP (forbidden by ADR-999 and DSC-001, one adapter per router, and no help for a router that cannot do the job); one named node with no failover (decision 2 (c): no replication or simulator, about half the code, but when that node is down nothing answers and every device drops within a day unless someone acts); serving in a manual pair (decision 2 (b): a dead primary gives no answers until a promotion, and a dead replica stops renewals); an ICMP echo before each offer (decision 5 (b): many hosts drop echo requests, and it is an exception to ADR-907); a DISCOVER on a schedule (decision 6 (c)); serving as an ordinary setting, or guarded with no minimum (decision 8 (c), (b)); a refusal to serve at privacy level 2 and above (decision 11 (b)); a trusted unchecked store after W (decision 13 (b), which lets an old image give one address to two devices); letting an active without contact extend by up to the acknowledged bound (decision 16 (b): every Wl would grow from about 24 h 15 min to about 36 h 37 min); and a sixth round of review on paper (not asked; the owner's way of working of 2026-12-02 is to check failover rules by running a simulator, and the simulator then found breaks that the five paper rounds had not; this is why point 18 and T51.7 exist).
 
-**Amended by:** ADR-1138 (point 5): PXE, vendor options and DHCPv6 are no longer deferred; they are milestone M52.
+**Amended by:** ADR-1138 (point 5): PXE, vendor options and DHCPv6 are no longer deferred; they are milestone M52. ADR-1210 (point 8): "Check now" may also send one DHCPv6 Information-request.
 
 ## ADR-1133 — A single node's first start with nothing on disk is not a loss (Proposed 2026-12-03; owner decision Q4 of the T51.3 plan, 2026-12-03; OPS-008, CLU-903; amends rule 6 of `docs/design/dhcp.md` section 4.5 and ADR-1132 point 18's list of rules, single node only)
 
@@ -8384,6 +8384,33 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 9. **A device at home that uses another resolver** gets the edge's address. It reaches the same node through the relay, with the same policy, but needs the internet and the cloud for it, and has no DNS while the uplink is down. The guide says so.
 
 **Consequences.** Phones can use the DNS site at home as soon as the node has its first certificate. A rebuilt node uses one of the four places of the week. A cloud that is broken for long leaves home with a certificate that runs out, and the severe reason comes 7 days before. The figures of the authority's limits and lifetimes are those of ADR-1051 and hosted.md; they are read again where the cloud counts them. Rejected: one key for all members (ADR-1051), the node's own name in this certificate (power over a UI name, only to get another name set), a push of early renewals (a frame that an old node would miss, when asking twice a day is enough), and no local answer while there is no valid certificate.
+
+## ADR-1200 — The web UI's size budget is 600 KiB gzipped (Accepted 2026-12-25, owner decision; API-005; amends ADR-1151)
+
+**Context.** ADR-1151 set the budget at 560 KiB gzipped on 2026-12-18 and kept the rule that a further raise needs its own ADR. On 2026-12-25 `main` builds at 558.6 KiB, so 1.4 KiB is left. Several planned features need settings screens, and API-901 asks for a control, a help topic and a Playwright test for each setting. A lazy chunk saves nothing against this gate, because the gate counts every file in `ui/dist`.
+
+**Decision (owner, 2026-12-25).** The budget is **600 KiB gzipped** in total, counted as before by `ui/scripts/postbuild.mjs` over every file in `ui/dist`. The per-chunk caps, the rule that the main bundle carries no page-only code, the companion's own 256 KiB and the size delta recorded by every task are unchanged. A further raise needs its own ADR.
+
+**Alternatives rejected.** Keeping 560 KiB and trimming existing UI first: the savings measured in `docs/design/ui-bundle-audit.md` are a few KiB each and not certain, and the next feature would use them up. Settings without a screen: API-901 does not allow it.
+
+**Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 600. The raise adds no code, so the UI and the image are the same size as before. The image gate (25 MiB per architecture, ADR-916) is unaffected: if all 40 KiB is used, that is under 0.2 % of it.
+
+## ADR-1210 — DHCP boot and vendor options are typed and matched by client, and DHCPv6 begins stateless (Accepted 2026-12-25, owner decision; OPS-906 to OPS-909, OPS-008, OPS-905, CLU-903, CLU-010; GitHub issue 316; M52, T52.1; implements ADR-1138 point 5; design `docs/design/dhcp-options-and-v6.md`)
+
+**Context.** ADR-1138 point 5 ended ADR-1132's deferral of PXE, vendor options and DHCPv6. A wrong DHCP answer can take a network down or make a device run foreign code, and existing DHCPv4 users must see no change until they set an option. ADR-1132 point 9 already asked for a typed, admin-only list.
+
+**Decision (owner, 2026-12-25: the eight choices in section 8 of the design, each as recommended).**
+1. **Boot options** are entries per pool, one per client type, each with a server and a file or a URL. No boot file server and no proxyDHCP.
+2. **Vendor options** are entries per vendor class with typed values for options 43, 66 and 150. No raw bytes, and no entry for every client.
+3. **A client that matches nothing gets the reply it got before,** byte for byte. Options are added after the lease decision, so no failover rule changes.
+4. **The guard is a pool's:** admin only, no agent, dry run, audit, with a warning in the preview.
+5. **DHCPv6 begins stateless:** DNS servers and search list only, answered by the active node, off by default, with its own guarded switch-on and listen-only.
+6. **Stateful DHCPv6 waits for its own decision.** If it is built, addresses computed from a cluster secret (RFC 7943) are preferred over a second lease database.
+7. **No prefix delegation and no router advertisements:** both belong to the router.
+8. **"Check now" for DHCPv6** sends one Information-request per press by an administrator. This extends ADR-1132's one exception to ADR-907.
+9. **The T1 and T2 fault** found on the way (a pool's `t1_secs` and `t2_secs` never reach clients) is fixed in its own change, with a release note.
+
+**Consequences.** Two version gates for the new configuration fields. Networks that need boot answers beside another DHCP server, or prefixes for devices, are not served. Rejected: raw option bytes (they could replace the mask, the DNS servers or the lease time), an entry that applies to every client, a built-in TFTP server (an unauthenticated service on the DNS host), and one server identifier shared by the cluster (it changes who answers a renewal, which the simulator has not covered).
 
 ## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 
