@@ -26,10 +26,22 @@ pub enum QueueError {
     InvalidFrame,
 }
 
+/// What the queue does with a request besides sending it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpKind {
+    /// Kept until it is answered.
+    Plain,
+    /// The newest replaces an older one that is not answered yet (§4.5).
+    NodeNames,
+    /// REQ: CLD-921 (§4.6) — so does this one, and it goes only to a broker that lists
+    /// `cloud-view-v1` (§3 "The broker's features").
+    ClusterKey,
+}
+
 #[derive(Debug, Clone)]
 struct Entry {
     request_id: [u8; 16],
-    is_node_names: bool,
+    kind: UpKind,
     frame: TunnelFrame,
     /// When this entry was last transmitted on the current tunnel (`None` = unsent / must send now).
     last_sent: Option<Instant>,
@@ -47,20 +59,21 @@ pub(crate) struct UpQueue {
 }
 
 /// Extracts the 16-byte `request_id` of an `identity-v1` up-request body.
-pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], bool)> {
-    let (raw, is_names) = match body {
-        Body::MemberCertRequest(m) => (m.request_id.as_slice(), false),
-        Body::CloudCertRenew(m) => (m.request_id.as_slice(), false),
-        Body::MemberRemoved(m) => (m.request_id.as_slice(), false),
-        Body::MoveSlugConfirm(m) => (m.request_id.as_slice(), false),
-        Body::NodeNames(m) => (m.request_id.as_slice(), true),
+pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], UpKind)> {
+    let (raw, kind) = match body {
+        Body::MemberCertRequest(m) => (m.request_id.as_slice(), UpKind::Plain),
+        Body::CloudCertRenew(m) => (m.request_id.as_slice(), UpKind::Plain),
+        Body::MemberRemoved(m) => (m.request_id.as_slice(), UpKind::Plain),
+        Body::MoveSlugConfirm(m) => (m.request_id.as_slice(), UpKind::Plain),
+        Body::NodeNames(m) => (m.request_id.as_slice(), UpKind::NodeNames),
+        Body::ClusterKey(m) => (m.request_id.as_slice(), UpKind::ClusterKey),
         _ => return None,
     };
     let arr: [u8; 16] = raw.try_into().ok()?;
     if arr.iter().all(|&b| b == 0) {
         return None;
     }
-    Some((arr, is_names))
+    Some((arr, kind))
 }
 
 impl UpQueue {
@@ -85,14 +98,16 @@ impl UpQueue {
         let Some(body) = f.body.as_ref() else {
             return Err(QueueError::InvalidFrame);
         };
-        if proto::check_identity_frame(body).is_err() {
+        if proto::check_identity_frame(body).is_err()
+            || crate::cloud::check_cloud_frame(body).is_err()
+        {
             return Err(QueueError::InvalidFrame);
         }
-        let Some((request_id, is_node_names)) = up_request_id(body) else {
+        let Some((request_id, kind)) = up_request_id(body) else {
             return Err(QueueError::InvalidFrame);
         };
-        if is_node_names {
-            self.entries.retain(|e| !e.is_node_names);
+        if kind != UpKind::Plain {
+            self.entries.retain(|e| e.kind != kind);
         }
         if let Some(existing) = self.entries.iter_mut().find(|e| e.request_id == request_id) {
             existing.frame = f;
@@ -104,7 +119,7 @@ impl UpQueue {
         }
         self.entries.push_back(Entry {
             request_id,
-            is_node_names,
+            kind,
             frame: f,
             last_sent: None,
         });
@@ -126,8 +141,12 @@ impl UpQueue {
     }
 
     /// Marks every standing request (and any pending `Disconnect`) as due for immediate send on a
-    /// newly established full tunnel (§4.5).
-    pub(crate) fn on_new_full_tunnel(&mut self) {
+    /// newly established full tunnel (§4.5). A request of `cloud-view-v1` is dropped when this
+    /// tunnel's broker does not list the group (`cloud_view`).
+    pub(crate) fn on_new_full_tunnel(&mut self, cloud_view: bool) {
+        if !cloud_view {
+            self.entries.retain(|e| e.kind != UpKind::ClusterKey);
+        }
         for e in &mut self.entries {
             e.last_sent = None;
         }
