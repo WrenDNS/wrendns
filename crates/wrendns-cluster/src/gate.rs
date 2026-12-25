@@ -179,7 +179,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 41] = [
+    pub const ALL: [Feature; 42] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -341,7 +341,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 41] = [
+const ANNOUNCED: [Feature; 42] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
