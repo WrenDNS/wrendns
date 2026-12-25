@@ -171,6 +171,14 @@ pub fn set_node_tag(tag: u64) {
     let _ = NODE_TAG.set(tag.to_be_bytes());
 }
 
+static PAD_QUERIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// REQ: DNS-908 — pads queries to `tls://`, `https://`, `h3://` and `quic://` upstreams to
+/// multiples of 128 bytes (RFC 8467 §4.1), so their size says less about the name.
+pub fn set_query_padding(on: bool) {
+    PAD_QUERIES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// True if `q` carries this node's loop tag (`spec/04` §7).
 pub fn is_own_loop_tag(q: &wrendns_proto::Query<'_>) -> bool {
     match (NODE_TAG.get(), q.edns.and_then(|e| e.loop_tag())) {
@@ -1334,6 +1342,16 @@ impl Upstream {
             .unwrap_or_default();
         let len = encode_query_with(q, id, &mut buf, ecs, !self.self_probe)
             .ok_or(ExchangeError::BadResponse)?;
+        // REQ: DNS-908 — only inside encryption: in clear, padding would hide nothing.
+        let sealed = matches!(
+            self.endpoint.protocol,
+            Protocol::Tls | Protocol::Https | Protocol::H3 | Protocol::Quic
+        );
+        let len = if sealed && PAD_QUERIES.load(std::sync::atomic::Ordering::Relaxed) {
+            wrendns_proto::add_padding(&mut buf, len, 128).unwrap_or(len)
+        } else {
+            len
+        };
         let query = &buf[..len];
         // REQ: OBS-007 (T9.19) — dnstap's forwarder messages, when observed (not for our own
         // resolver, whose queries go to many servers).

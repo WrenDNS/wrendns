@@ -202,7 +202,10 @@ mod tests {
         assert_eq!(s.check(&c, a, NOW + 3601), Cookie::Invalid);
         assert_eq!(s.check(&c, a, NOW - 300), Cookie::Valid);
         assert_eq!(s.check(&c, a, NOW - 301), Cookie::Invalid);
-        assert_eq!(Secrets::new(new, Some(old)).check(&c, a, NOW), Cookie::Valid);
+        assert_eq!(
+            Secrets::new(new, Some(old)).check(&c, a, NOW),
+            Cookie::Valid
+        );
         assert_eq!(Secrets::new(new, None).check(&c, a, NOW), Cookie::Invalid);
         for i in 0..FULL_LEN {
             let mut bad = c;
@@ -224,7 +227,10 @@ mod tests {
         }
         // An IPv4 client on a dual-stack socket is the same client.
         let v4 = s.make([7; 8], "::ffff:192.0.2.1".parse().unwrap(), NOW);
-        assert_eq!(s.check(&v4, "192.0.2.1".parse().unwrap(), NOW), Cookie::Valid);
+        assert_eq!(
+            s.check(&v4, "192.0.2.1".parse().unwrap(), NOW),
+            Cookie::Valid
+        );
         assert_eq!(format!("{s:?}"), "Secrets(..)");
     }
 }

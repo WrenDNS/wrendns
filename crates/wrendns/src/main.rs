@@ -79,6 +79,7 @@ mod dnstap_plan;
 #[cfg(test)]
 mod dnstap_settings_tests;
 mod drill;
+mod edns_answers;
 mod explain;
 mod federated;
 #[cfg(test)]

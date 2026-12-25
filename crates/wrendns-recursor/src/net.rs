@@ -36,6 +36,9 @@ pub(crate) struct How<'a> {
     /// REQ: DNS-903 — with an EDNS OPT record (off for a server that answered FORMERR or
     /// NOTIMP to one; DO needs it, so such a server's answers carry no signatures).
     pub(crate) edns: bool,
+    /// REQ: DNS-908 — the cookie option's value: our cookie for this server, and the server's
+    /// own when it gave one.
+    pub(crate) cookie: Option<Cookie>,
     /// REQ: DNS-903 — over TCP from the first byte (a server whose UDP goes unanswered).
     pub(crate) tcp: bool,
     /// REQ: DNS-903, UPS-013 — the local address sockets are bound to.
@@ -44,6 +47,60 @@ pub(crate) struct How<'a> {
     pub(crate) stats: &'a Stats,
     /// REQ: DNS-904, OBS-007 — shown every exchange, when set.
     pub(crate) tap: Option<&'a ExchangeTap>,
+}
+
+/// REQ: DNS-908 — a cookie option towards a server (RFC 7873): 8 bytes of ours, then up to 32
+/// of the server's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cookie {
+    bytes: [u8; 40],
+    len: u8,
+}
+
+impl Cookie {
+    /// Our cookie, and the server's when it is one (8 to 32 bytes).
+    pub(crate) fn new(ours: [u8; 8], theirs: &[u8]) -> Self {
+        let mut bytes = [0u8; 40];
+        bytes[..8].copy_from_slice(&ours);
+        let mut len = 8;
+        if (8..=32).contains(&theirs.len()) {
+            bytes[8..8 + theirs.len()].copy_from_slice(theirs);
+            len += theirs.len();
+        }
+        Self {
+            bytes,
+            len: u8::try_from(len).unwrap_or(8),
+        }
+    }
+
+    /// The same cookie of ours with another one of the server's.
+    pub(crate) fn with_theirs(self, theirs: &[u8]) -> Self {
+        let mut ours = [0u8; 8];
+        ours.copy_from_slice(&self.bytes[..8]);
+        Self::new(ours, theirs)
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
+
+/// The cookie option of a message, when it has one.
+pub(crate) fn cookie_of(msg: &[u8]) -> Option<&[u8]> {
+    let r = wrendns_proto::records(msg)
+        .ok()?
+        .flatten()
+        .find(wrendns_proto::Record::is_opt)?;
+    let mut rest = r.rdata(msg);
+    while let [a, b, c, d, tail @ ..] = rest {
+        let n = usize::from(u16::from_be_bytes([*c, *d]));
+        let value = tail.get(..n)?;
+        if u16::from_be_bytes([*a, *b]) == wrendns_proto::opt::COOKIE {
+            return Some(value);
+        }
+        rest = &tail[n..];
+    }
+    None
 }
 
 /// The address to bind for a socket to `server`: the source address (which must be of the
@@ -81,7 +138,11 @@ fn wire_query(id: u16, name: &NameBuf, qtype: u16, o: &How<'_>) -> Option<Vec<u8
         dnssec_ok: o.dnssec_ok,
         ede: None,
     });
-    let len = build_query(&mut buf, id, name, qtype, 1, false, edns).ok()?;
+    let mut len = build_query(&mut buf, id, name, qtype, 1, false, edns).ok()?;
+    if let Some(c) = o.cookie.filter(|_| o.edns) {
+        len = wrendns_proto::add_option(&mut buf, len, wrendns_proto::opt::COOKIE, c.as_slice())
+            .unwrap_or(len);
+    }
     let mut q = buf[..len].to_vec();
     if o.mix_case {
         let end = HEADER_LEN + name.wire_len();
@@ -123,6 +184,14 @@ fn check(resp: &[u8], query: &[u8], exact: bool) -> Result<(), NetError> {
             return Err(NetError::CaseMismatch);
         }
     } else {
+        return Err(NetError::Bad);
+    }
+    // REQ: DNS-908 — a reply that carries a cookie, but not ours, is not from the server asked
+    // (RFC 7873 §5.3). One without a cookie is taken: most servers send none.
+    if let Some(sent) = cookie_of(query)
+        && let Some(got) = cookie_of(resp)
+        && got.get(..8) != sent.get(..8)
+    {
         return Err(NetError::Bad);
     }
     summarize(resp).map(|_| ()).map_err(|_| NetError::Bad)
