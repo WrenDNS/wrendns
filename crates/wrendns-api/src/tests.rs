@@ -3037,7 +3037,9 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 300 with CLD-923's /clients/{id}/keys, /keys/{key_id} and /keys/{key_id}/rotate (T36.8a).
     // 304 with DSC-915's /dynamic-dns, /dynamic-dns/{location}, and its /update and /withdraw (T36.10e).
     // 312 with API-909's /auth/link, /self and /clients/{id}/links with its link paths (T42.4).
-    assert_eq!(paths.len(), 312);
+    // 315 with API-903's /import/unbound, /import/unbound/plans/{id}/apply and
+    // /import/unbound/plans/{id} (T40.10).
+    assert_eq!(paths.len(), 315);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.
