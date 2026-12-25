@@ -8,6 +8,10 @@
 //!   one of the few certificates of the week.
 //! * Chain and key are one PEM file, so one rename replaces both, and a crash leaves the old pair or
 //!   the new one. Both files have mode 0600, as the cloud key ([`super::identity`]).
+//! * Both belong to one site ([`HostedFiles::settle`]). When its slug moves to another cluster, or a new
+//!   link names another one, they are deleted and the certificate is out of use at once. After an unlink
+//!   the certificate is served until it ends (ADR-1051 point 4), and nothing renews it. A key is never
+//!   asked with for another site.
 //! * What is in use stays until something better has passed every check. Its dates are never a reason
 //!   to stop using it: a node whose clock is wrong after a power cut would lose it.
 
@@ -22,14 +26,16 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::ServerCertVerifier as _;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use tracing::warn;
+use tracing::{info, warn};
 use wrendns_config::Listener;
 use wrendns_net::HostedCert;
+use wrendns_tunnel::hosted::{MAX_CERT_BYTES, MAX_CHAIN};
 use x509_parser::extensions::GeneralName;
 use x509_parser::prelude::{FromDer as _, X509Certificate};
 use zeroize::Zeroizing;
 
-use super::identity::write_atomic;
+use super::binding::UnlinkReason;
+use super::identity::{Identity, NodeKind, write_atomic};
 
 /// The chain in use, the certificate first, and then its key.
 const IN_USE: &str = "hosted-tls.pem";
@@ -51,6 +57,7 @@ pub(crate) fn waits(l: &Listener) -> bool {
 /// whatever its dates say. An unreadable one is a warning: DNS starts without it.
 pub(crate) fn load_at_start(data_dir: &Path) {
     let files = HostedFiles::new(data_dir, shared());
+    files.settle(data_dir, crate::pipeline::unix_now());
     match files.load() {
         Ok(_) => {}
         Err(e) => warn!("the certificate of this node's DNS site can't be used: {e}"),
@@ -81,6 +88,15 @@ impl std::fmt::Display for ChainFault {
             Self::Store => "it could not be stored",
         })
     }
+}
+
+/// Which key a certificate was asked for with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// That of the certificate in use.
+    InUse,
+    /// The one that waits for its first certificate.
+    Next,
 }
 
 /// What became of a chain that passed.
@@ -133,7 +149,11 @@ impl HostedFiles {
         Self::with_roots(data_dir, shared, roots)
     }
 
-    fn with_roots(data_dir: &Path, shared: Arc<HostedCert>, roots: RootCertStore) -> Self {
+    pub(crate) fn with_roots(
+        data_dir: &Path,
+        shared: Arc<HostedCert>,
+        roots: RootCertStore,
+    ) -> Self {
         let dir = data_dir.join(super::identity::layout::DIR);
         Self {
             in_use: dir.join(IN_USE),
@@ -158,10 +178,74 @@ impl HostedFiles {
         Ok(true)
     }
 
-    /// The key to ask for the next certificate with: the one that is waiting, else a new one, which is
-    /// on disk before this returns. A file that holds no key is replaced.
-    pub(crate) fn next_key(&self) -> io::Result<KeyPair> {
-        if let Some(k) = read_key(&self.next_key) {
+    /// Deletes what is not for the site that the link stored below `data_dir` names, and all of it when
+    /// that slug moved to another cluster. With no link only the certificate stays, until it ends. A link
+    /// that can't be read changes nothing.
+    pub(crate) fn settle(&self, data_dir: &Path, now: u64) {
+        if !self.in_use.exists() && !self.next_key.exists() {
+            return;
+        }
+        let kind = NodeKind {
+            witness: false,
+            ephemeral: false,
+        };
+        let link = match Identity::open(data_dir, kind).and_then(|id| id.load_binding()) {
+            Ok(link) => link.map(|l| l.state),
+            Err(e) => {
+                warn!("the certificate of this node's DNS site is kept: {e}");
+                return;
+            }
+        };
+        match link {
+            Some(l) if l.unlink.as_ref().map(|u| u.reason) == Some(UnlinkReason::SlugMoved) => {
+                self.keep_for(None);
+            }
+            Some(l) => self.keep_for(Some(&site_of(&l.binding.slug, &l.binding.suffix))),
+            None if self
+                .validity()
+                .is_some_and(|v| v.not_after > now.cast_signed()) =>
+            {
+                self.drop_waiting();
+            }
+            None => self.keep_for(None),
+        }
+    }
+
+    /// Keeps the certificate and the waiting key only if they are for `site`.
+    pub(crate) fn keep_for(&self, site: Option<&str>) {
+        if self.in_use.exists() && site.is_none_or(|s| self.validity_for(s).is_none()) {
+            self.shared.clear();
+            match std::fs::remove_file(&self.in_use) {
+                Ok(()) => {
+                    info!("deleted the certificate of a DNS site that is not this node's any more");
+                }
+                Err(e) => warn!("the certificate of a former DNS site can't be deleted: {e}"),
+            }
+        }
+        if self.next_key.exists() && site.is_none_or(|s| self.waiting_key(s).is_none()) {
+            self.drop_waiting();
+        }
+    }
+
+    fn drop_waiting(&self) {
+        if let Err(e) = self.drop_next_key() {
+            warn!("the key for a former DNS site can't be deleted: {e}");
+        }
+    }
+
+    /// The key that waits for its first certificate, if it is for `site`: the file says so in the line
+    /// before the key.
+    fn waiting_key(&self, site: &str) -> Option<KeyPair> {
+        let text = Zeroizing::new(std::fs::read_to_string(&self.next_key).ok()?);
+        (text.lines().next() == Some(first_line(site).as_str()))
+            .then(|| read_key(&self.next_key))
+            .flatten()
+    }
+
+    /// The key to ask for the next certificate for `site` with: the one that is waiting, else a new one,
+    /// which is on disk before this returns. A file that holds no key for `site` is replaced.
+    pub(crate) fn next_key(&self, site: &str) -> io::Result<KeyPair> {
+        if let Some(k) = self.waiting_key(site) {
             return Ok(k);
         }
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(other)?;
@@ -169,6 +253,7 @@ impl HostedFiles {
             super::identity::create_dir(dir)?;
         }
         let pem = Zeroizing::new(key.serialize_pem());
+        let pem = Zeroizing::new(format!("{}\n{}", first_line(site), pem.as_str()));
         write_atomic(&self.next_key, pem.as_bytes())?;
         Ok(key)
     }
@@ -191,29 +276,48 @@ impl HostedFiles {
         CertificateDer::from_pem_file(&self.in_use).ok()
     }
 
+    /// Where the certificate goes.
+    pub(crate) fn shared(&self) -> Arc<HostedCert> {
+        Arc::clone(&self.shared)
+    }
+
     /// The dates of the certificate in use.
     pub(crate) fn validity(&self) -> Option<Validity> {
         let der = self.leaf_in_use()?;
         let (_, cert) = X509Certificate::from_der(&der).ok()?;
-        Some(Validity {
-            not_before: cert.validity().not_before.timestamp(),
-            not_after: cert.validity().not_after.timestamp(),
-        })
+        Some(dates_of(&cert))
     }
 
-    /// Checks `chain` (DER, the certificate first) for `site` at `now` (Unix seconds), and only when
-    /// everything holds stores it with its key and puts it in use. On any fault nothing changes.
+    /// The dates of the certificate in use, when it is one for `site`.
+    pub(crate) fn validity_for(&self, site: &str) -> Option<Validity> {
+        let der = self.leaf_in_use()?;
+        let (_, cert) = X509Certificate::from_der(&der).ok()?;
+        names_exactly(&cert, site).then(|| dates_of(&cert))
+    }
+
+    /// Checks `chain` (DER, the certificate first) for `site` at `now` (Unix seconds) and the key that
+    /// it was asked for with, and only when everything holds stores it with that key and puts it in
+    /// use. On any fault nothing changes.
     pub(crate) fn install(
         &self,
         chain: &[Vec<u8>],
         site: &str,
         now: u64,
+        asked: Asked,
     ) -> Result<Installed, ChainFault> {
+        // The tunnel refuses a longer frame already; nothing is parsed here that breaks its bounds.
+        if chain.len() > MAX_CHAIN || chain.iter().any(|c| c.len() > MAX_CERT_BYTES) {
+            return Err(ChainFault::Malformed);
+        }
         let leaf = chain.first().ok_or(ChainFault::Malformed)?;
         if (self.leaf_in_use()).is_some_and(|l| l.as_ref() == leaf.as_slice()) {
             return Ok(Installed::Same);
         }
-        let key = read_key(&self.next_key).ok_or(ChainFault::WrongKey)?;
+        let key = match asked {
+            Asked::InUse => self.key_in_use(),
+            Asked::Next => self.waiting_key(site),
+        };
+        let key = key.ok_or(ChainFault::WrongKey)?;
         check_chain(
             chain,
             &key.subject_public_key_info(),
@@ -233,9 +337,16 @@ impl HostedFiles {
             ChainFault::Store
         })?;
         // From here on the key is in the other file too; if this fails, `load` takes it away.
-        let _ = self.drop_next_key();
+        if asked == Asked::Next {
+            let _ = self.drop_next_key();
+        }
         Ok(Installed::New)
     }
+}
+
+/// The line before the waiting key: PEM allows text there (RFC 7468 section 2).
+fn first_line(site: &str) -> String {
+    format!("Site: {site}")
 }
 
 /// The private key of the PEM file `path`, when there is a good one.
@@ -263,6 +374,29 @@ fn pem_block(label: &str, der: &[u8]) -> String {
     out
 }
 
+fn dates_of(cert: &X509Certificate<'_>) -> Validity {
+    Validity {
+        not_before: cert.validity().not_before.timestamp(),
+        not_after: cert.validity().not_after.timestamp(),
+    }
+}
+
+/// Whether `cert` names `site` and the names one label below it, and nothing else.
+fn names_exactly(cert: &X509Certificate<'_>, site: &str) -> bool {
+    let Ok(Some(san)) = cert.subject_alternative_name() else {
+        return false;
+    };
+    let mut names = Vec::new();
+    for n in &san.value.general_names {
+        let GeneralName::DNSName(n) = n else {
+            return false;
+        };
+        names.push(n.to_ascii_lowercase());
+    }
+    names.sort_unstable();
+    names == [format!("*.{site}"), site.to_owned()]
+}
+
 fn check_chain(
     chain: &[Vec<u8>],
     spki: &[u8],
@@ -279,18 +413,7 @@ fn check_chain(
     if cert.public_key().raw != spki {
         return Err(ChainFault::WrongKey);
     }
-    let Ok(Some(san)) = cert.subject_alternative_name() else {
-        return Err(ChainFault::Names);
-    };
-    let mut names = Vec::new();
-    for n in &san.value.general_names {
-        let GeneralName::DNSName(n) = n else {
-            return Err(ChainFault::Names);
-        };
-        names.push(n.to_ascii_lowercase());
-    }
-    names.sort_unstable();
-    if names != [format!("*.{site}"), site.to_owned()] {
+    if !names_exactly(&cert, site) {
         return Err(ChainFault::Names);
     }
     // The path to a root, the dates of every certificate on it, and its use for a server.
@@ -322,4 +445,4 @@ fn check_chain(
 
 #[cfg(test)]
 #[path = "hosted_cert_tests.rs"]
-mod tests;
+pub(super) mod tests;

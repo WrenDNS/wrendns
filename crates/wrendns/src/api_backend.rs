@@ -3903,6 +3903,10 @@ impl Backend for ApiBackend {
         reasons.extend(crate::health::hosted_certificate_waiting_reasons(
             &self.src.config.load().listen,
         ));
+        // REQ: CLD-927 (ADR-1180 point 6) — the DNS site's certificate was not renewed in time.
+        reasons.extend(self.src.cloud.hosted_health(std::path::Path::new(
+            self.src.config.load().node.data_dir.as_str(),
+        )));
         // REQ: CLD-901 (`spec/14` §13) — cloud tunnel health reasons (degraded, DNS unaffected);
         // empty when unlinked.
         reasons.extend(self.src.cloud.health_reasons());
