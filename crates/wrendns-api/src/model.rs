@@ -1645,6 +1645,84 @@ pub struct DnsProviderList {
     pub held_reason: Option<String>,
 }
 
+/// REQ: DSC-915 (T36.10e) - dynamic DNS (`GET /api/v1/dynamic-dns`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsList {
+    pub items: Vec<DynamicDnsEntry>,
+    /// Why nothing is published now, whatever the entries say: no node may write, the entries are held
+    /// until every member's build knows them, or the primary can't be reached for their state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// REQ: DSC-915 (T36.10e) - one location's dynamic DNS.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsEntry {
+    /// The location's slug.
+    pub location: String,
+    /// `file` (read-only here) or `api`.
+    pub source: String,
+    /// The settings in effect: the `[[dynamic_dns]]` fields as JSON.
+    #[schema(value_type = Object)]
+    pub definition: serde_json::Value,
+    /// The provider only computes changes until its first successful test.
+    pub provider_dry_run: bool,
+    /// One for each address family that is on. Empty when the state could not be read.
+    pub records: Vec<DynamicDnsRecord>,
+}
+
+/// REQ: DSC-915 (T36.10e) - one public address record and where it stands.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsRecord {
+    /// `A` or `AAAA`.
+    pub record_type: String,
+    /// `off`, `waiting` (a new address is standing out its debounce, a rate limit or a retry),
+    /// `published`, `dry_run` (computed and not sent), `refused` (the address may not be
+    /// published), `no_read` (no address from the router), `not_owned` (the record at the DNS host
+    /// is not this node's to change) or `failed`.
+    pub state: String,
+    /// Why, in a sentence. It never holds the address or a credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The WAN address the router reports now. Only an admin sees it: it may be one that is not
+    /// published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_address: Option<String>,
+    /// The address this node last saw written, since it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_address: Option<String>,
+    /// When, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+}
+
+/// REQ: DSC-915 (T36.10e) - the answer of an update now or a withdrawal: what was done to each record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsResult {
+    /// Nothing was sent to the DNS host: asked for, or the provider is in dry run.
+    pub dry_run: bool,
+    pub records: Vec<DynamicDnsChange>,
+}
+
+/// REQ: DSC-915 (T36.10e) - what an action did, or would do, to one record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsChange {
+    pub record_type: String,
+    /// `create`, `update`, `delete`, `unchanged`, or `refused` with the reason.
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// REQ: CLD-904 (T36.10b step b3) - what a provider credential may change, as the provider reports
 /// it. Never a secret.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

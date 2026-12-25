@@ -669,6 +669,13 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "cf-home",
         &json!({"name": "cf-home", "kind": "cloudflare", "zone": "example.net", "credential_ref": "cf"}),
     );
+    // REQ: DSC-915 (T36.10e) - a location's dynamic DNS.
+    put_row(
+        &a,
+        "dynamic_dns",
+        "home",
+        &json!({"location": "home", "name": "wan.example.net", "provider": "cf-home"}),
+    );
     // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name and a reservation by MAC.
     put_row(
         &a,

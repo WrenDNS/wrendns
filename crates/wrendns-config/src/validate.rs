@@ -64,6 +64,9 @@ pub(crate) fn validate(
     for (path, msg) in crate::dns_provider::problems(cfg) {
         r.err(path, msg);
     }
+    for (path, msg) in crate::dynamic_dns::problems(cfg) {
+        r.err(path, msg);
+    }
     for (path, msg) in crate::companion::problems(cfg) {
         r.err(path, msg);
     }
