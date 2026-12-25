@@ -66,7 +66,7 @@ impl Site {
             .filter(|a| match a.ip {
                 IpAddr::V4(ip) => {
                     let bridge = ip.octets()[0] == 172 && ip.octets()[1] & 0xf0 == 16;
-                    !(crate::cmdb::adapters::is_container_range(ip) || contained && bridge)
+                    !(in_container_range(a.ip) || contained && bridge)
                 }
                 IpAddr::V6(_) => true,
             })
@@ -178,6 +178,13 @@ impl Site {
     pub(crate) fn covers(&self, name: &NameBuf, client: IpAddr) -> bool {
         name.is_subdomain_of(&self.apex) && self.addresses(client, false).is_some()
     }
+}
+
+/// Whether `ip` is in a usual container or cluster network (ADR-907): a pod or a bridge, not the home.
+fn in_container_range(ip: IpAddr) -> bool {
+    wrendns_config::discovery::OVERLAP_WARNINGS
+        .iter()
+        .any(|(net, _)| Cidr::parse(net).is_ok_and(|n| n.contains(ip)))
 }
 
 fn routable(ip: IpAddr) -> bool {
