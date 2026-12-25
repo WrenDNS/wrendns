@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: CLD-903 (T36.7; ADR-1184) — the notes of the listeners as a list of devices.
+//! REQ: CLD-903 (T36.7; ADR-1186) — the notes of the listeners as a list of devices.
 
 #![allow(clippy::unwrap_used)] // test assertions
 

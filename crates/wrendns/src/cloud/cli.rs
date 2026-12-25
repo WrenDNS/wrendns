@@ -553,7 +553,7 @@ pub(crate) fn run_unlink(cfg: &Config, out: &mut dyn Write) -> Result<(), String
         cur.state.binding.slug
     )
     .map_err(|e| e.to_string())?;
-    // REQ: CLD-903 (T36.7, ADR-1184) — the list needs the running node, so it is named here.
+    // REQ: CLD-903 (T36.7, ADR-1186) — the list needs the running node, so it is named here.
     if let Some((site, until)) = super::hosted_use::site(data_dir) {
         let day = wrendns_api::time::format_us(until.saturating_mul(1_000_000));
         writeln!(

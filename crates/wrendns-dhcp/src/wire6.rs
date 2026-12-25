@@ -7,7 +7,13 @@
 //! process too. It keeps only what listen-only and a stateless answer need: who is asking, which
 //! server was named, what was asked for, and whether an address or a prefix was asked for.
 //!
+//! The reply is [`build_reply6`]; [`may_answer`] says which message gets one (T52.5).
+//!
 //! Relayed messages are not opened: WrenDNS answers no relay for DHCPv6.
+
+use std::net::Ipv6Addr;
+
+use crate::wire::search_list;
 
 /// The longest message the parser takes (a UDP payload of an Ethernet frame).
 pub const MAX_MESSAGE6_LEN: usize = 1500;
@@ -26,6 +32,16 @@ const OPT_SERVERID: u16 = 2;
 const OPT_IAS: [u16; 3] = [3, 4, 25];
 /// Option request.
 const OPT_ORO: u16 = 6;
+/// DNS servers (RFC 3646).
+const OPT_DNS: u16 = 23;
+/// Domain search list (RFC 3646).
+const OPT_DOMAINS: u16 = 24;
+/// Information refresh time.
+const OPT_REFRESH: u16 = 32;
+/// The most DNS servers a reply carries.
+pub const MAX_DNS6: usize = 4;
+/// The most a reply takes: an IPv6 packet that every link carries (1,280) less its headers.
+pub const MAX_REPLY6_LEN: usize = 1232;
 
 /// A DHCPv6 message type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -201,6 +217,104 @@ pub fn parse6(b: &[u8]) -> Result<Message6, Wire6Error> {
     Ok(m)
 }
 
+/// What a stateless answer says.
+///
+/// REQ: OPS-908 (T52.5, ADR-1210) - DNS servers, the search list and a refresh time. There is no
+/// field for an address or a prefix, so no reply can carry one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings6 {
+    /// This node's identifier.
+    pub server_id: Vec<u8>,
+    /// The DNS servers, at most [`MAX_DNS6`].
+    pub dns: Vec<Ipv6Addr>,
+    /// The search list.
+    pub search: Vec<String>,
+    /// After how many seconds a device asks again.
+    pub refresh_secs: u32,
+}
+
+/// Why a message gets no answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NoAnswer {
+    /// Not an Information-request: this server gives no addresses, so it stays silent.
+    NotInformationRequest,
+    /// It did not come to the servers' multicast group.
+    NotMulticast,
+    /// It names another server.
+    OtherServer,
+    /// It asks for an address or a prefix.
+    AsksForAddress,
+}
+
+/// Whether `m` may be answered by the server `own`: only an Information-request that came by
+/// multicast, names no other server and asks for no address or prefix.
+///
+/// # Errors
+///
+/// The reason for silence.
+pub fn may_answer(m: &Message6, multicast: bool, own: &[u8]) -> Result<(), NoAnswer> {
+    if m.msg_type != Message6Type::InformationRequest {
+        return Err(NoAnswer::NotInformationRequest);
+    }
+    if !multicast {
+        return Err(NoAnswer::NotMulticast);
+    }
+    if m.server_id.as_deref().is_some_and(|id| id != own) {
+        return Err(NoAnswer::OtherServer);
+    }
+    if m.has_ia {
+        return Err(NoAnswer::AsksForAddress);
+    }
+    Ok(())
+}
+
+fn put_option(out: &mut Vec<u8>, code: u16, v: &[u8]) {
+    if let Ok(len) = u16::try_from(v.len()) {
+        out.extend_from_slice(&code.to_be_bytes());
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(v);
+    }
+}
+
+/// The Reply to the Information-request `m`, with the options that the device asked for. The search
+/// list is left out when the reply would not fit [`MAX_REPLY6_LEN`].
+pub fn build_reply6(m: &Message6, s: &Settings6) -> Vec<u8> {
+    let mut out = vec![7];
+    out.extend_from_slice(&m.xid);
+    put_option(&mut out, OPT_SERVERID, &s.server_id);
+    if let Some(id) = &m.client_id {
+        put_option(&mut out, OPT_CLIENTID, id);
+    }
+    let asked = |code| m.requested.contains(&code);
+    if asked(OPT_DNS) && !s.dns.is_empty() {
+        let v: Vec<u8> = s
+            .dns
+            .iter()
+            .take(MAX_DNS6)
+            .flat_map(Ipv6Addr::octets)
+            .collect();
+        put_option(&mut out, OPT_DNS, &v);
+    }
+    if asked(OPT_REFRESH) {
+        put_option(&mut out, OPT_REFRESH, &s.refresh_secs.to_be_bytes());
+    }
+    let search = search_list(&s.search);
+    if asked(OPT_DOMAINS)
+        && !search.is_empty()
+        && out.len().saturating_add(search.len()).saturating_add(4) <= MAX_REPLY6_LEN
+    {
+        put_option(&mut out, OPT_DOMAINS, &search);
+    }
+    out
+}
+
+/// This node's identifier: a DUID of type 4 (RFC 6355) from 16 random bytes made once.
+pub fn duid_uuid(uuid: [u8; 16]) -> Vec<u8> {
+    let mut id = vec![0, 4];
+    id.extend_from_slice(&uuid);
+    id
+}
+
 /// The server that a client's message names, when it is not one of `known`: a foreign DHCPv6
 /// server on the network. Clients multicast these messages, so nothing has to be sent to see it.
 ///
@@ -304,5 +418,95 @@ mod tests {
         // A client that names nobody proves nothing.
         let m = parse6(&msg(11, &[(1, CLIENT)])).unwrap();
         assert_eq!(foreign_server(&m, &known), None);
+    }
+
+    fn settings() -> Settings6 {
+        Settings6 {
+            server_id: duid_uuid([7; 16]),
+            dns: vec!["2001:db8::53".parse().unwrap(), "fd00::53".parse().unwrap()],
+            search: vec!["home.arpa".into()],
+            refresh_secs: 86_400,
+        }
+    }
+
+    /// The options of a reply, in order.
+    fn options(b: &[u8]) -> Vec<(u16, Vec<u8>)> {
+        let mut rest = &b[4..];
+        let mut out = Vec::new();
+        while let [c0, c1, l0, l1, tail @ ..] = rest {
+            let n = usize::from(u16::from_be_bytes([*l0, *l1]));
+            out.push((u16::from_be_bytes([*c0, *c1]), tail[..n].to_vec()));
+            rest = &tail[n..];
+        }
+        assert_eq!(rest, []);
+        out
+    }
+
+    #[test]
+    fn ops_908_only_a_plain_information_request_is_answered() {
+        let own = duid_uuid([7; 16]);
+        let parse = |code, o: &[(u16, &[u8])]| parse6(&msg(code, o)).unwrap();
+        let plain = parse(11, &[(1, CLIENT)]);
+        assert_eq!(may_answer(&plain, true, &own), Ok(()));
+        assert_eq!(may_answer(&parse(11, &[]), true, &own), Ok(()));
+        assert_eq!(may_answer(&parse(11, &[(2, &own)]), true, &own), Ok(()));
+        // Each refusal.
+        assert_eq!(may_answer(&plain, false, &own), Err(NoAnswer::NotMulticast));
+        let other = parse(11, &[(2, SERVER)]);
+        assert_eq!(may_answer(&other, true, &own), Err(NoAnswer::OtherServer));
+        for ia in OPT_IAS {
+            let m = parse(11, &[(ia, &[0; 12])]);
+            assert_eq!(may_answer(&m, true, &own), Err(NoAnswer::AsksForAddress));
+        }
+        for code in 1..=10u8 {
+            let m = parse(code, &[(1, CLIENT)]);
+            let got = may_answer(&m, true, &own);
+            assert_eq!(got, Err(NoAnswer::NotInformationRequest), "{code}");
+        }
+    }
+
+    #[test]
+    fn ops_908_the_reply_carries_what_was_asked_and_nothing_else() {
+        let s = settings();
+        let m = parse6(&msg(
+            11,
+            &[(1, CLIENT), (6, &[0, 23, 0, 24, 0, 32, 0, 3, 0, 25])],
+        ))
+        .unwrap();
+        let b = build_reply6(&m, &s);
+        assert_eq!(b[..4], [7, 0xa1, 0xb2, 0xc3]);
+        let dns: Vec<u8> = s.dns.iter().flat_map(Ipv6Addr::octets).collect();
+        let want = vec![
+            (2, s.server_id.clone()),
+            (1, CLIENT.to_vec()),
+            (23, dns),
+            (32, 86_400u32.to_be_bytes().to_vec()),
+            (24, b"\x04home\x04arpa\0".to_vec()),
+        ];
+        // An address and a prefix were asked for too, and are not there.
+        assert_eq!(options(&b), want);
+        // Nothing asked, no client identifier: the server's identifier only.
+        let m = parse6(&msg(11, &[])).unwrap();
+        assert_eq!(
+            options(&build_reply6(&m, &s)),
+            vec![(2, s.server_id.clone())]
+        );
+    }
+
+    #[test]
+    fn ops_908_a_reply_always_fits_one_packet() {
+        let long = "a".repeat(62);
+        let s = Settings6 {
+            dns: vec![Ipv6Addr::LOCALHOST; 9],
+            search: vec![format!("{long}.{long}.{long}.{long}"); 8],
+            ..settings()
+        };
+        let id = vec![1u8; MAX_DUID_LEN];
+        let m = parse6(&msg(11, &[(1, &id), (6, &[0, 23, 0, 24, 0, 32])])).unwrap();
+        let b = build_reply6(&m, &s);
+        assert!(b.len() <= MAX_REPLY6_LEN, "{}", b.len());
+        let codes: Vec<u16> = options(&b).iter().map(|(c, _)| *c).collect();
+        assert_eq!(codes, [2, 1, 23, 32], "the search list is what goes");
+        assert_eq!(options(&b)[2].1.len(), MAX_DNS6 * 16);
     }
 }

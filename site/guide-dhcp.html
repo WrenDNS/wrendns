@@ -27,7 +27,21 @@
     <li><b>Docker Compose on the host network (<code>network_mode: host</code>):</b> supported for direct LAN and relayed pools; the shipped Compose bundle grants <code>CAP_NET_BIND_SERVICE</code>.</li>
     <li><b>Kubernetes:</b> <b>relay-only and untested.</b> Pods do not run host-network broadcast DHCP; if you experiment with DHCP on Kubernetes, configure a router DHCP relay pointing at the serving pods' routable IPv4 addresses (never a floating VIP).</li>
   </ul>
-  <p class="muted">DHCPv4 only for now: DHCPv6, router advertisements, PXE/vendor options, and host interfaces per VLAN are separate later decisions (ADR-1132 points 3, 4, and 9).</p>
+  <p class="muted">Addresses are DHCPv4 only. For IPv6, WrenDNS can hand out <a href="#dhcpv6">DNS settings over DHCPv6</a>; addresses and router advertisements stay with your router. Host interfaces per VLAN are a separate later decision (ADR-1132 point 4).</p>
+</section>
+
+<section id="dhcpv6">
+  <h2>DNS settings over DHCPv6</h2>
+  <p>Many devices use IPv6 next to IPv4 and take a DNS server from the router. With stateless DHCPv6, WrenDNS tells devices that ask which DNS servers and search domains to use. It never gives an IPv6 address or a prefix.</p>
+<pre><code>[dhcp.v6]
+enabled = true                 # listen on UDP port 547
+dns = ["fd00::53"]             # empty: the answering node's own stable addresses
+search = ["home.arpa"]</code></pre>
+  <ul>
+    <li><b>Off by default, listening first.</b> Enabled, a node only listens. An admin switches answers on for it on the <b>DHCP</b> page with a preview and a typed phrase.</li>
+    <li><b>The same guard as DHCPv4:</b> refused before 10 minutes of listening, while another DHCPv6 server was seen, and with no DNS server to give. In a cluster only the active node answers.</li>
+    <li><b>Your router decides whether devices ask:</b> it must set the &ldquo;other configuration&rdquo; flag in its advertisements. The page shows whether it does. Android does not take DNS servers from DHCPv6.</li>
+  </ul>
 </section>
 
 <section id="setup">

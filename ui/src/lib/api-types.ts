@@ -3884,6 +3884,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dhcp/v6/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Active DHCPv6 server check ("Check now").
+         * @description Sends one Information-request on each interface that the node listens on and lists the DHCPv6
+         *     servers outside this cluster that answer: also those that give settings only, which devices never
+         *     name (OPS-908, ADR-1210). Admin interactive session only, at most once in 10 seconds, audited as
+         *     `dhcp.v6.check_now`; never reachable by agent tokens, and never run on a schedule.
+         */
+        post: operations["dhcp_v6_check_now"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery-settings/default": {
         parameters: {
             query?: never;
@@ -9787,7 +9810,7 @@ export interface components {
             /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
             state: string;
         };
-        /** @description REQ: CLD-903 (T36.7, ADR-1184) — a device that used the names of the DNS site, as one node knows it. */
+        /** @description REQ: CLD-903 (T36.7, ADR-1186) — a device that used the names of the DNS site, as one node knows it. */
         CloudHostedDevice: {
             /** @description Its address when it was last seen at home. */
             address?: string | null;
@@ -12930,8 +12953,15 @@ export interface components {
              */
             u8?: number | null;
         };
+        /** @description Result of `POST /api/v1/dhcp/v6/check`. */
+        DhcpV6CheckResponse: {
+            /** @description The identifiers (hexadecimal) of the DHCPv6 servers outside this cluster that answered. */
+            servers: string[];
+        };
         /** @description One interface of the DHCPv6 listener. */
         DhcpV6Link: {
+            /** @description The DNS servers that devices on it get when they ask. Empty: they get no answer. */
+            dns: string[];
             /** @description Whether the node hears DHCPv6 messages on it. */
             listening: boolean;
             /** @description The interface's name. */
@@ -12952,12 +12982,22 @@ export interface components {
              */
             lastSeenSecsAgo: number;
         };
-        /** @description REQ: OPS-908 (T52.4) - DHCPv6 on this node. It only listens: nothing is answered. */
+        /**
+         * @description REQ: OPS-908 (T52.4, T52.5) - DHCPv6 on this node: it listens, and when it was switched on the active
+         *     node answers with DNS settings. It never gives an address.
+         */
         DhcpV6Status: {
+            /**
+             * Format: int64
+             * @description Answers sent since the start.
+             */
+            answered: number;
             /** @description Why port 547 could not be opened. DNS and DHCPv4 are not affected. */
             bindError?: string | null;
             /** @description `[dhcp.v6] enabled`. */
             enabled: boolean;
+            /** @description Why nothing is answered although the node was switched on. */
+            heldBack?: string | null;
             /** @description The LAN interfaces with IPv6. */
             links: components["schemas"]["DhcpV6Link"][];
             /**
@@ -12972,12 +13012,21 @@ export interface components {
             messages: {
                 [key: string]: number;
             };
+            /** @description `[node] dhcp_v6_serve`: this node was switched on for answers. */
+            serve: boolean;
             /** @description Those servers; empty at privacy level 2 and above. */
             serversSeen: components["schemas"]["DhcpV6Server"][];
             /** @description How many other DHCPv6 servers devices named in the last 24 hours. */
             serversSeenCount: number;
-            /** @description `off` (not enabled, or not on this node), `listen_only`, or `bind_failed`. */
+            /**
+             * @description `off` (not enabled, or not on this node), `listen_only`, `answering`, `standby` (ready, and
+             *     another node of the cluster answers), or `bind_failed`.
+             */
             state: string;
+            /** @description Messages that got no answer while this node answered, by reason. */
+            unanswered: {
+                [key: string]: number;
+            };
         };
         /**
          * @description What devices of one vendor class are told: `controller` or `sub_options` (option 43),
@@ -29759,6 +29808,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DhcpStatusResponse"];
+                };
+            };
+        };
+    };
+    dhcp_v6_check_now: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The check ran; lists the other DHCPv6 servers that answered. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DhcpV6CheckResponse"];
+                };
+            };
+            /** @description Not an admin session (`agent_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Checked too recently (`rate_limited`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The node does not listen for DHCPv6, or port 546 is in use. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };

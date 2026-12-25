@@ -18,7 +18,7 @@ use wrendns_api::model::RouterStatus;
 use wrendns_api::problem::Code;
 use wrendns_config::guarded::{
     self, DHCP_MEMBER_REMOVE_STATEMENT, DHCP_RECORD_NEW, DHCP_SERVE, DHCP_STORE_RESTORED,
-    DHCP_WAIT_END,
+    DHCP_V6_SERVE, DHCP_WAIT_END,
 };
 use wrendns_config::{Config, DhcpConfig, DhcpPoolConfig, RouterConfig, RouterKind, SafeString};
 use wrendns_dhcp::control::Command;
@@ -127,6 +127,9 @@ impl Host for AuditStubHost {
     fn dhcp_observations(&self) -> ObservationSnapshot {
         self.inner.dhcp_observations()
     }
+    fn dhcp6_guard(&self, cfg: &Config) -> crate::dhcp6_answer::GuardView {
+        self.inner.dhcp6_guard(cfg)
+    }
     fn dhcp_boot_now(&self) -> BootMs {
         self.inner.dhcp_boot_now()
     }
@@ -229,6 +232,10 @@ fn dhcp_engine(host: Arc<AuditStubHost>, policy: UnreadablePolicy) -> Arc<Engine
         RowDef {
             row: *guarded::row(DHCP_SERVE).unwrap(),
             applier: Arc::new(DhcpServe::with_policy(policy)),
+        },
+        RowDef {
+            row: *guarded::row(DHCP_V6_SERVE).unwrap(),
+            applier: Arc::new(super::dhcp6::DhcpV6Serve),
         },
         RowDef {
             row: *guarded::row(DHCP_STORE_RESTORED).unwrap(),
@@ -1021,4 +1028,83 @@ async fn clu_903_record_new_previews_applies_and_audits() {
         }),
         "expected dhcp.record.new audit with typedPhrase: {audits:?}"
     );
+}
+
+/// The `[dhcp.v6]` switch-on with `view`, on a node that listens.
+async fn preview_v6(
+    view: crate::dhcp6_answer::GuardView,
+    enabled: bool,
+) -> Result<wrendns_api::guarded::GuardedPreview, wrendns_api::problem::Problem> {
+    let host = Arc::new(AuditStubHost::default());
+    let mut cfg = Config::default();
+    cfg.dhcp.v6.enabled = enabled;
+    *host.inner.cfg.lock().unwrap() = Some(Arc::new(cfg));
+    *host.inner.dhcp6.lock().unwrap() = view;
+    dhcp_engine(host, UnreadablePolicy::Refuse)
+        .preview(
+            &admin_caller(),
+            DHCP_V6_SERVE,
+            preview_req(json!({"serve": true})),
+        )
+        .await
+}
+
+/// REQ: OPS-908, OPS-905, API-902 (T52.5 AC1) - each reason alone refuses the switch-on, and without
+/// one the preview says what devices get.
+#[tokio::test]
+async fn ops_908_the_v6_switch_on_is_refused_for_each_reason() {
+    use crate::dhcp6_answer::GuardView;
+    let ready = || GuardView {
+        listening_ms: Some(10 * MIN),
+        dns: vec![("eth0".to_owned(), vec!["fd00::53".parse().unwrap()])],
+        router_flags: vec![("eth0".to_owned(), "not_set")],
+        ..GuardView::default()
+    };
+    let ok = preview_v6(ready(), true).await.unwrap();
+    assert!(ok.effect.contains("fd00::53"), "{}", ok.effect);
+    assert!(ok.warnings.iter().any(|w| w.contains("will not ask")));
+    assert!(preview_v6(ready(), false).await.is_err(), "not enabled");
+
+    for (view, word) in [
+        (
+            GuardView {
+                listening_ms: Some(10 * MIN - 1),
+                ..ready()
+            },
+            "10 minutes",
+        ),
+        (
+            GuardView {
+                servers: vec!["00040909".to_owned()],
+                servers_count: 1,
+                ..ready()
+            },
+            "00040909",
+        ),
+        (
+            GuardView {
+                dns: vec![("eth0".to_owned(), vec![])],
+                ..ready()
+            },
+            "no DNS server to give",
+        ),
+        (
+            GuardView {
+                cluster: Some("needs three voters".to_owned()),
+                ..ready()
+            },
+            "three voters",
+        ),
+    ] {
+        let e = preview_v6(view, true).await.unwrap_err();
+        assert!(e.detail.contains(word), "{}", e.detail);
+    }
+}
+
+#[test]
+fn ops_908_the_v6_switch_has_its_own_audit_actions() {
+    use super::dhcp::domain_audit_action;
+    let action = |on: bool| domain_audit_action(DHCP_V6_SERVE, &json!({"serve": on}));
+    assert_eq!(action(true), Some("dhcp.v6.serving.enable"));
+    assert_eq!(action(false), Some("dhcp.v6.serving.disable"));
 }
