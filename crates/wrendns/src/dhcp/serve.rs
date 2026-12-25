@@ -806,6 +806,7 @@ mod tests {
             eligible_nodes: Vec::new(),
             pool: vec![sample_pool_cfg()],
             reservation: Vec::new(),
+            v6: wrendns_config::DhcpV6Config::default(),
         }
     }
 
@@ -948,6 +949,7 @@ mod tests {
                 eligible_nodes: Vec::new(),
                 pool: vec![lo_pool_cfg.clone()],
                 reservation: Vec::new(),
+                v6: wrendns_config::DhcpV6Config::default(),
             };
             let lo_pools = pool_defs(&lo_cfg);
 
@@ -1739,6 +1741,7 @@ mod tests {
             eligible_nodes: Vec::new(),
             pool: vec![sample_pool_cfg(), vlan20_cfg.clone()],
             reservation: Vec::new(),
+            v6: wrendns_config::DhcpV6Config::default(),
         };
         let pools = pool_defs(&cfg);
         assert!(!pools[0].is_relayed());

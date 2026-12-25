@@ -775,6 +775,8 @@ fn observe(
             b.privacy_level(),
             rule.threshold,
         ),
+        // REQ: DSC-926 (T31.15) — pushed via POST /api/v1/alerts/companion, not polled.
+        AlertWhen::CmdbCompanion => Vec::new(),
     }
 }
 
@@ -1804,10 +1806,222 @@ pub(crate) async fn run(
             }
         }
         publish_status(&sources, &engine, &rules, &cfg, primary, &paused);
+        drain_companion_deliveries(&client, &sources, &cfg, primary);
         tokio::select! {
             _ = stop.changed() => return,
+            () = sources.companion_alerts.notify.notified() => {
+                let latest = sources.config.load_full();
+                let is_primary = sources.cluster.as_ref().is_none_or(|c| c.is_primary());
+                drain_companion_deliveries(&client, &sources, &latest, is_primary);
+            }
             () = tokio::time::sleep(interval) => {}
         }
+    }
+}
+
+/// REQ: DSC-926 (T31.15) — expires stale companion alerts and sends any queued inert deliveries
+/// (off the DNS path, with bounded timeouts per destination).
+fn drain_companion_deliveries(
+    client: &Arc<wrendns_filter::fetch::Client>,
+    sources: &Arc<crate::http::Sources>,
+    cfg: &Config,
+    primary: bool,
+) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    sources.companion_alerts.expire_stale(now_ms);
+    if !primary {
+        let _ = sources.companion_alerts.drain_deliveries();
+        return;
+    }
+    let (rule_name, destinations) = crate::companion_alerts::active_rule_destinations(cfg);
+    sources
+        .companion_alerts
+        .flush_rollup(now_ms, rule_name.as_deref(), destinations);
+    let items = sources.companion_alerts.drain_deliveries();
+    if items.is_empty() {
+        return;
+    }
+    let node = crate::http::node_name(cfg);
+    for item in items {
+        let dest_names = match &item {
+            crate::companion_alerts::CompanionDelivery::Alert { destinations, .. }
+            | crate::companion_alerts::CompanionDelivery::Rollup { destinations, .. } => {
+                destinations
+            }
+        };
+        for to in dest_names {
+            let Some(d) = cfg
+                .alerts
+                .destination
+                .iter()
+                .find(|d| d.name.as_str() == to.as_str())
+                .cloned()
+            else {
+                continue;
+            };
+            let (client, item, node, src) = (
+                Arc::clone(client),
+                item.clone(),
+                node.clone(),
+                Arc::clone(sources),
+            );
+            tokio::spawn(async move {
+                let r = deliver_companion(&client, &d, &item, &node, &src.secrets).await;
+                if let Err(e) = &r {
+                    warn!(destination = %d.name, error = %e, "companion alert not delivered");
+                }
+                record_delivery(&src, d.name.as_str(), &r);
+            });
+        }
+    }
+}
+
+/// REQ: DSC-926 (T31.15) — delivers one companion alert or rollup over SMTP with fixed subject.
+async fn deliver_companion_email(
+    d: &AlertDestination,
+    item: &crate::companion_alerts::CompanionDelivery,
+    node: &str,
+    now: u64,
+    store: &crate::secrets::SecretStore,
+) -> Result<(), String> {
+    let (host, port, security) = crate::smtp::parse_url(d.url.as_str())?;
+    let password =
+        crate::secrets::Credential::of(d.password_file.as_ref(), d.password_ref.as_ref())
+            .resolve(Some(store))?;
+    let login = match (&d.username, password) {
+        (Some(u), Some(p)) => Some((u.to_string(), p.value.expose().to_owned())),
+        _ => None,
+    };
+    let extra_roots = match &d.tls_ca {
+        Some(f) => {
+            use rustls::pki_types::pem::PemObject as _;
+            rustls::pki_types::CertificateDer::pem_file_iter(f.as_str())
+                .map_err(|e| format!("{}: {e}", f.as_str()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("{}: {e}", f.as_str()))?
+        }
+        None => Vec::new(),
+    };
+    let (subject, body) = crate::companion_alerts::render_email(item, node, now);
+    let server = crate::smtp::Server {
+        host,
+        port,
+        security,
+        login,
+        extra_roots,
+    };
+    let m = crate::smtp::Message {
+        from: d.from.as_ref().map(ToString::to_string).unwrap_or_default(),
+        to: d.to.iter().map(ToString::to_string).collect(),
+        subject,
+        body,
+    };
+    tokio::time::timeout(Duration::from_secs(60), crate::smtp::send(&server, &m))
+        .await
+        .map_err(|_| "timed out".to_owned())?
+}
+
+/// REQ: DSC-926 (T31.15) — delivers one companion alert or rollup to Pushover with clamped priority.
+async fn deliver_companion_pushover(
+    client: &wrendns_filter::fetch::Client,
+    d: &AlertDestination,
+    item: &crate::companion_alerts::CompanionDelivery,
+    node: &str,
+    now: u64,
+    store: &crate::secrets::SecretStore,
+) -> Result<(), String> {
+    let token = crate::secrets::Credential::of(d.token_file.as_ref(), d.token_ref.as_ref())
+        .resolve(Some(store))?
+        .ok_or("pushover needs the application token (token_file or token_ref)")?
+        .value;
+    let user = crate::secrets::Credential::of(d.user_key_file.as_ref(), d.user_key_ref.as_ref())
+        .resolve(Some(store))?
+        .ok_or("pushover needs the user or group key (user_key_file or user_key_ref)")?
+        .value;
+    let (token, user) = (token.expose(), user.expose());
+    let url = if d.url.trim().is_empty() {
+        PUSHOVER_URL
+    } else {
+        d.url.as_str()
+    };
+    let form = crate::companion_alerts::render_pushover_form(d, token, user, item, node, now);
+    let req = http::Request::post(url)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("user-agent", "WrenDNS")
+        .body(form.into_bytes())
+        .map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(10), client.request(req, 64 * 1024))
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map_err(|e| {
+            let mut m = e.message;
+            for t in [token, user].iter().filter(|t| !t.is_empty()) {
+                m = m.replace(*t, wrendns_config::credentials::MARKER);
+                m = m.replace(
+                    &crate::kubernetes::encode(t),
+                    wrendns_config::credentials::MARKER,
+                );
+            }
+            m
+        })?;
+    pushover_outcome(resp.status().as_u16(), resp.body(), &[token, user])
+}
+
+/// REQ: DSC-926 (T31.15) — delivers one companion alert or rollup to a single destination using
+/// inert fixed-wording renderers for all 6 destination kinds.
+async fn deliver_companion(
+    client: &wrendns_filter::fetch::Client,
+    d: &AlertDestination,
+    item: &crate::companion_alerts::CompanionDelivery,
+    node: &str,
+    store: &crate::secrets::SecretStore,
+) -> Result<(), String> {
+    let now = crate::pipeline::unix_now();
+    if d.kind == AlertKind::Email {
+        return deliver_companion_email(d, item, node, now, store).await;
+    }
+    if d.kind == AlertKind::Pushover {
+        return deliver_companion_pushover(client, d, item, node, now, store).await;
+    }
+    let token = crate::secrets::Credential::of(d.token_file.as_ref(), d.token_ref.as_ref())
+        .resolve(Some(store))?
+        .map(|r| r.value);
+    let token = token.as_ref().map(crate::secrets::SecretValue::expose);
+    let (body, ct, headers) = crate::companion_alerts::render_http(d, token, item, node, now);
+    let mut url = d.url.to_string();
+    if d.kind == AlertKind::Gotify {
+        url = format!(
+            "{}/message?token={}",
+            url.trim_end_matches('/'),
+            crate::kubernetes::encode(token.unwrap_or_default())
+        );
+    }
+    let mut req = http::Request::post(url)
+        .header("content-type", ct)
+        .header("user-agent", "WrenDNS");
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    let req = req.body(body.into_bytes()).map_err(|e| e.to_string())?;
+    let resp = tokio::time::timeout(Duration::from_secs(10), client.request(req, 64 * 1024))
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map_err(|e| match token.filter(|t| !t.is_empty()) {
+            Some(t) => e
+                .message
+                .replace(t, wrendns_config::credentials::MARKER)
+                .replace(
+                    &crate::kubernetes::encode(t),
+                    wrendns_config::credentials::MARKER,
+                ),
+            None => e.message,
+        })?;
+    if resp.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", resp.status()))
     }
 }
 

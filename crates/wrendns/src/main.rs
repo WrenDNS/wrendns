@@ -40,6 +40,9 @@ mod cmdb;
 #[cfg(test)]
 mod cmdb_credential_tests;
 mod cmdb_hint;
+mod companion_alerts;
+#[cfg(test)]
+mod companion_alerts_tests;
 mod companion_keys;
 #[cfg(test)]
 mod companion_origins_tests;
@@ -63,6 +66,7 @@ mod device_last_seen;
 mod device_links;
 mod devices;
 mod dhcp;
+mod dhcp6;
 mod discovery;
 mod dns_provider;
 #[cfg(test)]

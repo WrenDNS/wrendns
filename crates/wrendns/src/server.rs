@@ -1761,6 +1761,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         auth: std::sync::OnceLock::new(),
         identities_applied: std::sync::Mutex::default(),
         alerts: std::sync::Mutex::default(),
+        companion_alerts: Arc::default(),
         masking: crate::masking::Detector::default(),
         cluster,
         ship: Arc::default(),
@@ -2205,7 +2206,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     let cmdb = Arc::clone(&sources.cmdb);
     let _ = tokio::task::spawn_blocking(move || cmdb.stop()).await;
     // REQ: OPS-008 (T51.3 stage 2) — stop the DHCP thread cleanly before draining.
-    let _ = tokio::task::spawn_blocking(|| crate::dhcp::runtime::global().stop()).await;
+    let _ = tokio::task::spawn_blocking(|| {
+        crate::dhcp6::global().stop();
+        crate::dhcp::runtime::global().stop();
+    })
+    .await;
     // REQ: CLD-901 — drain and close the outbound cloud tunnel cleanly (no-op when unlinked).
     sources.cloud.stop().await;
     // REQ: CLU-009 — a resolver pod leaves the cluster now rather than showing as down until
@@ -2371,6 +2376,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_v6(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
@@ -2378,6 +2384,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_snmp_health_tables(cluster, current, new),
         crate::upgrade_gate::enforce_device_quiet(cluster, current, new),
         crate::upgrade_gate::enforce_network_alert_rules(cluster, current, new),
+        crate::upgrade_gate::enforce_cmdb_companion(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -2595,6 +2602,18 @@ async fn reload(
         .telemetry
         .set_privacy(new.telemetry.qlog.privacy_level);
     sources.sinks.set_privacy(new.telemetry.qlog.privacy_level);
+    // REQ: DSC-926 (T31.15, ADR-1004 §9, ADR-102) — raising privacy to 1+ closes open companion
+    // alerts and drops their text; disabling/removing `cmdb` closes them silently too.
+    if new.telemetry.qlog.privacy_level > current.telemetry.qlog.privacy_level {
+        sources
+            .companion_alerts
+            .on_privacy_raised(new.telemetry.qlog.privacy_level);
+    }
+    sources.companion_alerts.on_companion_sync(
+        new.companion
+            .iter()
+            .any(|c| c.id.as_str() == "cmdb" && c.enabled),
+    );
     // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
     // setting from the next row.
     if let Some(q) = &sources.qlog {
@@ -2855,6 +2874,19 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let rt = crate::dhcp::runtime::global();
     let generation = rt.next_generation();
     drop(tokio::task::spawn_blocking(move || {
+        // REQ: OPS-908 (T52.4) - the DHCPv6 listener follows the same roles and reload order.
+        let eligible = feeds
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.identity.meta.eligible && !c.identity.meta.witness);
+        crate::dhcp6::global().reconcile(
+            generation,
+            &cfg_clone,
+            &own,
+            eligible,
+            crate::dhcp6::listen_addr(),
+            crate::dhcp6::from_lan,
+        );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
 }

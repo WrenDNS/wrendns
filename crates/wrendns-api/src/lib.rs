@@ -23,6 +23,7 @@ pub mod cloud_api;
 pub mod cluster_nodes_api;
 pub mod cmdb_api;
 pub mod cmdb_hint_api;
+pub mod companion_alerts_api;
 pub mod companions_api;
 pub mod compare;
 pub mod config_api;
@@ -404,6 +405,29 @@ pub trait Backend: Send + Sync + 'static {
     fn alert_test(&self, name: &str) -> BoxFuture<Result<model::AlertTest, Problem>> {
         let _ = name;
         Box::pin(async { Err(Problem::unavailable("alerts aren't available on this node")) })
+    }
+    /// REQ: DSC-926 (T31.15) — checks primary role (421) and privacy level (409) before reading a
+    /// companion alert body.
+    fn companion_alert_preflight(&self) -> Result<(), Problem> {
+        Err(Problem::unavailable(
+            "companion alerts aren't available on this node",
+        ))
+    }
+    /// REQ: DSC-926 (T31.15) — validates, limits, audits, and queues a companion alert on the
+    /// primary.
+    fn submit_companion_alert(
+        &self,
+        caller: companion_alerts_api::CompanionAlertCaller,
+        req: model::CompanionAlertRequest,
+    ) -> Result<model::CompanionAlertReply, Problem> {
+        let _ = (caller, req);
+        Err(Problem::unavailable(
+            "companion alerts aren't available on this node",
+        ))
+    }
+    /// REQ: DSC-926 (T31.15) — closes all open CMDB companion alerts without sending notices.
+    fn close_all_companion_alerts(&self) -> u32 {
+        0
     }
     /// REQ: API-002 (T9.12) — a draft upstream (the `PUT /upstreams/{name}` body) asked a
     /// probe from this node, before it's saved.
@@ -2639,6 +2663,20 @@ fn rest_router(backend: Shared, auth: Arc<auth::Auth>) -> Router {
                 cmdb_hint_api::routes(Arc::clone(&backend), Arc::clone(&auth))
                     .route_layer(from_fn(auth::routes::require_operator)),
             )
+            // REQ: DSC-926 (T31.15, ADR-1118 note (d)) — companion alert intake checks
+            // `companion:cmdb` + `cmdb:alert` directly inside the handler (no require_operator).
+            .merge(companion_alerts_api::routes(
+                Arc::clone(&backend),
+                Arc::clone(&auth),
+            ))
+            // REQ: DSC-926 (T31.15) — admin-only button to close all open companion alerts.
+            .merge(
+                companion_alerts_api::admin_routes(Arc::clone(&backend), Arc::clone(&auth))
+                    .route_layer(from_fn_with_state(
+                        (Arc::clone(&backend), Arc::clone(&auth)),
+                        auth::routes::require_admin_guarded,
+                    )),
+            )
             // REQ: CLD-923 (T36.8a) - the keys of roaming devices: an admin (agents: a plan).
             .merge(device_keys_api::write_routes(
                 Arc::clone(&backend),
@@ -3008,6 +3046,8 @@ async fn fallback(
         auth::routes::audit_log, auth::routes::audit_verify, auth::routes::oidc_start,
         auth::routes::oidc_callback, config_api::get_client, config_api::put_client, config_api::delete_client,
         cmdb_hint_api::put_cmdb_hint,
+        companion_alerts_api::post_companion_alert,
+        companion_alerts_api::close_all_companion_alerts,
         device_keys_api::list_device_keys, device_keys_api::create_device_key,
         device_keys_api::rotate_device_key, device_keys_api::revoke_device_key,
         device_link::api::list_device_links, device_link::api::create_device_link, device_link::api::patch_device_answers,
@@ -3038,7 +3078,7 @@ async fn fallback(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
         cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudHostedCertificate, cloud_api::CloudHostedDevices, cloud_api::CloudHostedDevice, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
         map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
-        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
+        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpV6Status, dhcp_api::DhcpV6Link, dhcp_api::DhcpV6Server, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
         Problem, problem::Code, UnboundFiles, UnboundFile, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, ClusterGitCredential, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, match_preview::MatchPreview, match_preview::MatchedName, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation, model::QueryOrder,
         TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob, updates_api::Secret, updates_api::UpdateStartRequest, updates_api::UpdateProofRequest, updates_api::UpdateTargetInfo, updates_api::UpdateNodeInfo, updates_api::UpdateStepInfo, updates_api::UpdateRolloutInfo, updates_api::UpdateOverview, updates_api::UpdatePlanStep, updates_api::UpdatePlanSkip, updates_api::UpdatePlan, updates_api::UpdateOidcBeginRequest, updates_api::UpdateOidcBegun, updates_api::UpdateCodeRequest,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,
@@ -3051,6 +3091,7 @@ async fn fallback(
         device_link::api::DeviceLinkConfirm, device_link::api::DeviceLinkConflictInput, device_link::api::LinkExchange, device_link::api::LinkExchangeOs,
         device_link::api::LinkToken, device_link::api::SelfLink, device_link::api::SelfDeviceName,
         cmdb_hint_api::CmdbHintInput, cmdb_hint_api::CmdbHintInfo, cmdb_hint_api::CmdbHintChange,
+        model::CompanionAlertRequest, model::CompanionAlertReply, model::CompanionAlertsClosed,
         Hour, model::TopHour, LatencyBy, NameMatch, auth::Role, auth::Scope, auth::routes::Me,
         auth::routes::AuthStatus, auth::routes::SetupRequest, auth::routes::LoginRequest,
         auth::routes::LoginResponse, auth::routes::PasswordChange, auth::routes::TotpSetup,
@@ -3099,6 +3140,7 @@ async fn fallback(
         (name = "queries", description = "The query log and explanations of decisions."),
         (name = "map", description = "REQ: OBS-901 - the live network map: the gateway, networks, devices, WrenDNS nodes and upstreams, coloured by health, from a sample of the lookups (never from the query path)."),
         (name = "config", description = "Lists, groups, clients, and upstreams as running."),
+        (name = "alerts", description = "REQ: OBS-010, DSC-926 — alerts and the CMDB companion alert intake route."),
         (name = "dhcp", description = "REQ: OPS-008 (T51.3, ADR-1132) - the DHCPv4 server's configuration: pools and reservations. This build stores and validates them; it serves no address."),
         (name = "cloud", description = "REQ: CLD-901, CLD-902 (T36.4, T36.5; ADR-1047, ADR-1048, ADR-1120) — WrenDNS Cloud status (`cloud:read` for MCP) and guarded LAN-only admin actions (Link, Unlink, Make a new cloud key, MoveSlugConfirm, Retry, `[cloud]` settings); never for agent tokens."),
         (name = "agents", description = "Changes AI agents planned through MCP, and their approval."),

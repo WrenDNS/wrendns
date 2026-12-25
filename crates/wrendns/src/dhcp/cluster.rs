@@ -2670,6 +2670,7 @@ mod tests {
                     vendor: Vec::new(),
                 }],
                 reservation: Vec::new(),
+                v6: wrendns_config::DhcpV6Config::default(),
             },
             ..Default::default()
         }

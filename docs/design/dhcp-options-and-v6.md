@@ -131,7 +131,8 @@ server unicast. WrenDNS builds neither.
 
 ### 5.1 Stateless (OPS-908)
 
-**Configuration.** A `[dhcp.v6]` table, off by default: `enabled`, `dns` (up to 4 IPv6 addresses),
+**Configuration.** A `[dhcp.v6]` table, off by default: `enabled` (T52.4; set in the configuration file,
+as `[dhcp] enabled` is) and, with T52.5, `dns` (up to 4 IPv6 addresses),
 `search` (up to 8 domains), `refresh_secs` (600 to 604800, default 86400). `dns` empty means the
 serving node's own addresses that are stable: unique-local first, then global ones that are neither
 temporary nor deprecated. With none, the switch-on is refused with that reason.
@@ -210,8 +211,8 @@ Not checked:
 - real PXE, UEFI HTTP boot or UniFi hardware;
 - the text of RFC 4578, RFC 7943 and RFC 9915 and the IANA architecture table, beyond search results:
   T52.2 and T52.4 begin by checking the clauses this note uses;
-- that the kernel gives the router's flags without `CAP_NET_RAW`, and what it shows when it does not
-  accept advertisements;
+- what the kernel's link dump says on a host with IPv6 (T52.4 reads it without a privilege and shows
+  "unknown" when no advertisement was taken; the machine it was built on has no IPv6);
 - joining `ff02::1:2` under the systemd unit and in the Compose bundle with their capabilities.
 
 **Found on the way.** A pool's `t1_secs` and `t2_secs` never reach clients: `ReplyConfig` has no field

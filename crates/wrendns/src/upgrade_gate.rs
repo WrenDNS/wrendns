@@ -222,6 +222,19 @@ pub(crate) fn enforce_dhcp_vendor(
     enforce(cluster, Feature::DhcpVendor)
 }
 
+/// REQ: CLU-010, OPS-908 (T52.4) - `Ok` unless `[dhcp.v6]` is set or changed while a member's build
+/// does not announce `dhcp_v6`. Setting it back to its defaults is never held.
+pub(crate) fn enforce_dhcp_v6(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if after.dhcp.v6.is_default() || after.dhcp.v6 == before.dhcp.v6 {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpV6)
+}
+
 /// REQ: DSC-908 (T36.10a) - the gate for the first location: `Ok` unless `after` starts using
 /// locations (`before` did not) while a member's build does not know them. Used by the API write
 /// path (dry runs too) and by the file loader on a reload; once the table is in use, every
@@ -475,6 +488,26 @@ pub(crate) fn enforce_network_alert_rules(
         return Ok(());
     }
     enforce(cluster, Feature::NetworkAlertRules)
+}
+
+/// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — `Ok` unless `after` adds or modifies a
+/// `cmdb_companion` alert rule not identically present in `before` while a cluster member does not
+/// announce `cmdb_companion`.
+pub(crate) fn enforce_cmdb_companion(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| r.when == wrendns_config::AlertWhen::CmdbCompanion)
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::CmdbCompanion)
 }
 
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
