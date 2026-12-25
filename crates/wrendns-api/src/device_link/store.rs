@@ -9,11 +9,12 @@
 //! version, so the members stop being current, and every link token gets 503: a damaged row must
 //! not end anyone's link, and must not let anyone in either.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use wrendns_store::state::State;
 
+use super::ops::TokenOf;
 use super::rows::{Link, MAX_BYTES, Rows, Stamp};
 use crate::auth::crypto;
 use crate::problem::{Code, Problem};
@@ -99,10 +100,15 @@ type CurrencyFn = dyn Fn() -> Currency + Send + Sync;
 pub struct LinkStore {
     /// `None`: the stored document does not read.
     held: arc_swap::ArcSwapOption<Held>,
-    /// One write at a time: read, change, store, publish.
-    write: Mutex<()>,
+    /// One write at a time: read, change, store, publish. It holds the line this process writes under:
+    /// none after a start, so that the first write begins a new one.
+    write: Mutex<Option<u64>>,
     /// How a cluster member knows whether it is current. Unset on a standalone node, which always is.
     currency: OnceLock<Box<CurrencyFn>>,
+    /// REQ: API-907 (ADR-1123 point 6) - tokens that crossed the network in clear, by token ID: refused
+    /// here at once, until the rows say that their links ended.
+    exposed: Mutex<BTreeMap<String, TokenOf>>,
+    wake: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for LinkStore {
@@ -140,8 +146,10 @@ impl LinkStore {
         };
         Self {
             held: arc_swap::ArcSwapOption::from(held.map(Arc::new)),
-            write: Mutex::new(()),
+            write: Mutex::new(None),
             currency: OnceLock::new(),
+            exposed: Mutex::default(),
+            wake: tokio::sync::Notify::new(),
         }
     }
 
@@ -163,7 +171,7 @@ impl LinkStore {
         epoch: u64,
         f: impl FnOnce(&mut Rows) -> Result<T, Problem>,
     ) -> Result<T, Problem> {
-        let _one = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut line = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         let old = self.held()?;
         let was = old.rows.stamp;
         if epoch < was.0 {
@@ -173,22 +181,27 @@ impl LinkStore {
             );
         }
         let mut rows = old.rows.clone();
-        if epoch > was.0 {
-            // This primary's first write: what it may have missed is recorded with it.
-            rows.take_over(epoch, was);
-        }
         let out = f(&mut rows)?;
-        if rows == old.rows {
+        // The first write of an epoch goes out even when it changes no row.
+        if rows == old.rows && epoch == was.0 {
             return Ok(out);
         }
-        if rows.stamp == was {
-            rows.stamp = Stamp(epoch, was.1.saturating_add(1));
-        }
+        // After a start, and after another primary wrote, this node's writes are a line of their own.
+        let current = rows.lines.last().map(|l| l.id);
+        let id = match *line {
+            Some(id) if current == Some(id) => id,
+            _ => {
+                let id = rand::random();
+                rows.begin_line(id, was);
+                id
+            }
+        };
+        rows.stamp = Stamp(epoch.max(rows.stamp.0), rows.stamp.1.saturating_add(1));
         rows.trim();
         let stamp = rows.stamp;
-        for (id, l) in &mut rows.links {
-            if old.rows.links.get(id) != Some(l) {
-                l.changed = stamp;
+        for (link, l) in &mut rows.links {
+            if old.rows.links.get(link) != Some(l) {
+                (l.changed, l.line) = (stamp, id);
             }
         }
         let text = serde_json::to_string(&rows).map_err(|e| Problem::internal(e.to_string()))?;
@@ -203,6 +216,7 @@ impl LinkStore {
             .meta_set(KEY, Some(&text))
             .map_err(|e| Problem::internal(e.to_string()))?;
         self.held.store(Some(Arc::new(Held::of(rows, text))));
+        *line = Some(id);
         Ok(out)
     }
 
@@ -243,11 +257,58 @@ impl LinkStore {
         if currency == Currency::CutOff {
             return Err(stale());
         }
-        match find(&held, presented) {
+        match find(&held, presented).filter(|l| !self.is_exposed(&l.token_id)) {
             Some(l) => Ok(l),
             None if currency == Currency::Current => Err(unknown()),
             None => Err(stale()),
         }
+    }
+}
+
+impl LinkStore {
+    fn is_exposed(&self, token_id: &str) -> bool {
+        self.exposed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(token_id)
+    }
+
+    /// Whether `presented` is the token of a live link, current or not.
+    #[must_use]
+    pub fn knows(&self, presented: &str) -> bool {
+        self.held
+            .load()
+            .as_ref()
+            .is_some_and(|h| find(h, presented).is_some())
+    }
+
+    /// REQ: API-907 (ADR-1123 point 6) - `presented` crossed the network in clear. If it is a link's
+    /// token, this node takes it no more, and the link is ended as soon as a primary can.
+    pub fn expose(&self, presented: &str) {
+        let Some(l) = self.held.load().as_ref().and_then(|h| find(h, presented)) else {
+            return;
+        };
+        self.exposed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(l.token_id.clone(), TokenOf::from(&l));
+        self.wake.notify_one();
+    }
+
+    /// The exposed tokens whose links have not ended yet by the rows held here; the others are done
+    /// with and forgotten.
+    pub fn still_exposed(&self) -> Vec<TokenOf> {
+        let held = self.held.load();
+        let mut e = self.exposed.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(h) = held.as_ref() {
+            e.retain(|id, _| h.tokens.contains_key(id));
+        }
+        e.values().cloned().collect()
+    }
+
+    /// Resolves when a link has to be ended soon ([`Self::expose`]).
+    pub async fn woken(&self) {
+        self.wake.notified().await;
     }
 }
 
