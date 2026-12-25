@@ -8510,6 +8510,24 @@ REQ: DSC-904, ADR-1004, ADR-1118.
 
 **Consequences.** The counts of `wrendns_device_app_requests_total{op}` are of the node that answered. The client's vectors are in `spec/vectors/device-link/`.
 
+## ADR-1203 — The Unbound importer: a pure conversion of the given files, through the import plan (Proposed 2026-12-25; API-903, API-007, DNS-910; M40, T40.10)
+
+**Context.** T40.10 asks for an `unbound.conf` importer, run like the Pi-hole importer (ADR-939, ADR-940), that reports what it can't map and never reads outside the given files. Unbound's configuration includes other files by path and pattern, and names files such as trust anchors.
+
+**Decision.**
+1. **A pure function.** The conversion takes the texts by base name and returns TOML and notes. An `include:` is followed only to a file of the same import, by its base name and with `*` and `?`; any other include is a note. A path the configuration names is never opened. The command line reads exactly its arguments, at most 16 MiB each.
+2. **The same worker and plans** as the Pi-hole import: one hidden command with a flag, one plan store, routes and an audit action of its own (`import.unbound`).
+3. **Local zones with an answer of their own** become `$dnsrewrite` rules in one list `unbound-local-zones` (`always_nxdomain`, `refuse`, `redirect` with an address), and `static` zones become `[[zone]]`. `deny` becomes REFUSED: WrenDNS does not leave a client without an answer.
+4. **Not applied from the web UI:** `access-control`, because an import must not let anyone in unseen, and the cache settings, which are each node's own. The preview shows both. The command line's file holds them. `allowed_networks` can only allow, so a refused network inside an allowed one is cut out of it, and an action that is not understood counts as a refusal.
+5. **Differences in defaults are said, not copied:** `prefetch` and `serve-expired` are off in Unbound when they are not set; the import leaves WrenDNS's own default on and notes it.
+6. **Names that can't stand in a rule or a route are left out,** with a note, so a value can't become configuration.
+
+**Special names (DNS-910).** Compared with RFC 6761, RFC 6303, RFC 7686 and RFC 8375, WrenDNS does not answer these itself: `onion`, `test`, `home.arpa` (unless it is the device domain or a zone), the reverse names of the three documentation networks, of `255.255.255.255`, of `::` and of `2001:db8::/32`. They are recorded in `docs/running.md` with a rule to add. **Open for the owner:** whether they are answered NXDOMAIN by default, unless local data or a route covers them. It is a new default on the query path. Recommended: yes for `onion` (a leak to every upstream) and for the reverse names; `test` and `home.arpa` only after a release note, since networks use them.
+
+**Alternatives rejected.** Reading includes from the node's disk (a hostile file could name any path). A second worker and plan store. Applying `access-control`.
+
+**Consequences.** An import of `/etc/unbound/unbound.conf` alone, as Debian ships it, holds one include and little else: the note says to add the files of `unbound.conf.d`.
+
 ## ADR-1222 — The routes of a device link: three more than the design names, and what each node decides itself (Proposed 2026-12-25; T42.4, API-909, API-907, CLU-901; completes ADR-1123 points 2, 3, 8, 13 and 14)
 
 **Context.** ADR-1123 and the device-link design fix the routes to make, use, confirm, remove and revoke a link. Building them showed three acts that the design gives an administrator without a route, and some questions it leaves open.
