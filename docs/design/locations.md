@@ -236,7 +236,7 @@ For a provider that cannot scope a token, or has no API:
 
 ### 4.6 Dynamic DNS for a location's WAN address
 
-> **Built 2026-12-25 as ADR-1230 (Proposed) says,** which differs from this section in three points: the setting is a `[[dynamic_dns]]` table (not `public_name` in §2.1), the route is `/api/v1/dynamic-dns`, and the public name is not answered locally yet (T36.10f).
+> **Built 2026-12-25 as ADR-1230 (Proposed) says,** which differs from this section in three points: the setting is a `[[dynamic_dns]]` table (not `public_name` in §2.1), the route is `/api/v1/dynamic-dns`, and the public name is answered locally since T36.10f (ADR-1231).
 
 ADR-1083 and DSC-915 decide the rules; this section adds what the code needs.
 - **New read.** T36.10e adds the WAN address read: UniFi's gateway entry in `stat/device` (its WAN interfaces' addresses), and the equivalent for the other router kinds where they expose it. The address is stored with the router's other reads; the CMDB shows it on the router's CI.
@@ -257,6 +257,8 @@ Nothing leaves the node to a public DNS host unless an operator configured that 
 - the public listener answers only known device keys (DNS-901, ADR-1090), and the hosted relay never carries local records, CMDB or location names (`docs/design/hosted.md`).
 
 **Publishing a chosen local name publicly** (#110's third use) is a separate opt-in per name, off by default, admin only, audited, with dry run, built after dynamic DNS (DSC-917, T36.10f). A publicly published local name may not point at a private, CGNAT, link-local or reserved address (decision 8): the same ranges dynamic DNS refuses (§4.6), checked when the name is saved and again before every write, with the reason shown.
+
+> **Built 2026-12-25 as ADR-1231 says:** the `[[public_name]]` table, for configured devices and records only, with what an admin confirmed kept in the entry.
 
 ## 6. API, MCP and UI
 

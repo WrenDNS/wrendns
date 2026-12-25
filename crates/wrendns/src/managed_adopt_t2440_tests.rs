@@ -604,6 +604,7 @@ fn clu_015_t24_40_every_shared_kind_is_adopted_or_exempt() {
 /// REQ: CLU-015 (T24.40, ADR-1019) — and `derive` does adopt every kind in `ADOPTED_KINDS`: an old
 /// primary serving an entry of each, its files defining none of them, hands every kind over.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one row for each adopted kind
 async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
     use crate::managed_adopt::ADOPTED_KINDS;
     use wrendns_api::ManagedKind as K;
@@ -669,6 +670,13 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "dns_provider",
         "cf-home",
         &json!({"name": "cf-home", "kind": "cloudflare", "zone": "example.net", "credential_ref": "cf"}),
+    );
+    // REQ: DSC-917 (T36.10f) - a published name.
+    put_row(
+        &a,
+        "public_name",
+        "nas.example.net",
+        &json!({"name": "nas.example.net", "provider": "cf-home", "device": "nas", "mac": "02:00:00:00:00:01"}),
     );
     // REQ: DSC-915 (T36.10e) - a location's dynamic DNS.
     put_row(
