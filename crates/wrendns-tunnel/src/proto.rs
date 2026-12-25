@@ -7,19 +7,26 @@
 
 use prost::Message;
 
-/// The tunnel's top-level frame: one `oneof`, tags 1 to 7 for T36.4 and 16 to 26 for T36.5's
-/// feature group `identity-v1` (§2.4, §4.5).
+/// The tunnel's top-level frame: one `oneof`, tags 1 to 7 for T36.4, 16 to 26 for T36.5's
+/// feature group `identity-v1` (§2.4, §4.5), and 36 to 38, 52, 53 and 72 to 77 for `device-keys-v1`
+/// and `cloud-view-v1` ([`crate::cloud`]).
 #[derive(Clone, PartialEq, Message)]
 pub struct TunnelFrame {
     #[prost(
         oneof = "tunnel_frame::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26"
+        tags = "1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 36, 37, 38, 52, 53, 72, 73, 74, 75, 76, 77"
     )]
     pub body: Option<tunnel_frame::Body>,
 }
 
 /// The variants of [`TunnelFrame`].
 pub mod tunnel_frame {
+    use crate::cloud::{
+        AcceptedStatement, CloudSyncOff, CloudSyncOffResult, CloudViewStatus, ClusterKey,
+        ClusterKeyResult, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked, ListBlobRequest,
+        ListBlobResult,
+    };
+
     use super::{
         BlobDone, BlobOffer, BrokerHello, Close, CloudCert, CloudCertRenew, Disconnect, Heartbeat,
         HeartbeatAck, MemberCertRequest, MemberRemoved, MemberRemovedResult, MoveSlugConfirm,
@@ -65,6 +72,28 @@ pub mod tunnel_frame {
         NodeNames(NodeNames),
         #[prost(message, tag = "26")]
         NodeNamesResult(NodeNamesResult),
+        #[prost(message, tag = "36")]
+        DeviceKeyRegistered(DeviceKeyRegistered),
+        #[prost(message, tag = "37")]
+        DeviceKeyRevoked(DeviceKeyRevoked),
+        #[prost(message, tag = "38")]
+        DeviceKeyResult(DeviceKeyResult),
+        #[prost(message, tag = "52")]
+        ListBlobRequest(ListBlobRequest),
+        #[prost(message, tag = "53")]
+        ListBlobResult(ListBlobResult),
+        #[prost(message, tag = "72")]
+        ClusterKey(ClusterKey),
+        #[prost(message, tag = "73")]
+        ClusterKeyResult(ClusterKeyResult),
+        #[prost(message, tag = "74")]
+        CloudViewStatus(CloudViewStatus),
+        #[prost(message, tag = "75")]
+        AcceptedStatement(AcceptedStatement),
+        #[prost(message, tag = "76")]
+        CloudSyncOff(CloudSyncOff),
+        #[prost(message, tag = "77")]
+        CloudSyncOffResult(CloudSyncOffResult),
     }
 }
 
@@ -102,6 +131,28 @@ pub struct BrokerHello {
     pub ca_rollover: Option<CaRollover>,
     #[prost(bool, tag = "5")]
     pub renew_only: bool,
+    /// The feature groups the broker serves (§3, ADR-1176 point 1); none from an older broker.
+    #[prost(string, repeated, tag = "6")]
+    pub features: Vec<String>,
+    /// The highest revision of the cloud view it can serve (§6.4, ADR-1176 point 14).
+    #[prost(uint32, tag = "7")]
+    pub view_revision: u32,
+}
+
+impl BrokerHello {
+    /// The view revision to go by: 0 without the group `cloud-view-v1`, and at least 1 with it.
+    #[must_use]
+    pub fn served_view_revision(&self) -> u32 {
+        if self
+            .features
+            .iter()
+            .any(|f| f == crate::cloud::CLOUD_VIEW_V1)
+        {
+            self.view_revision.max(1)
+        } else {
+            0
+        }
+    }
 }
 
 /// A signed tunnel-CA rollover announcement (§2.1.1).
@@ -388,6 +439,9 @@ pub fn check_broker_hello(h: &BrokerHello) -> Result<(), Fault> {
     }
     if !(6..=32).contains(&h.slug.len()) {
         return Err(proto("malformed slug in BrokerHello"));
+    }
+    if h.features.len() > 64 || h.features.iter().any(|f| f.len() > 32) {
+        return Err(proto("too many or too long features in BrokerHello"));
     }
     Ok(())
 }
@@ -918,14 +972,25 @@ impl Body {
             | Body::MemberRemoved(_)
             | Body::Disconnect(_)
             | Body::MoveSlugConfirm(_)
-            | Body::NodeNames(_) => Dir::Up,
+            | Body::NodeNames(_)
+            | Body::DeviceKeyRegistered(_)
+            | Body::DeviceKeyRevoked(_)
+            | Body::ListBlobResult(_)
+            | Body::ClusterKey(_)
+            | Body::AcceptedStatement(_)
+            | Body::CloudSyncOff(_) => Dir::Up,
             Body::BrokerHello(_)
             | Body::HeartbeatAck(_)
             | Body::CloudCert(_)
             | Body::MemberRemovedResult(_)
             | Body::MoveSlugRequest(_)
             | Body::MoveSlugResult(_)
-            | Body::NodeNamesResult(_) => Dir::Down,
+            | Body::NodeNamesResult(_)
+            | Body::DeviceKeyResult(_)
+            | Body::ListBlobRequest(_)
+            | Body::ClusterKeyResult(_)
+            | Body::CloudViewStatus(_)
+            | Body::CloudSyncOffResult(_) => Dir::Down,
             Body::Close(_) | Body::BlobOffer(_) | Body::BlobDone(_) => Dir::Both,
         }
     }
