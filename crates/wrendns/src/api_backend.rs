@@ -2967,6 +2967,28 @@ impl Backend for ApiBackend {
         self.src.cloud.hosted_use.read(&self.src)
     }
 
+    // REQ: CLD-929 (T36.7, ADR-1183) — as this node knows them.
+    fn own_certificates(&self) -> Vec<wrendns_api::cloud_api::CloudCertificate> {
+        use crate::cloud::own_certs;
+        let dir = self.src.config.load().node.data_dir.clone();
+        let (me, label, present) = self
+            .src
+            .cluster
+            .as_ref()
+            .map_or_else(Default::default, |c| {
+                let me = c.identity.meta.node_id.clone();
+                let label = crate::federated::own_label_of(c);
+                (me, Some(label), own_certs::present(c))
+            });
+        own_certs::list(
+            std::path::Path::new(dir.as_str()),
+            &me,
+            label.as_deref(),
+            &present,
+            crate::pipeline::unix_now(),
+        )
+    }
+
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — strictly this node's own observations.
     fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
         self.src.device_last_seen.local_snapshot()

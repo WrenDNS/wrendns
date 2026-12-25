@@ -129,6 +129,17 @@ pub(crate) async fn primary_router_networks(
     Some((nets, view.statuses, view.networks_unreadable))
 }
 
+/// REQ: CLD-929 (T36.7, ADR-1183) — what `peer` knows of the home's certificates; `None` when it does not
+/// answer or has an older build. The caller decides what it believes of it.
+pub(crate) async fn own_certificates_of(
+    cluster: &Cluster,
+    peer: &str,
+) -> Option<Vec<wrendns_api::cloud_api::CloudCertificate>> {
+    let body = serde_json::to_vec(&Read::OwnCertificates).ok()?;
+    let reply = cluster.call(peer, KIND, body, DEADLINE).await.ok()?;
+    serde_json::from_slice(&reply).ok()
+}
+
 #[path = "federated_routers.rs"]
 mod routers_view;
 #[path = "federated_support.rs"]
@@ -374,6 +385,8 @@ enum Read {
     DeviceLastSeen,
     /// REQ: CLD-903 (T36.7, ADR-1184) — the devices that used the DNS site's names at the peer.
     HostedUse,
+    /// REQ: CLD-929 (T36.7, ADR-1183) — the certificates of the home as the peer knows them.
+    OwnCertificates,
     /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot read
     /// from the designated node.
     InventoryAlerts {
@@ -626,6 +639,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         // REQ: DSC-919 (T31.10b, ADR-1118 point 2) - this node's own device last-seen snapshot.
         Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
         Read::HostedUse => serde_json::to_vec(&b.hosted_use()),
+        Read::OwnCertificates => serde_json::to_vec(&b.own_certificates()),
         // REQ: DSC-919 (T46.1, ADR-1131 point 11) - this node's privacy-filtered inventory alerts.
         Read::InventoryAlerts { min_level, now } => {
             serde_json::to_vec(&b.inventory_alerts_at(min_level, now))
@@ -1339,6 +1353,21 @@ pub(crate) fn label_in(members: &[wrendns_cluster::net::Member], node: &str) -> 
         .map_or_else(|| node.to_owned(), member_label)
 }
 
+/// This node's own label.
+pub(crate) fn own_label_of(cluster: &Cluster) -> String {
+    // T6.14 — Kubernetes pods share a site: their pod name tells them apart.
+    let pod = cluster.local_state().pod;
+    if !pod.is_empty() {
+        return pod;
+    }
+    let m = &cluster.identity.meta;
+    if m.site.is_empty() {
+        m.node_id.clone()
+    } else {
+        m.site.clone()
+    }
+}
+
 impl Federated {
     pub(crate) fn new(
         local: Shared,
@@ -1535,17 +1564,7 @@ impl Federated {
     }
 
     fn own_label(&self) -> String {
-        // T6.14 — Kubernetes pods share a site: their pod name tells them apart.
-        let pod = self.cluster.local_state().pod;
-        if !pod.is_empty() {
-            return pod;
-        }
-        let m = &self.cluster.identity.meta;
-        if m.site.is_empty() {
-            m.node_id.clone()
-        } else {
-            m.site.clone()
-        }
+        own_label_of(&self.cluster)
     }
 
     /// REQ: OBS-901 — starts the map's gather task on the runtime this read runs on. Without a
@@ -4013,6 +4032,35 @@ impl Backend for Federated {
         self.record_missing(missing);
         let own = self.with_me().then(|| self.local.hosted_use());
         crate::cloud::hosted_use::merge(own.into_iter().chain(told.into_iter().map(|(_, u)| u)))
+    }
+    // REQ: CLD-929 (T36.7, ADR-1183) — every member keeps the others' records too; they are asked again
+    // here for the keys of the last minutes. A member with an older build is named as missing.
+    fn own_certificates(&self) -> Vec<wrendns_api::cloud_api::CloudCertificate> {
+        use crate::cloud::own_certs;
+        let asked = self.peers();
+        let primary = self.cluster.reachable_primary();
+        let present = own_certs::present(&self.cluster);
+        let reads = asked.iter().map(|p| (p.clone(), Read::OwnCertificates));
+        let answers = self.gather(reads.collect());
+        let mut missing = self.missing_nodes();
+        let mut told = Vec::new();
+        for peer in asked {
+            let rows = answers
+                .iter()
+                .find(|(p, _)| *p == peer)
+                .and_then(|(_, body)| serde_json::from_slice(body).ok());
+            if let Some(rows) = rows {
+                let from_primary = primary.as_ref() == Some(&peer);
+                told.extend(own_certs::admissible(rows, &peer, from_primary, &present));
+            } else {
+                let label = self.label_of(&peer);
+                if !missing.contains(&label) {
+                    missing.push(label);
+                }
+            }
+        }
+        self.record_missing(missing);
+        own_certs::merge(self.local.own_certificates(), told, &present)
     }
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last seen merged from every
     // reachable cluster member. Older peers that do not know `Read::DeviceLastSeen` are skipped.

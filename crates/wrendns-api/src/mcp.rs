@@ -1102,7 +1102,7 @@ pub fn tools() -> Vec<Tool> {
         // REQ: CLD-901, CLD-902, CLD-912, API-906 (T36.4, T36.5, T36.18; `spec/13` §3.1, §3.2; `spec/14` §13)
         Tool {
             name: "cloud_status",
-            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. `hostedDevices` lists the devices that used the DNS names of WrenDNS Cloud in the last 30 days, which have to be moved to another DNS setting before an unlink. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
+            description: "Read-only. WrenDNS Cloud link, tunnel, certificate, cluster, and ADR-1062 platform channel state on this node: whether linked, tenant ID, slug, suffix, tunnel host, portal base, tunnel state, cipher suite, round-trip time, clock offset, renew-only flag, degraded health reasons, grouped 8x8 cloud key fingerprint, certificate validity and renewal time, lease status, pending disconnect or slug move, reported member removals, per-member node-name sync results, configured LAN networks, relay opt-ins, and verified platform key manifest, timestamp freshness, and companion entitlements summary. `hostedDevices` lists the devices that used the DNS names of WrenDNS Cloud in the last 30 days, which have to be moved to another DNS setting before an unlink. `certificates` lists the certificates that this home asked for, by the SHA-256 of their public keys, those of removed nodes included, to compare with a Certificate Transparency search. Never returns private keys, enrolment tokens, or raw DER bytes. Linking, unlinking, replacing a cloud key, confirming a slug move, and editing [cloud] settings have no MCP tool and are refused for agents. Needs cloud:read.",
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| {
                 Ok(vec![
@@ -1111,6 +1111,7 @@ pub fn tools() -> Vec<Tool> {
                         "hostedDevices".into(),
                         "/api/v1/cloud/hosted-devices".into(),
                     ),
+                    ("certificates".into(), "/api/v1/cloud/certificates".into()),
                 ])
             },
         },

@@ -125,6 +125,8 @@ impl HostedLoop {
             )
             .map_err(|e| format!("the key can't be stored: {e}"))
             .and_then(|(asked, key): (Asked, KeyPair)| {
+                // REQ: CLD-929 (ADR-1183 point 8) — written down before it is asked with.
+                self.files.record(&self.site, &key, None, now);
                 let csr = request(&key, &self.site).map_err(|e| e.to_string())?;
                 Ok((asked, csr))
             });
