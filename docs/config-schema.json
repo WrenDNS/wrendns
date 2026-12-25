@@ -5170,6 +5170,10 @@
           "type": "boolean",
           "default": false
         },
+        "local_root": {
+          "description": "REQ: DNS-909 — keep a local copy of the root zone (RFC 8806) and answer the root's part\nof each lookup from it, so the root servers see no question. The copy is fetched from\nroot servers that allow it, checked (ZONEMD and DNSSEC) before it is used, and refreshed.\nWithout a good copy the root servers are asked as usual. Off by default.",
+          "type": "boolean"
+        },
         "qname_minimization": {
           "description": "RFC 9156: each server sees only as much of the name as it needs.",
           "type": "boolean",
