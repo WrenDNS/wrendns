@@ -48,8 +48,12 @@ pub struct ReplyConfig {
     pub domain: Option<String>,
     /// The domain search list (option 119, RFC 3397).
     pub search: Vec<String>,
-    /// The lease time in seconds this reply grants (options 51, 58 and 59).
+    /// The lease time in seconds this reply grants (option 51).
     pub lease_secs: u32,
+    /// The renewal time T1 in seconds (option 58), as the lease rules decided it.
+    pub t1_secs: u32,
+    /// The rebinding time T2 in seconds (option 59), as the lease rules decided it.
+    pub t2_secs: u32,
 }
 
 /// A domain search list (option 119, RFC 3397): DNS names in wire format, uncompressed. A name
@@ -177,10 +181,10 @@ fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep) -> Vec<u8> 
     opt(&mut b, 54, &c.server_ip.octets());
     if reply.msg_type != MessageType::Nak {
         if p.msg_type != MessageType::Inform {
-            let l = c.lease_secs;
-            opt(&mut b, 51, &l.to_be_bytes());
-            opt(&mut b, 58, &(l / 2).to_be_bytes());
-            opt(&mut b, 59, &(l / 8 * 7).to_be_bytes());
+            // REQ: OPS-008 - T1 and T2 are the decision's: a pool's `t1_secs` and `t2_secs` count.
+            opt(&mut b, 51, &c.lease_secs.to_be_bytes());
+            opt(&mut b, 58, &c.t1_secs.to_be_bytes());
+            opt(&mut b, 59, &c.t2_secs.to_be_bytes());
         }
         opt(&mut b, 1, &c.mask.octets());
         if let Some(r) = c.router {
