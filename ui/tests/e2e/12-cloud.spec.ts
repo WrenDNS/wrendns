@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -112,8 +113,7 @@ test('cld_902_api_901 admin edits and persists LAN networks and relay opt-ins li
   await expect(card().getByTestId('cloud-relay-policy')).toContainText('Remote admin: on · Remote guarded: off');
 
   // Navigate away and back to confirm persistence from the real backend.
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=cloud');
+  await reopen(page, '/#/settings?tab=cloud');
   await expect(card().getByTestId('cloud-configured-lan')).toContainText('192.0.2.0/24', { timeout: 15_000 });
   await expect(card().getByTestId('cloud-lan-input')).toHaveValue('192.0.2.0/24, 2001:db8:1::/48');
   await expect(card().getByTestId('cloud-remote-admin')).toBeChecked();
@@ -269,8 +269,7 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
   });
 
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=cloud');
+    await reopen(page, '/#/settings?tab=cloud');
 
     await expect(card().getByTestId('cloud-tunnel-badge')).toHaveText('Stopped', { timeout: 15_000 });
     await expect(card().getByTestId('cloud-nonprod-banner')).toContainText('staging.wrendns.com');
@@ -394,8 +393,7 @@ test('cld_902 device-code link flow polls cleanly, cancels cleanly, and complete
   });
 
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=cloud');
+    await reopen(page, '/#/settings?tab=cloud');
 
     // Flow 1: start device code, wait for one poll, then cancel cleanly.
     await card().getByTestId('cloud-link-btn').click();

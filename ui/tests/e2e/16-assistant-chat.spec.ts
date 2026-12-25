@@ -12,6 +12,7 @@ import { resolve } from 'node:path';
 import { query } from './dns';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -254,8 +255,7 @@ test('agt_901 mocked conversation: reads, question card with standing no-passwor
     await route.fallback();
   });
 
-  await page.goto('/#/');
-  await page.goto('/#/assistant');
+  await reopen(page, '/#/assistant');
   await expect(page.getByTestId(`assistant-conv-${convId}`)).toBeVisible();
   await page.getByTestId('assistant-input').fill('Why is Phone Link broken?');
   await page.getByTestId('assistant-send').click();
@@ -408,8 +408,7 @@ test('agt_903 AC7 safe renderer: image, HTML, external link, and hostile Markdow
     await route.fallback();
   });
 
-  await page.goto('/#/');
-  await page.goto('/#/assistant');
+  await reopen(page, '/#/assistant');
   const tl = page.getByTestId('assistant-timeline');
   await expect(tl).toBeVisible();
   await expect(page.getByTestId('assistant-msg-reply')).toContainText(hostileName);
@@ -566,8 +565,7 @@ test('agt_901 admin read-only view, cut-off Continue, and Stop', async () => {
     await route.fallback();
   });
 
-  await page.goto('/#/');
-  await page.goto('/#/assistant');
+  await reopen(page, '/#/assistant');
   await expect(page.getByTestId(`assistant-conv-${convCut}`)).toBeVisible();
   await page.getByTestId('assistant-all-toggle').click();
   await expect(page.getByTestId(`assistant-conv-${convId}`)).toBeVisible();
@@ -747,8 +745,7 @@ test('agt_902 AC9 low-impact approval card, real quick rule creation, and 10s Un
   });
 
   try {
-    await page.goto('/#/');
-    await page.goto('/#/assistant');
+    await reopen(page, '/#/assistant');
     await expect(page.getByTestId(`assistant-conv-${convId}`)).toBeVisible();
     await page.getByTestId('assistant-input').fill('Please allow undo-card.example for an hour.');
     await page.getByTestId('assistant-send').click();
@@ -984,8 +981,7 @@ test('agt_902 high-impact confirmation, tool-output flag, punycode warning, prop
     });
   });
 
-  await page.goto('/#/');
-  await page.goto('/#/assistant');
+  await reopen(page, '/#/assistant');
   const hiCard = page.getByTestId('assistant-proposal').nth(0);
   await expect(hiCard).toBeVisible();
   await expect(hiCard.getByTestId('assistant-proposal-high-banner')).toBeVisible();
