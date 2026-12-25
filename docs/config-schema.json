@@ -233,6 +233,10 @@
         "$ref": "#/$defs/DynamicDnsConfig"
       }
     },
+    "edns": {
+      "description": "REQ: DNS-908 — the EDNS options answers carry. Left out while at its defaults: an older\ncluster member refuses a section it doesn't know (CLU-010).",
+      "$ref": "#/$defs/EdnsConfig"
+    },
     "exclusions": {
       "description": "REQ: OBS-022 (T12.1) — names and devices kept out of the query log and analytics.\nAlways serialized, like every top-level section: a replica merges the primary's shared\nsections into its own by key (`shared::with_shared`).",
       "$ref": "#/$defs/ExclusionsConfig",
@@ -1076,6 +1080,11 @@
           "description": "REQ: DSC-919 (T46.1, ADR-1131 point 11) — a DHCP address pool (WrenDNS DHCP server or\nrouter range) is at or above `threshold` percent full (default 85, 1 to 100; CIDR only at\nprivacy level 1 and above).",
           "type": "string",
           "const": "dhcp_pool_full"
+        },
+        {
+          "description": "REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB\ncompanion (`companion:cmdb`) through `POST /api/v1/alerts/companion`. At privacy level 1,\n`unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;\nrefused with 409 `privacy_level` at level 2 and above.",
+          "type": "string",
+          "const": "cmdb_companion"
         }
       ]
     },
@@ -2411,6 +2420,10 @@
           "items": {
             "$ref": "#/$defs/DhcpReservation"
           }
+        },
+        "v6": {
+          "description": "REQ: OPS-908 (T52.4, ADR-1210) — DHCPv6. Left out while it is at its defaults, so an older\nmember still reads the section.",
+          "$ref": "#/$defs/DhcpV6Config"
         }
       },
       "additionalProperties": false
@@ -2681,6 +2694,18 @@
       "required": [
         "code"
       ]
+    },
+    "DhcpV6Config": {
+      "description": "REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. In this version a node only\nlistens: it records other DHCPv6 servers and answers nothing. It gives no addresses.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of\n`[dhcp] enabled`.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "DhcpVendorEntry": {
       "description": "REQ: OPS-907 — what devices of one vendor class are told, as typed values: `controller` or\n`sub_options` (option 43), `tftp_name` (66) and `tftp_servers` (150); at least one of them.",
@@ -3274,6 +3299,28 @@
         "blocked",
         "filtered"
       ]
+    },
+    "EdnsConfig": {
+      "description": "`[edns]`: options answers carry for clients that ask for them (REQ: DNS-908, T40.7). All off\nby default.",
+      "type": "object",
+      "properties": {
+        "cookies": {
+          "description": "DNS cookies (RFC 7873, RFC 9018) over UDP and TCP: a client that sends a cookie gets a\nserver cookie back, which makes a forged answer harder. No query is refused for a wrong\none. Each node has its own secret.",
+          "type": "boolean",
+          "default": false
+        },
+        "keepalive": {
+          "description": "The idle timeout (RFC 7828), told over TCP and DoT to clients that ask, so they keep the\nconnection for their next question.",
+          "type": "boolean",
+          "default": false
+        },
+        "padding": {
+          "description": "Padding (RFC 7830, RFC 8467), so the size of an encrypted message says less about it:\nanswers over DoT, DoH, DoH3 and DoQ to clients that pad, in blocks of 468 bytes, and\nqueries to `tls://`, `https://`, `h3://` and `quic://` upstreams, in blocks of 128.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "ExclusionsConfig": {
       "description": "REQ: OBS-022 (T12.1, ADR-111) — queries left out of the query log, the live view, the\nanalytics (dashboard, top lists, anomalies), and every export: noise like connectivity checks,\ntime servers, or a monitoring probe. They're still answered normally, and still counted in\n`/metrics`. Shared by the whole cluster.",
@@ -5310,6 +5357,10 @@
           "description": "0x20: random letter case in queries, checked in answers (spoofing defense; servers\nthat don't echo the case are asked again without it).",
           "type": "boolean",
           "default": false
+        },
+        "cookies": {
+          "description": "REQ: DNS-908 — send DNS cookies (RFC 7873) to authoritative servers: a reply with another\ncookie is dropped, and a server that insists on cookies can be asked. Off by default.",
+          "type": "boolean"
         },
         "ipv6": {
           "description": "Ask servers over IPv6 too (needs an IPv6 route to the Internet).",

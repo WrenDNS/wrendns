@@ -56,6 +56,7 @@ pub(crate) const fn api_kind(kind: ManagedKind) -> &'static str {
         ManagedKind::Slo => "slo",
         ManagedKind::Probe => "probe",
         ManagedKind::UpstreamCheck => "upstream_check",
+        ManagedKind::Edns => "edns",
         ManagedKind::Assistant => "assistant",
         ManagedKind::TelemetryAnomaly => "anomaly_settings",
         ManagedKind::TelemetryQlog => "qlog_settings",

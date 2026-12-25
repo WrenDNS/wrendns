@@ -93,6 +93,8 @@ pub(crate) struct Sources {
     pub(crate) identities_applied: std::sync::Mutex<String>,
     /// REQ: OBS-010 (T9.6) — what the alert task last saw and sent.
     pub(crate) alerts: std::sync::Mutex<wrendns_api::model::AlertsStatus>,
+    /// REQ: DSC-926 (T31.15) — CMDB companion alerts hub (limits, open set, bounded queue, metrics).
+    pub(crate) companion_alerts: Arc<crate::companion_alerts::Hub>,
     /// Masked-client-IP detector state (OPS-003).
     pub(crate) masking: crate::masking::Detector,
     /// This node's cluster channel, when it's in a cluster (CLU-001).
@@ -1023,8 +1025,11 @@ pub(crate) fn render(src: &Sources) -> String {
     src.cmdb.feed().render_metrics(&mut w);
     // REQ: OPS-008, OPS-905 (T51.3 stage 2) — DHCP listen-only & safety wait gauges, when on.
     crate::dhcp::metrics::render(&mut w);
+    crate::dhcp6::render_metrics(&mut w);
     // REQ: API-906 (T31.20, §8.8) — per-companion health gauge, when configured.
     src.companions.render_metrics(&src.config.load(), &mut w);
+    // REQ: DSC-926 (T31.15) — CMDB companion alerts counters by kind and outcome.
+    src.companion_alerts.render_metrics(&mut w);
     crate::simulate::render(&mut w);
     src.identify.render(&mut w);
     // REQ: FLT-017 — the workload table's size, age, and the watcher's errors.

@@ -254,6 +254,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/alerts/companion": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post a CMDB companion alert (DSC-926).
+         * @description Only the `companion:cmdb` companion token holding the `cmdb:alert` scope may call this route;
+         *     relayed (tunnel) calls are refused with `403`. Check order: credential and scope, tunnel,
+         *     primary role (`421 not_primary`), privacy level (`409 privacy_level`), body size (`400`),
+         *     strict JSON parse (`400`), validation (`422`), and per-companion limits (`429`).
+         */
+        post: operations["post_companion_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/alerts/companion/close-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close all open CMDB companion alerts (DSC-926, admin only).
+         * @description Clears every open alert raised by `companion:cmdb` on the primary without sending resolved
+         *     notifications, drops any queued companion deliveries, and writes a `cmdb.alert.close_all`
+         *     audit record with the count closed.
+         */
+        post: operations["close_all_companion_alerts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/alerts/destinations/{name}": {
         parameters: {
             query?: never;
@@ -4411,6 +4456,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/edns-settings/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the EDNS options of answers (`[edns]`): `cookies` (DNS cookies over UDP and TCP), `padding` (encrypted answers to clients that pad, and queries to encrypted upstreams) and `keepalive` (the idle timeout over TCP and DoT). All are off by default. Operators change them.
+         * @description REQ: DNS-908 (T40.7, ADR-1202). Operators; agents never. 409 `upgrade_required` while a cluster member runs a build that does not know the section.
+         *     The configuration files win field by field (`set_by_file`), and a field left out takes its default.
+         */
+        put: operations["put_edns_settings"];
+        post?: never;
+        /**
+         * Go back to the configuration file's `[edns]` settings (ADR-1007).
+         * @description Removes what the API stored, so the file's settings apply again on every node (ADR-1007).
+         */
+        delete: operations["delete_edns_settings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/exclusions/default": {
         parameters: {
             query?: never;
@@ -4973,6 +5043,71 @@ export interface paths {
          *     runs again. The plan belongs to the admin who previewed it.
          */
         post: operations["apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview an Unbound import.
+         * @description The body holds the text of `unbound.conf` and of the files it includes. Nothing changes. The
+         *     answer is a plan (what would be added, changed or skipped, and in `notes` every option without
+         *     an equivalent, with its file and line) that an admin applies with its `planId`. An `include:`
+         *     of a file that is not in the body is reported, never read from the node.
+         */
+        post: operations["preview_unbound"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound/plans/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard a previewed Unbound import.
+         * @description The plan is forgotten and nothing is written. Plans also expire after ten minutes.
+         */
+        delete: operations["discard_unbound"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/unbound/plans/{id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a previewed Unbound import.
+         * @description The plan's entries are written as one configuration change, audited as `import.unbound`. The
+         *     configuration must be the one the preview saw; otherwise the answer is 409 and the preview
+         *     runs again. The plan belongs to the admin who previewed it.
+         */
+        post: operations["apply_unbound"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8087,6 +8222,11 @@ export interface components {
         };
         /** @description REQ: OBS-010 (T9.6) — alerts now: what fires, and how deliveries went. */
         AlertsStatus: {
+            /**
+             * Format: int32
+             * @description REQ: DSC-926 (T31.15) — open alerts raised by the CMDB companion on the primary.
+             */
+            companionAlertsOpen?: number;
             deliveries: components["schemas"]["AlertDelivery"][];
             /**
              * @description Rules are checked on the cluster's primary (or a standalone node); elsewhere this is
@@ -9948,6 +10088,12 @@ export interface components {
              * @description Broker clock minus this node's clock in seconds (display only; never used to sign).
              */
             clockOffsetSecs?: number | null;
+            /**
+             * @description What the cloud knows of the device keys (`spec/14` §6.6): `recorded`, `waiting`, `stale` (it
+             *     holds a newer set, for example after a restore here), `limit`, `refused` or `unsupported`
+             *     (this cloud does not take them yet). Absent while no device ever had a DoT label.
+             */
+            deviceKeysState?: string | null;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
             /**
@@ -10950,7 +11096,46 @@ export interface components {
          * @description Stable error codes.
          * @enum {string}
          */
-        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale";
+        Code: "invalid_parameter" | "not_found" | "unsupported_scope" | "unavailable" | "internal" | "unauthorized" | "totp_required" | "forbidden" | "csrf_rejected" | "conflict" | "version_conflict" | "invalid_config" | "rate_limited" | "gitops_managed" | "maintenance_too_long" | "maintenance_invalid" | "node_unreachable" | "node_unknown" | "simulation_busy" | "simulation_window" | "cluster_pinned" | "no_rollout" | "version_unknown" | "version_blobs_missing" | "annotation_text" | "annotation_time" | "method_not_allowed" | "heatmap_window" | "privacy_level" | "kubernetes_disabled" | "drill_refused" | "drill_active" | "drill_targets" | "node_is_primary" | "node_is_up" | "lists_not_here" | "discovery_not_here" | "snapshot_required" | "credential_reentry_required" | "secrets_locked" | "upgrade_required" | "members_too_old" | "path_not_allowed" | "set_by_file" | "secret_missing" | "secret_in_use" | "insecure_transport" | "link_not_active" | "managed_link" | "agent_not_allowed" | "map_disabled" | "map_streams_busy" | "reauth_required" | "guarded_only" | "guarded_change_pending" | "preview_stale" | "labels_changed" | "primary_unreachable" | "relay_refused" | "would_disconnect_you" | "would_lock_out_admins" | "no_supervisor" | "update_running" | "update_not_available" | "plan_stale" | "update_blocked" | "update_disabled" | "update_retry_invalid" | "provider_unreachable" | "reauth_failed" | "local_factor_required" | "remote_not_allowed" | "too_many_attempts" | "target_not_empty" | "acknowledgement_required" | "clustered_node" | "restarting" | "rotation_incomplete" | "data_dir_not_persistent" | "not_primary" | "owned_by_category" | "budget_refused" | "confirm_required" | "session_not_relayed" | "pending_approval" | "node_factor_required" | "ct_alert_active" | "signing_required" | "lan_session_required" | "session_required" | "duplicate_session_cookie" | "cross_site_refused" | "origin_refused" | "managed_by_companion" | "weakening_needs_guarded" | "companion_not_found" | "bad_upstream" | "address_refused" | "companion_unreachable" | "bad_manifest" | "name_taken" | "companion_needs_cloud_link" | "companion_not_licensed" | "bad_nonce" | "companion_needs_https" | "session_not_interactive" | "below_min_role" | "step_up_failed" | "no_second_factor" | "step_up_too_soon" | "companion_token_refused" | "token_invalid" | "token_rotated" | "companion_removed" | "companion_disabled" | "token_already_pulled" | "cursor_expired" | "not_in_version_1" | "origin_null" | "companion_not_relayed" | "misdirected_request" | "pass_expired" | "pass_other_node" | "bad_path" | "body_too_large" | "upgrade_unsupported" | "redirect_off_companion" | "companion_timeout" | "companion_busy" | "compare_busy" | "not_your_proposal" | "proposal_changed" | "stale" | "scope_not_grantable" | "unknown_kind" | "summary_not_accepted";
+        /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `202` response of `POST /api/v1/alerts/companion`. */
+        CompanionAlertReply: {
+            accepted: boolean;
+            /** @description `null` or one of `privacy_level`, `no_rule`, `suppressed`, `flapping`, `duplicate`. */
+            reason?: string | null;
+            sent: boolean;
+        };
+        /** @description REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — body of `POST /api/v1/alerts/companion`. */
+        CompanionAlertRequest: {
+            /**
+             * Format: int64
+             * @description Optional Unix timestamp in milliseconds (informational; refused if > 10 minutes off).
+             */
+            at?: number | null;
+            /**
+             * Format: int64
+             * @description Count from 0 to 1,000,000 (required for `review_queue_full`, `link_speed_low`,
+             *     `unmanaged_segment`; refused for `unconfirmed_change`).
+             */
+            count?: number | null;
+            /**
+             * @description Alert kind from the closed set: `unconfirmed_change`, `review_queue_full`,
+             *     `link_speed_low`, `unmanaged_segment`.
+             */
+            kind: string;
+            /** @description Optional companion path (only when `firing`, at most 256 bytes, no query/fragment/`..`). */
+            link?: string | null;
+            /** @description `firing` or `resolved`. */
+            state: string;
+            /** @description Companion reference matching `^[A-Za-z0-9_.:-]{1,128}$`. */
+            subject: string;
+            /** @description Plain text summary (only for firing `unconfirmed_change`, at most 255 bytes after cleaning). */
+            summary?: string | null;
+        };
+        /** @description REQ: DSC-926 (T31.15) — response of `POST /api/v1/alerts/companion/close-all`. */
+        CompanionAlertsClosed: {
+            /** Format: int32 */
+            closed: number;
+        };
         /** @description Certificate status observed by the companion health probe's TLS handshake (T31.20 §7.4). */
         CompanionCertInfo: {
             /** Format: int64 */
@@ -11818,6 +12003,12 @@ export interface components {
              * @example a0a1a2a3a4a5a6a7a8a9aaabacadaeaf
              */
             keyId: string;
+            /**
+             * @description WrenDNS Cloud holds this key as revoked, so it does not work away from home (`spec/14`
+             *     §6.6). This happens after a restore from a backup that is older than the revocation:
+             *     revoke it here too, or the node goes on accepting it.
+             */
+            revokedInCloud?: boolean;
             transport: components["schemas"]["DeviceKeyTransport"];
             /**
              * Format: int64
@@ -12660,6 +12851,7 @@ export interface components {
              *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
              */
             servingRefusedReason?: string | null;
+            v6?: components["schemas"]["DhcpV6Status"] | null;
         };
         /** @description One sub-option of option 43: a code (1 to 254) and exactly one typed value. */
         DhcpSubOptionBody: {
@@ -12687,6 +12879,55 @@ export interface components {
              * @description A number of one byte.
              */
             u8?: number | null;
+        };
+        /** @description One interface of the DHCPv6 listener. */
+        DhcpV6Link: {
+            /** @description Whether the node hears DHCPv6 messages on it. */
+            listening: boolean;
+            /** @description The interface's name. */
+            name: string;
+            /**
+             * @description Whether the router tells devices to ask for DHCPv6 settings: `set`, `not_set`, or `unknown`
+             *     (no advertisement was taken by this host).
+             */
+            routerFlag: string;
+        };
+        /** @description Another DHCPv6 server, known by its identifier. */
+        DhcpV6Server: {
+            /** @description The server's DHCP unique identifier, in hexadecimal. */
+            identifier: string;
+            /**
+             * Format: int64
+             * @description Seconds since a device last named it.
+             */
+            lastSeenSecsAgo: number;
+        };
+        /** @description REQ: OPS-908 (T52.4) - DHCPv6 on this node. It only listens: nothing is answered. */
+        DhcpV6Status: {
+            /** @description Why port 547 could not be opened. DNS and DHCPv4 are not affected. */
+            bindError?: string | null;
+            /** @description `[dhcp.v6] enabled`. */
+            enabled: boolean;
+            /** @description The LAN interfaces with IPv6. */
+            links: components["schemas"]["DhcpV6Link"][];
+            /**
+             * Format: int64
+             * @description How long the node has listened, in seconds.
+             */
+            listenOnlySecs?: number | null;
+            /**
+             * @description Messages heard since the start, by type (`unreadable` for those that do not parse,
+             *     `not_local` for those that do not come from a device on a LAN link, which are not read).
+             */
+            messages: {
+                [key: string]: number;
+            };
+            /** @description Those servers; empty at privacy level 2 and above. */
+            serversSeen: components["schemas"]["DhcpV6Server"][];
+            /** @description How many other DHCPv6 servers devices named in the last 24 hours. */
+            serversSeenCount: number;
+            /** @description `off` (not enabled, or not on this node), `listen_only`, or `bind_failed`. */
+            state: string;
         };
         /**
          * @description What devices of one vendor class are told: `controller` or `sub_options` (option 43),
@@ -20343,6 +20584,17 @@ export interface components {
             /** @description The node (cluster nodes only). */
             node?: string | null;
         };
+        /** @description One file of an `unbound.conf` import. */
+        UnboundFile: {
+            /** @description Its base name (`unbound.conf`), which an `include:` is matched with. */
+            name: string;
+            text: string;
+        };
+        /** @description REQ: API-903 (T40.10) — the files of an `unbound.conf` import. */
+        UnboundFiles: {
+            /** @description `unbound.conf` first, then the files it includes. Nothing else is read. */
+            files: components["schemas"]["UnboundFile"][];
+        };
         /** @description REQ: API-004 (T56.3, ADR-1142) — a reverse proxy seen sending proxy headers without being listed. */
         UnlistedProxy: {
             /** @description Its address (the connection's peer). */
@@ -21614,6 +21866,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AlertsStatus"];
+                };
+            };
+        };
+    };
+    post_companion_alert: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompanionAlertRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted by the alert handler. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionAlertReply"];
+                };
+            };
+            /** @description Body exceeds 4 KiB, invalid JSON, or unknown field. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Caller is not companion:cmdb with cmdb:alert, or request was relayed. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Refused at privacy level 2 or above. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description This node is a replica; send the alert to the primary. */
+            421: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Unknown kind or invalid field value. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Per-companion rate or open-alert cap reached. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    close_all_companion_alerts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Closed open companion alerts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompanionAlertsClosed"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Admin session required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };
@@ -30953,6 +31330,125 @@ export interface operations {
             };
         };
     };
+    put_edns_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Not allowed for this role, or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: a field the configuration files set. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is unknown or out of range. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_edns_settings: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Not allowed for this role, or an agent. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Nothing was changed through the API: the file's settings are in effect already. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     put_exclusions: {
         parameters: {
             query?: {
@@ -32435,6 +32931,164 @@ export interface operations {
         };
     };
     apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plan's ID, from the preview. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied: counts of what was added, changed and skipped. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such plan (it expired, or was applied or discarded). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the preview. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The plan no longer loads with the configuration. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The change was stored but the node couldn't reload it; the audit record says so. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    preview_unbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnboundFiles"];
+            };
+        };
+        responses: {
+            /** @description The plan: what would be added, changed or skipped, and what has no equivalent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The upload is larger than 64 MiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The first file isn't an unbound.conf. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discard_unbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plan's ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            /** @description Admins only; agents can't import. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No such plan. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    apply_unbound: {
         parameters: {
             query?: never;
             header?: never;

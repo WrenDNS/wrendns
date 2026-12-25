@@ -79,6 +79,7 @@ pub(crate) fn sources_in(dir: &std::path::Path) -> Sources {
         auth: std::sync::OnceLock::new(),
         identities_applied: std::sync::Mutex::default(),
         alerts: std::sync::Mutex::default(),
+        companion_alerts: Arc::default(),
         masking: crate::masking::Detector::default(),
         cluster: None,
         ship: Arc::default(),

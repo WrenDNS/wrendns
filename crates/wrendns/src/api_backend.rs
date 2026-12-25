@@ -4849,11 +4849,141 @@ impl Backend for ApiBackend {
     }
 
     fn alerts_status(&self) -> wrendns_api::model::AlertsStatus {
-        self.src
+        let mut status = self
+            .src
             .alerts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .clone();
+        // REQ: DSC-926 (T31.15) — reflect live open companion alerts immediately on the primary.
+        let primary = self.src.cluster.as_ref().is_none_or(|c| c.is_primary());
+        if primary {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            let comp = self.src.companion_alerts.firing_alerts(now_ms);
+            status.companion_alerts_open = u32::try_from(comp.len()).unwrap_or(u32::MAX);
+            status.firing.extend(comp);
+            status
+                .firing
+                .sort_by(|a, b| (&a.rule, &a.subject).cmp(&(&b.rule, &b.subject)));
+        } else {
+            status.companion_alerts_open = 0;
+        }
+        status
+    }
+
+    // REQ: DSC-926 (T31.15, ADR-1118 note (d)) — preflight primary role (421) and privacy level (409).
+    fn companion_alert_preflight(&self) -> Result<(), Problem> {
+        if let Some(c) = &self.src.cluster
+            && !c.is_primary()
+        {
+            let who = c
+                .primary_urls()
+                .into_iter()
+                .next()
+                .or_else(|| c.reachable_primary());
+            let (detail, hint) = match who {
+                Some(primary) => (
+                    format!(
+                        "this node is a replica; companion alerts are accepted only on the primary ({primary})"
+                    ),
+                    format!("Send companion alerts to the primary at {primary}."),
+                ),
+                None => (
+                    "this node is a replica; companion alerts are accepted only on the primary"
+                        .to_owned(),
+                    "Send companion alerts to the cluster primary.".to_owned(),
+                ),
+            };
+            return Err(Problem::new(Code::NotPrimary, detail).hint(hint));
+        }
+        let privacy = self.src.config.load().telemetry.qlog.privacy_level;
+        if privacy >= 2 {
+            return Err(Problem::new(
+                Code::PrivacyLevel,
+                format!("companion alerts are refused at privacy level {privacy}"),
+            )
+            .with_status(409));
+        }
+        Ok(())
+    }
+
+    // REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — validate, enforce limits,
+    // audit (`cmdb.alert.raise`/`resolve`/`refused` with subject only at privacy level 0), and
+    // queue for the alert task.
+    fn submit_companion_alert(
+        &self,
+        caller: wrendns_api::companion_alerts_api::CompanionAlertCaller,
+        req: wrendns_api::model::CompanionAlertRequest,
+    ) -> Result<wrendns_api::model::CompanionAlertReply, Problem> {
+        let cfg = self.src.config.load();
+        let privacy = cfg.telemetry.qlog.privacy_level;
+        let companion_origin = cfg
+            .companion
+            .iter()
+            .find(|c| c.id.as_str() == caller.companion_id)
+            .map(|c| c.upstream.as_str().to_owned());
+        let (rule_name, destinations) = crate::companion_alerts::active_rule_destinations(&cfg);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let action = if req.state == "resolved" {
+            "cmdb.alert.resolve"
+        } else {
+            "cmdb.alert.raise"
+        };
+        let req_kind = req.kind.clone();
+        let req_subject = req.subject.clone();
+
+        match self.src.companion_alerts.submit(
+            &req,
+            now_ms,
+            privacy,
+            companion_origin.as_deref(),
+            rule_name.as_deref(),
+            destinations,
+        ) {
+            Ok(reply) => {
+                if let Some(auth) = self.src.auth.get() {
+                    let mut detail = serde_json::json!({
+                        "kind": req_kind,
+                        "tokenId": caller.token_id,
+                        "sent": reply.sent,
+                        "reason": reply.reason,
+                    });
+                    if privacy == 0 {
+                        detail["subject"] = serde_json::Value::String(req_subject);
+                    }
+                    let actor = wrendns_api::auth::Actor {
+                        name: "companion:cmdb".to_owned(),
+                        kind: "token",
+                        remote: caller.source_ip.clone(),
+                        reason: None,
+                        relay: None,
+                    };
+                    auth.record(&actor, action, "companion:cmdb", &detail);
+                }
+                Ok(reply)
+            }
+            Err(err) => {
+                let (problem, reason, kind) = *err;
+                if let Some(auth) = self.src.auth.get() {
+                    auth.record_companion_alert_refusal(
+                        reason,
+                        Some(&caller.token_id),
+                        caller.source_ip.as_deref(),
+                        kind,
+                    );
+                }
+                Err(problem)
+            }
+        }
+    }
+
+    // REQ: DSC-926 (T31.15) — closes all open companion alerts without sending notices.
+    fn close_all_companion_alerts(&self) -> u32 {
+        self.src.companion_alerts.close_all()
     }
 
     // REQ: OBS-010 (T9.6) — a test message to one destination, sent from this node.
@@ -5483,6 +5613,7 @@ impl Backend for ApiBackend {
                 "upstream_check",
                 e.upstream_check.is_some(),
             ),
+            (ManagedKind::Edns, "edns", e.edns.is_some()),
             // REQ: AGT-904 (T59.2) - `[assistant]` (the key is a secret, never here).
             (ManagedKind::Assistant, "assistant", e.assistant.is_some()),
             (
@@ -7525,6 +7656,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Slo => crate::managed::SLO,
         ManagedKind::Probe => crate::managed::PROBE,
         ManagedKind::UpstreamCheck => crate::managed::UPSTREAM_CHECK,
+        ManagedKind::Edns => crate::managed::EDNS,
         ManagedKind::Assistant => crate::managed::ASSISTANT,
         ManagedKind::TelemetryAnomaly => crate::managed::ANOMALY_SETTINGS,
         ManagedKind::TelemetryQlog => crate::managed::QLOG_SETTINGS,
@@ -8331,6 +8463,7 @@ pub(crate) fn managed_impact(
             | ManagedKind::Probe
             | ManagedKind::Access
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -8964,6 +9097,8 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
             Some(wrendns_cluster::gate::Feature::MatchKinds)
         }
         ManagedKind::TelemetryDnstap => Some(wrendns_cluster::gate::Feature::Dnstap),
+        // REQ: DNS-908 (T40.7) - an older member does not know the kind or the section.
+        ManagedKind::Edns => Some(wrendns_cluster::gate::Feature::EdnsOptions),
         // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers = false` is the one
         // value stored (on is the default and is left out of the stored entry), and an older member
         // refuses an entry that names the field.
@@ -9883,6 +10018,15 @@ pub(crate) fn plan_override(
                 )
             })?;
     }
+    // REQ: DNS-908, CLU-010 (T40.7) - likewise an upstream that sends cookies.
+    if w.kind == ManagedKind::Upstream && body_in.is_some() {
+        crate::upgrade_gate::enforce_edns_options(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the upstream again. DNS is unaffected.",
+                )
+            })?;
+    }
     // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — dns_down/dns_slow/dns_local alert rules wait
     // until every cluster member announces `network_dns_checks`.
     if w.kind == ManagedKind::AlertRule && body_in.is_some() {
@@ -9912,6 +10056,14 @@ pub(crate) fn plan_override(
             &merged,
         )
         .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
+            )
+        })?;
+        // REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — cmdb_companion rules wait until
+        // every cluster member announces `cmdb_companion`.
+        crate::upgrade_gate::enforce_cmdb_companion(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
             Problem::new(Code::UpgradeRequired, why).hint(
                 "Upgrade the member named, then save the alert rule again. DNS is unaffected.",
             )
@@ -11092,6 +11244,7 @@ fn keep_in_git(
         ManagedKind::Slo => "slo",
         ManagedKind::Probe => "probe",
         ManagedKind::UpstreamCheck => "upstream_check",
+        ManagedKind::Edns => "edns",
         ManagedKind::Assistant => "assistant",
         ManagedKind::TelemetryAnomaly => "telemetry.anomaly",
         ManagedKind::TelemetryQlog => "telemetry.qlog",
@@ -11139,6 +11292,7 @@ fn keep_in_git(
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog

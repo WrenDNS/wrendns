@@ -472,6 +472,17 @@ async fn root_copy_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::R
     }
 }
 
+/// REQ: DNS-908 (T40.7) — a new cookie secret every day (RFC 9018 §5). A cookie lives an hour, so
+/// keeping the secret before is enough.
+async fn cookie_secret_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_hours(24)) => pipeline.edns.rotate(),
+            _ = stop.changed() => return,
+        }
+    }
+}
+
 fn spawn_health_checks(router: &Router) -> JoinHandle<()> {
     tokio::spawn(wrendns_upstream::active_health_checks(
         router.upstreams().to_vec(),
@@ -1132,6 +1143,7 @@ fn build_pipeline(
     p.set_dnssec(cfg);
     // REQ: OBS-019 (T11.4)
     p.set_upstream_check(cfg);
+    p.set_edns(cfg);
     p
 }
 
@@ -1761,6 +1773,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         auth: std::sync::OnceLock::new(),
         identities_applied: std::sync::Mutex::default(),
         alerts: std::sync::Mutex::default(),
+        companion_alerts: Arc::default(),
         masking: crate::masking::Detector::default(),
         cluster,
         ship: Arc::default(),
@@ -1950,6 +1963,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     ));
     // REQ: DNS-909 (T40.8) — the local copy of the root zone.
     tokio::spawn(root_copy_task(
+        Arc::clone(&sources.pipeline),
+        http_stopped.clone(),
+    ));
+    // REQ: DNS-908 (T40.7)
+    tokio::spawn(cookie_secret_task(
         Arc::clone(&sources.pipeline),
         http_stopped.clone(),
     ));
@@ -2194,7 +2212,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     let cmdb = Arc::clone(&sources.cmdb);
     let _ = tokio::task::spawn_blocking(move || cmdb.stop()).await;
     // REQ: OPS-008 (T51.3 stage 2) — stop the DHCP thread cleanly before draining.
-    let _ = tokio::task::spawn_blocking(|| crate::dhcp::runtime::global().stop()).await;
+    let _ = tokio::task::spawn_blocking(|| {
+        crate::dhcp6::global().stop();
+        crate::dhcp::runtime::global().stop();
+    })
+    .await;
     // REQ: CLD-901 — drain and close the outbound cloud tunnel cleanly (no-op when unlinked).
     sources.cloud.stop().await;
     // REQ: CLU-009 — a resolver pod leaves the cluster now rather than showing as down until
@@ -2356,10 +2378,12 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_local_root(cluster, current, new),
+        crate::upgrade_gate::enforce_edns_options(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_device_link_settings(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_v6(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
@@ -2367,6 +2391,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_snmp_health_tables(cluster, current, new),
         crate::upgrade_gate::enforce_device_quiet(cluster, current, new),
         crate::upgrade_gate::enforce_network_alert_rules(cluster, current, new),
+        crate::upgrade_gate::enforce_cmdb_companion(cluster, current, new),
     ]
     .into_iter()
     .filter_map(Result::err)
@@ -2474,6 +2499,7 @@ async fn reload(
     // REQ: API-016 (T23.7, ADR-922) — the router poll loop reads the new list at once.
     sources.routers_changed.notify_one();
     pipeline.set_upstream_check(&new);
+    pipeline.set_edns(&new);
     let stats = listeners.stats();
     sources.udp.store(Arc::new(stats.udp));
     sources.tcp.store(Arc::new(stats.tcp));
@@ -2583,6 +2609,18 @@ async fn reload(
         .telemetry
         .set_privacy(new.telemetry.qlog.privacy_level);
     sources.sinks.set_privacy(new.telemetry.qlog.privacy_level);
+    // REQ: DSC-926 (T31.15, ADR-1004 §9, ADR-102) — raising privacy to 1+ closes open companion
+    // alerts and drops their text; disabling/removing `cmdb` closes them silently too.
+    if new.telemetry.qlog.privacy_level > current.telemetry.qlog.privacy_level {
+        sources
+            .companion_alerts
+            .on_privacy_raised(new.telemetry.qlog.privacy_level);
+    }
+    sources.companion_alerts.on_companion_sync(
+        new.companion
+            .iter()
+            .any(|c| c.id.as_str() == "cmdb" && c.enabled),
+    );
     // REQ: OBS-902 (T26.7, ADR-1122 section 2) - the log's copy of the answer address follows the
     // setting from the next row.
     if let Some(q) = &sources.qlog {
@@ -2843,6 +2881,19 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let rt = crate::dhcp::runtime::global();
     let generation = rt.next_generation();
     drop(tokio::task::spawn_blocking(move || {
+        // REQ: OPS-908 (T52.4) - the DHCPv6 listener follows the same roles and reload order.
+        let eligible = feeds
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.identity.meta.eligible && !c.identity.meta.witness);
+        crate::dhcp6::global().reconcile(
+            generation,
+            &cfg_clone,
+            &own,
+            eligible,
+            crate::dhcp6::listen_addr(),
+            crate::dhcp6::from_lan,
+        );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
 }
@@ -2955,7 +3006,7 @@ pub(crate) fn changed_paths(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use wrendns_net::{QueryHandler, RequestMeta, Response, Transport};
     use wrendns_proto::{EdnsOut, NameBuf, build_query, records, rtype};
 
@@ -3098,6 +3149,37 @@ mod tests {
             window_cancelled: false,
             after_close: None,
         }
+    }
+
+    /// DoT, DoH and plain TCP listeners on free ports of this host, answering from `cfg`; the two
+    /// encrypted ones have no certificate files. They run as long as the first value is kept.
+    pub(crate) async fn listeners_without_files(
+        cfg: &Config,
+    ) -> (impl Sized, [Listener; 3], [u16; 3]) {
+        let mut all = test_listeners();
+        all.handler = Arc::new(Handler(crate::pipeline::tests_support::pipeline_from(cfg)));
+        let on = |proto| Listener {
+            proto,
+            addr: "127.0.0.1:0".parse().unwrap(),
+            path: None,
+            tls: None,
+            proxy_protocol: false,
+            max_connections: None,
+            max_connections_per_address: None,
+            require_client_id: Some(false),
+        };
+        let wanted = [ListenProto::Dot, ListenProto::Doh, ListenProto::Tcp].map(on);
+        all.apply(&wanted).await.unwrap();
+        let port = |proto: ListenProto| {
+            let (_, s) = all.streams.iter().find(|(l, _)| l.proto == proto).unwrap();
+            match s {
+                Stream::Tcp(s, _) => s.local_addr().port(),
+                Stream::Doh(s, _) => s.local_addr().port(),
+                Stream::Doq(..) | Stream::Doh3(..) => unreachable!("neither is asked for"),
+            }
+        };
+        let ports = wanted.each_ref().map(|l| port(l.proto));
+        (all, wanted, ports)
     }
 
     fn dot_port(l: &Listeners) -> u16 {

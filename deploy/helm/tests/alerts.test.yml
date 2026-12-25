@@ -317,6 +317,10 @@ tests:
         values: "1x15"
       - series: 'wrendns_dhcp_other_server_seen{job="wrendns-metrics",instance="node-b",pool="guest"}'
         values: "0x15"
+      - series: 'wrendns_dhcp6_other_server_seen{job="wrendns-metrics",instance="node-a"}'
+        values: "1x15"
+      - series: 'wrendns_dhcp6_other_server_seen{job="wrendns-metrics",instance="node-b"}'
+        values: "0x15"
       - series: 'wrendns_dhcp_serving_held_back{job="wrendns-metrics",instance="node-a",pool="lan"}'
         values: "1x15"
       - series: 'wrendns_dhcp_serving_held_back{job="wrendns-metrics",instance="node-b",pool="guest"}'
@@ -350,6 +354,9 @@ tests:
         exp_alerts: []
       - eval_time: 0m
         alertname: DHCPOtherServerSeen
+        exp_alerts: []
+      - eval_time: 0m
+        alertname: DHCPv6OtherServerSeen
         exp_alerts: []
       - eval_time: 2m
         alertname: DHCPServingHeldBack
@@ -391,6 +398,12 @@ tests:
           - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a, pool: lan }
             exp_annotations:
               summary: "Another DHCPv4 server was seen on pool lan's network from node-a; check Conflicts and other servers on the DHCP page."
+      - eval_time: 2m
+        alertname: DHCPv6OtherServerSeen
+        exp_alerts:
+          - exp_labels: { severity: warning, job: wrendns-metrics, instance: node-a }
+            exp_annotations:
+              summary: "Another DHCPv6 server was seen from node-a; check DHCPv6 on the DHCP page."
       - eval_time: 7m
         alertname: DHCPServingHeldBack
         exp_alerts:

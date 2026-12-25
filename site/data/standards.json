@@ -259,6 +259,56 @@
       "diagram": "rfc4033"
     },
     {
+      "rfc": "7873",
+      "title": "Domain Name System (DNS) cookies",
+      "status": "supported",
+      "reqs": [
+        "DNS-908"
+      ],
+      "summary": "A client that sends a cookie over UDP or TCP gets a server cookie back (off by default), and no query is refused for a wrong one. A recursive:// upstream can send cookies to authoritative servers and drops replies that carry another.",
+      "diagram": "rfc6891"
+    },
+    {
+      "rfc": "9018",
+      "title": "Interoperable DNS server cookies",
+      "status": "partial",
+      "reqs": [
+        "DNS-908"
+      ],
+      "summary": "Server cookies are version 1, made with SipHash-2-4 and good for an hour. Each node has its own secret, replaced daily; a secret shared by the cluster is planned.",
+      "diagram": "rfc6891"
+    },
+    {
+      "rfc": "7830",
+      "title": "The EDNS(0) padding option",
+      "status": "supported",
+      "reqs": [
+        "DNS-908"
+      ],
+      "summary": "Encrypted answers to clients that pad, and queries to encrypted upstreams, are padded (off by default). Plain DNS never is.",
+      "diagram": "rfc6891"
+    },
+    {
+      "rfc": "8467",
+      "title": "Padding policies for EDNS(0)",
+      "status": "supported",
+      "reqs": [
+        "DNS-908"
+      ],
+      "summary": "Answers are padded to multiples of 468 bytes and queries to multiples of 128, the recommended block sizes.",
+      "diagram": "rfc6891"
+    },
+    {
+      "rfc": "7828",
+      "title": "The edns-tcp-keepalive option",
+      "status": "supported",
+      "reqs": [
+        "DNS-908"
+      ],
+      "summary": "Clients that ask over TCP or DoT are told how long an idle connection stays open (off by default).",
+      "diagram": "rfc7766"
+    },
+    {
       "rfc": "8198",
       "title": "Aggressive use of DNSSEC-validated cache",
       "status": "partial",

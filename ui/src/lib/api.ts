@@ -229,7 +229,7 @@ export type UpdateOidcBegin = {
 /** REQ: OBS-902 (T26.10) - the editions of the GeoIP database (`[map.geoip] databases`). */
 export type GeoipEdition = 'country' | 'city' | 'network_owner';
 
-export type EntryPath = 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'anomaly-mutes' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'discovery-settings' | 'cmdb-settings' | 'cmdb-feed-settings' | 'identify-settings' | 'sinks' | 'cache-settings' | 'support-settings' | 'updates-settings' | 'dnssec-settings' | 'filter-settings' | 'drill-settings' | 'access-settings' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
+export type EntryPath = 'upstreams' | 'upstream-groups' | 'lists' | 'groups' | 'alerts/destinations' | 'alerts/rules' | 'schedules' | 'anomaly-mutes' | 'ratelimit' | 'exclusions' | 'simulate-settings' | 'cluster/rollout-settings' | 'special-names' | 'local-settings' | 'clients-settings' | 'map-settings' | 'discovery-settings' | 'cmdb-settings' | 'cmdb-feed-settings' | 'identify-settings' | 'sinks' | 'cache-settings' | 'support-settings' | 'updates-settings' | 'dnssec-settings' | 'filter-settings' | 'drill-settings' | 'access-settings' | 'slo-settings' | 'probe-settings' | 'upstream-check-settings' | 'edns-settings' | 'anomaly-settings' | 'qlog-settings' | 'metrics-settings' | 'dnstap-settings';
 
 /** REQ: API-007 (T23.9) — a backup made through the API. */
 export type BackupResult = { blob: Blob; name: string; secrets: 'included' | 'omitted'; count: number; warnings: string[] };
@@ -368,6 +368,11 @@ export const api = {
     call<PiholePreview>('POST', '/import/pihole', { raw: file, query: q }),
   piholeApply: (planId: string) => post<PiholeApplied>(`/import/pihole/plans/${enc(planId)}/apply`),
   piholeDiscard: (planId: string) => del<{ discarded: boolean }>(`/import/pihole/plans/${enc(planId)}`),
+  // REQ: API-903 (T40.10) — the same for an unbound.conf and the files it includes.
+  unboundPreview: (files: S['UnboundFile'][]) =>
+    call<PiholePreview>('POST', '/import/unbound', { raw: new Blob([JSON.stringify({ files })]) }),
+  unboundApply: (planId: string) => post<PiholeApplied>(`/import/unbound/plans/${enc(planId)}/apply`),
+  unboundDiscard: (planId: string) => del<{ discarded: boolean }>(`/import/unbound/plans/${enc(planId)}`),
   // Sign-in (API-003)
   status: () => get<S['AuthStatus']>('/auth/status'),
   setup: (b: S['SetupRequest']) => post<S['LoginResponse']>('/auth/setup', b),
@@ -647,6 +652,8 @@ export const api = {
   // REQ: OBS-010 (T9.6)
   alertsStatus: () => get<S['AlertsStatus']>('/alerts'),
   alertTest: (name: string) => post<S['AlertTest']>(`/alerts/destinations/${enc(name)}/test`),
+  // REQ: DSC-926 (T31.15) — admin-only action closing all open CMDB companion alerts.
+  closeAllCompanionAlerts: () => post<S['CompanionAlertsClosed']>('/alerts/companion/close-all'),
   // REQ: API-002 (T9.12) — pre-save checks of a draft.
   checkUpstream: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/upstream', body),
   checkList: (body: Record<string, unknown>) => post<S['CheckResult']>('/checks/list', body),
