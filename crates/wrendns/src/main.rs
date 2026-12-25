@@ -80,6 +80,7 @@ mod dnstap_plan;
 #[cfg(test)]
 mod dnstap_settings_tests;
 mod drill;
+mod dynamic_dns;
 mod edns_answers;
 #[cfg(test)]
 mod edns_gate_tests;
@@ -158,6 +159,8 @@ mod replay;
 mod replication;
 mod rollout;
 mod rollups;
+#[cfg(test)]
+mod root_copy_tests;
 mod router_cert;
 mod router_settings;
 mod routers;

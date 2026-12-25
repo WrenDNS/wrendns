@@ -169,6 +169,18 @@ fn run(dir: Arc<tempfile::TempDir>, listener: TcpListener, url: &str) -> Node {
     }
 }
 
+/// The node of `dir` started again at its address, which the node that went down frees a moment later.
+async fn again(dir: Arc<tempfile::TempDir>, url: &str) -> Node {
+    let addr = url.strip_prefix("https://").unwrap();
+    for _ in 0..200 {
+        if let Ok(l) = TcpListener::bind(addr).await {
+            return run(dir, l, url);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{addr} is still taken after 10 s");
+}
+
 async fn listener() -> (TcpListener, String) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://{}", l.local_addr().unwrap());
@@ -473,8 +485,7 @@ async fn clu_901_revoke_then_failover_is_an_orphaned_change() {
     let dir = Arc::clone(&a.dir);
     let url = a.url.clone();
     drop(a);
-    let addr = url.strip_prefix("https://").unwrap().to_owned();
-    let a = run(dir, TcpListener::bind(addr).await.unwrap(), &url);
+    let a = again(dir, &url).await;
     let lost = |n: &Node| {
         let held = n.auth.links().held().unwrap();
         let mut l: Vec<_> = held
@@ -563,8 +574,7 @@ async fn clu_901_a_restored_primary_learns_of_the_revoke() {
     let st = State::open(&dir.path().join("state.db")).unwrap();
     st.meta_set("device_links.rows", Some(&backup)).unwrap();
     drop(st);
-    let addr = url.strip_prefix("https://").unwrap().to_owned();
-    let a = run(dir, TcpListener::bind(addr).await.unwrap(), &url);
+    let a = again(dir, &url).await;
     // A write before it has heard any member takes the stamp that the revoke had.
     let early = a.link("l2");
     let waits = |n: &Node| {

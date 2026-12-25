@@ -154,7 +154,7 @@ pub(crate) fn secret(
         .map(|r| r.map(|r| r.value))
 }
 
-fn base64(input: &[u8]) -> String {
+pub(crate) fn base64(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in input.chunks(3) {
@@ -1269,6 +1269,7 @@ const DEBOUNCE: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(15);
 
 /// One router's read state, as the loop keeps it between rounds.
+#[allow(clippy::struct_excessive_bools)] // each a fact of its own about the router's reads
 struct Slot {
     config: RouterConfig,
     /// Bumped when the settings change: a read still running for the old settings is dropped.
@@ -1290,6 +1291,9 @@ struct Slot {
     ha_token: Option<Arc<zeroize::Zeroizing<String>>>,
     last_unix: Option<u64>,
     error: Option<String>,
+    /// REQ: DSC-915 (T36.10e) — dynamic DNS needs this router's session (it reads the WAN address on its
+    /// own thread, never here: ADR-912).
+    session_wanted: bool,
 }
 
 /// One finished read, back on the loop.
@@ -1397,6 +1401,7 @@ fn reconcile(
                         ha_token: None,
                         last_unix: None,
                         error: None,
+                        session_wanted: false,
                     },
                 );
             }
@@ -1446,6 +1451,10 @@ fn start_due(
         }
         s.in_flight = true;
         s.last = Some(now);
+        let keep = Keep {
+            share: keep.share || s.session_wanted,
+            ..keep
+        };
         let (r, generation, name) = (s.config.clone(), s.generation, name.clone());
         let (resolver, store, done) = (Arc::clone(resolver), Arc::clone(store), done.clone());
         tokio::spawn(async move {
@@ -1540,17 +1549,14 @@ fn parts_of(
 
 /// REQ: DSC-009 (ADR-912) — the sessions and raw answers the inventory thread reads: each UniFi
 /// router that was read here with a shared session, and each Home Assistant that was read. Empty
-/// when `want` is false.
+/// when `want` is false, but for the routers whose session dynamic DNS needs.
 fn shared_of(slots: &HashMap<String, Slot>, order: &[String], want: bool) -> Shared {
     let mut out = Shared::default();
-    if !want {
-        return out;
-    }
     for n in order {
         let Some(s) = slots.get(n) else {
             continue;
         };
-        if s.skipped.is_some() {
+        if s.skipped.is_some() || !(want || s.session_wanted) {
             continue;
         }
         let at = s.last_unix.unwrap_or(0);
@@ -1561,7 +1567,7 @@ fn shared_of(slots: &HashMap<String, Slot>, order: &[String], want: bool) -> Sha
                         name: n.clone(),
                         config: s.config.clone(),
                         session: session.clone(),
-                        raw: s.part.raw.clone(),
+                        raw: s.part.raw.clone().filter(|_| want),
                         at,
                     });
                 }
@@ -1673,6 +1679,15 @@ pub(crate) async fn run(
             for s in slots.values_mut() {
                 s.due = s.due.min(debounced(s.last, now));
             }
+        }
+        // REQ: DSC-915 (T36.10e) — a router newly needed by dynamic DNS is read soon, for its session.
+        let wan = crate::dynamic_dns::routers_needed(&src, &cfg);
+        for (name, s) in &mut slots {
+            let wanted = wan.contains(name);
+            if wanted && !s.session_wanted {
+                s.due = s.due.min(debounced(s.last, now));
+            }
+            s.session_wanted = wanted;
         }
         start_due(
             &mut slots, now, ephemeral, primary, &resolver, &store, &done_tx, keep,

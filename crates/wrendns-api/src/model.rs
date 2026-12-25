@@ -1645,6 +1645,84 @@ pub struct DnsProviderList {
     pub held_reason: Option<String>,
 }
 
+/// REQ: DSC-915 (T36.10e) - dynamic DNS (`GET /api/v1/dynamic-dns`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsList {
+    pub items: Vec<DynamicDnsEntry>,
+    /// Why nothing is published now, whatever the entries say: no node may write, the entries are held
+    /// until every member's build knows them, or the primary can't be reached for their state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+/// REQ: DSC-915 (T36.10e) - one location's dynamic DNS.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsEntry {
+    /// The location's slug.
+    pub location: String,
+    /// `file` (read-only here) or `api`.
+    pub source: String,
+    /// The settings in effect: the `[[dynamic_dns]]` fields as JSON.
+    #[schema(value_type = Object)]
+    pub definition: serde_json::Value,
+    /// The provider only computes changes until its first successful test.
+    pub provider_dry_run: bool,
+    /// One for each address family that is on. Empty when the state could not be read.
+    pub records: Vec<DynamicDnsRecord>,
+}
+
+/// REQ: DSC-915 (T36.10e) - one public address record and where it stands.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsRecord {
+    /// `A` or `AAAA`.
+    pub record_type: String,
+    /// `off`, `waiting` (a new address is standing out its debounce, a rate limit or a retry),
+    /// `published`, `dry_run` (computed and not sent), `refused` (the address may not be
+    /// published), `no_read` (no address from the router), `not_owned` (the record at the DNS host
+    /// is not this node's to change) or `failed`.
+    pub state: String,
+    /// Why, in a sentence. It never holds the address or a credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The WAN address the router reports now. Only an admin sees it: it may be one that is not
+    /// published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_address: Option<String>,
+    /// The address this node last saw written, since it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_address: Option<String>,
+    /// When, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<u64>,
+}
+
+/// REQ: DSC-915 (T36.10e) - the answer of an update now or a withdrawal: what was done to each record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsResult {
+    /// Nothing was sent to the DNS host: asked for, or the provider is in dry run.
+    pub dry_run: bool,
+    pub records: Vec<DynamicDnsChange>,
+}
+
+/// REQ: DSC-915 (T36.10e) - what an action did, or would do, to one record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicDnsChange {
+    pub record_type: String,
+    /// `create`, `update`, `delete`, `unchanged`, or `refused` with the reason.
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// REQ: CLD-904 (T36.10b step b3) - what a provider credential may change, as the provider reports
 /// it. Never a secret.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2096,6 +2174,35 @@ pub struct UpstreamInfo {
     /// REQ: UPS-013 — set while this node no longer holds that address: its queries fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_problem: Option<String>,
+    /// REQ: DNS-909 — this node's local copy of the root zone, for a `recursive://` upstream
+    /// with `local_root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_copy: Option<RootCopyStatus>,
+}
+
+/// REQ: DNS-909 (T40.8) — a node's local copy of the root zone (RFC 8806).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RootCopyStatus {
+    /// `active` (verified and in use), `loading` (not fetched yet), `expired` or `unavailable`.
+    /// In every state but `active` the root servers are asked as usual.
+    pub state: String,
+    /// The zone's serial number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u32>,
+    /// When a server last gave or confirmed the copy (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_at_s: Option<u64>,
+    /// When the copy stops being used if no server confirms it (Unix seconds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at_s: Option<u64>,
+    /// Why the last refresh failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The memory it takes.
+    pub bytes: u64,
+    /// Questions for the root answered from it since start.
+    pub answers: u64,
 }
 
 /// Failed attempts by kind (their sum is `failures`).
@@ -5980,7 +6087,7 @@ pub struct RecursorTraceStep {
     pub kind: String,
     /// The zone whose servers were asked (`start`: the zone the lookup began at).
     pub zone: String,
-    /// The server's address (none for `start`).
+    /// The server's address (none for `start`, nor for an answer from the local root zone copy).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     /// The name asked: a prefix of the full name while the name is being cut down (RFC 9156).
@@ -5993,7 +6100,7 @@ pub struct RecursorTraceStep {
     /// The zone a referral delegates to, the target of a CNAME answer, or how many servers a
     /// start had; empty otherwise.
     pub detail: String,
-    /// `udp` or `tcp` (empty for `start`).
+    /// `udp`, `tcp`, or `local` for the local copy of the root zone (empty for `start`).
     pub transport: String,
     /// Time spent, in microseconds.
     pub micros: u64,

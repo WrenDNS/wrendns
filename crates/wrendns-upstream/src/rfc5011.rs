@@ -400,6 +400,8 @@ pub struct Rollover {
     /// Counts changes of the trusted set, so a validator can drop what it built on the old one.
     generation: AtomicU64,
     trusted: Mutex<Arc<TrustAnchors>>,
+    /// REQ: DNS-909 — the keys of `trust_anchors_file`, when one is set and usable.
+    file: Mutex<Option<Arc<TrustAnchors>>>,
 }
 
 impl std::fmt::Debug for Rollover {
@@ -461,6 +463,7 @@ impl Rollover {
             path: Mutex::new(None),
             generation: AtomicU64::new(0),
             trusted: Mutex::new(trusted),
+            file: Mutex::new(None),
         }
     }
 
@@ -526,6 +529,20 @@ impl Rollover {
     pub fn current(&self) -> (u64, Arc<TrustAnchors>) {
         let t = self.trusted.lock();
         (self.generation.load(Ordering::Relaxed), Arc::clone(&t))
+    }
+
+    /// REQ: DNS-909 — reads `[dnssec] trust_anchors_file` for [`Rollover::root_anchors`]. A file
+    /// that can't be read or holds no key leaves the followed anchors, as the validator does.
+    pub fn use_file(&self, path: Option<&str>) {
+        *self.file.lock() = path
+            .and_then(|p| TrustAnchors::from_file(Path::new(p)).ok())
+            .filter(|a| !a.is_empty())
+            .map(Arc::new);
+    }
+
+    /// REQ: DNS-909 — the root keys this node trusts, whether it validates answers or not.
+    pub fn root_anchors(&self) -> Arc<TrustAnchors> {
+        self.file.lock().clone().unwrap_or_else(|| self.current().1)
     }
 
     fn pairs(keys: &[KeyEntry], only_trusted: bool) -> Vec<(u8, Vec<u8>)> {

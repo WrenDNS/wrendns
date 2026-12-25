@@ -375,6 +375,11 @@ fn build_upstreams<'c>(
                 // REQ: DNS-908
                 cookies: u.recursive.cookies,
                 stubs,
+                // REQ: DNS-909
+                root_copy: u
+                    .recursive
+                    .local_root
+                    .then(|| Arc::clone(crate::rootzone::shared().slot())),
                 ..wrendns_recursor::Settings::default()
             }
             .with_ipv6(u.recursive.ipv6),

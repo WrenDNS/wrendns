@@ -32,6 +32,9 @@ pub(crate) const LOCATION: &str = "location";
 /// REQ: CLD-904 (T36.10b) - DNS providers made through the API, by name: the body is a
 /// `[[dns_provider]]` (the files' providers win). The credential is only ever a stored secret's name.
 pub(crate) const DNS_PROVIDER: &str = "dns_provider";
+/// REQ: DSC-915 (T36.10e) - a location's dynamic DNS entry, by the location's slug: shaped like
+/// `[[dynamic_dns]]` (the files' entries win).
+pub(crate) const DYNAMIC_DNS: &str = "dynamic_dns";
 /// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools made through the API, by name: the body is a
 /// `[[dhcp.pool]]` (the files' pools win).
 pub(crate) const DHCP_POOL: &str = "dhcp_pool";
@@ -262,6 +265,7 @@ pub(crate) struct Entries {
     pub(crate) locations: Vec<(String, wrendns_config::LocationConfig)>,
     /// REQ: CLD-904 (T36.10b) - the DNS providers made through the API, by name.
     pub(crate) dns_providers: Vec<(String, wrendns_config::DnsProviderConfig)>,
+    pub(crate) dynamic_dns: Vec<(String, wrendns_config::DynamicDnsConfig)>,
     /// REQ: OPS-008 (T51.3) - the DHCP pools made through the API, by name.
     pub(crate) dhcp_pools: Vec<(String, wrendns_config::DhcpPoolConfig)>,
     /// REQ: OPS-008, DSC-919 (T51.3) - the DHCP reservations made through the API, by MAC.
@@ -537,6 +541,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         zones: decode(state, ZONE),
         locations: decode(state, LOCATION),
         dns_providers: decode(state, DNS_PROVIDER),
+        dynamic_dns: decode(state, DYNAMIC_DNS),
         dhcp_pools: decode(state, DHCP_POOL),
         dhcp_reservations: decode(state, DHCP_RESERVATION),
         companions: decode(state, COMPANION),
@@ -931,6 +936,13 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
             continue;
         }
         cfg.dns_provider.push(p.clone());
+    }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS made through the API; an entry the files define wins.
+    for (_, d) in &e.dynamic_dns {
+        if file.dynamic_dns.iter().any(|f| f.location == d.location) {
+            continue;
+        }
+        cfg.dynamic_dns.push(d.clone());
     }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations made through the API; one the files
     // define wins (a reservation by its MAC).
