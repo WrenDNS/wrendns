@@ -568,6 +568,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             _ if client_path(p) => return Need::Scope("config:read"),
             // REQ: CLD-923 (T36.8a) - its keys, without their values.
             _ if device_keys_path(p) => return Need::Scope("config:read"),
+            // REQ: API-909 (T42.4) - its links, without what a computer claims or where it was.
+            _ if device_links_path(p) => return Need::Scope("config:read"),
             // REQ: FLT-902 (T24.29) - a group's content.
             _ if content_path(p) => return Need::Scope("config:read"),
             // REQ: DSC-913 (T36.10a) - one location.
@@ -849,6 +851,13 @@ fn client_path(p: &str) -> bool {
 fn device_keys_path(p: &str) -> bool {
     p.strip_prefix("/api/v1/clients/")
         .and_then(|r| r.strip_suffix("/keys"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
+/// REQ: API-909 (T42.4) - `/api/v1/clients/{id}/links`.
+fn device_links_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .and_then(|r| r.strip_suffix("/links"))
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 

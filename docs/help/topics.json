@@ -287,6 +287,16 @@
       "docs": "device-keys"
     },
     {
+      "id": "device-links",
+      "title": "Linking a computer",
+      "term": "Device link",
+      "summary": "A device link lets the Wren app in one profile on one computer read that computer's own state and its own recent blocks from WrenDNS. It can read nothing else, allow no name and pause nothing. You make a link here, paste its one line into the app, and confirm it with the fingerprint that the app shows.",
+      "when": "A person at a computer should see why something was blocked, without an account on WrenDNS.",
+      "example": "Make a link for \"Sam's account\", send the line to that computer, paste it into the app, then type the fingerprint from its screen here.",
+      "caution": "Type the fingerprint from the computer's own screen, never from a message. A managed link (a child's profile, or any profile on a computer that a child uses) cannot be ended from the computer. The app needs HTTPS: a reverse proxy that ends TLS must be in [api] trusted_proxies, or every link ends at its first call.",
+      "docs": "linking-a-computer"
+    },
+    {
       "id": "device-id",
       "title": "The device's ID",
       "term": "Device ID",

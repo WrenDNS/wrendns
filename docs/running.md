@@ -986,6 +986,22 @@ Over the API, `POST /api/v1/clients/{id}/keys` with `{"transport": "doh"}` or `{
 - In a cluster, the first key waits until every node runs a version that knows device keys.
 - A key belongs to the device: a new name keeps it, and removing the device ends it, also when you add the device again. A device that is only missing for a while, because an entry has an error, gets its key back when you repair it. A backup holds the DoT labels and the hashes, so restoring an old backup brings back keys that were revoked after it was made: revoke them again.
 
+### Linking a computer
+A **device link** lets the Wren app in one profile on one computer read that computer's own state and its own recent blocks, and nothing else (API-909, API-907). It cannot allow a name, pause blocking or change a setting. Nothing is linked until an admin makes a link, and only an admin's signed-in session can: API tokens, HTTP Basic, agents and calls through the cloud relay are refused.
+
+1. Make the computer a device first (**Clients**), then open **Links** at the device and choose **Link a profile**. Say whether it is a child's profile. With the first link, also say whether more than one person uses the computer, and whether a child does.
+2. Send the line that starts with `wrendns-link:1:` to the computer and paste it into the app there. It is shown once, and its code works once, for 15 minutes. Do not sign in as administrator inside a child's profile.
+3. The link shows as waiting, with the addresses that used the code and what the app claims about its computer. Type the 8-character fingerprint from the computer's screen and confirm. If the app shows no fingerprint, someone else used the code: revoke the link. A link that nobody confirms ends after 24 hours.
+
+- **HTTPS is required.** WrenDNS makes a link only when it has an `https://` address: turn on `[api] tls`, or set `[api] public_url` to your TLS proxy's address. **A reverse proxy that ends TLS must be listed in `[api] trusted_proxies`** and send `X-Forwarded-Proto: https`. If it is not listed, WrenDNS takes every link token as sent in clear and ends the link at its first call; the device then shows that the link was ended because its token crossed the network without encryption. Loopback is no exception.
+- **Managed links:** a child's profile, and every profile on a computer that a child uses. The computer cannot end such a link by itself. You may let its user stop the app's DNS part; this is off by default.
+- **Remove** is the normal way to end a link: the app deletes what it holds and says so. WrenDNS completes the removal after 14 days if the app does not answer. **Revoke** is for a lost or stolen computer: the token ends within 30 seconds on every node that reaches the primary, and within 16 minutes on any other.
+- The device shows what to look at: a call from an address that is not the computer's, a second install with the same token, a managed profile that is silent for 24 hours while the computer makes DNS queries (at privacy level 0 only), a link not seen for 90 days, and a link whose administrator is disabled or gone.
+- A device has at most 8 links, unused codes included, and 5 unused codes. In a cluster, the first link waits until every node runs a version that knows device links. Links are not configuration: they work the same when the configuration comes from GitOps, and removing the device ends them.
+- **Two installs** means that two installs of the app used one token, so the token may have been copied. If you know why (the app was installed again), clear the finding; if not, revoke the link.
+- **Conflicts:** if a primary was lost before a link's change reached the others, the device shows that change and waits for you. A link that an administrator ended goes on working until you choose **End it now**.
+- The audit log has `device.link.create`, `.open`, `.confirm`, `.update`, `.answers`, `.remove` and `.revoke`. No entry holds a code or a token.
+
 ## Encrypted upstreams
 ```toml
 [[upstream]]

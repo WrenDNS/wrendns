@@ -7,6 +7,7 @@
 //! through. Nothing here is on the DNS
 //! path (CLU-004), and nothing here reads or changes the configuration.
 
+pub mod api;
 pub mod gate;
 pub mod ops;
 pub mod rows;

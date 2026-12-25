@@ -8509,3 +8509,20 @@ REQ: DSC-904, ADR-1004, ADR-1118.
 6. **Direction characters in a device's name:** the API refuses them in a new name (a new device or a rename). A name that is in place, or in a configuration file, goes on working with a warning, because a file can't say which of its names are new. In answers to a linked computer they are removed with the other hidden characters.
 
 **Consequences.** The counts of `wrendns_device_app_requests_total{op}` are of the node that answered. The client's vectors are in `spec/vectors/device-link/`.
+
+## ADR-1222 — The routes of a device link: three more than the design names, and what each node decides itself (Proposed 2026-12-25; T42.4, API-909, API-907, CLU-901; completes ADR-1123 points 2, 3, 8, 13 and 14)
+
+**Context.** ADR-1123 and the device-link design fix the routes to make, use, confirm, remove and revoke a link. Building them showed three acts that the design gives an administrator without a route, and some questions it leaves open.
+
+**Decision (Proposed).**
+1. **Three added routes, for an administrator's session only,** each audited: `PATCH /api/v1/clients/{id}/links` changes the answers `sharedUse` and `childUse` (`device.link.answers`); `POST .../links/{linkId}/clear-installs` clears the finding of two installs, after which reports are taken again (`device.link.installs.clear`); `POST .../links/{linkId}/conflict` applies or drops a change that the current primary never saw. It names the `version` of the change that the administrator saw, and answers 409 when the change or the state of the link is another by then. The page offers to end a link whose end was lost first, and asks again before it drops that change. A field that is absent from the first keeps its value. Clearing the finding ends no link and forgets no install. The alternative was to leave the first to a revoke of every link, and the last two without an end.
+2. **A secret stays on the node that made it.** The node that takes a call makes the code or the token, and sends the primary its hash. No secret is in a forwarded write.
+3. **Uses are passed on once a minute,** and at once when another install used the token. A page can so show a last use that is up to a minute old. The answer to a computer never waits for this.
+4. **Addresses and pins come from the members themselves** when a link is made, over the cluster's own channel, each member's first address before a second of any. A member that does not answer within 2 seconds is left out. When the certificate of any member is the administrator's own, the string holds no pins at all: a client that has pins would refuse that member.
+5. **What is "this computer's address".** A matcher of one host counts (an address, a prefix of one address, or the MAC that the node holds for the address). A network does not. The offered matcher is what the node itself saw, and is offered only while the device has no matcher of one host and the address is no other device's.
+6. **Findings are worked out when the page is read,** from the rows and the last DNS query of the device; none is stored but `exposed`, the repeat after a confirm and the second install. Above privacy level 0 the node says nothing about silence, because the last query is private there.
+7. **A removed device ends its links only after a whole build.** A configuration that fell back to its files, or could not read a stored entry, ends nothing; neither does a node that does not take the writes.
+8. **A code in clear is spent,** as a token in clear is (ADR-1221 point 3), with the reason `exposed`. A proxy that ends TLS and is not in `[api] trusted_proxies` has the same effect on every link. The page says so where a link is made and in the finding.
+9. **Not through the cloud, and only with a link-aware cluster.** Changes through the cloud relay get 403 `remote_not_allowed`. The first link is refused with 409 `upgrade_required` while a member's build does not know links.
+
+**Consequences.** A device page needs the current primary for every change, and shows what the node at hand knows. Until T42.7 the page has no reported MAC to compare the offered matcher with, so it names only what the node saw.
