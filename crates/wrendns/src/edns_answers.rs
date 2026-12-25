@@ -6,7 +6,7 @@
 //! Applied where answers leave the pipeline, once each, after the event is recorded. All three
 //! are off by default: a query then pays one relaxed load.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
 use wrendns_net::{RequestMeta, Transport};
@@ -24,11 +24,17 @@ const RESPONSE_BLOCK: usize = 468;
 /// The most `apply` adds: a cookie, the timeout, and padding up to the next block.
 pub(crate) const ROOM: usize = 28 + 6 + 4 + RESPONSE_BLOCK;
 
+/// The secret in use is the cluster's.
+const SHARED: u64 = u64::MAX;
+
 /// Which options are on, and the cookie secrets.
 #[derive(Debug)]
 pub(crate) struct EdnsAnswers {
     on: AtomicU8,
     secrets: ArcSwap<Secrets>,
+    /// When this node made the secret in use itself (Unix seconds): 0 for the one made at start
+    /// until the first pass, [`SHARED`] while it is the cluster's.
+    own_since: AtomicU64,
 }
 
 impl Default for EdnsAnswers {
@@ -36,6 +42,7 @@ impl Default for EdnsAnswers {
         Self {
             on: AtomicU8::new(0),
             secrets: ArcSwap::from_pointee(Secrets::new(rand::random(), None)),
+            own_since: AtomicU64::new(0),
         }
     }
 }
@@ -55,10 +62,43 @@ impl EdnsAnswers {
         self.on.load(Ordering::Relaxed) != 0
     }
 
-    /// A new cookie secret; the one before it is accepted until the next rotation.
+    /// Whether cookies are on.
+    pub(crate) fn cookies(&self) -> bool {
+        self.on.load(Ordering::Relaxed) & COOKIES != 0
+    }
+
+    /// A new cookie secret of this node's own; the one before it is accepted until the next.
     pub(crate) fn rotate(&self) {
         let next = self.secrets.load().rotated(rand::random());
         self.secrets.store(std::sync::Arc::new(next));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn secrets(&self) -> Secrets {
+        **self.secrets.load()
+    }
+
+    /// REQ: DNS-908 (ADR-1204) — takes the cluster's secrets.
+    pub(crate) fn share(&self, current: [u8; 16], previous: [u8; 16]) {
+        self.own_since.store(SHARED, Ordering::Relaxed);
+        let now = self.secrets.load();
+        let next = now.shared(current, previous);
+        if next != **now {
+            self.secrets.store(std::sync::Arc::new(next));
+        }
+    }
+
+    /// REQ: DNS-908 — there is no shared secret: a new one of this node's own when the one in use
+    /// was the cluster's, or is `period` seconds old.
+    pub(crate) fn keep_own(&self, now: u64, period: u64) {
+        match self.own_since.load(Ordering::Relaxed) {
+            // The one made at start.
+            0 => {}
+            SHARED => self.rotate(),
+            since if now.saturating_sub(since) >= period => self.rotate(),
+            _ => return,
+        }
+        self.own_since.store(now, Ordering::Relaxed);
     }
 
     /// Adds what `req` asked for to its answer in `out[..len]`; the new length.

@@ -8634,3 +8634,19 @@ REQ: DSC-926, ADR-1118, ADR-1131.
 **Alternatives rejected.** BADCOOKIE for UDP clients without a good cookie (breaks clients behind a changed address). Options written where each answer is built (some twenty places). A third switch for the padding of queries.
 
 **Consequences.** A spoofer who can't see the traffic must guess 64 more bits for clients that use cookies. Padded answers are larger. The idle timeout itself is unchanged.
+
+## ADR-1204 — The cluster's DNS cookie secret is one more replicated stored secret (Proposed 2026-12-25; DNS-908, CLU-004, CLU-010, OPS-014; M40, T40.7; completes ADR-1202 point 3)
+
+**Context.** T40.7 asks that any node accepts another's cookie. ADR-1202 gave each node a secret of its own, so a client that reaches another node behind a shared address starts again with a fresh cookie. The members need one secret, and ADR-903 and ADR-917 already bring secrets to them.
+
+**Decision.**
+1. **One stored secret, `dns.cookie_secret`,** with the time it was made, the key in use and the one before. It travels like every stored secret: over the cluster's own channel, encrypted at rest under each node's key. There is no new heartbeat field, message or table.
+2. **The primary alone writes it,** under its epoch and only while it may publish. It makes one when there is none and replaces it when it is a day old. A replica, an emergency primary and one without its lease write nothing.
+3. **What a node accepts:** the key in use, the one before, and the one it used itself until the last change. A rotation therefore reaches the nodes in any order: a node that is behind gives a fresh cookie for one it does not know, and refuses nothing.
+4. **DNS never waits.** A pass once a minute, on a blocking thread, takes what the store holds. Without a primary the last secret stays in use, however old. Without a readable one (a standalone node, a resolver pod, a locked store, a node that left) the node goes back to a secret of its own, replaced daily as before.
+5. **Held for upgrades:** until every member announces `shared_cookie_secret` the first one is not made. One that a node holds is used, and replaced when due, whoever is missing: a node that restarts has heard from nobody yet. This is not a refusal of something an admin asked for, so health does not report it.
+6. **Shown nowhere.** The name is kept like the certificate issuer's: the API refuses to set or clear it, no list shows it, no credential field can name it, and it is in no backup. The daily change is not audited: nobody made it and nothing can be done about it.
+
+**Alternatives rejected.** A key derived from the cluster's CA key (only some members hold it, and it could not be replaced alone). A heartbeat field (a secret in a message that is logged and kept for other uses). A setting an admin fills in (a secret to type, and to forget).
+
+**Consequences.** A node of a cluster that gives cookies has a secrets store even if it stored none before. The secret takes one of the 128 places; when the store is full each node uses its own. A member that is taken over can make cookies for the whole cluster until the next change, which lets a spoofer skip a check that refuses nobody.
