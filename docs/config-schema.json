@@ -4093,7 +4093,7 @@
           ]
         },
         "tls": {
-          "description": "Certificate and key (required for dot/doh/doh3/doq; reloaded on change).",
+          "description": "Certificate and key for dot/doh/doh3/doq, reloaded on change. Without them the listener uses the\ncertificate that the node gets from WrenDNS Cloud for its DNS site, and waits until it has one.",
           "anyOf": [
             {
               "$ref": "#/$defs/TlsFiles"

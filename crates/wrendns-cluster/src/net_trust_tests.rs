@@ -1027,8 +1027,8 @@ fn clu_901_a_primary_without_its_lease_is_not_current() {
     assert_eq!(r.node.links_currency(), Currency::Current);
     r.node.set_lease_ok(false);
     assert_eq!(r.node.links_currency(), Currency::Stale);
-    // It last led 15 minutes ago.
-    let long_ago = crate::clock::now_ms().saturating_sub(crate::links::CUT_OFF_MS);
-    r.node.links.lock().unwrap().leads(long_ago);
-    assert_eq!(r.node.links_currency(), Currency::CutOff);
+    // 15 minutes later. Not "it led 15 minutes ago": the clock counts from the machine's start, and a
+    // CI runner may have started later than that.
+    let later = crate::clock::now_ms() + crate::links::CUT_OFF_MS;
+    assert_eq!(r.node.links.lock().unwrap().at(later), Currency::CutOff);
 }

@@ -9287,6 +9287,44 @@ export interface components {
             /** @description Optional operator reason recorded in the audit log. */
             reason?: string | null;
         };
+        /**
+         * @description The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
+         *     §4.7). The private key never leaves the node.
+         */
+        CloudHostedCertificate: {
+            /**
+             * @description The cloud's last answer since the node started (`cert_issued`, `issuance_pending`,
+             *     `issuance_limited`, `issuance_failed`, `csr_refused`, `cert_names_refused`,
+             *     `node_not_confirmed`, `store_unavailable`).
+             */
+            lastAnswer?: string | null;
+            /** @description Why there is no new certificate, when the last attempt failed. */
+            lastError?: string | null;
+            /**
+             * Format: int64
+             * @description The earliest time of the next request, Unix seconds.
+             */
+            nextRequestAt?: number | null;
+            /**
+             * Format: int64
+             * @description `notAfter` of the certificate in use, Unix seconds.
+             */
+            notAfter?: number | null;
+            /**
+             * Format: int64
+             * @description `notBefore` of the certificate in use, Unix seconds.
+             */
+            notBefore?: number | null;
+            /**
+             * Format: int64
+             * @description When the node renews it, Unix seconds.
+             */
+            renewAt?: number | null;
+            /** @description The DNS site's name. */
+            site: string;
+            /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
+            state: string;
+        };
         /** @description Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4). */
         CloudLinkMemberPreview: {
             /** @description Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer. */
@@ -9586,8 +9624,12 @@ export interface components {
             clockOffsetSecs?: number | null;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
-            /** @description Active cloud health reason codes (always degraded, never severe; DNS unaffected). */
+            /**
+             * @description Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is
+             *     severe; plain DNS is not affected.
+             */
             healthReasons: string[];
+            hostedCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
             /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
             keyFingerprint?: string | null;
             /** @description Configured `[cloud] lan_networks` CIDRs refused on relayed streams. */
@@ -9632,7 +9674,8 @@ export interface components {
             signingKeyFingerprint?: string | null;
             /**
              * @description What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
-             *     it in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+             *     it in the portal), `waiting` (the cloud does not see enough of the cluster's nodes yet; the
+             *     node asks again by itself), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
              *     (no answer yet).
              */
             signingKeyState?: string | null;
@@ -13948,7 +13991,8 @@ export interface components {
              *     `rollout_stuck`, `discovery_worker_failing`, `discovery_worker_version_mismatch`,
              *     `discovery_agent_failing`,
              *     `guarded_ignored`, `guarded_bind_fallback`, `secret_not_held`, `names_in_files`,
-             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `upgrade_gate_holding`,
+             *     `listener_gate_default`, `listener_gate_stale`, `listener_not_applied`, `hosted_certificate_waiting`,
+             *     `hosted_certificate_overdue`, `hosted_certificate_expiring`, `upgrade_gate_holding`,
              *     `locations_held`.
              * @example upstream_down
              */

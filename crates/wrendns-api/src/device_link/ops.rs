@@ -52,6 +52,8 @@ pub enum LinkOp {
     },
     /// The computer ends its own link.
     Unlink { token: TokenOf },
+    /// A node ends the link of a token that crossed the network in clear. Nobody confirmed this.
+    Expose { token: TokenOf },
     /// The computer reports what its network side looks like.
     Report { token: TokenOf },
     /// A member hands over writes that this primary never saw. No person did this.
@@ -93,7 +95,7 @@ impl LinkWrite {
     pub fn allowed(&self) -> Result<(), Problem> {
         let forbidden = |why: &str| Err(Problem::new(Code::Forbidden, why));
         match (&self.op, &self.caller) {
-            (LinkOp::KeepLost { .. }, Caller::Node)
+            (LinkOp::KeepLost { .. } | LinkOp::Expose { .. }, Caller::Node)
             | (
                 LinkOp::Revoke { .. } | LinkOp::Reapply { .. } | LinkOp::Dismiss { .. },
                 Caller::Session {
@@ -143,7 +145,8 @@ pub struct Entry {
 /// write made with it: it exists, its link is not over, and the link's state, its managed flag and
 /// the finding of two installs allow the write.
 pub fn recheck(rows: &Rows, op: &LinkOp) -> Result<(), Problem> {
-    let (LinkOp::Unlink { token } | LinkOp::Report { token }) = op else {
+    let (LinkOp::Unlink { token } | LinkOp::Report { token } | LinkOp::Expose { token }) = op
+    else {
         return Ok(());
     };
     let link = rows
@@ -152,6 +155,9 @@ pub fn recheck(rows: &Rows, op: &LinkOp) -> Result<(), Problem> {
         .filter(|l| l.live() && l.device == token.device)
         .filter(|l| l.token.as_ref().is_some_and(|t| t.id == token.token))
         .ok_or_else(unknown)?;
+    if matches!(op, LinkOp::Expose { .. }) {
+        return Ok(());
+    }
     let removing = link.state == LinkState::Removing;
     if matches!(op, LinkOp::Unlink { .. }) {
         if !removing && rows.managed_reason(&token.link).is_some() {
@@ -190,6 +196,9 @@ pub fn perform(rows: &mut Rows, op: &LinkOp, now: u64) -> Result<Vec<Entry>, Pro
         }
         LinkOp::Unlink { token } => {
             end(rows, &token.device, &token.link, now, EndReason::Unlinked).map(|e| vec![e])
+        }
+        LinkOp::Expose { token } => {
+            end(rows, &token.device, &token.link, now, EndReason::Exposed).map(|e| vec![e])
         }
         LinkOp::Report { .. } => Err(Problem::unavailable(
             "this node does not take device reports yet",

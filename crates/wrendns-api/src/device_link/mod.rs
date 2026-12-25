@@ -3,9 +3,11 @@
 //! bound to one device of the registry, with a token that reads only that device's own data.
 //!
 //! [`rows`] is what is stored and carried between nodes, [`store`] this node's copy of it, and
-//! [`ops`] the writes, which the node that takes the writes performs. Nothing here is on the DNS
+//! [`ops`] the writes, which the node that takes the writes performs. [`gate`] is what a linked computer's calls go
+//! through. Nothing here is on the DNS
 //! path (CLU-004), and nothing here reads or changes the configuration.
 
+pub mod gate;
 pub mod ops;
 pub mod rows;
 pub mod store;
