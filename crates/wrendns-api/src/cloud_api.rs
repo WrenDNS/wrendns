@@ -198,6 +198,16 @@ pub struct CloudStatus {
     /// SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_fingerprint: Option<String>,
+    /// SHA-256 fingerprint of the cluster signing key's SPKI, the key that signs what the cloud
+    /// takes from this cluster (`spec/14` §4.6), as eight groups of eight hex chars. Compare it
+    /// with the one that the portal shows before confirming it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_fingerprint: Option<String>,
+    /// What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm
+    /// it in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`
+    /// (no answer yet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_state: Option<String>,
     /// Leaf cloud certificate `notBefore` in Unix seconds, when a certificate is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cert_not_before: Option<u64>,
@@ -257,6 +267,8 @@ impl CloudStatus {
             renew_only: false,
             health_reasons: Vec::new(),
             key_fingerprint: None,
+            signing_key_fingerprint: None,
+            signing_key_state: None,
             cert_not_before: None,
             cert_not_after: None,
             renew_at: None,
@@ -322,6 +334,10 @@ pub struct CloudLinkStartResponse {
     pub interval: u64,
     /// Grouped 8x8 SHA-256 fingerprint of the linking primary's cloud key.
     pub fingerprint: String,
+    /// Grouped 8x8 SHA-256 fingerprint of the cluster signing key that the request carries
+    /// (`spec/14` §4.6), when this node could read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_fingerprint: Option<String>,
     /// Cluster full members included in the link request and any fingerprints they reported.
     pub members: Vec<CloudLinkMemberPreview>,
 }
