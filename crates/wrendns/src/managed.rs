@@ -1152,6 +1152,7 @@ mod tests {
             location: None,
             id: None,
             owner: None,
+            fixed: Vec::new(),
         }
     }
 

@@ -246,7 +246,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "forwarder",
             "resolver",
         ],
-        _ => &["mdns"],
+        _ => &["mdns", "resolvers"],
     }
 }
 
@@ -255,7 +255,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
 pub(crate) fn admin_keys(kind: ManagedKind) -> &'static [&'static str] {
     match kind {
         ManagedKind::Special => &["ddr_name"],
-        ManagedKind::Clients => &["mdns"],
+        ManagedKind::Clients => &["mdns", "resolvers"],
         // REQ: OBS-902 (T26.4, ADR-959) - the GeoIP database is fetched from the internet by every
         // node that serves the console: an admin's call.
         ManagedKind::Map => &["geoip"],
@@ -288,7 +288,10 @@ pub(crate) fn section_json(kind: ManagedKind, cfg: &Config) -> Value {
         // REQ: DSC-004 - the two lists are left out of a serialization while empty (a node that never
         // set them sends nothing new, CLU-010); the entry shows them as empty lists. REQ: OBS-020
         // (T27.5) - `[probe] targets` likewise: an empty list, not null, is what the field holds.
-        let missing = if matches!(*k, "snmp_agent" | "snmp_credential" | "targets") {
+        let missing = if matches!(
+            *k,
+            "snmp_agent" | "snmp_credential" | "targets" | "resolvers"
+        ) {
             Value::Array(Vec::new())
         } else if *k == "own_fetches_bypass_lists" {
             // REQ: UPS-009 (T26.8) - left out of a serialization while on (the default).
@@ -529,19 +532,22 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
         _ => {
             #[derive(Deserialize, Default)]
             #[serde(deny_unknown_fields, default)]
-            struct MdnsOnly {
+            struct Here {
                 mdns: bool,
+                #[serde(default)]
+                resolvers: Vec<std::net::IpAddr>,
             }
-            let m = serde_json::from_value::<MdnsOnly>(body.clone()).map_err(|e| {
+            let m = serde_json::from_value::<Here>(body.clone()).map_err(|e| {
                 let text = e.to_string();
                 if text.contains("mdns_port") {
                     Problem::invalid("`mdns_port` is set in the configuration file, not here")
-                        .hint("Only `mdns` can be changed here.")
+                        .hint("Only `mdns` and `resolvers` can be changed here.")
                 } else {
                     bad(e)
                 }
             })?;
             cfg.clients.mdns = m.mdns;
+            cfg.clients.resolvers = m.resolvers;
         }
     }
     Ok(section_json(kind, &cfg))
@@ -834,6 +840,11 @@ pub(crate) fn overlay(
         }
         _ => {
             cfg.clients.mdns = cur.get("mdns").and_then(Value::as_bool).unwrap_or(false);
+            // REQ: API-908 (T42.5) - an entry from before the field leaves it as it is.
+            if let Some(r) = cur.get("resolvers") {
+                cfg.clients.resolvers = serde_json::from_value(r.clone())
+                    .map_err(|e| format!("clients.resolvers: {e}"))?;
+            }
         }
     }
     Ok(())
@@ -949,6 +960,9 @@ pub(crate) fn check_admin_fields(
         return Ok(());
     };
     let why = match kind {
+        ManagedKind::Clients if *field == "resolvers" => {
+            "it tells every linked computer which DNS servers to use"
+        }
         ManagedKind::Clients => "it turns on mDNS listening on every node of the cluster",
         ManagedKind::Discovery => {
             "the network inventory reads the devices on the LAN, from one node"

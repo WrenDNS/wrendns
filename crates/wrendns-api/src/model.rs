@@ -1777,6 +1777,9 @@ pub struct ClientInfo {
     /// IPs, CIDRs, MACs, or `id:<client-id>` this device is recognized by.
     #[serde(rename = "match")]
     pub matches: Vec<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<String>,
     /// Highest priority first.
     pub groups: Vec<String>,
     /// `file` (defined in the config files: read-only here) or `api` (named in the UI or
@@ -2037,6 +2040,11 @@ pub struct ClientInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "Alex Example")]
     pub owner: Option<String>,
+    /// REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP
+    /// reservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = json!(["192.168.1.42"]))]
+    pub fixed: Option<Vec<String>>,
 }
 
 /// What a device change did, or would do with `dryRun=true` (AGT-002).

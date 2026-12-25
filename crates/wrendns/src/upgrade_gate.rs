@@ -115,6 +115,35 @@ pub(crate) fn enforce_rpz(
     enforce(cluster, Feature::RpzLists)
 }
 
+/// REQ: API-908, CLU-010 (T42.5) - `Ok` unless `after` sets a device link's setting anew (`fixed`,
+/// `display_name`, `resolvers`) while a member's build does not know it. Taking one away never waits.
+pub(crate) fn enforce_device_link_settings(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new_fixed = after.client.iter().any(|c| {
+        !c.fixed.is_empty()
+            && !before
+                .client
+                .iter()
+                .any(|b| b.id == c.id && b.fixed == c.fixed)
+    });
+    let new_name = after.group.iter().any(|g| {
+        g.display_name.is_some()
+            && !before
+                .group
+                .iter()
+                .any(|b| b.name == g.name && b.display_name == g.display_name)
+    });
+    let new_resolvers =
+        !after.clients.resolvers.is_empty() && after.clients.resolvers != before.clients.resolvers;
+    if new_fixed || new_name || new_resolvers {
+        return enforce(cluster, Feature::DeviceLinkSettings);
+    }
+    Ok(())
+}
+
 /// REQ: CLU-010, OPS-008 (T51.8) - whether a configuration holds any relayed DHCP pool
 /// (`[[dhcp.pool]]` with non-empty `relay_agents`), which an older replica refuses to parse
 /// (`deny_unknown_fields`).

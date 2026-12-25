@@ -1661,6 +1661,14 @@
       "description": "A known device (FLT-006).",
       "type": "object",
       "properties": {
+        "fixed": {
+          "description": "REQ: API-908 (T42.5, ADR-1223) - the addresses in `match` that always belong to this one computer, for\nexample by a DHCP reservation: `[\"192.168.1.20\"]`. A linked computer is shown its own data only\nwhen the device is known by a MAC, a client ID or an address marked here; an address that may\npass to another computer would show that one's. A network cannot be marked.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
+        },
         "groups": {
           "description": "Groups it belongs to, highest priority first.\nEmpty (the default): the group of the device's network (`[[group]] networks`), else\n`default` (ADR-050).",
           "type": "array",
@@ -1761,6 +1769,14 @@
           "description": "Read the kernel neighbor table (ARP/NDP) to recognize clients by MAC. Needs host\nnetworking to see real devices (inside a bridge network only the gateway shows up).",
           "type": "boolean",
           "default": true
+        },
+        "resolvers": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - the addresses your devices should use for DNS, as a linked computer\nis told them (at most 16, addresses only). Add a router that forwards to WrenDNS here if the\ndevices are given its address. Empty (the default): every member's plain DNS listeners.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ip"
+          }
         },
         "trust_edns_mac_from": {
           "description": "Forwarders whose EDNS MAC option (dnsmasq `add-mac`) is trusted. Empty = ignore the\noption: any client could send it and claim another device's identity.",
@@ -3570,6 +3586,14 @@
           "items": {
             "$ref": "#/$defs/DeviceClass"
           }
+        },
+        "display_name": {
+          "description": "REQ: API-908 (T42.5, ADR-1123) - what a linked computer in this group shows as its group (at most\n64 characters). Unset: it shows none. The group's own name never leaves the node this way.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "dns64": {
           "description": "REQ: DNS-016 (T7.21) — DNS64 (RFC 6147): IPv6-only devices behind NAT64 get AAAA\nanswers made from A records when a name has no AAAA.",

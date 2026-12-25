@@ -6944,6 +6944,7 @@ fn client_info(c: &wrendns_config::ClientConfig, managed: &[String], level: u8) 
         name_origin: None,
         name: c.name.to_string(),
         matches: c.match_keys.iter().map(ToString::to_string).collect(),
+        fixed: c.fixed.iter().map(ToString::to_string).collect(),
         groups: c.groups.iter().map(ToString::to_string).collect(),
         source: if managed.iter().any(|m| m == c.name.as_str()) {
             "api".to_owned()
@@ -7247,8 +7248,16 @@ fn plan_client(
                 current.and_then(|c| c.owner.as_deref()),
                 input.owner.as_deref(),
             )?;
+            // REQ: API-908 (T42.5) - a mark goes with its address: it is dropped with the matcher.
+            let fixed = input.fixed.clone().unwrap_or_else(|| {
+                current
+                    .iter()
+                    .flat_map(|c| c.fixed.iter().map(ToString::to_string))
+                    .filter(|f| input.matches.iter().any(|m| m.trim() == f))
+                    .collect()
+            });
             // REQ: OBS-025 — `kind` overrides identification (a class name, or `unknown`).
-            let json = serde_json::json!({ "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
+            let json = serde_json::json!({ "fixed": fixed, "name": name, "match": input.matches, "groups": groups, "kind": input.kind, "location": input.location.as_deref().map(str::trim).filter(|s| !s.is_empty()), "id": id, "owner": owner });
             let c: wrendns_config::ClientConfig = serde_json::from_value(json)
                 .map_err(|e| Problem::new(Code::InvalidConfig, format!("device: {e}")))?;
             Some(c)
@@ -7262,6 +7271,9 @@ fn plan_client(
     if let Some(c) = &after {
         candidate.client.push(c.clone());
     }
+    // REQ: API-908, CLU-010 (T42.5) - a mark waits for every member's build.
+    crate::upgrade_gate::enforce_device_link_settings(src.cluster.as_deref(), &cfg, &candidate)
+        .map_err(link_settings_wait)?;
     let warnings = wrendns_config::validate_config(&candidate).map_err(|errs| {
         Problem::new(
             Code::InvalidConfig,
@@ -7286,6 +7298,11 @@ fn plan_client(
         candidate: Arc::new(candidate),
         baseline: src.config.load_full(),
     })
+}
+
+fn link_settings_wait(why: String) -> Problem {
+    Problem::new(Code::UpgradeRequired, why)
+        .hint("Upgrade the member named, then set it again. DNS is unaffected.")
 }
 
 /// REQ: DSC-919 (T31.10a) - the owner a device write stores: absent (`sent` is `None`) keeps the
@@ -8791,6 +8808,9 @@ fn plan_settings(
         .map_err(|errs| Problem::new(Code::InvalidConfig, errs.join("; ")))?;
     let after = crate::settings_kinds::section_json(w.kind, &merged);
     crate::settings_kinds::check_admin_fields(w.kind, &before, &after, w.role, w.agent.as_deref())?;
+    // REQ: API-908, CLU-010 (T42.5) - `resolvers` waits for every member's build.
+    crate::upgrade_gate::enforce_device_link_settings(src.cluster.as_deref(), &before_cfg, &merged)
+        .map_err(link_settings_wait)?;
     let mut warnings = wrendns_config::validate_config(&merged).unwrap_or_default();
     if w.kind == ManagedKind::Filter {
         warnings.extend(filter_budget_check(src, &before_cfg, &merged)?);
@@ -8802,7 +8822,7 @@ fn plan_settings(
     }
     // REQ: DNS-023 (H1) — the mDNS listener starts once, at start-up: a change to `[clients]`
     // says so here, as the dry run's answer does.
-    if w.kind == ManagedKind::Clients && before != after {
+    if w.kind == ManagedKind::Clients && before.get("mdns") != after.get("mdns") {
         warnings.push(
             "`[clients] mdns` takes effect after a restart on every node: the mDNS listener starts once, at start-up.".to_owned(),
         );
@@ -9770,6 +9790,15 @@ pub(crate) fn plan_override(
                     .hint("Upgrade the member named, then save the list again. DNS is unaffected.")
             },
         )?;
+    }
+    // REQ: API-908, CLU-010 (T42.5) - a group's display name waits for every member's build.
+    if w.kind == ManagedKind::Group && body_in.is_some() {
+        crate::upgrade_gate::enforce_device_link_settings(
+            src.cluster.as_deref(),
+            &before_cfg,
+            &merged,
+        )
+        .map_err(link_settings_wait)?;
     }
     // REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — dns_down/dns_slow/dns_local alert rules wait
     // until every cluster member announces `network_dns_checks`.

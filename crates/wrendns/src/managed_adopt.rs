@@ -938,7 +938,10 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             managed::DISCOVERY => cfg.discovery = own.discovery.clone(),
             managed::CMDB => cfg.cmdb = own.cmdb.clone(),
             managed::CMDB_FEED => cfg.cmdb_feed = own.cmdb_feed.clone(),
-            managed::CLIENTS => cfg.clients.mdns = own.clients.mdns,
+            managed::CLIENTS => {
+                cfg.clients.mdns = own.clients.mdns;
+                cfg.clients.resolvers.clone_from(&own.clients.resolvers);
+            }
             managed::ZONE
             | managed::LOCATION
             | managed::DNS_PROVIDER

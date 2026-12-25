@@ -3756,3 +3756,70 @@ fn dsc_919_t46_1_network_alert_rule_validation() {
         }
     }
 }
+
+// REQ: API-908 (T42.5 AC 14) - what a linked computer is told: at most 16 bare addresses that it can ask, and a
+// group's display name of at most 64 characters without control, hidden or text-direction ones.
+#[test]
+fn api_908_resolvers_and_group_name_settings() {
+    let with = |list: &[String]| load_str(&format!("[clients]\nresolvers = {list:?}\n"));
+    let many = |n: usize| (1..=n).map(|i| format!("192.0.2.{i}")).collect::<Vec<_>>();
+    assert_eq!(with(&many(16)).unwrap().config.clients.resolvers.len(), 16);
+    assert_eq!(paths(&with(&many(17)).unwrap_err()), ["clients.resolvers"]);
+    assert!(with(&["2001:db8::53".into()]).is_ok());
+    for bad in [
+        "dns.example",
+        "192.0.2.1:53",
+        "[2001:db8::53]",
+        "0.0.0.0",
+        "127.0.0.1",
+        "224.0.0.1",
+    ] {
+        assert!(with(&[bad.into()]).is_err(), "{bad}");
+    }
+    assert!(with(&["192.0.2.1".into(), "192.0.2.1".into()]).is_err());
+
+    let named = |n: &str| {
+        load_str(&format!(
+            "[[group]]\nname = \"kids\"\ndisplay_name = {n:?}\n"
+        ))
+    };
+    let ok = named(&"é".repeat(64)).unwrap().config;
+    assert_eq!(
+        ok.group[0].display_name.as_ref().unwrap().chars().count(),
+        64
+    );
+    assert!(
+        load_str("[[group]]\nname = \"kids\"\n")
+            .unwrap()
+            .config
+            .group[0]
+            .display_name
+            .is_none()
+    );
+    for bad in ["", "  ", &"a".repeat(65), "a\\u202eb"] {
+        let toml = format!("[[group]]\nname = \"kids\"\ndisplay_name = \"{bad}\"\n");
+        let errs = load_str(&toml).unwrap_err();
+        assert_eq!(paths(&errs), ["group[0].display_name"], "{bad:?}");
+    }
+}
+
+// REQ: API-908 (T42.5 AC 15, ADR-1223) - an administrator marks one address of the device as fixed to the
+// computer; a network, a MAC and an address of another device cannot be marked.
+#[test]
+fn api_908_only_one_address_can_be_fixed() {
+    let with = |fixed: &str| {
+        load_str(&format!(
+            "[[client]]\nname = \"pc\"\nmatch = [\"192.0.2.7\", \"2001:db8::7/128\", \"198.51.100.0/24\", \"02:00:5e:00:53:01\"]\nfixed = [\"{fixed}\"]\n"
+        ))
+    };
+    for ok in ["192.0.2.7", "192.0.2.7/32", "2001:db8::7"] {
+        assert!(with(ok).is_ok(), "{ok}");
+    }
+    for bad in ["198.51.100.0/24", "02:00:5e:00:53:01", "192.0.2.8", "pc"] {
+        assert_eq!(
+            paths(&with(bad).unwrap_err()),
+            ["client[0].fixed[0]"],
+            "{bad}"
+        );
+    }
+}
