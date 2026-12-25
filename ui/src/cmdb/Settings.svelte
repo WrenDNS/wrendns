@@ -38,6 +38,18 @@
   let matchMsg = $state('');
   let matchFailed = $state(false);
 
+  let disappearAfterDays = $state('14');
+  let detectSettleSecs = $state('600');
+  let unconfirmedAlertHours = $state('24');
+  let planExpiryDays = $state('30');
+  let historyDays = $state('90');
+  let macdRetentionDays = $state('365');
+  let requireSecondApprover = $state(false);
+  let macdDirty = $state(false);
+  let macdBusy = $state(false);
+  let macdMsg = $state('');
+  let macdFailed = $state(false);
+
   interface DraftRule {
     ci_type: string;
     attribute: string;
@@ -154,6 +166,19 @@
     }
   });
 
+  $effect(() => {
+    const ms = status.macd_settings;
+    if (!macdDirty && ms) {
+      disappearAfterDays = String(ms.disappear_after_days);
+      detectSettleSecs = String(ms.detect_settle_secs);
+      unconfirmedAlertHours = String(ms.unconfirmed_alert_hours);
+      planExpiryDays = String(ms.plan_expiry_days);
+      historyDays = String(ms.history_days);
+      macdRetentionDays = String(ms.macd_retention_days);
+      requireSecondApprover = ms.require_second_approver;
+    }
+  });
+
   async function skip(undo: boolean) {
     busy = true;
     message = '';
@@ -192,6 +217,36 @@
       matchMsg = e instanceof ApiError ? `${e.message}${e.hint ? ` (${e.hint})` : ''}` : String(e);
     } finally {
       matchBusy = false;
+    }
+  }
+
+  async function saveMacd(ev: SubmitEvent) {
+    ev.preventDefault();
+    macdBusy = true;
+    macdMsg = '';
+    macdFailed = false;
+    try {
+      await putJson(
+        '/api/v1/macd/settings',
+        {
+          disappear_after_days: Number(disappearAfterDays),
+          detect_settle_secs: Number(detectSettleSecs),
+          unconfirmed_alert_hours: Number(unconfirmedAlertHours),
+          plan_expiry_days: Number(planExpiryDays),
+          history_days: Number(historyDays),
+          macd_retention_days: Number(macdRetentionDays),
+          require_second_approver: requireSecondApprover,
+        },
+        newIdemKey(),
+      );
+      macdDirty = false;
+      macdMsg = 'Saved MACD and history settings.';
+      onchange();
+    } catch (e) {
+      macdFailed = true;
+      macdMsg = e instanceof ApiError ? `${e.message}${e.hint ? ` (${e.hint})` : ''}` : String(e);
+    } finally {
+      macdBusy = false;
     }
   }
 
@@ -359,6 +414,117 @@
     </form>
     {#if matchMsg}
       <p class={matchFailed ? 'notice bad' : 'notice ok'} role={matchFailed ? 'alert' : 'status'} data-testid="cmdb-setting-result">{matchMsg}</p>
+    {/if}
+  </div>
+
+  <div class="card" data-testid="cmdb-macd-settings">
+    <div class="title-row">
+      <h2>MACD &amp; history settings</h2>
+      <HelpButton id="cmdb-companion-macd-settings" />
+    </div>
+    <form onsubmit={saveMacd}>
+      <div class="filters">
+        <div class="field">
+          <label for="cmdb-disappear-days">Disappear after (days, 1–365)</label>
+          <input
+            id="cmdb-disappear-days"
+            type="number"
+            min="1"
+            max="365"
+            bind:value={disappearAfterDays}
+            oninput={() => (macdDirty = true)}
+            disabled={!isAdmin || macdBusy}
+            data-testid="cmdb-macd-disappear-days"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-detect-settle">Detection settle window (s, 0–86,400)</label>
+          <input
+            id="cmdb-detect-settle"
+            type="number"
+            min="0"
+            max="86400"
+            bind:value={detectSettleSecs}
+            oninput={() => (macdDirty = true)}
+            disabled={!isAdmin || macdBusy}
+            data-testid="cmdb-macd-detect-settle"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-unconfirmed-hours">Unconfirmed alert delay (h, 1–720)</label>
+          <input
+            id="cmdb-unconfirmed-hours"
+            type="number"
+            min="1"
+            max="720"
+            bind:value={unconfirmedAlertHours}
+            oninput={() => (macdDirty = true)}
+            disabled={!isAdmin || macdBusy}
+            data-testid="cmdb-macd-unconfirmed-hours"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-plan-expiry">Planned change expiry (days, 1–365)</label>
+          <input
+            id="cmdb-plan-expiry"
+            type="number"
+            min="1"
+            max="365"
+            bind:value={planExpiryDays}
+            oninput={() => (macdDirty = true)}
+            disabled={!isAdmin || macdBusy}
+            data-testid="cmdb-macd-plan-expiry"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-history-days">Value history retention (days, 1–3,650)</label>
+          <input
+            id="cmdb-history-days"
+            type="number"
+            min="1"
+            max="3650"
+            bind:value={historyDays}
+            oninput={() => (macdDirty = true)}
+            disabled={!isAdmin || macdBusy}
+            data-testid="cmdb-macd-history-days"
+          />
+        </div>
+        <div class="field">
+          <label for="cmdb-macd-retention">Closed MACD retention (days, 1–3,650)</label>
+          <input
+            id="cmdb-macd-retention"
+            type="number"
+            min="1"
+            max="3650"
+            bind:value={macdRetentionDays}
+            oninput={() => (macdDirty = true)}
+            disabled={!isAdmin || macdBusy}
+            data-testid="cmdb-macd-retention-days"
+          />
+        </div>
+      </div>
+      <div class="field check" style="margin-bottom: var(--space-2);">
+        <input
+          id="cmdb-second-approver"
+          type="checkbox"
+          bind:checked={requireSecondApprover}
+          onchange={() => (macdDirty = true)}
+          disabled={!isAdmin || macdBusy}
+          data-testid="cmdb-macd-second-approver"
+        />
+        <label for="cmdb-second-approver">Require a different person to approve planned changes</label>
+      </div>
+      <div class="actions">
+        <button type="submit" disabled={!isAdmin || macdBusy} data-testid="cmdb-macd-settings-save">
+          Save MACD settings
+        </button>
+        {#if !isAdmin}
+          <span class="muted">This needs the admin role.</span>
+        {/if}
+      </div>
+    </form>
+    {#if macdMsg}
+      <p class={macdFailed ? 'notice bad' : 'notice ok'} role={macdFailed ? 'alert' : 'status'} data-testid="cmdb-macd-settings-result">{macdMsg}</p>
     {/if}
   </div>
 

@@ -115,6 +115,22 @@ impl NodeClient {
         body: Option<Vec<u8>>,
         timeout: Duration,
     ) -> Result<(StatusCode, Bytes), CallError> {
+        let (s, b, _) = self
+            .call_with_retry_after(member, token, method, path, body, timeout)
+            .await?;
+        Ok((s, b))
+    }
+
+    /// One call to `member`: the status, body, and parsed `Retry-After` seconds if present.
+    pub async fn call_with_retry_after(
+        &self,
+        member: &Member,
+        token: &str,
+        method: &str,
+        path: &str,
+        body: Option<Vec<u8>>,
+        timeout: Duration,
+    ) -> Result<(StatusCode, Bytes, Option<u64>), CallError> {
         let tls = super::tls::client_config(&member.tls_pins, &self.extra_ca)
             .map_err(CallError::Transport)?;
         let remembered = self
@@ -166,7 +182,7 @@ impl NodeClient {
         method: &str,
         path: &str,
         body: Option<Vec<u8>>,
-    ) -> Result<(StatusCode, Bytes), CallError> {
+    ) -> Result<(StatusCode, Bytes, Option<u64>), CallError> {
         let t = |e: &dyn std::fmt::Display| CallError::Transport(e.to_string());
         let tg = target(origin).ok_or_else(|| CallError::Transport("a bad address".into()))?;
         let tcp = TcpStream::connect((tg.host.as_str(), tg.port))
@@ -206,7 +222,10 @@ impl NodeClient {
     }
 }
 
-async fn send<I>(io: I, req: Request<Full<Bytes>>) -> Result<(StatusCode, Bytes), CallError>
+async fn send<I>(
+    io: I,
+    req: Request<Full<Bytes>>,
+) -> Result<(StatusCode, Bytes, Option<u64>), CallError>
 where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
@@ -217,13 +236,18 @@ where
     let driver = tokio::spawn(conn);
     let resp = sender.send_request(req).await.map_err(|e| t(&e))?;
     let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let body = Limited::new(resp.into_body(), MAX_ANSWER)
         .collect()
         .await
         .map_err(|e| t(&e))?
         .to_bytes();
     driver.abort();
-    Ok((status, body))
+    Ok((status, body, retry_after))
 }
 
 /// The `code` of an error answer (at most 64 characters), for the reactions of section 7.14.5.

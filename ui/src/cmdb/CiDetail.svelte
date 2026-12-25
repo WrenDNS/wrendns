@@ -224,6 +224,28 @@
     }
   }
 
+  async function clearFlag(attr: string) {
+    if (!detail) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    try {
+      await postJson(
+        `/api/v1/cis/${encodeURIComponent(detail.ci.uid)}/attributes/${encodeURIComponent(attr)}/clear-flag`,
+        { reason: attrReason.trim() || 'cleared unexpected-change flag in UI' },
+        newIdemKey(),
+      );
+      msg = `Cleared unexpected-change flag on ${attr}.`;
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function toggleRaw(rid: number) {
     if (rid in rawMap) {
       const next = { ...rawMap };
@@ -379,6 +401,7 @@
         {#if detail.ci.protected}<span class="badge warn" data-testid="cmdb-ci-protected-badge">Protected</span>{/if}
         {#if detail.ci.conflict_count > 0}<span class="badge warn">Conflict ({detail.ci.conflict_count})</span>{/if}
         {#if detail.ci.fallback_count > 0}<span class="badge">Fallback ({detail.ci.fallback_count})</span>{/if}
+        {#if detail.unexpected_flags.length > 0}<span class="badge bad" data-testid="cmdb-ci-unexpected-badge">Unexpected ({detail.unexpected_flags.length})</span>{/if}
         {#if detail.ci.state !== 'active'}<span class="badge">{detail.ci.state}</span>{/if}
       </div>
 
@@ -392,7 +415,7 @@
         <dt>UID</dt><dd><code data-testid="cmdb-ci-uid">{detail.ci.uid}</code></dd>
         <dt>Manufacturer / model</dt><dd>{[detail.ci.manufacturer, detail.ci.model].filter(Boolean).join(' ') || '-'}</dd>
         <dt>Confirmed name / class</dt><dd>{detail.ci.confirmed_name ?? '-'} {detail.ci.confirmed_class ? `(${detail.ci.confirmed_class})` : ''}</dd>
-        <dt>Last seen</dt><dd>{when(detail.ci.last_seen)}</dd>
+        <dt>Last seen</dt><dd>{when(detail.ci.last_seen)}{#if detail.ci.days_seen > 0} <span class="muted small">({detail.ci.days_seen} day(s) seen)</span>{/if}</dd>
         <dt>Registry device</dt>
         <dd>
           {#if detail.ci.registry_device_id}
@@ -493,6 +516,19 @@
                 {/if}
                 {#if a.stale}<span class="badge warn" data-testid={`cmdb-attr-stale-${a.name}`}>Stale</span>{/if}
                 {#if a.attr_protected}<span class="badge bad">Protected</span>{/if}
+                {#if a.unexpected_flag}
+                  <span class="badge bad" data-testid={`cmdb-attr-flagged-${a.name}`}>Unexpected change</span>
+                  <HelpButton id="cmdb-companion-clear-flag" />
+                  {#if canWrite}
+                    <button
+                      type="button"
+                      class="small"
+                      disabled={busy}
+                      onclick={() => clearFlag(a.name)}
+                      data-testid={`cmdb-clear-flag-${a.name}`}
+                    >Clear flag</button>
+                  {/if}
+                {/if}
                 {#if a.conflict && !a.conflict.muted}
                   <a href="#/conflicts" class="badge warn">Conflict ({a.conflict.differing.length})</a>
                 {/if}
@@ -596,6 +632,58 @@
         </div>
       {:else}
         <p class="muted small">{detail.override_sources.length ? detail.override_sources.join(' → ') : 'None configured.'}</p>
+      {/if}
+    </div>
+
+    <div class="card" data-testid="cmdb-ci-macd">
+      <div class="title-row">
+        <h2>MACD changes ({detail.macd.length})</h2>
+        <HelpButton id="cmdb-companion-ci-macd" />
+      </div>
+      {#if !detail.macd.length}
+        <p class="muted small">No MACD records for this CI. <a href="#/changes">Open Changes</a></p>
+      {:else}
+        <div class="ci-list">
+          {#each detail.macd as m (m.id)}
+            <div class="list-card">
+              <div class="list-head">
+                <div>
+                  <a href="#/changes"><strong>#{m.id}</strong></a>
+                  <span class="badge">{m.kind}</span>
+                  <span class="badge">{m.observed ? 'detected' : 'planned'}</span>
+                  {#if m.attribute}<code>{m.attribute}</code>{/if}
+                </div>
+                <span class={m.display_state === 'Withdrawn' ? 'badge' : m.state === 'done' ? 'badge ok' : m.state === 'rejected' ? 'badge bad' : 'badge warn'}>{m.display_state}</span>
+              </div>
+              <div class="list-meta">
+                <span>{m.from_value ?? '—'} → {m.to_value ?? '—'}</span>
+                <span>{m.origin}</span>
+                <span>{when(m.created_at)}</span>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+
+    <div class="card" data-testid="cmdb-ci-history">
+      <div class="title-row">
+        <h2>Value history ({detail.history.length})</h2>
+        <HelpButton id="cmdb-companion-ci-history" />
+      </div>
+      {#if !detail.history.length}
+        <p class="muted small">No merged-value changes recorded yet.</p>
+      {:else}
+        <div class="timeline">
+          {#each detail.history as h (h.id)}
+            <div class="timeline-row small" data-testid="cmdb-history-row">
+              <strong>{h.attribute}</strong>
+              <span>{h.old_value ?? '—'} → {h.new_value ?? '—'}</span>
+              <span class="badge">{h.deciding_source}</span>
+              <span class="muted">{when(h.at_ms)}</span>
+            </div>
+          {/each}
+        </div>
       {/if}
     </div>
 

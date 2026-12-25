@@ -388,7 +388,13 @@ pub(crate) fn move_rows(tx: &Tx<'_>, a: &str, b: &str) -> Result<()> {
     )?;
     // REQ: DSC-904 (T31.14) - preserve protection and authored definitive-source state across merges.
     tx.c.execute(
-        "UPDATE ci SET protected = CASE WHEN protected = 1 OR EXISTS (SELECT 1 FROM ci WHERE uid = ?2 AND protected = 1) THEN 1 ELSE 0 END WHERE uid = ?1",
+        "UPDATE ci SET
+           protected = CASE WHEN protected = 1 OR EXISTS (SELECT 1 FROM ci WHERE uid = ?2 AND protected = 1) THEN 1 ELSE 0 END,
+           last_seen_ms = MAX(last_seen_ms, COALESCE((SELECT last_seen_ms FROM ci WHERE uid = ?2), 0)),
+           days_seen = MIN(32, MAX(days_seen, COALESCE((SELECT days_seen FROM ci WHERE uid = ?2), 0))),
+           last_seen_day = MAX(last_seen_day, COALESCE((SELECT last_seen_day FROM ci WHERE uid = ?2), -1)),
+           has_presence_source = MAX(has_presence_source, COALESCE((SELECT has_presence_source FROM ci WHERE uid = ?2), 0))
+         WHERE uid = ?1",
         params![a, b],
     )?;
     for tbl in [
@@ -396,6 +402,8 @@ pub(crate) fn move_rows(tx: &Tx<'_>, a: &str, b: &str) -> Result<()> {
         "ci_manual_attr",
         "conflict_mute",
         "conflict_macd_request",
+        "macd_baseline",
+        "macd_pending",
     ] {
         tx.c.execute(
             &format!("UPDATE OR IGNORE {tbl} SET uid = ?1 WHERE uid = ?2"),
@@ -403,6 +411,11 @@ pub(crate) fn move_rows(tx: &Tx<'_>, a: &str, b: &str) -> Result<()> {
         )?;
         tx.c.execute(&format!("DELETE FROM {tbl} WHERE uid = ?1"), [b])?;
     }
+    tx.c.execute("UPDATE macd SET uid = ?1 WHERE uid = ?2", params![a, b])?;
+    tx.c.execute(
+        "UPDATE ci_attr_history SET uid = ?1 WHERE uid = ?2",
+        params![a, b],
+    )?;
     let has_override: bool =
         tx.c.query_row(
             "SELECT 1 FROM ci_override WHERE uid = ?1 LIMIT 1",
