@@ -70,8 +70,11 @@ struct Cached {
 /// Whether a row of `kind` is the wrong kind for a reader that wants `pem` (or, not, a credential).
 /// REQ: AGT-904 (T59.2) - a name reserved for the assistant is refused to every reader but
 /// [`SecretStore::get_assistant_key`], so a `*_ref` field can't send the key to another host.
+/// REQ: DNS-908 - the same for the cluster's DNS cookie secret.
 fn reserved(name: &str) -> Result<(), Unavailable> {
-    if wrendns_config::assistant::is_assistant_secret_name(name) {
+    if wrendns_config::assistant::is_assistant_secret_name(name)
+        || name == wrendns_api::secrets_api::DNS_COOKIE_SECRET
+    {
         return Err(Unavailable::Reserved);
     }
     Ok(())
@@ -754,6 +757,11 @@ impl SecretStore {
     /// other reader ([`Self::get`], so every `*_ref` credential field) is refused it.
     pub(crate) fn get_assistant_key(&self) -> Result<SecretValue, Unavailable> {
         self.get_kind(wrendns_config::assistant::ANTHROPIC_KEY_SECRET, false)
+    }
+
+    /// REQ: DNS-908 (T40.7, ADR-1204) — the cluster's DNS cookie secret, for `cookie_secret` only.
+    pub(crate) fn get_dns_cookie_secret(&self) -> Result<SecretValue, Unavailable> {
+        self.get_kind(wrendns_api::secrets_api::DNS_COOKIE_SECRET, false)
     }
 
     /// REQ: OBS-006 (T41.2) — the value of a `pem` secret, for the one reader that only parses

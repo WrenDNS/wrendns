@@ -44,6 +44,12 @@ pub(crate) fn judge(cluster: Option<&Cluster>, f: Feature) -> Result<(), gate::R
     gate::check_members(&c.members(), &registered, f)
 }
 
+/// Whether every member's build knows `f`, for a feature nobody asked for by name: no refusal is
+/// recorded for health.
+pub(crate) fn known(cluster: Option<&Cluster>, f: Feature) -> bool {
+    judge(cluster, f).is_ok()
+}
+
 /// Judges `f` against `cluster`'s members (a standalone node has none, so it passes), records a
 /// refusal for health, and returns the words that name the member and its version.
 pub(crate) fn enforce(cluster: Option<&Cluster>, f: Feature) -> Result<(), String> {

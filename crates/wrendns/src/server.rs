@@ -472,17 +472,6 @@ async fn root_copy_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::R
     }
 }
 
-/// REQ: DNS-908 (T40.7) — a new cookie secret every day (RFC 9018 §5). A cookie lives an hour, so
-/// keeping the secret before is enough.
-async fn cookie_secret_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Receiver<bool>) {
-    loop {
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_hours(24)) => pipeline.edns.rotate(),
-            _ = stop.changed() => return,
-        }
-    }
-}
-
 fn spawn_health_checks(router: &Router) -> JoinHandle<()> {
     tokio::spawn(wrendns_upstream::active_health_checks(
         router.upstreams().to_vec(),
@@ -1967,8 +1956,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         http_stopped.clone(),
     ));
     // REQ: DNS-908 (T40.7)
-    tokio::spawn(cookie_secret_task(
-        Arc::clone(&sources.pipeline),
+    tokio::spawn(crate::cookie_secret::run(
+        Arc::clone(&sources),
         http_stopped.clone(),
     ));
     // REQ: FLT-010 (T7.10) — schedules: which are on, every 15 s.

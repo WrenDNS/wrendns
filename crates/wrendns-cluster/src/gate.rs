@@ -180,6 +180,9 @@ pub enum Feature {
     /// REQ: DNS-908, CLU-010 (T40.7, ADR-1202) — the `[edns]` section and its settings kind, and
     /// `cookies` in a `recursive://` upstream's options: older members refuse both.
     EdnsOptions,
+    /// REQ: DNS-908, CLU-010 (T40.7, ADR-1204) — the cluster's DNS cookie secret, a stored secret
+    /// with a name of its own. Each node uses its own secret until every member knows it.
+    SharedCookieSecret,
     /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
     /// condition: older members reject unknown `AlertWhen` variants.
     CmdbCompanion,
@@ -187,7 +190,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 45] = [
+    pub const ALL: [Feature; 46] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -232,6 +235,7 @@ impl Feature {
         Self::LocalRoot,
         Self::CloudHomeAddresses,
         Self::EdnsOptions,
+        Self::SharedCookieSecret,
         Self::CmdbCompanion,
     ];
 
@@ -282,6 +286,7 @@ impl Feature {
             Self::LocalRoot => "local_root",
             Self::CloudHomeAddresses => "cloud_home_addresses",
             Self::EdnsOptions => "edns_options",
+            Self::SharedCookieSecret => "shared_cookie_secret",
             Self::CmdbCompanion => "cmdb_companion",
         }
     }
@@ -343,6 +348,7 @@ impl Feature {
             Self::LocalRoot => "the local copy of the root zone",
             Self::CloudHomeAddresses => "the home address of the DNS site",
             Self::EdnsOptions => "DNS cookies, padding and keepalive",
+            Self::SharedCookieSecret => "the cluster's shared DNS cookie secret",
             Self::CmdbCompanion => "the cmdb_companion alert rule condition",
         }
     }
@@ -358,7 +364,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 45] = [
+const ANNOUNCED: [Feature; 46] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -403,6 +409,7 @@ const ANNOUNCED: [Feature; 45] = [
     Feature::LocalRoot,
     Feature::CloudHomeAddresses,
     Feature::EdnsOptions,
+    Feature::SharedCookieSecret,
     Feature::CmdbCompanion,
 ];
 
@@ -575,6 +582,7 @@ mod tests {
                 "local_root".to_owned(),
                 "cloud_home_addresses".to_owned(),
                 "edns_options".to_owned(),
+                "shared_cookie_secret".to_owned(),
                 "cmdb_companion".to_owned()
             ]
         );
