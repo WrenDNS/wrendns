@@ -1918,6 +1918,83 @@ fn cld_903_the_devices_of_another_member_are_listed_and_an_older_one_is_named() 
     });
 }
 
+/// REQ: CLD-929 (T36.7, ADR-1183 point 8) — over the cluster channel: the primary's keys and those of a
+/// node that is gone are listed and kept, a key that it claims for this node is not, and a member with an
+/// older build is named.
+#[test]
+fn cld_929_the_keys_of_another_member_are_listed_and_kept() {
+    finish_within(|| {
+        use wrendns_api::cloud_api::CloudCertificate;
+        for knows in [true, false] {
+            let rt = multi_thread_runtime(2);
+            let rows: Arc<std::sync::OnceLock<Vec<CloudCertificate>>> = Arc::default();
+            let told = Arc::clone(&rows);
+            let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+                let asked = String::from_utf8_lossy(&body).contains("\"own_certificates\"");
+                let told = told.get().cloned();
+                Box::pin(async move {
+                    match told {
+                        Some(rows) if asked && knows => {
+                            serde_json::to_vec(&rows).map_err(|e| e.to_string())
+                        }
+                        _ => Err("unknown read".to_owned()),
+                    }
+                })
+            });
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of(rpc));
+            let row = |node: &str, key: &str| CloudCertificate {
+                node_id: node.into(),
+                site: "example-dns.wrendns.net".into(),
+                key_sha256: key.repeat(32),
+                heard_at: crate::pipeline::unix_now(),
+                ..CloudCertificate::default()
+            };
+            let theirs = primary.identity.meta.node_id.clone();
+            rows.set(vec![
+                row(&theirs, "a1"),
+                row("00000000000000cc", "a2"),
+                row(&replica.identity.meta.node_id, "a3"),
+            ])
+            .unwrap();
+            let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&h.src),
+            });
+            let fed = crate::federated::Federated::new(
+                Arc::clone(&local),
+                Arc::clone(&replica),
+                Arc::clone(&h.src.cmdb),
+            );
+            let keys = |all: &[CloudCertificate]| {
+                let mut v: Vec<_> = (all.iter())
+                    .map(|c| (c.key_sha256[..2].to_owned(), c.removed))
+                    .collect();
+                v.sort();
+                v
+            };
+            let want = if knows {
+                vec![("a1".to_owned(), false), ("a2".to_owned(), true)]
+            } else {
+                vec![]
+            };
+            let (all, missing) = rt.block_on(async {
+                tokio::task::spawn_blocking(move || (fed.own_certificates(), fed.missing_nodes()))
+                    .await
+                    .unwrap()
+            });
+            assert_eq!(keys(&all), want);
+            assert_eq!(missing.len(), usize::from(!knows), "{missing:?}");
+            // Nothing is kept by reading; the gathering keeps it, for when the primary is gone.
+            assert_eq!(local.own_certificates(), []);
+            rt.block_on(crate::cloud::own_certs::gather(&h.src, &replica));
+            assert_eq!(keys(&local.own_certificates()), want);
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((h, replica, primary, dirs));
+        }
+    });
+}
+
 /// REQ: DSC-919, API-901 (T46.1 AC 4) — over a real loopback mTLS cluster channel, the evaluating
 /// node fetches both `DiscoveryHealth` and `InventoryAlerts` from the node `[discovery]`
 /// designates, firing `infra_offline`, `infra_cpu`, `ip_conflict`, and `new_devices_burst`.

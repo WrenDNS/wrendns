@@ -2232,6 +2232,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloud/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the certificates that this home's nodes asked WrenDNS Cloud for.
+         * @description The home's own record, kept by the nodes themselves: which node made which key, the certificate that
+         *     came for it and its dates. A node that was removed stays in the list with `removed`, until its
+         *     certificate has ended. Compare it with what a public search of the Certificate Transparency logs
+         *     shows for the site: a certificate there whose key is not in this list was not asked for by this home
+         *     (the cloud resolver of WrenDNS Cloud has certificates of its own). Readable by viewers and by agents
+         *     with the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_certificates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloud/hosted": {
         parameters: {
             query?: never;
@@ -9897,6 +9922,78 @@ export interface components {
             confirm?: string | null;
             /** @description Optional operator reason recorded in the audit log. */
             reason?: string | null;
+        };
+        /**
+         * @description REQ: CLD-929 (T36.7, ADR-1183) — a certificate for a hosted name that a node of this home asked
+         *     WrenDNS Cloud for.
+         */
+        CloudCertificate: {
+            /**
+             * Format: int64
+             * @description When the node first asked with the key, Unix seconds.
+             * @default 0
+             */
+            askedAt: number;
+            /**
+             * @description The SHA-256 of the certificate; absent while none has come for the key.
+             * @default null
+             */
+            certificateSha256: string | null;
+            /**
+             * Format: int64
+             * @description When this node last heard of the key, to the day, Unix seconds.
+             * @default 0
+             */
+            heardAt: number;
+            /**
+             * @description The SHA-256 of the public key (`SubjectPublicKeyInfo`), 64 hexadecimal characters.
+             * @default
+             */
+            keySha256: string;
+            /**
+             * @description Its name, as it was last known.
+             * @default null
+             */
+            node: string | null;
+            /**
+             * @description The node that made the key, 16 hexadecimal characters.
+             * @default
+             */
+            nodeId: string;
+            /**
+             * Format: int64
+             * @description The last moment that the certificate is good, Unix seconds.
+             * @default null
+             */
+            notAfter: number | null;
+            /**
+             * Format: int64
+             * @description The first moment that the certificate is good, Unix seconds.
+             * @default null
+             */
+            notBefore: number | null;
+            /**
+             * @description `true`: the node is not in the cluster any more. Its certificate stays good until `notAfter`, and
+             *     whoever has the node can pose as this home's DNS site until then.
+             * @default false
+             */
+            removed: boolean;
+            /**
+             * @description The site that the certificate is for, `<slug>-dns.<suffix>`; it is good for the names one label
+             *     below it too.
+             * @default
+             */
+            site: string;
+        };
+        /** @description The home's own record of those certificates (`GET /api/v1/cloud/certificates`). */
+        CloudCertificates: {
+            /**
+             * @description The one that ends last comes first, after the keys that have no certificate yet. A certificate
+             *     stays for a week after its end, and a key without one for 100 days.
+             */
+            certificates: components["schemas"]["CloudCertificate"][];
+            /** @description Members that did not answer, so that their newest keys can be missing. */
+            missingNodes?: string[];
         };
         /**
          * @description The certificate for this node's DNS site, `<slug>-dns.<suffix>` and the names below it (`spec/14`
@@ -26419,6 +26516,44 @@ export interface operations {
             };
             /** @description `privacy_level`: the query log's privacy level hides devices. */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_certificates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The certificates and keys. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudCertificates"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

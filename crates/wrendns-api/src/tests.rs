@@ -118,6 +118,18 @@ impl Backend for Fake {
     fn hosted_use(&self) -> crate::cloud_api::HostedUse {
         self.hosted_use.lock().unwrap().0.clone()
     }
+    fn own_certificates(&self) -> Vec<crate::cloud_api::CloudCertificate> {
+        vec![crate::cloud_api::CloudCertificate {
+            node_id: "00000000000000aa".into(),
+            node: Some("pi-a".into()),
+            removed: true,
+            site: "example-dns.wrendns.net".into(),
+            key_sha256: "ab".repeat(32),
+            asked_at: NOW,
+            heard_at: NOW,
+            ..crate::cloud_api::CloudCertificate::default()
+        }]
+    }
     fn missing_nodes(&self) -> Vec<String> {
         self.hosted_use.lock().unwrap().1.clone()
     }

@@ -15,7 +15,7 @@
 >
 > **Amended 2026-12-25 by ADR-1180 (T36.7a):** the certificate for the DNS site (§4.7), the group `hosted-certs-v1` with the frames `CertRequest` 32 and `CertChain` 33. Tag 34 is free and 35 is kept for `IssuanceLog`. **Proposed.** No existing frame, field number or byte vector changed.
 >
-> **Amended 2026-12-25 by ADR-1185 (T36.7):** the certificate for the web UI's names (§4.8) with the group `hosted-ui-certs-v1`, over the frames of §4.7, and the node's neutral label. **Proposed.** No frame, field number or byte vector changed. The vectors of the label and of the requests come with the code.
+> **Amended 2026-12-25 by ADR-1185 (T36.7):** the certificate for the web UI's names (§4.8) with the group `hosted-ui-certs-v1`, over the frames of §4.7, and the node's neutral label. Accepted by the owner. No frame, field number or byte vector changed. The vectors of the label and of the requests come with the code.
 
 ## 0. Scope, sources and conventions
 
@@ -652,7 +652,7 @@ An order counts from the moment it is sent, and stops counting only when it is k
 **Every issuance is recorded** by the cloud before its order is sent, with the node ID and the hash of the public key, and shown to the tenant in its event log. The signed log and the frame that carries it (`IssuanceLog`, tag 35) come with the CT watch (ADR-1051 point 6).
 
 ### 4.8 The certificate for the web UI's names [ADR-1051 as amended by ADR-1185]
-**Proposed; no cloud offers it before the CT watch runs (ADR-1185 point 10).** A browser reaches the node under the UI names, at home and through the relay, and needs a certificate that it trusts. Everything in §4.7 holds here too, with the differences below. The group is **`hosted-ui-certs-v1`**. A node sends a request for these names only to a cloud that lists it, and a cloud lists it only together with `hosted-certs-v1`.
+**No cloud offers it before the CT watch runs (ADR-1185 point 10).** A browser reaches the node under the UI names, at home and through the relay, and needs a certificate that it trusts. Everything in §4.7 holds here too, with the differences below. The group is **`hosted-ui-certs-v1`**. A node sends a request for these names only to a cloud that lists it, and a cloud lists it only together with `hosted-certs-v1`.
 
 **The names** are exactly two, each once: `<slug>.<suffix>` and `<label>.<slug>.<suffix>`. There is no wildcard, because the authority refuses one beside a name that it covers.
 

@@ -495,6 +495,44 @@ async fn cld_902_api_mcp_cloud_status_requires_cloud_read_and_has_no_write_tools
     assert_eq!(parsed["cloud"]["slug"], "example");
     assert_eq!(parsed["cloud"]["leaseStatus"], "ok");
     assert_eq!(parsed["hostedDevices"]["site"], "example-dns.wrendns.net");
+    assert_eq!(parsed["certificates"]["certificates"][0]["node"], "pi-a");
+}
+
+// REQ: CLD-929, AGT-006 (T36.7, ADR-1183) — the home's own record: read by a viewer and with
+// `cloud:read`, refused without it.
+#[tokio::test]
+async fn cld_929_api_certificates_are_read_with_the_cloud_scope_only() {
+    let (app, fake) = app();
+    fake.hosted_use.lock().unwrap().1 = vec!["pi-b".into()];
+    let get = |token: &str| {
+        Request::get("/api/v1/cloud/certificates")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let reader = mint_agent_token(&app, "reader", &["cloud:read"]).await;
+    for token in [app.bearer.as_str(), reader.as_str()] {
+        let (status, _, v) = send(&app, get(token)).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["missingNodes"], json!(["pi-b"]));
+        let row = &v["certificates"][0];
+        assert_eq!(row["keySha256"], "ab".repeat(32));
+        assert_eq!(
+            (&row["removed"], &row["notAfter"]),
+            (&json!(true), &Value::Null)
+        );
+    }
+    let other = mint_agent_token(&app, "other", &["analytics:read"]).await;
+    assert_eq!(send(&app, get(&other)).await.0, StatusCode::FORBIDDEN);
+    let bare = Request::get("/api/v1/cloud/certificates")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, bare).await.0, StatusCode::UNAUTHORIZED);
+    let post = Request::post("/api/v1/cloud/certificates")
+        .header("authorization", format!("Bearer {reader}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_ne!(send(&app, post).await.0, StatusCode::OK);
 }
 
 // REQ: CLD-903, AGT-006 (T36.7 AC 7, ADR-1186) — the devices to move before an unlink: read by a viewer
