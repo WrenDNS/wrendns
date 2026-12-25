@@ -285,7 +285,9 @@ impl CertStore {
         hosted.is_some_and(|h| sni.is_some_and(|s| h.covers(s)))
     }
 
-    /// REQ: CLD-903 — notes the device of a connection that was opened under such a name.
+    /// REQ: CLD-903 — notes the device of a connection that was opened under such a name. The caller
+    /// has asked whether the key is known where one is needed: the notes of a minute are few, and
+    /// made-up keys from the internet would crowd the real devices out.
     pub(crate) fn note_hosted(&self, meta: &RequestMeta, relayed: bool) {
         if let Some(h) = &self.hosted {
             h.note(HostedUser {

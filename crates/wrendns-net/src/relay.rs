@@ -190,6 +190,7 @@ impl<H: QueryHandler> RelayedDot<H> {
         };
         if let Some(store) = &self.cfg.tls
             && store.hosted_name(server_name.as_deref())
+            && self.handler.knows(&meta)
         {
             store.note_hosted(&meta, true);
         }

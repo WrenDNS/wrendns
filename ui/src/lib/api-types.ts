@@ -2206,6 +2206,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloud/hosted-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the devices that used this home's WrenDNS Cloud DNS names in the last 30 days.
+         * @description For moving them to another DNS setting before the cluster is unlinked. Each device is listed once
+         *     for the whole cluster, with when it last connected at home and through WrenDNS Cloud. Also answers
+         *     after an unlink, while the names go on working at home until the certificate ends. At privacy
+         *     level 1 and above `known` is `false` and the list is empty. Readable by viewers and by agents with
+         *     the `cloud:read` scope (MCP `cloud_status`).
+         */
+        get: operations["cloud_hosted_devices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloud/hosted/ct-alert/ack": {
         parameters: {
             query?: never;
@@ -25895,6 +25919,44 @@ export interface operations {
                 };
             };
             /** @description Admin session required; refused for agents. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_hosted_devices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The devices, newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudHostedDevices"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Agent token lacks the `cloud:read` scope. */
             403: {
                 headers: {
                     [name: string]: unknown;

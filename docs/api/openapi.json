@@ -6133,6 +6133,48 @@
         }
       }
     },
+    "/api/v1/cloud/hosted-devices": {
+      "get": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "List the devices that used this home's WrenDNS Cloud DNS names in the last 30 days.",
+        "description": "For moving them to another DNS setting before the cluster is unlinked. Each device is listed once\nfor the whole cluster, with when it last connected at home and through WrenDNS Cloud. Also answers\nafter an unlink, while the names go on working at home until the certificate ends. At privacy\nlevel 1 and above `known` is `false` and the list is empty. Readable by viewers and by agents with\nthe `cloud:read` scope (MCP `cloud_status`).",
+        "operationId": "cloud_hosted_devices",
+        "responses": {
+          "200": {
+            "description": "The devices, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudHostedDevices"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Agent token lacks the `cloud:read` scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cloud/hosted/ct-alert/ack": {
       "post": {
         "tags": [

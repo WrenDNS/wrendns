@@ -308,6 +308,7 @@ async fn open<H: QueryHandler + ?Sized>(
     let meta = plain_meta(cfg, peer, client_id);
     if let Some(store) = &cfg.tls
         && store.hosted_name(tls.get_ref().1.server_name())
+        && (!meta.gated || handler.knows(&meta))
     {
         store.note_hosted(&meta, false);
     }

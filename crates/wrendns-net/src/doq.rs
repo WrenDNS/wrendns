@@ -256,7 +256,9 @@ async fn accept_loop<H: QueryHandler>(
                     client_id,
                     gated,
                 };
-                cfg.tls.note_hosted(&meta, false);
+                if !gated || handler.knows(&meta) {
+                    cfg.tls.note_hosted(&meta, false);
+                }
             }
             serve_conn(
                 conn,

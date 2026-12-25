@@ -233,6 +233,10 @@ impl wrendns_net::QueryHandler for Gate {
         self.handled.lock().unwrap().push(meta.gated);
         handler(Arc::default())(req, meta, out)
     }
+
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        meta.client_id.is_some_and(|c| c.as_str() == "knownkey")
+    }
 }
 
 /// REQ: DNS-901 (T36.2) — a DoQ listener built with `require_client_id` marks every stream gated
@@ -553,6 +557,18 @@ fn hosted_store(dir: &Path) -> (Arc<HostedCert>, Arc<CertStore>) {
 async fn cld_903_a_doq_connection_under_a_hosted_name_is_noted_once() {
     let dir = tempfile::tempdir().unwrap();
     let (hosted, store) = hosted_store(dir.path());
+    // A gated listener notes only a key that is known.
+    let mut cfg = DoqConfig::new("127.0.0.1:0".parse().unwrap(), Arc::clone(&store));
+    cfg.require_client_id = true;
+    let handled = Arc::default();
+    let s = DoqServer::bind(&cfg, Arc::new(Gate { handled })).unwrap();
+    for (name, noted) in [("otherkey.dns.test", 0), ("knownkey.dns.test", 1)] {
+        let conn = client().connect(s.local_addr(), name).unwrap().await;
+        assert!(ask(&conn.unwrap(), 0).await.is_ok());
+        assert_eq!(hosted.take_users().len(), noted, "{name}");
+    }
+    s.shutdown().await;
+
     let s = DoqServer::bind(
         &DoqConfig::new("127.0.0.1:0".parse().unwrap(), store),
         Arc::new(handler(Seen::default())),

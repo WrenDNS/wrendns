@@ -183,6 +183,13 @@ pub trait QueryHandler: Send + Sync + 'static {
         true
     }
 
+    /// REQ: CLD-903 (ADR-1184) — whether a connection with these facts has a key that is known, asked
+    /// once when a gated DoT or DoQ connection is opened. Unlike [`Self::admit`] it counts nothing: the
+    /// queries of the connection are judged and counted in `handle`.
+    fn knows(&self, _meta: &RequestMeta) -> bool {
+        true
+    }
+
     /// REQ: DNS-007, DNS-008 — called on a UDP worker thread once the answers `handle` gave
     /// it are sent (after each batch). Background work `handle` queued on this thread (a cache
     /// refresh) starts here, after the answer has left, instead of before it.

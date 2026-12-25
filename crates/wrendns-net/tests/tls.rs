@@ -356,6 +356,10 @@ impl wrendns_net::QueryHandler for Gate {
     fn admit(&self, meta: &RequestMeta) -> bool {
         !meta.gated || meta.client_id.is_some_and(|c| c.as_str() == self.known)
     }
+
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        meta.client_id.is_some_and(|c| c.as_str() == self.known)
+    }
 }
 
 /// REQ: DNS-901 (T36.2) — a DoH listener with `require_client_id` answers 404 for a missing, an
@@ -467,16 +471,29 @@ async fn cld_903_dot_and_doh_connections_under_a_hosted_name_are_noted_once() {
     assert!(hosted.take_users().is_empty(), "once for each connection");
     dot.shutdown().await;
 
-    let mut cfg = DohConfig::new("127.0.0.1:0".parse().unwrap(), store);
-    cfg.require_client_id = true;
-    let doh = DohServer::bind(
-        cfg,
+    // A gated DoT listener notes only a key that is known.
+    let gate = || {
         Arc::new(Gate {
             known: "knownkey",
             handled: Arc::default(),
-        }),
-    )
-    .unwrap();
+        })
+    };
+    let mut cfg = TcpConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.transport = Transport::Dot;
+    cfg.tls = Some(Arc::clone(&store));
+    cfg.require_client_id = true;
+    let dot = TcpServer::bind(cfg, gate()).unwrap();
+    for (name, noted) in [("otherkey", 0), ("knownkey", 1)] {
+        let name = format!("{name}.dns.test");
+        let mut s = connect_tls(dot.local_addr(), &name, b"dot", b"").await;
+        dot_exchange(&mut s, 1).await;
+        assert_eq!(hosted.take_users().len(), noted, "{name}");
+    }
+    dot.shutdown().await;
+
+    let mut cfg = DohConfig::new("127.0.0.1:0".parse().unwrap(), store);
+    cfg.require_client_id = true;
+    let doh = DohServer::bind(cfg, gate()).unwrap();
     let mut c = h2(doh.local_addr(), "dns.test", b"").await;
     let ask = |key: &str| {
         let q = b64url(&query(0));
