@@ -310,20 +310,24 @@ async fn dsc_926_only_the_companion_token() {
             r.links.insert(
                 "lnk-e2e".into(),
                 wrendns_api::device_link::rows::Link {
-                    device: "dev_e2e".into(),
-                    label: "Laptop".into(),
-                    managed: false,
                     state: wrendns_api::device_link::rows::LinkState::Active,
-                    created: 1,
-                    created_by: "root".into(),
                     token: Some(wrendns_api::device_link::rows::TokenHash {
                         id: link_id,
                         hash: link_hash,
                     }),
-                    install_conflict: false,
-                    ended: None,
+                    code: None,
                     changed: wrendns_api::device_link::rows::Stamp::default(),
                     line: 0,
+                    ..wrendns_api::device_link::rows::Link::offered(
+                        "dev_e2e".into(),
+                        "Laptop".into(),
+                        "root".into(),
+                        1,
+                        wrendns_api::device_link::rows::CodeHash {
+                            hash: String::new(),
+                            until: 0,
+                        },
+                    )
                 },
             );
             Ok(())
