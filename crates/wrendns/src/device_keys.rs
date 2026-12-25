@@ -415,8 +415,15 @@ pub(crate) fn keys_at(cfg: &Config) -> Option<Vec<DeviceKey>> {
 
 /// REQ: CLD-923, CLU-013 - the blob `pinned` of an older version with the device keys of `now`: a pin
 /// changes the configuration, and must not make a revoked key valid again.
-pub(crate) fn with_keys_of(pinned: &[u8], now: &[u8]) -> Vec<u8> {
-    crate::node_managed::with_kind_of(pinned, now, KIND)
+/// Without a key in either, `pinned` as it is. A version from before the blob gets one for the keys.
+pub(crate) fn with_keys_of(pinned: Option<Vec<u8>>, now: &[u8]) -> Option<Vec<u8>> {
+    let has =
+        |b: &[u8]| crate::node_managed::parse(b).is_ok_and(|e| e.iter().any(|e| e.kind == KIND));
+    if !has(now) && !pinned.as_deref().is_some_and(has) {
+        return pinned;
+    }
+    let base = pinned.unwrap_or_else(|| crate::node_managed::encode(&[]));
+    Some(crate::node_managed::with_kind_of(&base, now, KIND))
 }
 
 /// REQ: CLD-923 - on the node that takes the writes: ends the keys whose grace is over and those of

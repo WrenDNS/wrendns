@@ -108,14 +108,14 @@ fn cld_923_a_key_is_shown_once() {
     let hash = hex(&crate::key_gate::doh_sha256(&doh.value));
     let stored = String::from_utf8(crate::node_managed::export(&s)).unwrap();
     assert!(!stored.contains(&doh.value) && stored.contains(&hash));
-    let mut c = cfg.clone();
-    c.device_key = keys_of(&s);
-    let seen = format!("{doh:?} {dot:?} {:?} {c:?}", list(&s, NOW).unwrap());
+    let mut full = cfg.clone();
+    full.device_key = keys_of(&s);
+    let seen = format!("{doh:?} {dot:?} {:?} {full:?}", list(&s, NOW).unwrap());
     for secret in [&doh.value, &dot.value, &hash] {
         assert!(!seen.contains(secret.as_str()));
     }
     assert!(
-        !toml::to_string(&c)
+        !toml::to_string(&full)
             .unwrap_or_default()
             .contains("device_key")
     );
@@ -148,11 +148,14 @@ fn cld_923_a_rotation_has_a_grace() {
     let ends = list(&s, now).unwrap().iter().map(|k| k.until).max();
     assert_eq!(ends, Some(now + MAX_GRACE_SECS));
     // Without a grace the old value ends at once.
-    let a = create(&s, &cfg, PHONE, Transport::Dot, now, "admin").unwrap();
-    let b = rotate(&s, &cfg, &a.info.key_id, 0, now, "admin").unwrap();
+    let first = create(&s, &cfg, PHONE, Transport::Dot, now, "admin").unwrap();
+    let second = rotate(&s, &cfg, &first.info.key_id, 0, now, "admin").unwrap();
     let t = table(&s, &cfg);
-    assert_eq!(gated(&t, Wire::Dot, &a.value), None);
-    assert_eq!(gated(&t, Wire::Dot, &b.value).as_deref(), Some("phone"));
+    assert_eq!(gated(&t, Wire::Dot, &first.value), None);
+    assert_eq!(
+        gated(&t, Wire::Dot, &second.value).as_deref(),
+        Some("phone")
+    );
 }
 
 // REQ: CLD-923 AC 4 - a revoked value is refused at once, on this node and on a member that takes the
@@ -177,7 +180,7 @@ fn cld_923_a_revoked_key_is_refused_on_every_member() {
     let hash = hex(&crate::key_gate::doh_sha256(&doh.value));
     let blob = String::from_utf8(crate::node_managed::export(&s)).unwrap();
     assert!(blob.contains(&doh.info.key_id) && !blob.contains(&hash));
-    assert!(list(&s, NOW).unwrap().is_empty());
+    assert_eq!(list(&s, NOW).unwrap(), Vec::<KeyInfo>::new());
     assert!(matches!(
         revoke(&s, &doh.info.key_id, NOW, "admin"),
         Err(KeyError::NoKey)
@@ -342,7 +345,7 @@ fn node() -> Harness {
 }
 
 async fn call(h: &Harness, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let b = Request::builder()
+    let builder = Request::builder()
         .method(method)
         .uri(uri)
         .header("authorization", format!("Bearer {}", h.bearer))
@@ -352,11 +355,14 @@ async fn call(h: &Harness, method: &str, uri: &str, body: Option<Value>) -> (Sta
             [127, 0, 0, 1],
             40000,
         ))));
-    let r = b
+    let request = builder
         .body(body.map_or_else(Body::empty, |v| Body::from(v.to_string())))
         .unwrap();
-    let (s, _, t) = h.send(r).await;
-    (s, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+    let (status, _, text) = h.send(request).await;
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
 }
 
 // REQ: CLD-923 AC 1, AC 2, AC 3, AC 4 - over the API: a key is made with its value once, listed without
@@ -477,7 +483,15 @@ fn cld_923_a_pinned_version_takes_the_keys_of_now() {
     let new = create(&s, &cfg, TABLET, Transport::Doh, NOW, "admin").unwrap();
     s.put_managed("client_id", "lamp", "{\"id\":\"y\"}", None, None, NOW, "t")
         .unwrap();
-    let out = with_keys_of(&pinned, &crate::node_managed::export(&s));
+    let now = crate::node_managed::export(&s);
+    assert!(
+        with_keys_of(None, &now).is_some(),
+        "a version without a blob"
+    );
+    let bare = crate::node_managed::encode(&[]);
+    assert_eq!(with_keys_of(Some(bare.clone()), &bare), Some(bare.clone()));
+    assert_eq!(with_keys_of(None, &bare), None);
+    let out = with_keys_of(Some(pinned), &now).unwrap();
     let mut c = cfg.clone();
     crate::node_managed::overlay_blob(&mut c, &out);
     let t = ClientTable::from_config(&c);
@@ -485,4 +499,51 @@ fn cld_923_a_pinned_version_takes_the_keys_of_now() {
     assert_eq!(gated(&t, Wire::Doh, &new.value).as_deref(), Some("tablet"));
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("\"x\"") && !text.contains("\"y\""), "{text}");
+}
+
+// REQ: CLD-923, CLU-013 - and the pinned primary itself serves with the keys of now: its own table is
+// built from the pinned version, whose blob still names the key that was revoked since.
+#[test]
+fn cld_923_a_pinned_primary_refuses_a_revoked_key() {
+    use wrendns_cluster::sync::{BlobStore, ClusterManifest, blob_ref};
+    let dir = tempfile::tempdir().unwrap();
+    let mut file = config();
+    file.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    wrendns_cluster::node::Identity::init(
+        dir.path(),
+        "home",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let s = State::open(&dir.path().join("state.db")).unwrap();
+    let old = create(&s, &file, TABLET, Transport::Doh, NOW, "admin").unwrap();
+    let store = BlobStore::open(dir.path()).unwrap();
+    let shared = serde_json::to_vec(&wrendns_config::shared::shared_part(&file)).unwrap();
+    let managed = crate::node_managed::export(&s);
+    let (conf, rows) = (
+        blob_ref("config.json", &shared),
+        blob_ref(crate::node_managed::BLOB, &managed),
+    );
+    store.put(&conf, &shared).unwrap();
+    store.put(&rows, &managed).unwrap();
+    let pin = ClusterManifest {
+        config: conf,
+        node_managed: Some(rows),
+        ..ClusterManifest::default()
+    };
+    std::fs::write(
+        wrendns_cluster::node::dir_of(dir.path()).join(crate::rollout::PINNED),
+        serde_json::to_vec(&pin).unwrap(),
+    )
+    .unwrap();
+    let serves = |v: &str| {
+        let cfg = crate::replication::effective(&file);
+        gated(&ClientTable::from_config(&cfg), Wire::Doh, v)
+    };
+    assert_eq!(serves(&old.value).as_deref(), Some("tablet"));
+    revoke(&s, &old.info.key_id, NOW, "admin").unwrap();
+    assert_eq!(serves(&old.value), None);
+    let new = create(&s, &file, TABLET, Transport::Doh, NOW, "admin").unwrap();
+    assert_eq!(serves(&new.value).as_deref(), Some("tablet"));
 }

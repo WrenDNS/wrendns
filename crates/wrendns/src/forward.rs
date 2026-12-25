@@ -1669,6 +1669,55 @@ mod tests {
         assert_eq!(Problem::from(p).code, Code::InvalidParameter);
     }
 
+    /// REQ: CLD-923, API-014 (T36.8a) - a forwarded device-key call is checked again on the primary, whatever
+    /// the entry node let through, and audited there with the entry node and without the value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cld_923_a_forwarded_key_call_is_checked_again() {
+        use wrendns_api::device_keys_api::{
+            DeviceKeyAction, DeviceKeyChange, DeviceKeyOp, DeviceKeyTransport,
+        };
+        let id = "dev_abababababababababababababababab";
+        let h = crate::credential_tests::harness(&format!(
+            "[[client]]\nname = \"phone\"\nmatch = [\"192.0.2.70\"]\nid = \"{id}\"\n"
+        ));
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let op = |role, agent| DeviceKeyOp {
+            id: id.into(),
+            action: DeviceKeyAction::Create {
+                transport: DeviceKeyTransport::Doh,
+            },
+            dry_run: false,
+            by: "alice".into(),
+            role,
+            agent,
+        };
+        for (role, agent, code) in [
+            (None, false, Code::Forbidden),
+            (Some(Role::Operator), false, Code::Forbidden),
+            (Some(Role::Admin), true, Code::AgentNotAllowed),
+        ] {
+            let w = Write::DeviceKey(op(role, agent));
+            let Answer::Err(p) = apply(&h.src, &local, "node-b", "pi", w).await else {
+                panic!("{role:?} {agent} was let through")
+            };
+            assert_eq!(Problem::from(p).code, code);
+        }
+        let w = Write::DeviceKey(op(Some(Role::Admin), false));
+        let Answer::Ok(v) = apply(&h.src, &local, "node-b", "pi", w).await else {
+            panic!("an admin's call was refused")
+        };
+        let c: DeviceKeyChange = serde_json::from_value(v).unwrap();
+        let value = c.value.unwrap();
+        let audit = format!(
+            "{:?}",
+            h.auth.state().audit_page(None, 50, None, None).unwrap()
+        );
+        assert!(audit.contains("device_key.create") && audit.contains("alice via pi"));
+        assert!(!audit.contains(&value));
+    }
+
     /// REQ: API-004 (T36.3 AC 2; ADR-1049 point 6) — create vs update is enforced on the primary
     /// under `If-Match`, both directly and when forwarded through `forward::apply`. A custom role
     /// with `records:update` (no `records:create`) gets 403 on a new record and 200 on an existing

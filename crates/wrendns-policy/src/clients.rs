@@ -448,8 +448,6 @@ pub struct ClientTable {
     /// the DoH path. A device's key IDs are in `by_id` as `key:<hex>`, which no client can send.
     by_label: HashMap<Box<str>, KeyRef>,
     by_doh: HashMap<[u8; 32], KeyRef>,
-    /// Any device key at all, so that a table without one costs a query one test.
-    any_device_keys: bool,
     by_mac: HashMap<[u8; 6], u16>,
     by_ip: HashMap<IpAddr, u16>,
     /// Most specific first.
@@ -623,7 +621,6 @@ impl ClientTable {
             by_id: HashMap::new(),
             by_label: HashMap::new(),
             by_doh: HashMap::new(),
-            any_device_keys: false,
             by_mac: HashMap::new(),
             by_ip: HashMap::new(),
             cidrs: Vec::new(),
@@ -833,13 +830,12 @@ impl ClientTable {
             let id = format!("key:{:032x}", u128::from_be_bytes(k.key_id));
             self.by_id.insert(id.into(), ci);
         }
-        self.any_device_keys = !(self.by_label.is_empty() && self.by_doh.is_empty());
     }
 
     /// REQ: CLD-923, NFR-001 — whether any device key is in force.
     #[inline]
     pub fn has_device_keys(&self) -> bool {
-        self.any_device_keys
+        !(self.by_label.is_empty() && self.by_doh.is_empty())
     }
 
     /// REQ: CLD-923 (ADR-1177) — the key ID of a DoT label in force.

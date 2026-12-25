@@ -26,6 +26,9 @@ pub const GRACE_SECS: u64 = 86_400;
 /// The longest grace: 30 days.
 pub const MAX_GRACE_SECS: u64 = 30 * 86_400;
 
+/// The longest writer a stored key takes, in bytes: an actor name and ` via <entry node>`.
+const BY_MAX: usize = 256 + 5 + 64;
+
 /// Which of the two values a key is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -183,6 +186,12 @@ pub fn check(op: &DeviceKeyOp) -> Result<(), Problem> {
     }
     if !wrendns_config::is_device_id(&op.id) {
         return Err(no_device(&op.id));
+    }
+    // The writer is stored with the key: a short name, as for the other writes.
+    if op.by.trim().is_empty() || op.by.len() > BY_MAX || op.by.chars().any(char::is_control) {
+        return Err(Problem::invalid(
+            "the writer's name must be short and hold no control characters",
+        ));
     }
     let key = match &op.action {
         DeviceKeyAction::Create { .. } => return Ok(()),
@@ -483,6 +492,12 @@ mod tests {
             check(&op(a, Role::Admin, false, false)).map_err(|p| p.code)
         };
         assert_eq!(rotate(MAX_GRACE_SECS), Ok(()));
+        for by in ["", "a\nb", &"a".repeat(BY_MAX + 1)] {
+            let a = DeviceKeyAction::Revoke { key_id: KEY.into() };
+            let mut o = op(a, Role::Admin, false, false);
+            o.by = by.to_owned();
+            assert_eq!(check(&o).map_err(|p| p.code), Err(Code::InvalidParameter));
+        }
         assert_eq!(rotate(MAX_GRACE_SECS + 1), Err(Code::InvalidParameter));
         let mut named = op(
             DeviceKeyAction::Revoke { key_id: KEY.into() },

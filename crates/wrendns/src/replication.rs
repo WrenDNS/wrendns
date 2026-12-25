@@ -198,6 +198,10 @@ pub(crate) fn effective(file: &Config) -> Config {
             Ok(mut c) => {
                 // REQ: CLD-923 (T36.8a) - keys are no part of a pinned version: the ones of now
                 // apply, so a pin to an older version brings no revoked key back.
+                // A promoted primary has them in the version it inherited until it seeds its rows.
+                if let Some(m) = last_applied(file) {
+                    seed_node_managed(file, &m);
+                }
                 if let Some(keys) = crate::device_keys::keys_at(file) {
                     c.device_key = keys;
                 }
@@ -1458,6 +1462,20 @@ impl Primary {
         rollout::pinned_manifest(&self.cdir)
     }
 
+    /// REQ: CLD-923, CLU-013 (T36.8a, ADR-1179 point 5) - a pinned version's node-managed rows with the
+    /// device keys of now, so that a pin makes no revoked key valid again.
+    async fn with_keys_of_now(&mut self, pinned: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        if let Some(m) = &self.inherited {
+            // This node was promoted: its own rows start as those it inherited.
+            seed_node_managed(&self.sources.config.load_full(), m);
+        }
+        export_node_managed(&self.sources, &mut self.nm_cache).await;
+        match self.nm_cache.as_ref() {
+            Some((_, now, _)) => crate::device_keys::with_keys_of(pinned, now),
+            None => pinned,
+        }
+    }
+
     /// A filter whose blobs are all in the store, as paths in the store.
     fn store_paths(&self, f: &FilterRef) -> Option<Vec<(String, PathBuf)>> {
         let s = self.store.as_ref()?;
@@ -1637,16 +1655,10 @@ impl Primary {
             let b: Option<Vec<u8>> = kept
                 .and_then(|m| m.node_managed)
                 .and_then(|b| self.store.as_ref().and_then(|s| s.read(&b).ok()));
-            // REQ: CLD-923 (T36.8a) - a pinned version goes out with the device keys of now.
             let b = if self.emergency {
                 b
             } else {
-                export_node_managed(&self.sources, &mut self.nm_cache).await;
-                let now = self.nm_cache.as_ref().map(|(_, now, _)| now.as_slice());
-                match (b, now) {
-                    (Some(b), Some(now)) => Some(crate::device_keys::with_keys_of(&b, now)),
-                    (b, _) => b,
-                }
+                self.with_keys_of_now(b).await
             };
             let h = b.as_deref().map(hash).unwrap_or_default();
             (b, h)
@@ -2466,19 +2478,17 @@ impl Primary {
         g.filter_version = entry.filter.as_ref().map(|f| f.version);
         // REQ: CLU-013 (fork #200) — take the target version's node-managed rows, not the current
         // store's (or the previous pin's), so a promoted primary adopts the pinned version's rows.
-        if let Some(b) = &entry.node_managed {
-            let Ok(bytes) = store.read(b) else {
-                return Err((
+        let rows = match &entry.node_managed {
+            Some(b) => Some(store.read(b).map_err(|_| {
+                (
                     Code::VersionBlobsMissing,
-                    "the version's node-managed rows are missing".into(),
-                ));
-            };
-            g.node_managed_hash = hash(&bytes);
-            g.node_managed = Some(bytes);
-        } else {
-            g.node_managed = None;
-            g.node_managed_hash.clear();
-        }
+                    "the version's node-managed rows are missing".to_owned(),
+                )
+            })?),
+            None => None,
+        };
+        g.node_managed = self.with_keys_of_now(rows).await;
+        g.node_managed_hash = g.node_managed.as_deref().map(hash).unwrap_or_default();
         let pin = PinInfo {
             to,
             since_ms: now_ms(),
@@ -3332,6 +3342,7 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
     /// REQ: CLU-013 (fork #200) — pinning copies the target version's `node_managed` rows (or
     /// `None` when the target entry had none), never the current store's or the previous pin's.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one cluster, one pin after another
     async fn clu_013_pin_uses_target_versions_node_managed_rows() {
         let _turn = crate::secrets_api_tests::GATE.lock().await;
         let new = crate::secrets_api_tests::pair("1.1.0", "1.1.0").await;
@@ -3392,6 +3403,45 @@ content = {{ level = \"enhanced\", categories = [\"adult\"] }}
             panic!("expected Gather::Ready while pinned");
         };
         assert_eq!(g.node_managed_hash, v1_nm_hash);
+
+        // REQ: CLD-923 (ADR-1179 point 5) - a key made while pinned goes out with v1's rows, and
+        // one revoked since is not made valid again by a pin to a version that names it.
+        let key = |body: &str, ts: u64| {
+            let id = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+            state
+                .put_managed(crate::device_keys::KIND, id, body, None, None, ts, "t")
+                .unwrap();
+        };
+        let keys_in = |m: &ClusterManifest| -> Vec<String> {
+            let bytes = store.read(m.node_managed.as_ref().unwrap()).unwrap();
+            crate::node_managed::parse(&bytes)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.kind == crate::device_keys::KIND)
+                .map(|e| e.body.to_string())
+                .collect()
+        };
+        key(
+            r#"{"device":"dev_1","transport":"dot","value":"live","created":1}"#,
+            3,
+        );
+        assert!(p.pass(epoch).await);
+        let with_key = p.last.seq;
+        assert_eq!(names_in(&published()), vec!["lab-a".to_owned()]);
+        assert!(keys_in(&published())[0].contains("live"));
+        key(
+            r#"{"device":"dev_1","transport":"dot","created":1,"revoked":4}"#,
+            4,
+        );
+        pin_to(&mut p, epoch, with_key).await;
+        assert!(!keys_in(&published())[0].contains("live"));
+        state
+            .delete_managed(
+                crate::device_keys::KIND,
+                "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+                None,
+            )
+            .unwrap();
 
         // Re-pin while already pinned to v2: must switch to v2's rows, not keep the old pin's.
         pin_to(&mut p, epoch, v2).await;
