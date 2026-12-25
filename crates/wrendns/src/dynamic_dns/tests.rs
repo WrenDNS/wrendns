@@ -833,10 +833,8 @@ impl wrendns_filter::fetch::Resolve for Threads {
     > {
         let name = std::thread::current().name().unwrap_or("").to_owned();
         self.0.lock().unwrap().push(name);
-        let ip = host
-            .parse()
-            .map_err(|_| format!("{host} is not an address"));
-        Box::pin(async move { Ok(vec![ip?]) })
+        assert_eq!(host, "localhost", "nothing but the router is asked");
+        Box::pin(async { Ok(vec![std::net::Ipv4Addr::LOCALHOST.into()]) })
     }
 }
 
@@ -869,7 +867,7 @@ async fn dsc_915_the_wan_read_runs_on_its_own_thread_and_only_when_needed() {
         }
     });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://router.test:{}", l.local_addr().unwrap().port());
+    let url = format!("http://localhost:{}", l.local_addr().unwrap().port());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("key");
@@ -927,10 +925,10 @@ async fn dsc_915_the_wan_read_runs_on_its_own_thread_and_only_when_needed() {
         }
     };
     wait("the read arrives", &|| {
-        super::lock(&W.reads)
-            .get("gw")
-            .is_some_and(|(r, _)| r.is_ok())
+        super::lock(&W.reads).contains_key("gw")
     });
+    let first = super::lock(&W.reads)["gw"].0.clone();
+    assert_eq!(first, read(vec![link("wan1", Some(ONE), &[])]));
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
         *seen.lock().unwrap(),
