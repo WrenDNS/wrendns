@@ -3039,8 +3039,9 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 312 with API-909's /auth/link, /self and /clients/{id}/links with its link paths (T42.4).
     // 315 with API-903's /import/unbound, /import/unbound/plans/{id}/apply and
     // /import/unbound/plans/{id} (T40.10).
-    // 316 with OPS-908's /dhcp/v6/check (T52.5).
-    assert_eq!(paths.len(), 316);
+    // 316 with DNS-908's /edns-settings/default (T40.7).
+    // 317 with OPS-908's /dhcp/v6/check (T52.5).
+    assert_eq!(paths.len(), 317);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

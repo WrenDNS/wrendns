@@ -472,6 +472,17 @@ async fn root_copy_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::R
     }
 }
 
+/// REQ: DNS-908 (T40.7) — a new cookie secret every day (RFC 9018 §5). A cookie lives an hour, so
+/// keeping the secret before is enough.
+async fn cookie_secret_task(pipeline: Arc<Pipeline>, mut stop: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_hours(24)) => pipeline.edns.rotate(),
+            _ = stop.changed() => return,
+        }
+    }
+}
+
 fn spawn_health_checks(router: &Router) -> JoinHandle<()> {
     tokio::spawn(wrendns_upstream::active_health_checks(
         router.upstreams().to_vec(),
@@ -1132,6 +1143,7 @@ fn build_pipeline(
     p.set_dnssec(cfg);
     // REQ: OBS-019 (T11.4)
     p.set_upstream_check(cfg);
+    p.set_edns(cfg);
     p
 }
 
@@ -1940,6 +1952,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources.pipeline),
         http_stopped.clone(),
     ));
+    // REQ: DNS-908 (T40.7)
+    tokio::spawn(cookie_secret_task(
+        Arc::clone(&sources.pipeline),
+        http_stopped.clone(),
+    ));
     // REQ: FLT-010 (T7.10) — schedules: which are on, every 15 s.
     tokio::spawn(schedule_ticker(Arc::clone(&sources), http_stopped.clone()));
     // REQ: OBS-010 (T7.12)
@@ -2347,6 +2364,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dynamic_dns(cluster, current, new),
         crate::upgrade_gate::enforce_rpz(cluster, current, new),
         crate::upgrade_gate::enforce_local_root(cluster, current, new),
+        crate::upgrade_gate::enforce_edns_options(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
@@ -2465,6 +2483,7 @@ async fn reload(
     // REQ: API-016 (T23.7, ADR-922) — the router poll loop reads the new list at once.
     sources.routers_changed.notify_one();
     pipeline.set_upstream_check(&new);
+    pipeline.set_edns(&new);
     let stats = listeners.stats();
     sources.udp.store(Arc::new(stats.udp));
     sources.tcp.store(Arc::new(stats.tcp));
@@ -2961,7 +2980,7 @@ pub(crate) fn changed_paths(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use wrendns_net::{QueryHandler, RequestMeta, Response, Transport};
     use wrendns_proto::{EdnsOut, NameBuf, build_query, records, rtype};
 
@@ -3104,6 +3123,37 @@ mod tests {
             window_cancelled: false,
             after_close: None,
         }
+    }
+
+    /// DoT, DoH and plain TCP listeners on free ports of this host, answering from `cfg`; the two
+    /// encrypted ones have no certificate files. They run as long as the first value is kept.
+    pub(crate) async fn listeners_without_files(
+        cfg: &Config,
+    ) -> (impl Sized, [Listener; 3], [u16; 3]) {
+        let mut all = test_listeners();
+        all.handler = Arc::new(Handler(crate::pipeline::tests_support::pipeline_from(cfg)));
+        let on = |proto| Listener {
+            proto,
+            addr: "127.0.0.1:0".parse().unwrap(),
+            path: None,
+            tls: None,
+            proxy_protocol: false,
+            max_connections: None,
+            max_connections_per_address: None,
+            require_client_id: Some(false),
+        };
+        let wanted = [ListenProto::Dot, ListenProto::Doh, ListenProto::Tcp].map(on);
+        all.apply(&wanted).await.unwrap();
+        let port = |proto: ListenProto| {
+            let (_, s) = all.streams.iter().find(|(l, _)| l.proto == proto).unwrap();
+            match s {
+                Stream::Tcp(s, _) => s.local_addr().port(),
+                Stream::Doh(s, _) => s.local_addr().port(),
+                Stream::Doq(..) | Stream::Doh3(..) => unreachable!("neither is asked for"),
+            }
+        };
+        let ports = wanted.each_ref().map(|l| port(l.proto));
+        (all, wanted, ports)
     }
 
     fn dot_port(l: &Listeners) -> u16 {

@@ -5,13 +5,16 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test assertions
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
 use rustls::pki_types::pem::PemObject as _;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_rustls::client::TlsStream;
 use wrendns_net::HostedCert;
@@ -25,7 +28,7 @@ use wrendns_tunnel::tls::{CaKey, KeyType, PinSet};
 
 use super::binding::{BindingFile, CloudState, LinkBinding};
 use super::cluster_ops_tests::{
-    NodeHarness, fast_timeouts, recv_matching, start_primary, wait_until,
+    NodeHarness, fast_timeouts, join_member, recv_matching, start_primary, wait_until,
 };
 use super::hosted_cert::HostedFiles;
 use super::hosted_cert::tests::{Ca, SITE, ca, key_of};
@@ -157,7 +160,7 @@ async fn dial(conn: &mut BrokerConn, ca: &Ca, name: &str, port: u16) -> std::io:
         .await
 }
 
-fn leaf(tls: &Relayed) -> Vec<u8> {
+fn leaf<T>(tls: &TlsStream<T>) -> Vec<u8> {
     tls.get_ref().1.peer_certificates().unwrap()[0].to_vec()
 }
 
@@ -363,4 +366,263 @@ async fn cld_927_health_follows_the_clock_while_the_cloud_is_away() {
     assert_eq!(said(), None, "no link, nothing to renew");
     stop.send(true).ok();
     n.stop.send(true).ok();
+}
+
+/// A node that asks `broker`, checks chains against `authority`, puts them in `used` and lives by
+/// `clock`.
+fn start_node(
+    n: &NodeHarness,
+    broker: &FakeBroker,
+    authority: &Ca,
+    used: Arc<HostedCert>,
+    clock: Arc<ManualClock>,
+) -> watch::Sender<bool> {
+    let (stop, stop_rx) = watch::channel(false);
+    let opts = RuntimeOptions {
+        connect_override: Some(broker.addr.to_string()),
+        table_override: Some(AddressTable::for_tests(vec![])),
+        timeouts: Some(fast_timeouts()),
+        clock: Some(clock),
+        hook_tick: Some(Duration::from_millis(50)),
+        hosted: Some(HostedFiles::with_roots(
+            n.dir.path(),
+            used,
+            authority.roots(),
+        )),
+        ..RuntimeOptions::default()
+    };
+    let cfg = n.src.config.load_full();
+    let started = (n.src.cloud).start_with_options(&n.src, &cfg, opts, stop_rx);
+    assert!(started.unwrap());
+    stop
+}
+
+/// What a phone at home believes the time is, when it checks a certificate.
+#[derive(Debug)]
+struct PhoneTime(u64);
+
+impl rustls::time_provider::TimeProvider for PhoneTime {
+    fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+        let at = Duration::from_secs(self.0);
+        Some(rustls::pki_types::UnixTime::since_unix_epoch(at))
+    }
+}
+
+/// A phone at home that trusts `ca` alone opens `name` at the node's own listener on `port`.
+async fn dial_home(
+    ca: &Ca,
+    name: &str,
+    port: u16,
+    alpn: &[u8],
+    now: u64,
+) -> std::io::Result<TlsStream<TcpStream>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut cfg = rustls::ClientConfig::builder_with_details(provider, Arc::new(PhoneTime(now)))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(ca.roots())
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![alpn.to_vec()];
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await?;
+    let name = ServerName::try_from(name.to_owned()).unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        .connect(name, tcp)
+        .await
+}
+
+/// The question for `nas.home.test`, whose address the node has.
+fn nas_query() -> Vec<u8> {
+    let mut q = [0u8; 512];
+    let name = NameBuf::from_presentation("nas.home.test").unwrap();
+    let edns = Some(EdnsOut::new(1232));
+    let len = build_query(&mut q, 0x4242, &name, rtype::A, 1, true, edns).unwrap();
+    q[..len].to_vec()
+}
+
+/// Asks for it over a stream of DNS messages, encrypted or not, and checks the address.
+async fn resolves<T: AsyncRead + AsyncWrite + Unpin>(io: &mut T) {
+    let q = nas_query();
+    let mut msg = u16::try_from(q.len()).unwrap().to_be_bytes().to_vec();
+    msg.extend_from_slice(&q);
+    let asked = async {
+        io.write_all(&msg).await?;
+        io.flush().await?;
+        let mut answer = vec![0u8; usize::from(io.read_u16().await?)];
+        io.read_exact(&mut answer).await?;
+        std::io::Result::Ok(answer)
+    };
+    let answer = tokio::time::timeout(Duration::from_secs(5), asked).await;
+    let answer = answer.expect("an answer in time").unwrap();
+    assert_eq!(answer[..2], [0x42, 0x42]);
+    assert!(holds(&answer, &[192, 0, 2, 7]), "the address");
+}
+
+/// The same over DoH.
+async fn resolves_doh(tls: &mut TlsStream<TcpStream>) {
+    let q = nas_query();
+    let head = format!(
+        "POST /dns-query HTTP/1.1\r\nHost: {SITE}\r\nContent-Type: application/dns-message\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        q.len()
+    );
+    tls.write_all(head.as_bytes()).await.unwrap();
+    tls.write_all(&q).await.unwrap();
+    tls.flush().await.unwrap();
+    let mut all = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), tls.read_to_end(&mut all)).await;
+    read.expect("an answer in time").ok();
+    assert!(all.starts_with(b"HTTP/1.1 200"));
+    assert!(holds(&all, &[192, 0, 2, 7]), "the address");
+}
+
+// AC 1 and 5: the listeners at home take the certificate that came through the broker, on the sockets
+// that waited for it. Then the cloud goes away for good: the reasons come at their times, and the node
+// answers all the time, also after the certificate's end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::await_holding_lock)] // the lock only keeps the tests off the one certificate
+async fn cld_927_the_listeners_at_home_answer_from_the_first_certificate_to_past_its_end() {
+    let _one = crate::gate_host::isolate();
+    let shared = super::hosted_cert::shared();
+    shared.clear();
+    let (n, _) = start_primary("pi-a").await;
+    let now = crate::pipeline::unix_now();
+    let broker_ca = Arc::new(TestCa::new(KeyType::Ed25519));
+    let bo = BrokerOpts::new(broker_ca.clone(), broker_ca.clone(), "tunnel.wrendns.net");
+    let mut broker = FakeBroker::start(bo).await;
+    enrol(&n, &broker_ca, now);
+    let authority = ca();
+
+    let records = "[[record]]\nname = \"nas.home.test\"\ntype = \"A\"\nvalue = \"192.0.2.7\"\n";
+    let cfg = wrendns_config::Loader::new()
+        .toml_str("t.toml", records)
+        .env(Vec::<(String, String)>::new())
+        .load()
+        .unwrap()
+        .config;
+    let (_listeners, wanted, [dot, doh, plain]) =
+        crate::server::tests::listeners_without_files(&cfg).await;
+    let clock = ManualClock::new(now);
+    let stop = start_node(&n, &broker, &authority, shared.clone(), clock.clone());
+    let (conn, mut ctrl) = accept(&mut broker, &[HOSTED_CERTS_V1], now).await;
+    let ask = next_ask(&mut ctrl, now).await;
+    assert!(super::hosted_cert::waits(&wanted[0]) && super::hosted_cert::waits(&wanted[1]));
+    assert!(dial_home(&authority, SITE, dot, b"dot", now).await.is_err());
+
+    let sent = issue(&authority, &ask, now, 0);
+    ctrl.send(&frame(Body::CertChain(sent.clone()))).await;
+    wait_until("the certificate", Duration::from_secs(5), || {
+        shared.is_loaded()
+    })
+    .await;
+    let below = format!("abcdefghijklmnopqrstuvwxy2.{SITE}");
+    for name in [SITE, below.as_str()] {
+        let mut tls = dial_home(&authority, name, dot, b"dot", now).await.unwrap();
+        assert_eq!(leaf(&tls), sent.certificate_chain[0]);
+        resolves(&mut tls).await;
+        let mut tls = (dial_home(&authority, name, doh, b"http/1.1", now).await).unwrap();
+        assert_eq!(leaf(&tls), sent.certificate_chain[0]);
+        resolves_doh(&mut tls).await;
+    }
+
+    // The cloud is gone from here on.
+    drop((conn, ctrl, broker));
+    let asking = Arc::new(AtomicU64::new(0));
+    let (done, over) = watch::channel(false);
+    // Two connections ask without a pause until the end: a phone's from before, and a plain one.
+    let mut phone = dial_home(&authority, SITE, dot, b"dot", now).await.unwrap();
+    let mut old = TcpStream::connect(("127.0.0.1", plain)).await.unwrap();
+    let (count, stop_asking) = (asking.clone(), over.clone());
+    let asker = tokio::spawn(async move {
+        while !*stop_asking.borrow() {
+            resolves(&mut phone).await;
+            resolves(&mut old).await;
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let said = || n.src.cloud.hosted_health(n.dir.path()).map(|r| r.code);
+    // 60 days are left at the start: the renewal is due after 30, late after 31, and severe from 53 on.
+    let mut at = 0;
+    for (day, code) in [
+        (29, None),
+        (32, Some("hosted_certificate_overdue")),
+        (54, Some("hosted_certificate_expiring")),
+        (61, Some("hosted_certificate_expiring")),
+        (400, Some("hosted_certificate_expiring")),
+    ] {
+        clock.advance((day - at) * DAY);
+        at = day;
+        // Some ticks of the loop that asks for a renewal, and answers on both connections meanwhile.
+        let before = asking.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_until("answers", Duration::from_secs(5), || {
+            asking.load(Ordering::SeqCst) > before + 1
+        })
+        .await;
+        assert_eq!(said().as_deref(), code, "day {day}");
+        // A new connection gets the certificate too. A phone refuses it after its end, as the reason
+        // says, and one that does not look at the date is answered.
+        let checked = dial_home(&authority, SITE, dot, b"dot", now + day * DAY).await;
+        assert_eq!(checked.is_ok(), day < 60, "day {day}");
+        let mut new = dial_home(&authority, SITE, dot, b"dot", now).await.unwrap();
+        assert_eq!(leaf(&new), sent.certificate_chain[0]);
+        resolves(&mut new).await;
+    }
+    done.send(true).unwrap();
+    asker.await.expect("no query was lost");
+    shared.clear();
+    stop.send(true).ok();
+    n.stop.send(true).ok();
+}
+
+// AC 6: three members of one cluster ask through the broker, each with a key of its own, and each
+// serves its own certificate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_926_three_members_each_get_their_own_through_the_broker() {
+    let (a, url) = start_primary("pi-a").await;
+    let b = join_member(&a, &url, "pi-b", false, false).await;
+    let c = join_member(&a, &url, "pi-c", false, false).await;
+    let now = crate::pipeline::unix_now();
+    let broker_ca = Arc::new(TestCa::new(KeyType::Ed25519));
+    let bo = BrokerOpts::new(broker_ca.clone(), broker_ca.clone(), "tunnel.wrendns.net");
+    let mut broker = FakeBroker::start(bo).await;
+    let authority = ca();
+
+    let mut up = Vec::new();
+    for n in [&a, &b, &c] {
+        let ids = enrol(n, &broker_ca, now);
+        let used = Arc::new(HostedCert::default());
+        let clock = ManualClock::new(now);
+        let stop = start_node(n, &broker, &authority, used.clone(), clock);
+        let (conn, mut ctrl) = accept(&mut broker, &[HOSTED_CERTS_V1], now).await;
+        assert_eq!(conn.info.ids.as_ref(), Some(&ids));
+        let ask = next_ask(&mut ctrl, now).await;
+        up.push((conn, ctrl, ask, used, stop));
+    }
+    let keys: BTreeSet<Vec<u8>> = (up.iter())
+        .map(|(_, _, ask, ..)| rcgen::PublicKeyData::der_bytes(&key_of(&ask.csr)).to_vec())
+        .collect();
+    assert_eq!(keys.len(), 3, "each has a key of its own");
+
+    let mut leaves = BTreeSet::new();
+    for (conn, ctrl, ask, used, _) in &mut up {
+        assert!(
+            !used.is_loaded(),
+            "another member's answer gives it nothing"
+        );
+        let sent = issue(&authority, ask, now, 0);
+        ctrl.send(&frame(Body::CertChain(sent.clone()))).await;
+        wait_until("the certificate", Duration::from_secs(5), || {
+            used.is_loaded()
+        })
+        .await;
+        let mut tls = dial(conn, &authority, SITE, 853).await.unwrap();
+        assert_eq!(leaf(&tls), sent.certificate_chain[0]);
+        dot_query(&mut tls).await;
+        leaves.insert(leaf(&tls));
+    }
+    assert_eq!(leaves.len(), 3);
+    for ((.., stop), n) in up.iter().zip([&a, &b, &c]) {
+        stop.send(true).ok();
+        n.stop.send(true).ok();
+    }
 }
