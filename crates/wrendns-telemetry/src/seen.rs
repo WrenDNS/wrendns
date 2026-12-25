@@ -265,6 +265,7 @@ mod tests {
             ts_us: ms * 1_000,
             client_ip: ip(14),
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype: 1,
             qclass: 1,

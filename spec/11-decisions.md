@@ -8716,6 +8716,21 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
 **Consequences.** A node of a cluster that gives cookies has a secrets store even if it stored none before. The secret takes one of the 128 places; when the store is full each node uses its own. A member that is taken over can make cookies for the whole cluster until the next change, which lets a spoofer skip a check that refuses nobody.
 
+## ADR-1205 — A telemetry event carries the number of the configuration that answered it (Proposed 2026-12-25; OBS-903, OBS-018, DSC-919, OBS-002, NFR-001)
+
+**Context.** An event names its device by the device's place in the configuration (`client_ref`), and its readers looked the place up in the list of now. An event can outlive its configuration: it waits in the ring for some milliseconds, and a query that waits for an upstream is recorded seconds later with the place it began with. After a reload that adds, removes or moves a device, such an event was read as another device's. In that short window a query of a device left out of the log could be logged, a device could get another's "last seen", and a trial list could be judged for the wrong device.
+
+**Decision.**
+1. **Each policy swap gives the configuration a number,** and every event carries that of the policy that answered it. The number goes into the free bits of the record's client field (a place needs 17 of 32), so the record keeps its length.
+2. **Readers keep the tables of the last four configurations by number** (`wrendns_telemetry::numbered::Numbered`) and read a place in the event's own. The table of a new number is put there before the swap, so no event can come before it.
+3. **An event that finds no table is let go,** and is kept out of the log once any device was ever left out of it: it may have been that one.
+4. **Log exclusions by device follow the device:** one that is left out now is left out in the events of the configurations before too; one that no longer is stays out in the events of the time when it was.
+5. **"Last seen"** counts an event of before for a device that is still configured with the same matchers. **A trial list** judges only events of the configuration whose masks it has: the few others of a reload are not counted in the trial.
+
+**Alternatives rejected.** Letting go every event around a reload, by its time: it loses good events, and each reader needs its own copy of the rule. The device's ID in the event: a longer record for every query. Draining the ring before the swap: a query that waits for an upstream is not in it.
+
+**Consequences.** The place in a stored query-log row stays a plain number of an unknown configuration; nothing reads it (the replay after a restart passes it on, and the analytics use the address). **Not covered:** the group's place in an event has the same weakness. The per-group analytics and the stored rows read it with the group list of now, so a reload that moves groups can count such an event for another group.
+
 ## ADR-1185 — The web UI's names: a second certificate with two plain names, a neutral label for each node, and the UI on port 443 at home behind the DoH listener (Proposed 2026-12-25; amends ADR-1050 points 1 and 2, ADR-1051 point 1 and ADR-1117 point 61; CLD-930, CLD-931, CLD-903, CLU-004; T36.7)
 
 **Context.** `https://<slug>.<suffix>` is meant to open the node's web UI with the same address at home and away. Away, the relay carries it already, and the browser warns, because the node has no certificate for the name. At home nothing answers the name, so a browser goes out to the edge and back. ADR-1180 left these names for a certificate of their own. Three things in the older text do not hold:

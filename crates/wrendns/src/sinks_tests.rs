@@ -919,6 +919,7 @@ fn test_query_event(ip: [u8; 4], status: Status) -> QueryEvent {
         ts_us: 1_797_940_800_000_000,
         client_ip: std::net::Ipv4Addr::from(ip).to_ipv6_mapped().octets(),
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,
