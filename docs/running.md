@@ -977,6 +977,7 @@ Over the API, `POST /api/v1/clients/{id}/keys` with `{"transport": "doh"}` or `{
 - Only an admin can do this. An agent can list the keys and send `"dryRun": true` for a plan. The audit log has `device_key.create`, `device_key.rotate` and `device_key.revoke`, with the key ID.
 - In a cluster, the first key waits until every node runs a version that knows device keys.
 - A key belongs to the device: a new name keeps it, and removing the device ends it, also when you add the device again. A device that is only missing for a while, because an entry has an error, gets its key back when you repair it. A backup holds the DoT labels and the hashes, so restoring an old backup brings back keys that were revoked after it was made: revoke them again.
+- **With WrenDNS Cloud linked**, the primary tells the cloud the DoT labels and their key IDs, and which of them are revoked, so that the cloud passes a known device on to your node and refuses the rest. It never tells a DoH key, a device's name or an address. **Settings → WrenDNS Cloud** shows under **Device keys** whether the cloud has the current ones. If the cloud still has a key as revoked that your node accepts, for example after you restored a backup, the device's **Keys** panel says so: revoke it there too.
 
 ## Encrypted upstreams
 ```toml
