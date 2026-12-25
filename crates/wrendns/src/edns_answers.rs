@@ -28,15 +28,14 @@ pub(crate) const ROOM: usize = 28 + 6 + 4 + RESPONSE_BLOCK;
 #[derive(Debug)]
 pub(crate) struct EdnsAnswers {
     on: AtomicU8,
-    secrets: ArcSwap<([u8; 16], Secrets)>,
+    secrets: ArcSwap<Secrets>,
 }
 
 impl Default for EdnsAnswers {
     fn default() -> Self {
-        let key: [u8; 16] = rand::random();
         Self {
             on: AtomicU8::new(0),
-            secrets: ArcSwap::from_pointee((key, Secrets::new(key, None))),
+            secrets: ArcSwap::from_pointee(Secrets::new(rand::random(), None)),
         }
     }
 }
@@ -58,10 +57,8 @@ impl EdnsAnswers {
 
     /// A new cookie secret; the one before it is accepted until the next rotation.
     pub(crate) fn rotate(&self) {
-        let key: [u8; 16] = rand::random();
-        let before = self.secrets.load().0;
-        self.secrets
-            .store(std::sync::Arc::new((key, Secrets::new(key, Some(before)))));
+        let next = self.secrets.load().rotated(rand::random());
+        self.secrets.store(std::sync::Arc::new(next));
     }
 
     /// Adds what `req` asked for to its answer in `out[..len]`; the new length.
@@ -95,14 +92,14 @@ impl EdnsAnswers {
             let secrets = self.secrets.load();
             let ip = meta.peer.ip();
             match (
-                secrets.1.check(value, ip, now),
+                secrets.check(value, ip, now),
                 value.first_chunk::<CLIENT_LEN>(),
             ) {
                 (Cookie::Malformed, _) | (_, None) => {
                     return error_from_raw(req, rcode::FORMERR, out).unwrap_or(len);
                 }
                 (_, Some(client)) => {
-                    let c = secrets.1.make(*client, ip, now);
+                    let c = secrets.make(*client, ip, now);
                     len = add_option(out, len, opt::COOKIE, &c).unwrap_or(len);
                 }
             }
@@ -197,13 +194,13 @@ mod tests {
         let first = answer(&e, &query(opt::COOKIE, &[9; 8]), Transport::Udp, 1);
         let c = option(&first, opt::COOKIE).unwrap();
         assert_eq!((c.len(), &c[..8]), (24, &[9u8; 8][..]));
-        assert_eq!(e.secrets.load().1.check(&c, ip, NOW), Cookie::Valid);
+        assert_eq!(e.secrets.load().check(&c, ip, NOW), Cookie::Valid);
         // Another node's cookie.
         let other = on(true, false, false);
         let r = answer(&other, &query(opt::COOKIE, &c), Transport::Tcp, 1);
         let fresh = option(&r, opt::COOKIE).unwrap();
         assert_ne!(fresh, c);
-        assert_eq!(other.secrets.load().1.check(&fresh, ip, NOW), Cookie::Valid);
+        assert_eq!(other.secrets.load().check(&fresh, ip, NOW), Cookie::Valid);
         assert_eq!(r[3] & 0xF, 0, "answered, not refused");
         let r = answer(&e, &query(opt::COOKIE, &[9; 5]), Transport::Udp, 1);
         assert_eq!(u16::from(r[3] & 0xF), rcode::FORMERR);
@@ -237,11 +234,11 @@ mod tests {
     fn dns_908_a_rotation_keeps_one_secret() {
         let e = on(true, false, false);
         let ip = meta(Transport::Udp).peer.ip();
-        let c = e.secrets.load().1.make([1; 8], ip, NOW);
+        let c = e.secrets.load().make([1; 8], ip, NOW);
         e.rotate();
-        assert_eq!(e.secrets.load().1.check(&c, ip, NOW), Cookie::Valid);
+        assert_eq!(e.secrets.load().check(&c, ip, NOW), Cookie::Valid);
         e.rotate();
-        assert_eq!(e.secrets.load().1.check(&c, ip, NOW), Cookie::Invalid);
+        assert_eq!(e.secrets.load().check(&c, ip, NOW), Cookie::Invalid);
     }
 
     /// REQ: DNS-908 — a cookie never makes a UDP answer larger than the client takes.

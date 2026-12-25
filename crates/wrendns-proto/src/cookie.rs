@@ -45,6 +45,12 @@ impl Secrets {
         Self { current, previous }
     }
 
+    /// `current` in place of the secret in use, which is accepted until the next rotation.
+    #[must_use]
+    pub const fn rotated(&self, current: [u8; 16]) -> Self {
+        Self::new(current, Some(self.current))
+    }
+
     /// Judges the option `value` of a query from `ip` at `now` (Unix seconds, low 32 bits).
     #[must_use]
     pub fn check(&self, value: &[u8], ip: IpAddr, now: u32) -> Cookie {
