@@ -29,12 +29,18 @@ fn own() -> Own {
     crate::discovery::runtime::own_of(None, &Config::default())
 }
 
-/// A socket on the loopback address: IPv6, or IPv4 on a host without IPv6 (the listener's behaviour
-/// is the same; the node itself always listens on IPv6, `ops_908_the_node_listens_on_port_547`).
+/// A socket on the loopback address: IPv6, or IPv4 on a host without IPv6, so the tests run
+/// everywhere (the node itself always listens on IPv6, `ops_908_the_node_listens_on_port_547`). In CI
+/// a missing IPv6 is a failure: the real path must be the one that is tested there.
 fn loopback() -> UdpSocket {
-    UdpSocket::bind("[::1]:0")
-        .or_else(|_| UdpSocket::bind("127.0.0.1:0"))
-        .unwrap()
+    UdpSocket::bind("[::1]:0").unwrap_or_else(|e| {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI must run the DHCPv6 tests over IPv6: {e}"
+        );
+        eprintln!("no IPv6 on this host ({e}): the DHCPv6 tests use the IPv4 loopback");
+        UdpSocket::bind("127.0.0.1:0").unwrap()
+    })
 }
 
 /// A free port on the loopback address.
