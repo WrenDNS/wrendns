@@ -10,6 +10,8 @@ const T: u64 = 1_800_000_000;
 struct Node {
     _dir: tempfile::TempDir,
     cfg: Config,
+    count: Count,
+    up: u64,
 }
 
 /// A node that serves its API with a certificate it made.
@@ -21,7 +23,12 @@ fn node() -> Node {
     );
     let l = wrendns_config::Loader::new().toml_str("t.toml", &toml);
     let cfg = l.env(Vec::<(String, String)>::new()).load().unwrap().config;
-    let n = Node { _dir: dir, cfg };
+    let n = Node {
+        _dir: dir,
+        cfg,
+        count: Count::default(),
+        up: 0,
+    };
     n.start();
     n
 }
@@ -57,8 +64,29 @@ impl Node {
         });
         pin_of_pair(&pair)
     }
+    /// One look, `after` seconds after the last one, with the wall clock at `now`.
+    fn look(&mut self, published: Option<&[String]>, now: u64, after: u64) -> io::Result<bool> {
+        self.up += after;
+        pass(&self.cfg, published, now, &mut self.count, self.up)
+    }
+    /// The node runs for `secs`, with a look every 5 minutes; whether a key was changed.
+    fn runs(&mut self, published: Option<&[String]>, now: u64, secs: u64) -> bool {
+        assert_eq!(secs % LOOK_MAX, 0);
+        (1..=secs / LOOK_MAX).any(|i| self.look(published, now + i * LOOK_MAX, LOOK_MAX).unwrap())
+    }
+    /// The process starts again: what was only in memory is gone, and its clock is at 0.
+    fn restarts(&mut self) {
+        (self.count, self.up) = (Count::default(), 0);
+        self.start();
+    }
+    fn served_from(&self, now: u64) -> Option<String> {
+        status(&self.cfg, "n".into(), now)
+            .unwrap()
+            .next?
+            .served_from
+    }
     fn warned(&self) -> Option<String> {
-        status(&self.cfg, "n".into())
+        status(&self.cfg, "n".into(), T)
             .unwrap()
             .unannounced
             .map(|u| u.pin)
@@ -105,36 +133,34 @@ fn api_908_pins_a_crash_at_the_first_key_is_made_good() {
     }
 }
 
-// REQ: API-908 (AC 9) - a next pin is told at once and served 30 days after linked computers could read it, not a
-// second sooner, and not by the time it was made.
+const DAY: u64 = 86_400;
+
+// REQ: API-908 (AC 9) - a next pin is told at once and served when linked computers could read it for 30 days, not a
+// look sooner, and not by the time it was made.
 #[test]
 fn api_908_pins_next_key_is_served_after_30_days() {
-    let n = node();
+    let mut n = node();
     let old = n.served();
     let next = make_next(&n.cfg, T).unwrap();
     assert_eq!(told(&n.cfg), [old.clone(), next.clone()]);
     assert_eq!(make_next(&n.cfg, T).unwrap_err().code, Code::Conflict);
     let (without, with) = ([old.clone()], [old.clone(), next.clone()]);
-    // Nobody could read it for a year: no time has run.
-    let year = T + 365 * 86_400;
-    assert!(!pass(&n.cfg, Some(&without), year).unwrap());
-    assert!(
-        status(&n.cfg, "n".into())
-            .unwrap()
-            .next
-            .unwrap()
-            .served_from
-            .is_none()
-    );
-    assert!(!pass(&n.cfg, Some(&with), year).unwrap());
-    // It was gone from the answers in between: the 30 days begin again.
-    assert!(!pass(&n.cfg, Some(&without), year + 20 * 86_400).unwrap());
-    let from = year + 21 * 86_400;
-    assert!(!pass(&n.cfg, Some(&with), from).unwrap());
-    assert!(!pass(&n.cfg, Some(&with), from + ANNOUNCE_SECS - 1).unwrap());
+    // Nobody could read it for 31 days: no time has run.
+    assert!(!n.runs(Some(&without), T, 31 * DAY));
+    assert_eq!(n.served_from(T), None);
+    // It was gone from the answers after 20 days: the 30 days begin again.
+    assert!(!n.look(Some(&with), T, 0).unwrap());
+    assert!(!n.runs(Some(&with), T, 20 * DAY));
+    let at = |t: u64| Some(wrendns_api::time::format_us(t * 1_000_000));
+    assert_eq!(n.served_from(T), at(T + 10 * DAY), "by what is left");
+    assert!(!n.look(Some(&without), T, 60).unwrap());
+    assert!(!n.look(Some(&with), T, 60).unwrap());
+    assert_eq!(n.served_from(T), at(T + 30 * DAY));
+    assert!(!n.runs(Some(&with), T, 30 * DAY - LOOK_MAX));
+    assert!(!n.look(Some(&with), T, LOOK_MAX - 1).unwrap());
     assert_eq!(n.served(), old);
     let store = n.start().store;
-    assert!(pass(&n.cfg, Some(&with), from + ANNOUNCE_SECS).unwrap());
+    assert!(n.look(Some(&with), T, 1).unwrap());
     assert_eq!(
         (n.served(), told(&n.cfg)),
         (next.clone(), vec![next.clone()])
@@ -145,35 +171,78 @@ fn api_908_pins_next_key_is_served_after_30_days() {
     );
     assert!(!next_key(&n.cfg).exists());
     // That change is no warning, and a restart keeps the new key.
-    assert!(!pass(&n.cfg, Some(&with), from + ANNOUNCE_SECS + 60).unwrap());
+    assert!(!n.look(Some(&with), T, 60).unwrap());
     n.start();
     assert_eq!((n.served(), n.warned()), (next, None));
+}
+
+// REQ: API-908 (AC 9, ADR-1224 point 3) - the clock of the machine decides nothing: neither a jump of a year forward,
+// as when a machine without a battery clock is told the time, nor one back.
+#[test]
+fn api_908_pins_a_clock_that_is_set_changes_nothing() {
+    let mut n = node();
+    make_next(&n.cfg, T).unwrap();
+    let year = 365 * DAY;
+    assert!(!n.look(None, T, 60).unwrap());
+    assert!(!n.look(None, T + year, 60).unwrap(), "forward");
+    assert!(!n.look(None, T - year, 60).unwrap(), "back");
+    assert_eq!(n.count.secs, 120, "what really passed");
+    assert!(!n.runs(None, T + year, 30 * DAY - LOOK_MAX));
+    assert!(n.look(None, T - year, LOOK_MAX).unwrap(), "and no longer");
+}
+
+// REQ: API-908 (AC 9, ADR-1224 point 3) - days on which the node was off or did not look are not days of being readable. A
+// restart goes on from what was written down, which is once an hour.
+#[test]
+fn api_908_pins_a_gap_is_not_counted() {
+    let mut n = node();
+    make_next(&n.cfg, T).unwrap();
+    assert!(!n.look(None, T, 0).unwrap());
+    assert!(!n.runs(None, T, 10 * DAY + 2 * LOOK_MAX));
+    n.restarts();
+    let back = T + 50 * DAY;
+    assert!(!n.look(None, back, 60).unwrap());
+    assert_eq!(n.count.secs, 10 * DAY, "off for 40 days");
+    assert!(!n.look(None, back, 40 * DAY).unwrap());
+    assert_eq!(n.count.secs, 10 * DAY + LOOK_MAX, "it did not look");
+    // Written once an hour, and not at every look.
+    assert_eq!(read(&n.cfg).unwrap().next.unwrap().read_secs, 10 * DAY);
+    assert!(!n.runs(None, back, 3_300 - LOOK_MAX));
+    assert_eq!(read(&n.cfg).unwrap().next.unwrap().read_secs, 10 * DAY);
+    assert!(!n.look(None, back, LOOK_MAX).unwrap());
+    assert_eq!(
+        read(&n.cfg).unwrap().next.unwrap().read_secs,
+        10 * DAY + 3_600
+    );
+    assert!(!n.runs(None, back, 20 * DAY - 3_600 - LOOK_MAX));
+    assert!(n.look(None, back, LOOK_MAX).unwrap());
 }
 
 // REQ: API-908 (AC 9) - a crash after the key was put in place: the certificate is made from it, and the change is done.
 #[test]
 fn api_908_pins_a_crash_between_the_files_loses_nothing() {
-    let n = node();
+    let mut n = node();
     let next = make_next(&n.cfg, T).unwrap();
-    pass(&n.cfg, None, T).unwrap();
+    n.look(None, T, 60).unwrap();
     fs::copy(next_key(&n.cfg), n.files().1).unwrap();
     n.start();
     assert_eq!(n.served(), next);
-    assert!(!pass(&n.cfg, None, T + ANNOUNCE_SECS).unwrap());
+    assert!(!n.look(None, T + ANNOUNCE_SECS, 60).unwrap());
     assert_eq!((told(&n.cfg), n.warned()), (vec![next], None));
-    assert!(status(&n.cfg, "n".into()).unwrap().next.is_none());
+    assert!(status(&n.cfg, "n".into(), T).unwrap().next.is_none());
 }
 
 // REQ: API-908 (AC 9) - a key file that is not the announced one is never served.
 #[test]
 fn api_908_pins_only_the_announced_key_is_served() {
-    let n = node();
+    let mut n = node();
     let old = n.served();
     make_next(&n.cfg, T).unwrap();
-    pass(&n.cfg, None, T).unwrap();
+    n.look(None, T, 60).unwrap();
     let other = rcgen::KeyPair::generate().unwrap();
     fs::write(next_key(&n.cfg), other.serialize_pem()).unwrap();
-    assert!(pass(&n.cfg, None, T + ANNOUNCE_SECS).is_err());
+    assert!(!n.runs(None, T, ANNOUNCE_SECS - LOOK_MAX));
+    assert!(n.look(None, T, LOOK_MAX).is_err());
     assert_eq!(n.served(), old);
     assert_eq!(drop_next(&n.cfg).unwrap().len(), "sha256/".len() + 44);
     assert_eq!(told(&n.cfg), [old]);
@@ -184,28 +253,28 @@ fn api_908_pins_only_the_announced_key_is_served() {
 #[test]
 fn api_908_pins_an_unannounced_key_warns() {
     let mut n = node();
-    pass(&n.cfg, None, T).unwrap();
+    n.look(None, T, 60).unwrap();
     let own = n.install_own();
     assert_eq!(n.warned(), None);
-    pass(&n.cfg, None, T + 60).unwrap();
+    n.look(None, T + 60, 60).unwrap();
     assert_eq!((n.warned(), told(&n.cfg)), (Some(own.clone()), Vec::new()));
     // Announcing it now does not take back what happened.
     announce(&n.cfg, std::slice::from_ref(&own), T + 90).unwrap();
-    pass(&n.cfg, None, T + 120).unwrap();
+    n.look(None, T + 120, 60).unwrap();
     assert_eq!(n.warned(), Some(own));
     dismiss(&n.cfg).unwrap();
-    pass(&n.cfg, None, T + 180).unwrap();
+    n.look(None, T + 180, 60).unwrap();
     assert_eq!(n.warned(), None, "seen once");
     assert_eq!(dismiss(&n.cfg).unwrap_err().status, 404);
 
     let mut n = node();
-    pass(&n.cfg, None, T).unwrap();
+    n.look(None, T, 60).unwrap();
     let before = n.cfg.clone();
     n.install_own();
-    pass(&n.cfg, None, T + 60).unwrap();
+    n.look(None, T + 60, 60).unwrap();
     assert!(n.warned().is_some());
     n.cfg = before;
-    pass(&n.cfg, None, T + 120).unwrap();
+    n.look(None, T + 120, 60).unwrap();
     assert_eq!(n.warned(), None, "the earlier certificate is back");
 }
 
@@ -213,7 +282,7 @@ fn api_908_pins_an_unannounced_key_warns() {
 #[test]
 fn api_908_pins_an_announced_key_is_followed() {
     let mut n = node();
-    pass(&n.cfg, None, T).unwrap();
+    n.look(None, T, 60).unwrap();
     let old = n.served();
     let own = n.install_own();
     let pem = fs::read_to_string(dir(&n.cfg).join("own.pem")).unwrap();
@@ -228,7 +297,7 @@ fn api_908_pins_an_announced_key_is_followed() {
     );
     assert_eq!(told(&n.cfg), [old, own.clone()]);
     n.cfg.api.tls = mine;
-    pass(&n.cfg, None, T + ANNOUNCE_SECS).unwrap();
+    n.look(None, T + ANNOUNCE_SECS, 60).unwrap();
     assert_eq!((n.warned(), told(&n.cfg)), (None, vec![own]));
     assert_eq!(
         make_next(&n.cfg, T).unwrap_err().code,
@@ -240,7 +309,7 @@ fn api_908_pins_an_announced_key_is_followed() {
 // REQ: API-908 (AC 9) - what may be announced: two pins or certificates; one that stays keeps its date.
 #[test]
 fn api_908_pins_announcements_are_checked() {
-    let n = node();
+    let mut n = node();
     let pin = |b: u8| format!("sha256/{}", STANDARD.encode([b; 32]));
     announce(&n.cfg, &[pin(1)], T).unwrap();
     announce(&n.cfg, &[pin(2), pin(1), pin(1)][..2], T + 9).unwrap();
@@ -259,5 +328,5 @@ fn api_908_pins_announcements_are_checked() {
     assert_eq!(read(&n.cfg).unwrap().announced.len(), 2, "nothing changed");
     // A file that does not read is no empty one: nothing is made or dropped on its word.
     fs::write(dir(&n.cfg).join("pins.json"), "{").unwrap();
-    assert!(make_next(&n.cfg, T).is_err() && pass(&n.cfg, None, T).is_err());
+    assert!(make_next(&n.cfg, T).is_err() && n.look(None, T, 60).is_err());
 }

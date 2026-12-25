@@ -8731,14 +8731,17 @@ export interface components {
         ApiKeyAnnounced: {
             announcedAt: string;
             pin: string;
-            /** @description 30 days later: a certificate with this key can be installed. */
+            /** @description 30 days later by this node's clock: a certificate with this key can be installed. */
             readyAt: string;
         };
         /** @description The key that this node serves next. */
         ApiKeyNext: {
             madeAt: string;
             pin: string;
-            /** @description When the node serves it: 30 days after linked computers could read it. Null until they can. */
+            /**
+             * @description When the node serves it, as an estimate: when linked computers could read it for 30 days in which this
+             *     node was running. Null while they can't.
+             */
             servedFrom?: string | null;
         };
         /** @description A key in use that linked computers were never told of. */

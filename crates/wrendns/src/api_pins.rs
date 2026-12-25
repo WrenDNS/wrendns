@@ -26,8 +26,12 @@ use wrendns_config::Config;
 
 use crate::api_tls::{self_signed_paths, write_private};
 
-/// How long a pin is announced before its key is served.
+/// How long linked computers can read a pin before its key is served.
 pub(crate) const ANNOUNCE_SECS: u64 = 30 * 86_400;
+/// The most that one look adds to the time in which a pin was readable: nobody looked in a longer gap.
+const LOOK_MAX: u64 = 5 * 60;
+/// How often that time is written down; a restart loses at most this much of it.
+const SAVE_EVERY: u64 = 3_600;
 /// Keys of an administrator's own that may be announced at once.
 const MAX_ANNOUNCED: usize = 2;
 
@@ -54,9 +58,53 @@ struct Pins {
 struct Next {
     pin: String,
     made: u64,
-    /// Since when linked computers can read it.
+    /// Linked computers can read it now.
     #[serde(default)]
-    since: Option<u64>,
+    readable: bool,
+    /// For how many seconds they could, as last written down.
+    #[serde(default)]
+    read_secs: u64,
+}
+
+/// For how long the next pin was readable, between two times of writing it down. It is counted with a
+/// clock that nobody sets and that runs only with this process: a machine without a battery clock starts
+/// in the past and then jumps, and while it is off nobody reads a pin here.
+#[derive(Debug, Default)]
+pub(crate) struct Count {
+    pin: String,
+    secs: u64,
+    last: Option<u64>,
+}
+
+impl Count {
+    /// Counts up to `up` for `n`, which is readable or not, and says when that is to be written down.
+    fn look(&mut self, n: &mut Next, readable: bool, up: u64) {
+        if self.pin != n.pin {
+            *self = Self {
+                pin: n.pin.clone(),
+                secs: n.read_secs,
+                last: None,
+            };
+        }
+        if readable {
+            let gap = self.last.map_or(0, |l| up.saturating_sub(l));
+            self.secs += gap.min(LOOK_MAX);
+            self.last = Some(up);
+        } else {
+            // Not there, or no more: the 30 days are of being there.
+            (self.secs, self.last) = (0, None);
+        }
+        if n.readable != readable || self.secs >= n.read_secs + SAVE_EVERY || !readable {
+            (n.readable, n.read_secs) = (readable, self.secs);
+        }
+    }
+}
+
+/// Seconds since this process first asked, by the clock that is never set.
+pub(crate) fn uptime() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> =
+        std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_secs()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,10 +208,16 @@ pub(crate) fn told(cfg: &Config) -> Vec<String> {
     out
 }
 
-/// Looks after the keys at `now`: when `published` (what linked computers read of this node; `None`:
-/// there is no link) has held the next pin for 30 days, the node serves that key. `true`: it does now, and
-/// the certificate is to be loaded again.
-pub(crate) fn pass(cfg: &Config, published: Option<&[String]>, now: u64) -> io::Result<bool> {
+/// Looks after the keys at `now`, `up` seconds into this process: when `published` (what linked computers
+/// read of this node; `None`: there is no link) has held the next pin for 30 days by `count`, the node
+/// serves that key. `true`: it does now, and the certificate is to be loaded again.
+pub(crate) fn pass(
+    cfg: &Config,
+    published: Option<&[String]>,
+    now: u64,
+    count: &mut Count,
+    up: u64,
+) -> io::Result<bool> {
     let _one = FILES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -180,14 +234,8 @@ pub(crate) fn pass(cfg: &Config, published: Option<&[String]>, now: u64) -> io::
     }
     if let Some(n) = &mut p.next {
         let readable = published.is_none_or(|all| all.contains(&n.pin));
-        if !readable {
-            // Not there, or no more: the 30 days are of being there.
-            n.since = None;
-        } else if n.since.is_none_or(|s| s > now) {
-            n.since = Some(now);
-        }
-        let due = n.since.is_some_and(|s| now - s >= ANNOUNCE_SECS);
-        if due && own_certificate(cfg).is_none() {
+        count.look(n, readable, up);
+        if count.secs >= ANNOUNCE_SECS && own_certificate(cfg).is_none() {
             serve_next(cfg, &n.pin)?;
             p.served = Some(Served {
                 pin: n.pin.clone(),
@@ -246,7 +294,7 @@ fn failed(e: &io::Error) -> Problem {
 }
 
 /// The keys as the page shows them.
-pub(crate) fn status(cfg: &Config, node: String) -> Result<ApiKey, Problem> {
+pub(crate) fn status(cfg: &Config, node: String, now: u64) -> Result<ApiKey, Problem> {
     let p = read(cfg).map_err(|e| failed(&e))?;
     let at = |t: u64| wrendns_api::time::format_us(t.saturating_mul(1_000_000));
     let source = match &cfg.api.tls {
@@ -262,7 +310,10 @@ pub(crate) fn status(cfg: &Config, node: String) -> Result<ApiKey, Problem> {
         next: p.next.map(|n| ApiKeyNext {
             pin: n.pin,
             made_at: at(n.made),
-            served_from: n.since.map(|s| at(s + ANNOUNCE_SECS)),
+            // By what is left: an estimate, for the days on which this node is off do not count.
+            served_from: n
+                .readable
+                .then(|| at(now + ANNOUNCE_SECS.saturating_sub(n.read_secs))),
         }),
         announced: p
             .announced
@@ -307,7 +358,8 @@ pub(crate) fn make_next(cfg: &Config, now: u64) -> Result<String, Problem> {
         p.next = Some(Next {
             pin: pin.clone(),
             made: now,
-            since: None,
+            readable: false,
+            read_secs: 0,
         });
         store(cfg, &p)?;
         Ok(pin)

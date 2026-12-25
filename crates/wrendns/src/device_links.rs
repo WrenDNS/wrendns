@@ -631,9 +631,11 @@ async fn keep_keys(src: &Arc<Sources>, auth: &Arc<Auth>, st: &mut Progress) {
     }
     st.keys = Some(Instant::now());
     let (src, auth) = (Arc::clone(src), Arc::clone(auth));
-    let _ = tokio::task::spawn_blocking(move || {
+    let mut count = std::mem::take(&mut st.readable);
+    let up = crate::api_pins::uptime();
+    let done = tokio::task::spawn_blocking(move || {
         let Ok(held) = auth.links().held() else {
-            return;
+            return count;
         };
         let linked = held.rows.links.values().any(|l| l.ended.is_none());
         let published = linked.then(|| {
@@ -641,13 +643,16 @@ async fn keep_keys(src: &Arc<Sources>, auth: &Arc<Auth>, st: &mut Progress) {
             mine.map(|a| a.pins.clone()).unwrap_or_default()
         });
         let now = wrendns_verdict::unix_now();
-        match crate::api_pins::pass(&src.config.load(), published.as_deref(), now) {
+        let cfg = src.config.load();
+        match crate::api_pins::pass(&cfg, published.as_deref(), now, &mut count, up) {
             Ok(true) => tracing::info!("the API's announced key is in use now"),
             Ok(false) => {}
             Err(e) => warn!("the API's keys can't be looked after: {e}"),
         }
+        count
     })
     .await;
+    st.readable = done.unwrap_or_default();
 }
 
 /// How often the primary asks the members where they are reached.
@@ -837,6 +842,8 @@ pub(crate) struct Progress {
     members: Option<Instant>,
     /// When this node's own keys were last looked after.
     keys: Option<Instant>,
+    /// For how long linked computers could read this node's next pin.
+    readable: crate::api_pins::Count,
     /// No kept write waits to be handed over (unknown at start, and after a read).
     handed: bool,
 }

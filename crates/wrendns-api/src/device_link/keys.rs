@@ -26,7 +26,8 @@ type Ctx = (Shared, Arc<Auth>);
 pub struct ApiKeyNext {
     pub pin: String,
     pub made_at: String,
-    /// When the node serves it: 30 days after linked computers could read it. Null until they can.
+    /// When the node serves it, as an estimate: when linked computers could read it for 30 days in which this
+    /// node was running. Null while they can't.
     pub served_from: Option<String>,
 }
 
@@ -36,7 +37,7 @@ pub struct ApiKeyNext {
 pub struct ApiKeyAnnounced {
     pub pin: String,
     pub announced_at: String,
-    /// 30 days later: a certificate with this key can be installed.
+    /// 30 days later by this node's clock: a certificate with this key can be installed.
     pub ready_at: String,
 }
 

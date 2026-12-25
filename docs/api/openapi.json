@@ -27006,7 +27006,7 @@
           },
           "readyAt": {
             "type": "string",
-            "description": "30 days later: a certificate with this key can be installed."
+            "description": "30 days later by this node's clock: a certificate with this key can be installed."
           }
         }
       },
@@ -27029,7 +27029,7 @@
               "string",
               "null"
             ],
-            "description": "When the node serves it: 30 days after linked computers could read it. Null until they can."
+            "description": "When the node serves it, as an estimate: when linked computers could read it for 30 days in which this\nnode was running. Null while they can't."
           }
         }
       },

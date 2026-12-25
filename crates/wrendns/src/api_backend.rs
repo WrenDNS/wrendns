@@ -6927,7 +6927,7 @@ impl Backend for ApiBackend {
 
     fn api_key(&self) -> Result<wrendns_api::device_link::keys::ApiKey, Problem> {
         let node = crate::device_links::this_node(&self.src);
-        crate::api_pins::status(&self.src.config.load(), node)
+        crate::api_pins::status(&self.src.config.load(), node, wrendns_verdict::unix_now())
     }
 
     fn api_key_change(

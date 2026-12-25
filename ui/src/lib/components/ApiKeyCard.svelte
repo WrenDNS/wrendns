@@ -51,7 +51,7 @@
     {/if}
     {#if key.next}
       <div data-testid="api-key-next">
-        <p class="small">Next key, {key.next.servedFrom ? `in use from ${day(key.next.servedFrom)}` : 'told to linked computers within minutes; in use 30 days after that'}:</p>
+        <p class="small">Next key, {key.next.servedFrom ? `in use from about ${day(key.next.servedFrom)} (days on which this node is off do not count)` : 'told to linked computers within minutes; in use 30 days after that'}:</p>
         <CopyBox cmd={key.next.pin} testid="api-key-next-pin" />
         <button type="button" class="link small" disabled={busy} onclick={() => run(api.cancelNextApiKey)}>Keep the key in use instead</button>
       </div>
@@ -68,7 +68,7 @@
     {/if}
     {#each key.announced as a (a.pin)}
       <div data-testid="api-key-announced">
-        <p class="small">{a.pin === key.pin ? 'Announced, and in use' : `Announced for your own certificate: install it from ${day(a.readyAt)}`}{#if a.pin !== key.pin}: <span class="mono">{a.pin}</span>{/if}</p>
+        <p class="small">{a.pin === key.pin ? 'Announced, and in use' : `Announced for your own certificate: install it from ${day(a.readyAt)}, if this node's clock was right when you announced it`}{#if a.pin !== key.pin}: <span class="mono">{a.pin}</span>{/if}</p>
         <button type="button" class="link small" disabled={busy} onclick={() => run(() => api.announceApiKeys(pins.filter((p) => p !== a.pin)))}>Take it back</button>
       </div>
     {/each}
