@@ -8428,6 +8428,24 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 
 **Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 600. The raise adds no code, so the UI and the image are the same size as before. The image gate (25 MiB per architecture, ADR-916) is unaffected: if all 40 KiB is used, that is under 0.2 % of it.
 
+## ADR-1201 — The local copy of the root zone: by AXFR, trusted only up to the node's own anchor, and in the root servers' place (Proposed 2026-12-25; DNS-909, DNS-012; M40, T40.8)
+
+**Context.** RFC 8806 describes a resolver that holds the root zone itself: the root servers see no query, and the first step of a cold lookup costs nothing. T40.8 leaves the source to this record: AXFR from the root servers that allow it, or HTTPS from IANA.
+
+**Decision.**
+1. **AXFR** from the root servers that RFC 8806 names as open to it (b, c, d, f, g, k), at the addresses of the built-in hints. It needs no name to resolve, no second parser (the master-file format), no new host and no new dependency, and it leaves from the upstream's `source` address like every other query of the resolver. The transfer is in clear, which costs nothing: the zone is public, and point 2 does not trust the path.
+2. **What makes a copy genuine.** ZONEMD alone does not: whoever changes a zone can compute the digest again. The copy must have a DNSKEY set signed by a root trust anchor of the node, SOA and ZONEMD records signed by a key of that set, and a digest that matches. This holds with answer validation off too. SHA-1 signatures and revoked keys do not count. When the set of trust anchors changes, the held copy is checked again and dropped if it fails.
+3. **Its life** is the SOA expiry since a server last gave or confirmed the serial, and never past the end of the signatures it was checked with, by the wall clock and by a clock that cannot be set back. The serial answer is not authenticated: a false "unchanged" can hold a copy back only until its signatures end.
+4. **In the root servers' place.** The copy answers inside the resolver where the root's servers would be asked, so minimisation, DS lookups and the proof of RFC 8020 work as before. It is not served to clients as a zone. Questions it has no plain answer for (ANY, RRSIG) go to a root server, as does everything while there is no usable copy.
+5. **One copy per node, in memory only.** Two recursive upstreams share it. It is not written to disk: a restart costs one transfer of about 2 MB, which spares an SD card two rewrites a day.
+6. **Off by default,** a field of `[upstream.recursive]`, left out of the stored entry while off, and held until every cluster member knows it (`local_root` gate feature).
+
+**Alternatives rejected.** HTTPS from IANA: it needs a resolved name before the resolver is ready and a master-file parser for untrusted input, and adds no trust that point 2 needs. The ICANN transfer hosts as further sources: their addresses are not in the built-in hints; they can be added if the root servers prove not to be enough. Trust in the digest alone. A copy on disk.
+
+**Consequences.** A network that blocks TCP port 53 to the Internet has no copy; health says so and nothing else changes. A node with an old anchors file refuses the copy, and asks the root servers.
+
+**Limits and evidence.** One transfer may take 120 s, 32 MiB on the wire, 16 MiB in memory and 250,000 records (the zone has about 25,000 and 2 MiB); a round that fails never replaces a copy that is still good. Tested against a signed fixture root and the published digest of RFC 8976 appendix A.1. **Not tested when this was written: the real root zone**, because the build environment has no way to the root servers. A maintainer checks it with `cargo test -p wrendns-upstream --test root_copy -- --ignored --nocapture`, which asks each of the six servers and verifies what it gets against the built-in anchors. Accepting this record waits for that run.
+
 ## ADR-1230 — Dynamic DNS is a table of its own, written by the primary, and an owned record that someone changed is left alone (Proposed 2026-12-25; DSC-915, CLD-919; T36.10e; #110; amends ADR-1083 and ADR-1112 point 1)
 
 **Context.** ADR-1083 decides where a location's public address comes from and what is refused. It leaves open how the router's WAN address is read, where the setting lives, and what happens to a record that is already public. Two accepted records also disagree: ADR-1083 point 4 (as amended by ADR-1118) says that the node `[discovery]` designates writes the record, and ADR-1112 says that only the primary writes the ownership ledger. Routers with a stored credential are read only on the primary.

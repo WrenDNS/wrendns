@@ -800,6 +800,13 @@ pub struct RecursiveConfig {
     /// inside the stub zone, so a public delegation can't aim the resolver at the home
     /// network.
     pub allow_private_servers: bool,
+    /// REQ: DNS-909 — keep a local copy of the root zone (RFC 8806) and answer the root's part
+    /// of each lookup from it, so the root servers see no question. The copy is fetched from
+    /// root servers that allow it, checked (ZONEMD and DNSSEC) before it is used, and refreshed.
+    /// Without a good copy the root servers are asked as usual. Off by default.
+    // Left out while off: an older cluster member refuses a field it doesn't know (CLU-010).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_root: bool,
 }
 
 impl Default for RecursiveConfig {
@@ -812,6 +819,7 @@ impl Default for RecursiveConfig {
             stub_servers: Vec::new(),
             allow_local_servers: false,
             allow_private_servers: false,
+            local_root: false,
         }
     }
 }

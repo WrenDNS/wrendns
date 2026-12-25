@@ -2599,6 +2599,16 @@
       "docs": "dnssec-validation"
     },
     {
+      "id": "root-copy",
+      "title": "A local copy of the root zone",
+      "term": "Local root zone (RFC 8806)",
+      "summary": "Every lookup of a new name starts at the root of DNS. With this on, each node keeps its own copy of the root zone and answers that first step itself, so the root servers see none of your lookups. The copy comes from the root servers that offer it, and it is used only when its checksum (ZONEMD) and its DNSSEC signatures are good.",
+      "when": "You use a recursive:// upstream and want no question to reach the root servers, or a health reason says the copy is not available.",
+      "example": "A device asks for a mistyped name such as printer.lan-old. Without the copy a root server sees lan-old; with it, the node answers that the name does not exist.",
+      "caution": "Off by default. The node fetches about 2 MB when it starts and each time the root changes (about twice a day), over TCP port 53. If a firewall blocks that, or the copy is bad or too old, the root servers are asked as usual and DNS keeps working.",
+      "docs": "recursive-resolution-no-forwarder"
+    },
+    {
       "id": "recursive-options",
       "title": "How a recursive upstream asks",
       "term": "QNAME minimisation, 0x20 and IPv6 (recursive upstream)",
