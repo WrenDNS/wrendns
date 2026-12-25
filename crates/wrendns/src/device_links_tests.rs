@@ -9,7 +9,9 @@
 use tokio::net::TcpListener;
 use wrendns_api::auth::{Role, Settings};
 use wrendns_api::device_link::ops::{TokenOf, device_actor};
-use wrendns_api::device_link::rows::{Link, LinkState, LostKind, TokenHash};
+use wrendns_api::device_link::rows::{
+    CodeHash, DeviceAnswers, Link, LinkState, Lost, LostKind, TokenHash,
+};
 use wrendns_api::{ManagedKind, ManagedWrite, Shared};
 use wrendns_cluster::net::{dial, join, serve_on};
 use wrendns_cluster::node::{Identity, JoinRequest, NodeRecord, Role as NodeRole, TokenGrants};
@@ -58,26 +60,31 @@ impl Node {
                 node: self.cluster.identity.meta.site.clone(),
             })
             .await
+            .map(|_| ())
     }
 
     /// Puts a link in the rows of this node, which takes the writes, as T42.4's exchange does.
     fn link(&self, id: &str) -> String {
         let (token, secret) = (crypto::random_id(), crypto::random_secret());
         let row = Link {
-            device: DEVICE.into(),
-            label: "Sam's account".into(),
-            managed: false,
             state: LinkState::Active,
-            created: 1,
-            created_by: "root".into(),
             token: Some(TokenHash {
                 id: token.clone(),
                 hash: crypto::hex(&crypto::secret_hash(&secret)),
             }),
-            install_conflict: false,
-            ended: None,
+            code: None,
             changed: Stamp::default(),
             line: 0,
+            ..Link::offered(
+                DEVICE.into(),
+                "Sam's account".into(),
+                "root".into(),
+                1,
+                CodeHash {
+                    hash: String::new(),
+                    until: 0,
+                },
+            )
         };
         self.auth
             .links()
@@ -92,6 +99,17 @@ impl Node {
             .unwrap();
         self.cluster.set_links_head(head(self.auth.links()));
         format!("tt_{token}_{secret}")
+    }
+
+    /// What an administrator at this node sees of a change under Conflicts.
+    fn seen(&self, link: &str, kind: LostKind) -> String {
+        let held = self.auth.links().held().unwrap();
+        let l = held
+            .rows
+            .lost
+            .iter()
+            .find(|l| l.link == link && l.kind == kind);
+        ops::lost_version(&held.rows, l.unwrap())
     }
 
     /// Ends its streams and its tasks, as a node that lost power.
@@ -430,6 +448,56 @@ async fn clu_901_link_writes_pass_gitops() {
         .await
         .unwrap_err();
     assert_eq!(refused.code, wrendns_api::problem::Code::GitopsManaged);
+    // REQ: API-909 (ADR-1222 point 1) - so are the answers, the finding of two installs and a conflict.
+    a.auth
+        .links()
+        .change(a.auth.state(), epoch(Some(&a.cluster)).unwrap(), |r| {
+            let mut l = r.links["l1"].clone();
+            r.lost = vec![Lost {
+                link: "l9".into(),
+                kind: LostKind::Linked,
+                row: l.clone(),
+            }];
+            l.install_conflict = true;
+            r.links.insert("l1".into(), l);
+            let no = DeviceAnswers {
+                shared_use: false,
+                child_use: false,
+            };
+            r.devices.insert(DEVICE.into(), no);
+            Ok(())
+        })
+        .unwrap();
+    a.cluster.set_links_head(head(a.auth.links()));
+    until("the member has the rows", 30, || {
+        !b.auth.links().held().unwrap().rows.lost.is_empty()
+    })
+    .await;
+    let (device, link) = (DEVICE.to_owned(), "l1".to_owned());
+    for op in [
+        LinkOp::Answers {
+            device: device.clone(),
+            shared_use: Some(true),
+            child_use: None,
+        },
+        LinkOp::ClearInstalls {
+            device: device.clone(),
+            link,
+        },
+        LinkOp::Dismiss {
+            device,
+            link: "l9".into(),
+            kind: LostKind::Linked,
+            seen: b.seen("l9", LostKind::Linked),
+        },
+    ] {
+        b.write(op, admin()).await.unwrap();
+    }
+    let held = a.auth.links().held().unwrap();
+    let answers = held.rows.devices[DEVICE];
+    assert_eq!((answers.shared_use, answers.child_use), (true, false));
+    assert!(!held.rows.links["l1"].install_conflict && held.rows.lost.is_empty());
+    assert!(a.accepts(&token), "none of them ends the link");
     b.write(revoke("l1"), admin()).await.unwrap();
     assert!(!a.accepts(&token));
 }
@@ -459,7 +527,15 @@ async fn clu_901_revoke_then_failover_is_an_orphaned_change() {
     .await;
     a.auth
         .links()
-        .change(a.auth.state(), 1, |r| ops::perform(r, &revoke("l1"), 50))
+        .change(a.auth.state(), 1, |r| {
+            let w = LinkWrite {
+                op: revoke("l1"),
+                caller: admin(),
+                remote: None,
+                node: "pi-a".into(),
+            };
+            ops::perform(r, &w, 50)
+        })
         .unwrap();
     let late = a.link("l2");
     assert!(!a.accepts(&token));
@@ -515,6 +591,7 @@ async fn clu_901_revoke_then_failover_is_an_orphaned_change() {
     for (link, kind) in want {
         let op = LinkOp::Reapply {
             device: DEVICE.into(),
+            seen: c.seen(&link, kind),
             link,
             kind,
         };
@@ -591,6 +668,7 @@ async fn clu_901_a_restored_primary_learns_of_the_revoke() {
         device: DEVICE.into(),
         link: "l1".into(),
         kind: LostKind::Ended,
+        seen: c.seen("l1", LostKind::Ended),
     };
     c.write(op, admin()).await.unwrap();
     until("the link is over again", 30, || {
@@ -609,10 +687,11 @@ async fn api_907_an_exposed_token_ends_its_link_everywhere() {
         b.accepts(&token) && c.accepts(&token)
     })
     .await;
-    b.auth.links().expose(&token);
+    b.auth.links().expose(b.auth.state(), &token);
     assert!(!b.accepts(&token));
     until("the link is over everywhere", 30, || {
-        [&a, &c].iter().all(|n| !n.accepts(&token)) && b.auth.links().still_exposed().is_empty()
+        [&a, &c].iter().all(|n| !n.accepts(&token))
+            && b.auth.links().still_exposed(b.auth.state()).is_empty()
     })
     .await;
     let ended = a.auth.links().held().unwrap().rows.links["l1"].ended;
@@ -626,6 +705,39 @@ async fn api_907_an_exposed_token_ends_its_link_everywhere() {
         "{log}"
     );
     assert!(!log.contains(&token[20..]));
+}
+
+// REQ: API-907 (ADR-1221 point 3) - a node that restarts before it reached a primary still refuses the token
+// that it got in clear, and ends the link when a primary is there again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_907_a_restart_forgets_no_exposed_token() {
+    let [a, b, c] = three().await;
+    let token = a.link("l1");
+    until("the members take the token", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    let (dir, url) = (Arc::clone(&a.dir), a.url.clone());
+    drop(a);
+    b.auth.links().expose(b.auth.state(), &token);
+    let (dir_b, url_b) = (Arc::clone(&b.dir), b.url.clone());
+    drop(b);
+    let b = again(dir_b, &url_b).await;
+    assert_eq!(b.auth.links().still_exposed(b.auth.state()).len(), 1);
+    let a = again(dir, &url).await;
+    until("the link is over everywhere", 60, || {
+        assert!(!b.accepts(&token), "taken again after the restart");
+        [&a, &c].iter().all(|n| !n.accepts(&token))
+    })
+    .await;
+    until("the mark is gone with the link", 30, || {
+        b.auth.links().still_exposed(b.auth.state()).is_empty()
+    })
+    .await;
+    assert_eq!(
+        b.auth.state().meta_get("device_links.exposed").unwrap(),
+        None
+    );
 }
 
 // REQ: API-907 (T42.3 AC 7) - a device's new name can't hold a character that turns the text around; one

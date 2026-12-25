@@ -17,7 +17,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use rcgen::{CertificateParams, DistinguishedName, KeyPair, PublicKeyData as _};
@@ -121,6 +121,9 @@ pub(crate) struct HostedFiles {
     next_key: PathBuf,
     shared: Arc<HostedCert>,
     roots: Arc<RootCertStore>,
+    /// Held while the certificate is replaced or deleted, so that one that is being installed when the slug
+    /// moves is not put back after it was deleted. `true`: the site was given up, and nothing is installed.
+    given_up: Mutex<bool>,
 }
 
 /// `<slug>-dns.<suffix>`.
@@ -160,6 +163,7 @@ impl HostedFiles {
             next_key: dir.join(NEXT_KEY),
             shared,
             roots: Arc::new(roots),
+            given_up: Mutex::default(),
         }
     }
 
@@ -213,6 +217,8 @@ impl HostedFiles {
 
     /// Keeps the certificate and the waiting key only if they are for `site`.
     pub(crate) fn keep_for(&self, site: Option<&str>) {
+        let mut given_up = self.given_up.lock().unwrap_or_else(PoisonError::into_inner);
+        *given_up = site.is_none();
         if self.in_use.exists() && site.is_none_or(|s| self.validity_for(s).is_none()) {
             self.shared.clear();
             match std::fs::remove_file(&self.in_use) {
@@ -288,6 +294,17 @@ impl HostedFiles {
         Some(dates_of(&cert))
     }
 
+    /// The DNS site that the certificate in use names.
+    pub(crate) fn site_in_use(&self) -> Option<String> {
+        let der = self.leaf_in_use()?;
+        let (_, cert) = X509Certificate::from_der(&der).ok()?;
+        let names = cert.subject_alternative_name().ok()??;
+        (names.value.general_names.iter()).find_map(|n| match n {
+            GeneralName::DNSName(n) if !n.starts_with("*.") => Some(n.to_ascii_lowercase()),
+            _ => None,
+        })
+    }
+
     /// The dates of the certificate in use, when it is one for `site`.
     pub(crate) fn validity_for(&self, site: &str) -> Option<Validity> {
         let der = self.leaf_in_use()?;
@@ -308,6 +325,10 @@ impl HostedFiles {
         // The tunnel refuses a longer frame already; nothing is parsed here that breaks its bounds.
         if chain.len() > MAX_CHAIN || chain.iter().any(|c| c.len() > MAX_CERT_BYTES) {
             return Err(ChainFault::Malformed);
+        }
+        let given_up = self.given_up.lock().unwrap_or_else(PoisonError::into_inner);
+        if *given_up {
+            return Err(ChainFault::Names);
         }
         let leaf = chain.first().ok_or(ChainFault::Malformed)?;
         if (self.leaf_in_use()).is_some_and(|l| l.as_ref() == leaf.as_slice()) {

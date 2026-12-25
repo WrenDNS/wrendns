@@ -1786,6 +1786,13 @@
       "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
       "type": "object",
       "properties": {
+        "home_addresses": {
+          "description": "REQ: CLD-927 (ADR-1180 point 8) — the address that the names of the cluster's DNS site get at\nhome, one IPv4 and one IPv6 address at most: the shared address (VIP) of a cluster, or the\naddress of a load balancer or a container's host. Without it a node answers a client on one of\nits own networks with its own address there.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "lan_networks": {
           "description": "Additional CIDRs refused as relayed source addresses (`spec/14` §12.2), beyond the\nbuilt-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.",
           "type": "array",

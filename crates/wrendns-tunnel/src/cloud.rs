@@ -190,6 +190,9 @@ pub struct CloudViewStatus {
     pub held_seq: u64,
     #[prost(bytes = "vec", repeated, tag = "14")]
     pub revoked_key_ids: Vec<Vec<u8>>,
+    /// Unix seconds, with `view_received`: the cloud looks at this view not before then.
+    #[prost(uint64, tag = "15")]
+    pub judged_after: u64,
 }
 
 /// Up (75): every member and the cloud hold this view ([`AcceptedSigned`]).
@@ -863,6 +866,10 @@ pub fn check_cloud_frame(b: &Body) -> Result<(), Fault> {
                 "limit of CloudViewStatus",
             )?;
             must(m.detail.len() <= 256, "detail of CloudViewStatus")?;
+            must(
+                m.judged_after == 0 || m.result == "view_received",
+                "judged_after of CloudViewStatus",
+            )?;
             must(
                 key_ids(&m.revoked_key_ids),
                 "revoked_key_ids of CloudViewStatus",

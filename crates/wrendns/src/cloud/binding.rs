@@ -271,6 +271,28 @@ pub(crate) struct ClusterKeyState {
     pub pinned: Option<String>,
 }
 
+/// REQ: CLD-923 (spec/14 §6.6) — the device keys at the broker: the order of the set last told, what
+/// it was of, and the broker's answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeySetState {
+    pub generation: u64,
+    /// The set's number. The revocation told with it has the one before.
+    pub seq: u64,
+    /// SHA-256 of what was told, to see a change.
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The cloud's own generation, from its last answer.
+    #[serde(default)]
+    pub held_generation: u64,
+    /// Keys that the cloud left out of the set, because they were revoked once (after a restore from
+    /// a backup): key IDs in hexadecimal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revoked_in_cloud: Vec<String>,
+}
+
 /// Why the Unlink marker is set (ADR-1120 point 5: "an Unlink marker with its reason, `unlink` or
 /// "slug moved"").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,7 +315,7 @@ pub(crate) struct UnlinkMarker {
 /// `removals`, each `{node_id, latest_answer}` [...]; `names_seq` and `names_result`, the rising
 /// `seq` of the newest `NodeNames` set and its latest `NodeNamesResult`; `unlink`, at most **one**
 /// marker with its reason, `unlink` or `slug_moved`; and since ADR-1175 `key_statements` and
-/// `cluster_key`; and the replication's fencing `epoch` and
+/// `cluster_key`, and since ADR-1177 `device_keys`; and the replication's fencing `epoch` and
 /// rising `seq`. The cluster ID is **not** in it" (ADR-1120 point 13 (a); `epoch` and `seq` are
 /// [`BindingFile`]'s).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -326,6 +348,9 @@ pub(crate) struct CloudState {
     /// REQ: CLD-921 — what the cloud last said about the cluster signing key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_key: Option<ClusterKeyState>,
+    /// REQ: CLD-923 — what the broker was told about the device keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_keys: Option<KeySetState>,
 }
 
 impl CloudState {
@@ -369,6 +394,20 @@ impl CloudState {
                 || k.pinned.as_deref().is_some_and(|p| !hex_id(p, 64)))
         {
             return Err("malformed cluster_key");
+        }
+        if let Some(k) = &self.device_keys {
+            let code = |c: &Option<String>| c.as_ref().is_none_or(|c| c.len() <= 64);
+            let ids = &k.revoked_in_cloud;
+            if k.generation == 0
+                || k.seq < 2
+                || !hex_id(&k.digest, 64)
+                || !code(&k.result)
+                || !code(&k.reason)
+                || ids.len() > wrendns_tunnel::cloud::MAX_DEVICE_KEYS
+                || !ids.iter().all(|i| hex_id(i, 32))
+            {
+                return Err("malformed device_keys");
+            }
         }
         Ok(())
     }

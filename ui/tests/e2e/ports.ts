@@ -27,6 +27,7 @@ export const OFFSETS = {
   cmdb: 17, // the CMDB companion the companion UI test starts (REQ: DSC-918, T31.11c)
   rootServer: 19, // where the node looks for the root zone, never listened on (REQ: DNS-909)
   cmdbNode: 18, // the node address that companion is given, never listened on (its pull stays off)
+  links: 19, // the API of the node the device link tests start, behind a stand-in for a TLS proxy (REQ: API-909, T42.4)
 } as const;
 
 export type PortName = keyof typeof OFFSETS;

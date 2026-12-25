@@ -191,6 +191,8 @@ mod support_log;
 mod tail;
 mod technitium;
 mod traces;
+/// REQ: API-903 (T40.10)
+mod unbound;
 // REQ: OPS-903, CLU-902 (T43.4) — the node's side of updates from the UI (its helper's sockets).
 #[cfg(unix)]
 mod update_node;
@@ -364,6 +366,9 @@ enum Command {
         /// A private directory to unpack an archive's gravity.db into (ADR-989).
         #[arg(long)]
         scratch: Option<PathBuf>,
+        /// REQ: API-903 — the file holds the texts of an `unbound.conf` import (JSON).
+        #[arg(long)]
+        unbound: bool,
     },
     /// Serve MCP to an AI agent over stdin/stdout (the `stdio` transport), relaying to a
     /// running node's `/mcp` with an API token (`WRENDNS_TOKEN`, or `--token-file`).
@@ -803,6 +808,18 @@ enum ImportCommand {
         #[arg(long = "sample", value_name = "NAME", requires = "compare")]
         samples: Vec<String>,
     },
+    /// Convert an `unbound.conf` (forward, stub and local zones, local data, trust anchors, cache
+    /// and access settings) and print a WrenDNS configuration. Every option without an
+    /// equivalent is reported. An `include:` is read only when it names a file given here.
+    // REQ: API-903
+    Unbound {
+        /// `unbound.conf` first, then the files it includes.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Write the TOML here instead of to stdout.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
     /// Read a running Technitium DNS Server through its API (forwarders, zones and records,
     /// forwarder zones, block lists, allowed/blocked names, Advanced Blocking groups, DHCP
     /// reservations) and print a WrenDNS configuration. Create an API token in
@@ -1228,9 +1245,15 @@ fn main() -> ExitCode {
             u8::try_from(discovery::worker::main(import)).unwrap_or(1),
         )),
         Command::Import { command } => Ok(run_import(command)),
-        Command::PiholeImportWorker { path, scratch } => {
-            Ok(pihole_import::run_worker(&path, scratch.as_deref()))
-        }
+        Command::PiholeImportWorker {
+            path,
+            scratch,
+            unbound,
+        } => Ok(pihole_import::run_worker(
+            &path,
+            scratch.as_deref(),
+            unbound,
+        )),
         Command::Backup { command } => Ok(run_backup(command)),
         Command::Mcp {
             stdio,
@@ -1659,11 +1682,25 @@ fn run_import(command: ImportCommand) -> ExitCode {
                 .as_deref()
                 .map(|p| (p, wrendns.as_str(), samples.as_slice())),
         ),
+        ImportCommand::Unbound { files, output } => run_import_unbound(&files, output.as_deref()),
         ImportCommand::Technitium {
             url,
             token_file,
             output,
         } => run_import_technitium(&url, token_file.as_deref(), output.as_deref()),
+    }
+}
+
+// REQ: API-903 (T40.10, ADR-1203)
+fn run_import_unbound(files: &[PathBuf], output: Option<&Path>) -> ExitCode {
+    let done =
+        unbound::read_files(files).and_then(|(texts, main)| unbound::convert(&texts, &main, &main));
+    match done {
+        Ok(im) => write_import(&im, output, "Unbound"),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

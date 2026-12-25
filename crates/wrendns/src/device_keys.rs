@@ -404,6 +404,33 @@ pub(crate) fn keys_of_entries(entries: &[crate::node_managed::Entry]) -> Vec<Dev
         .collect()
 }
 
+/// REQ: CLD-923 (spec/14 §6.6) - what the broker is told while sync is off, each in the order of the
+/// key IDs: the labels in force of configured devices, and the revoked keys that were labels.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Told {
+    pub(crate) labels: Vec<([u8; 16], String)>,
+    pub(crate) revoked: Vec<[u8; 16]>,
+}
+
+/// [`Told`] of `state` at `now`, for the devices of `cfg`.
+pub(crate) fn told(state: &State, cfg: &Config, now: u64) -> Result<Told, String> {
+    let ids = registry(cfg);
+    let mut out = Told::default();
+    for (key_id, r) in rows(state).map_err(|e| format!("{e:?}"))? {
+        let Some(id) = unhex::<16>(&key_id).filter(|_| r.transport == Transport::Dot) else {
+            continue;
+        };
+        if r.revoked != 0 {
+            out.revoked.push(id);
+        } else if r.live(now) && is_key(&r.value) && ids.contains(r.device.as_str()) {
+            out.labels.push((id, r.value));
+        }
+    }
+    out.labels.sort_unstable();
+    out.revoked.sort_unstable();
+    Ok(out)
+}
+
 /// REQ: CLD-923, CLU-013 - the keys in the `state.db` of `cfg`'s node; `None` when it has none to read.
 pub(crate) fn keys_at(cfg: &Config) -> Option<Vec<DeviceKey>> {
     let path = Path::new(cfg.node.data_dir.as_str()).join("state.db");
@@ -429,7 +456,7 @@ pub(crate) fn with_keys_of(pinned: Option<Vec<u8>>, now: &[u8]) -> Option<Vec<u8
 /// REQ: CLD-923 (ADR-1179) - the registry IDs that a stored row still holds although `cfg` may not
 /// show them: every device made through the API, also one whose row does not read, and the kept ID
 /// of a device that a file still names. `None` when the store cannot tell.
-fn still_stored(state: &State, cfg: &Config) -> Option<Vec<String>> {
+pub(crate) fn still_stored(state: &State, cfg: &Config) -> Option<Vec<String>> {
     let mut bodies: Vec<String> = state
         .managed(crate::managed::CLIENT)
         .ok()?

@@ -359,7 +359,7 @@ static REAL: &[Row] = &[
     Row {
         id: CLOUD_SETTINGS,
         label: "WrenDNS Cloud settings",
-        paths: &["cloud.lan_networks"],
+        paths: &["cloud.lan_networks", "cloud.home_addresses"],
         mode: Mode::Immediate,
         proof: None,
         weakens: cloud_settings_weakened,
