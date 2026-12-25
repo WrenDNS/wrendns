@@ -167,6 +167,12 @@ const TABLE: &[(&str, Class)] = &[
     ("dns_provider[].subscription", Scan),
     ("dns_provider[].tenant", Scan),
     ("dns_provider[].zone", Scan),
+    // REQ: DSC-915 (T36.10e) - a location's public name.
+    ("dynamic_dns[].location", Scan),
+    ("dynamic_dns[].name", Scan),
+    ("dynamic_dns[].provider", Plain),
+    ("dynamic_dns[].router", Plain),
+    ("dynamic_dns[].wan", Scan),
     // REQ: DSC-002 — the designated node is a node name; a subnet is an address range.
     ("discovery.node", Name(C::Node)),
     ("discovery.subnet[].cidr", Scan),
