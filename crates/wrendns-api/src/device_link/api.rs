@@ -80,6 +80,37 @@ pub struct SourceView {
 pub struct Addresses {
     pub api: Vec<String>,
     pub pins: Vec<String>,
+    /// Where it answers plain DNS on port 53.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<IpAddr>,
+}
+
+/// What the node knows of a linked computer at the time of a read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfFacts {
+    /// The display name of its group.
+    pub group: Option<String>,
+    /// The call came from an address of this computer.
+    pub matched: bool,
+    /// The kind of matcher that recognised the call's address.
+    pub by: Option<String>,
+    /// Whether it asked a DNS query lately, or why the node can't say.
+    pub recent: Result<bool, &'static str>,
+    pub resolvers: Vec<IpAddr>,
+    pub node: String,
+}
+
+impl Default for SelfFacts {
+    fn default() -> Self {
+        Self {
+            group: None,
+            matched: false,
+            by: None,
+            recent: Err("incomplete"),
+            resolvers: Vec::new(),
+            node: String::new(),
+        }
+    }
 }
 
 /// Where a device link is in its life.
@@ -360,6 +391,81 @@ pub struct SelfLink {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SelfDeviceName {
     pub name: String,
+}
+
+/// Whether the node knows this call's address as this computer's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SelfAttribution {
+    pub matched: bool,
+    /// `client_id`, `mac`, `workload`, `address`, `network`, `router_name` or `default`; null when the
+    /// address is another device's. Left out on a managed link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub by: Option<serde_json::Value>,
+}
+
+/// Whether this computer used WrenDNS lately.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfUsage {
+    pub available: bool,
+    /// `privacy_level`, `querylog_off`, `unmatched`, `shared_attribution` or `incomplete`.
+    pub reason: Option<String>,
+    /// A query in the current 5-minute step of the node's clock or the three before it. Only with
+    /// `available: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_query: Option<bool>,
+}
+
+/// How the computer's blocked names are read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfRead {
+    /// `shown` or `hidden`.
+    pub names: String,
+    /// `shared_computer` when hidden.
+    pub names_reason: Option<String>,
+}
+
+/// The device as its linked computer sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SelfDevice {
+    /// Left out until the link is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+}
+
+/// `GET /api/v1/self`. While the link waits or is being removed, only `link`, `device.name`, `contracts`,
+/// `apiAddresses` and `apiPins` are here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfState {
+    pub link: SelfLink,
+    pub device: SelfDevice,
+    /// The versions this node serves of each contract, by its name.
+    #[schema(example = json!({"link": [1]}))]
+    pub contracts: std::collections::BTreeMap<String, Vec<u32>>,
+    /// Every member's API address, to try in order.
+    pub api_addresses: Vec<String>,
+    /// Every member's certificate key, `sha256/` and base64. Empty: the certificates are checked by chain.
+    pub api_pins: Vec<String>,
+    /// The display name of the device's group, or null. Left out until the link is active, as is all below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub group: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<SelfAttribution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SelfUsage>,
+    /// The addresses the devices here should use for DNS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolvers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<SelfRead>,
+    /// The member that answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 /// The answer to an exchange. The token is **shown only here**.
@@ -1103,7 +1209,7 @@ pub(crate) fn admin_routes(backend: Shared, auth: Arc<Auth>) -> Router {
 pub(crate) fn own_routes(backend: Shared, auth: Arc<Auth>) -> Router {
     Router::new()
         .route("/api/v1/auth/link", post(exchange_link_code))
-        .route("/api/v1/self", delete(unlink_self))
+        .route("/api/v1/self", get(read_self).delete(unlink_self))
         .with_state((
             Arc::clone(&backend),
             Arc::clone(&auth),
@@ -1330,6 +1436,123 @@ pub(crate) async fn exchange_link_code(
         link: self_link(&l.link, &l.id, l.managed),
         device: SelfDeviceName { name },
     };
+    Ok(no_store(StatusCode::OK, Json(out)))
+}
+
+/// REQ: API-908 (ADR-1223) - the addresses and pins of `all`, one of each member before a second of any. When one
+/// member is checked by its chain, all are: a client with pins would refuse that one.
+#[must_use]
+pub fn join_addresses<'a>(all: impl IntoIterator<Item = &'a Addresses>) -> Addresses {
+    let all: Vec<_> = all.into_iter().filter(|a| !a.api.is_empty()).collect();
+    let mut out = Addresses::default();
+    for i in 0..all.iter().map(|a| a.api.len()).max().unwrap_or(0) {
+        for a in all.iter().filter_map(|a| a.api.get(i)) {
+            if out.api.len() < 8 && !out.api.contains(a) {
+                out.api.push(a.clone());
+            }
+        }
+    }
+    if all.iter().all(|a| !a.pins.is_empty()) {
+        for p in all.iter().flat_map(|a| &a.pins) {
+            if out.pins.len() < 16 && !out.pins.contains(p) {
+                out.pins.push(p.clone());
+            }
+        }
+    }
+    out
+}
+
+fn or_null(v: Option<String>) -> serde_json::Value {
+    v.map_or(serde_json::Value::Null, serde_json::Value::String)
+}
+
+/// This computer's own state (the app on the computer).
+///
+/// API-908. With the link token, over HTTPS. The state of the link, the device as the node knows it, whether
+/// the node knows this call's address as the computer's, whether the computer used WrenDNS in the last
+/// 15 to 20 minutes, and where the node is reached. It names no other device, address or list. While the
+/// link waits or is being removed the answer is short. At most 12 calls a minute for each token.
+#[utoipa::path(get, path = "/api/v1/self", tag = "auth",
+    responses(
+        (status = 200, body = SelfState, description = "The state of the link, and of the computer once the link is active."),
+        (status = 401, body = Problem, description = "The token is not accepted. The answer never says why."),
+        (status = 403, body = Problem, description = "Not a link token, or `insecure_transport`: over plain HTTP, and the link is ended."),
+        (status = 429, body = Problem, description = "More than 12 calls in a minute; `Retry-After` says when."),
+        (status = 503, body = Problem, description = "`reason: identities_stale`: this node has not heard from the primary."),
+    ))]
+pub(crate) async fn read_self(
+    State((backend, auth, _)): State<OwnCtx>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Result<Response, Problem> {
+    let l = ext.get::<Linked>().ok_or_else(super::store::unknown)?;
+    let device = l.link.device.clone();
+    let name = backend
+        .device_link_device(&device)
+        .map(|d| super::gate::device_name(&d.name))
+        .unwrap_or_default();
+    let held = auth.links().held()?;
+    let managed = held.rows.managed_reason(&l.id);
+    // Until the primary has written them down: what the members say now.
+    let at = if held.rows.members.is_empty() {
+        backend.device_link_addresses().await
+    } else {
+        join_addresses(held.rows.members.values())
+    };
+    let mut out = SelfState {
+        link: self_link(&l.link, &l.id, managed),
+        device: SelfDevice { id: None, name },
+        contracts: [("link".to_owned(), vec![1])].into(),
+        api_addresses: at.api,
+        api_pins: at.pins,
+        group: None,
+        attribution: None,
+        usage: None,
+        resolvers: None,
+        read: None,
+        node: None,
+    };
+    if l.link.state == LinkState::Active {
+        let ip = remote(&auth, &ext, &headers);
+        let f = backend.device_link_self(device.clone(), ip).await;
+        if f.matched && !backend.device_link_source(&device, ip).attributed {
+            // Another member knows the address: this call is no finding.
+            let last = super::rows::LastUse {
+                at: now(),
+                from: ip.to_string(),
+                attributed: true,
+            };
+            auth.links().note_use(l, last, false);
+        }
+        let shared = held.rows.devices.get(&device).is_none_or(|a| a.shared_use);
+        out.device.id = Some(device);
+        out.group = Some(or_null(f.group));
+        out.attribution = Some(SelfAttribution {
+            matched: f.matched,
+            by: if managed.is_some() {
+                None
+            } else {
+                Some(or_null(f.by))
+            },
+        });
+        out.usage = Some(SelfUsage {
+            available: f.recent.is_ok(),
+            reason: f.recent.err().map(str::to_owned),
+            recent_query: f.recent.ok(),
+        });
+        out.resolvers = Some(
+            f.resolvers
+                .iter()
+                .take(16)
+                .map(ToString::to_string)
+                .collect(),
+        );
+        out.read = Some(SelfRead {
+            names: if shared { "hidden" } else { "shown" }.to_owned(),
+            names_reason: shared.then(|| "shared_computer".to_owned()),
+        });
+        out.node = Some(f.node.chars().take(64).collect());
+    }
     Ok(no_store(StatusCode::OK, Json(out)))
 }
 
