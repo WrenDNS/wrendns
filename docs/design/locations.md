@@ -152,7 +152,7 @@ A certificate for `nas.home.example.net` would put `nas` in the public certifica
 
 ### 3.5 Failure behaviour
 
-- A failed order or renewal is a health reason only: warning 30 days before expiry, severe 7 days before (CLD-903). It never affects query answering (CLU-004); the ACME task runs on its own thread off the DNS runtime, as the secret sync does.
+- A failed order or renewal is a health reason only: warning when a renewal is overdue by 24 hours, severe 7 days before expiry (CLD-903, ADR-1180 point 6). It never affects query answering (CLU-004); the ACME task runs on its own thread off the DNS runtime, as the secret sync does.
 - The previous certificate stays in force until a new one is installed; a failed reload keeps it (`tls.rs`).
 - If the issuer node is down, the shared certificates stay valid until they expire; when the primary changes, the new primary becomes the issuer and resumes from the stored account key.
 - A provider credential that stopped working, a delegation CNAME that no longer resolves, or an authoritative server that never shows the TXT are each named in the reason.
