@@ -20,16 +20,16 @@ pub const DEFAULT_DEBOUNCE_SECS: u32 = 120;
 /// The least time between two writes of one record, in seconds (ADR-1083 point 5).
 pub const DEFAULT_MIN_INTERVAL_SECS: u32 = 60;
 
-const fn yes() -> bool {
+pub(crate) const fn yes() -> bool {
     true
 }
-const fn ttl() -> u32 {
+pub(crate) const fn ttl() -> u32 {
     DEFAULT_TTL
 }
-const fn debounce() -> u32 {
+pub(crate) const fn debounce() -> u32 {
     DEFAULT_DEBOUNCE_SECS
 }
-const fn min_interval() -> u32 {
+pub(crate) const fn min_interval() -> u32 {
     DEFAULT_MIN_INTERVAL_SECS
 }
 
@@ -40,7 +40,7 @@ pub struct DynamicDnsConfig {
     /// The location's slug. One entry for each location.
     pub location: SafeString,
     /// The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.
-    /// It may not be inside a location's own names, which this node answers itself.
+    /// It may not be inside the names of a private location.
     pub name: SafeString,
     /// The `[[dns_provider]]` that writes the record (not a `delegated` one).
     pub provider: SafeString,
@@ -79,7 +79,7 @@ impl DynamicDnsConfig {
     }
 }
 
-fn host_name_ok(d: &str) -> bool {
+pub(crate) fn host_name_ok(d: &str) -> bool {
     d.len() <= 253
         && d.contains('.')
         && d.split('.').all(|l| {
@@ -97,6 +97,77 @@ fn inside(name: &str, zone: &str) -> bool {
         || name
             .strip_suffix(zone)
             .is_some_and(|rest| rest.ends_with('.'))
+}
+
+/// What a public name needs of its provider and of the locations, whoever publishes it (dynamic DNS and
+/// `[[public_name]]`).
+pub(crate) fn writable(
+    cfg: &Config,
+    at: &str,
+    name: &str,
+    name_ok: bool,
+    provider: &str,
+    err: &mut impl FnMut(String, String),
+) {
+    match cfg
+        .dns_provider
+        .iter()
+        .find(|p| p.name.as_str() == provider)
+    {
+        None => err(
+            format!("{at}.provider"),
+            format!("no DNS provider is named `{provider}`"),
+        ),
+        Some(p) if p.is_delegated() => err(
+            format!("{at}.provider"),
+            "a `delegated` provider holds no account, so no address can be written through it"
+                .into(),
+        ),
+        Some(p) if name_ok && !inside(name, p.zone.as_str()) => err(
+            format!("{at}.name"),
+            format!("outside the zone `{}` of provider `{}`", p.zone, p.name),
+        ),
+        Some(_) => {}
+    }
+    // REQ: DSC-917, DSC-911 (ADR-1231 point 8) - a shared location's names may be published, because the
+    // published value is answered at home too; a private location's names stay unknown outside it.
+    if name_ok && let Some(l) = private_location_of(cfg, name) {
+        err(
+            format!("{at}.name"),
+            format!(
+                "inside the names of location `{l}`, which is private, so they are never published: pick a name outside them"
+            ),
+        );
+    }
+}
+
+/// The private location whose names hold `name`.
+pub(crate) fn private_location_of<'a>(cfg: &'a Config, name: &str) -> Option<&'a str> {
+    cfg.location
+        .iter()
+        .find(|l| {
+            l.visibility == crate::LocationVisibility::Private
+                && l.parent_domain(cfg)
+                    .is_some_and(|parent| inside(name, &format!("{}.{parent}", l.slug)))
+        })
+        .map(|l| l.slug.as_str())
+}
+
+/// The bounds of the TTL, the debounce and the least time between two writes.
+pub(crate) fn timing(
+    at: &str,
+    (ttl, debounce, min_interval): (u32, u32, u32),
+    err: &mut impl FnMut(String, String),
+) {
+    for (field, v, lo, hi) in [
+        ("ttl", ttl, 30, 86_400),
+        ("debounce_secs", debounce, 30, 3_600),
+        ("min_interval_secs", min_interval, 60, 86_400),
+    ] {
+        if !(lo..=hi).contains(&v) {
+            err(format!("{at}.{field}"), format!("{lo} to {hi} seconds"));
+        }
+    }
 }
 
 /// Every problem in the `[[dynamic_dns]]` table, as `(path, message)` pairs.
@@ -129,51 +200,14 @@ pub fn problems(cfg: &Config) -> Vec<(String, String)> {
         } else if !names.insert(name) {
             err(format!("{at}.name"), format!("`{name}` is used twice"));
         }
-        match cfg.dns_provider.iter().find(|p| p.name == d.provider) {
-            None => err(
-                format!("{at}.provider"),
-                format!("no DNS provider is named `{}`", d.provider),
-            ),
-            Some(p) if p.is_delegated() => err(
-                format!("{at}.provider"),
-                "a `delegated` provider holds no account, so no address can be written through it"
-                    .into(),
-            ),
-            Some(p) if name_ok && !inside(name, p.zone.as_str()) => err(
-                format!("{at}.name"),
-                format!("outside the zone `{}` of provider `{}`", p.zone, p.name),
-            ),
-            Some(_) => {}
-        }
-        if name_ok
-            && let Some(l) = cfg.location.iter().find(|l| {
-                l.parent_domain(cfg)
-                    .is_some_and(|parent| inside(name, &format!("{}.{parent}", l.slug)))
-            })
-        {
-            err(
-                format!("{at}.name"),
-                format!(
-                    "inside the names of location `{}`, which this node answers itself, so the name would not resolve at home: pick a name outside them, such as wan-{}",
-                    l.slug, l.slug
-                ),
-            );
-        }
+        writable(cfg, &at, name, name_ok, d.provider.as_str(), &mut err);
         if !d.ipv4 && !d.ipv6 {
             err(
                 format!("{at}.ipv4"),
                 "turn on `ipv4`, `ipv6` or both (or set `enabled = false`)".into(),
             );
         }
-        for (field, v, lo, hi) in [
-            ("ttl", d.ttl, 30, 86_400),
-            ("debounce_secs", d.debounce_secs, 30, 3_600),
-            ("min_interval_secs", d.min_interval_secs, 60, 86_400),
-        ] {
-            if !(lo..=hi).contains(&v) {
-                err(format!("{at}.{field}"), format!("{lo} to {hi} seconds"));
-            }
-        }
+        timing(&at, (d.ttl, d.debounce_secs, d.min_interval_secs), &mut err);
     }
     out
 }
@@ -192,6 +226,11 @@ networks = ["192.0.2.0/24"]
 [[location]]
 slug = "lab"
 networks = ["198.51.100.0/24"]
+[[location]]
+slug = "den"
+domain = "example.net"
+networks = ["203.0.113.0/24"]
+visibility = "private"
 [[dns_provider]]
 name = "main"
 kind = "cloudflare"
@@ -255,14 +294,14 @@ delegated_to = "main"
                 "outside the zone",
             ),
             (
-                e("home", "home.example.net", "main", ""),
+                e("home", "den.example.net", "main", ""),
                 "name",
-                "answers itself",
+                "which is private",
             ),
             (
-                e("home", "nas.home.example.net", "main", ""),
+                e("home", "wan.den.example.net", "main", ""),
                 "name",
-                "answers itself",
+                "which is private",
             ),
             (
                 e("home", "wan.example.net", "none", ""),
@@ -301,6 +340,8 @@ delegated_to = "main"
                 "{entry}: {err}"
             );
         }
+        // A shared location's names are answered here with the published value, so one may be public.
+        load(&e("home", "wan.home.example.net", "main", "")).unwrap();
         let twice = format!(
             "{}{}",
             e("home", "wan.example.net", "main", ""),
