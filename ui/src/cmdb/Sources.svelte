@@ -159,6 +159,24 @@
     </dl>
   </div>
 
+  {#if data && data.silent_findings.length > 0}
+    <div class="card" data-testid="cmdb-sources-silent">
+      <h2>Silent sources (&gt; 24 h)</h2>
+      <p class="muted small">These polled source instances have not sent data for over 24 hours.</p>
+      <div class="ci-list">
+        {#each data.silent_findings as f}
+          <div class="list-card">
+            <div class="list-head">
+              <strong>{f.source_system}{#if f.source_instance}:<code>{f.source_instance}</code>{/if}</strong>
+              <span class="badge warn">source_silent · {Math.floor(f.silent_secs / 3600)}h</span>
+            </div>
+            <div class="list-meta"><span>Last seen {when(f.last_seen)}</span></div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
   <div class="card">
     <h2>Observed sources</h2>
     {#if !data?.sources.length}
@@ -170,6 +188,7 @@
             <div class="list-head">
               <strong>{s.source_system}</strong>
               <div class="badges">
+                {#if s.silent}<span class="badge warn">Silent</span>{/if}
                 {#if s.locked_non_auth}<span class="badge warn">always non-authoritative</span>{/if}
                 <span class="badge">{s.present} present</span>
                 {#if s.held > 0}<span class="badge bad">{s.held} held</span>{/if}
