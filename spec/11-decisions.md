@@ -8243,6 +8243,20 @@ REQ: DNS-902, DNS-011, DNS-012.
 
 REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 
+## ADR-1172 — The verdict is a library crate that the node's pipeline and the hosted resolver share (point 1: Accepted 2026-12-25, owner decision; points 2 to 4: Proposed 2026-12-25; FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS-901; M36, for T36.12)
+
+**Context.** The order in which quick rules, schedules, list rewrites, lists, group rewrites and safe search decide lived inside `crates/wrendns/src/pipeline.rs`, in the binary, so no other program could decide the same way. The cloud resolver (ADR-1064, T36.12) must give a roaming device the verdict that home gives it. A second implementation would drift.
+
+**Decision.**
+1. **One implementation (owner decision, 2026-12-25).** The hosted resolver uses this repository's code for the verdict, under the company's own licence (ADR-1033), so home and away behave the same.
+2. **The crate `wrendns-verdict`** holds the order (`decide`), the check of an answer's CNAME targets and addresses (`inspect`), the per-client list masks (`FilterState`), the schedules in force (`ScheduleNow`), identification of a sender (`identify`) and the answers (`answer`). The pipeline calls it and keeps no copy. It holds no state but a per-thread regex cache, and does no I/O.
+3. **What stays outside.** Access, rate limits, special names and local data come before the verdict, and the cache, the upstreams and DNS64 synthesis after it. The crate says what decided (`Cause`) in its own terms; the pipeline turns that into the query event, so the crate does not depend on `wrendns-telemetry`.
+4. **Explain and the simulator** use the crate's `FilterState`, `ScheduleNow` and `safe_search_target` as they used the pipeline's, but still walk the steps themselves, because they describe every step and not only the one that decided.
+
+**Consequences.** No behaviour change, with one exception that no known configuration reaches: when the block answer of a block-everything schedule does not fit the buffer, the query is now dropped, as for a quick rule or a list, where before it went on to the lists. The filter snapshot is loaded once per verdict where it was loaded twice, so a snapshot swapped in the middle of a query can no longer give its rewrite and its block from two versions. Rejected: a copy in the service's repository (it would drift), and moving the whole pipeline (the cache, upstreams and telemetry are the node's own).
+
+REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS-901.
+
 ## ADR-1173 — The one-way cloud view, the signing key's pin and the device keys come before change signing (Accepted 2026-12-25, owner decision; amends the order of T36.8, T36.15 and T36.16 and ADR-1063 point 9; CLD-921, CLD-922, CLD-923; M36)
 
 **Context.** The hosted resolver (T36.12, ADR-1064) can serve a policy only after the node sends one. In the roadmap the cloud view was part of T36.16, after change signing (T36.15), which the resolver does not need while no edit comes from the cloud.

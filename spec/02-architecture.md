@@ -25,6 +25,7 @@ wrendns run --role=controller   # control plane only (API, UI, compiler, analyti
 | `wrendns-cache` | Sharded S3-FIFO cache of wire responses; serve-stale; prefetch queue; persistence | |
 | `wrendns-filter` | List parsers, rule compiler, snapshot format (FST + regex DFA), matcher | Compiler runs in the controller (or locally in `all`). |
 | `wrendns-policy` | Client identification, group resolution, schedules, rate limiting, rewrites, safe search | |
+| `wrendns-verdict` | The order of the filtering verdict (quick rules, schedules, list rewrites, lists, no-IPv6, group rewrites, safe search), the check of an answer's CNAME targets and addresses, and the answers they give (ADR-1172) | `forbid(unsafe)`; on the hot path, no I/O and no allocation (`03 §3` step 6). The node's pipeline has no second copy of the order. |
 | `wrendns-upstream` | Upstream transports, pools, strategies, health, breakers, bootstrap, proxies, plugin upstreams | |
 | `wrendns-recursor` | Iterative resolver + DNSSEC validator | P1; may build on `hickory-resolver`/`hickory-recursor` components where mature. |
 | `wrendns-telemetry` | QueryEvent, ring buffers, aggregator, rollups, histograms, top-K, Prometheus/OTLP/dnstap exporters | |
