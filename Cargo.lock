@@ -3790,7 +3790,9 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "toml",
  "tracing",
+ "wrendns-config",
  "x509-parser",
 ]
 

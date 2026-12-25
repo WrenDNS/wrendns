@@ -35,8 +35,9 @@ pub struct Group {
     /// REQ: FLT-901 (T24.29) — the lists this group wants because of its categories and ad
     /// block: `cat-<source>` names, or the name of a list that provides the source already.
     pub cat_lists: Vec<Box<str>>,
-    /// REQ: FLT-901 - for each provider list in `cat_lists` (not a `cat-` name), the category names
-    /// it stands for, so a block reason names the category.
+    /// REQ: FLT-901 - the category names a list in `cat_lists` stands for, so a block reason names the
+    /// category: for the provider lists (not a `cat-` name, which the catalog names), or for every
+    /// list that a caller gave with its category ([`ClientTable::with_category_lists`]).
     pub cat_labels: Vec<(Box<str>, Box<str>)>,
     /// REQ: FLT-902 — what the group filters by category, in words ("Off", "Basic",
     /// "Enhanced (3 of 20), Ad block"), for the device policy panel.
@@ -547,23 +548,65 @@ impl Group {
     }
 }
 
+/// REQ: CLD-922 (spec/14 §6.4) — a list that a group uses because of its categories, already resolved:
+/// a cloud view's `category_lists` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryList {
+    pub list: Box<str>,
+    /// The category names it stands for; `None` for a list that is no category's (ad block).
+    pub category: Option<Box<str>>,
+}
+
+/// A group's category lists: the lists' names, and what some of them stand for.
+type CatLists = (Vec<Box<str>>, Vec<(Box<str>, Box<str>)>);
+
+/// REQ: FLT-901 — the category lists of `c` by this build's own catalog (a provider list's name where
+/// a file already defines the source's URL).
+fn catalog_lists(cfg: &Config, c: &GroupConfig) -> CatLists {
+    (
+        wrendns_config::categories::group_lists(cfg, c)
+            .into_iter()
+            .map(String::into_boxed_str)
+            .collect(),
+        wrendns_config::categories::provider_labels(cfg, c)
+            .into_iter()
+            .map(|(n, l)| (n.into_boxed_str(), l.into_boxed_str()))
+            .collect(),
+    )
+}
+
 impl ClientTable {
     /// Builds the table. The config is assumed validated (`wrendns config check` rules);
     /// unparseable keys and unknown groups are skipped.
-    #[allow(clippy::too_many_lines)] // one pass over the config into the table's indexes
     pub fn from_config(cfg: &Config) -> Self {
+        Self::build(cfg, |c| catalog_lists(cfg, c))
+    }
+
+    /// REQ: FLT-901, CLD-922 (spec/14 §6.4) — [`Self::from_config`] with each group's category lists given
+    /// by the caller (by group name; a group without an entry has none). This build's catalog is
+    /// not asked, so a caller with an older or a newer one decides as the giver of the lists does.
+    pub fn with_category_lists<S: std::hash::BuildHasher>(
+        cfg: &Config,
+        given: &HashMap<Box<str>, Vec<CategoryList>, S>,
+    ) -> Self {
+        Self::build(cfg, |c| {
+            let lists = given.get(c.name.as_str()).map_or(&[][..], Vec::as_slice);
+            (
+                lists.iter().map(|l| l.list.clone()).collect(),
+                lists
+                    .iter()
+                    .filter_map(|l| Some((l.list.clone(), l.category.clone()?)))
+                    .collect(),
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // one pass over the config into the table's indexes
+    fn build(cfg: &Config, category_lists: impl Fn(&GroupConfig) -> CatLists) -> Self {
         let mut groups: Vec<Group> = cfg.group.iter().map(Group::from_config).collect();
-        // REQ: FLT-901 — each group's category lists (a provider list's name where a file already
-        // defines the source's URL).
+        // REQ: FLT-901 — each group's category lists.
         for (g, c) in groups.iter_mut().zip(&cfg.group) {
-            g.cat_lists = wrendns_config::categories::group_lists(cfg, c)
-                .into_iter()
-                .map(String::into_boxed_str)
-                .collect();
-            g.cat_labels = wrendns_config::categories::provider_labels(cfg, c)
-                .into_iter()
-                .map(|(n, l)| (n.into_boxed_str(), l.into_boxed_str()))
-                .collect();
+            (g.cat_lists, g.cat_labels) = category_lists(c);
         }
         let default_idx = if let Some(i) = groups.iter().position(|g| &*g.name == "default") {
             i

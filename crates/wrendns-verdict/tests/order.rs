@@ -12,11 +12,11 @@ use wrendns_config::{Config, YoutubeRestrict};
 use wrendns_filter::compile::{CompileOptions, ListData, ListInput, compile};
 use wrendns_filter::matcher::{Lookup, Matcher};
 use wrendns_filter::rewrite::ListRewrite;
-use wrendns_policy::{ClientTable, Neighbors, Pause, QuickRules, Workloads};
+use wrendns_policy::{CategoryList, ClientTable, Neighbors, Pause, QuickRules, Workloads};
 use wrendns_proto::{NameBuf, ResponseBuilder, build_query, parse_query, rcode, rtype};
 use wrendns_verdict::{
-    Action, Block, Cause, FilterState, Rules, SafeSearch, SafeSearchError, ScheduleNow, Verdict,
-    Who, answer, decide, identify, inspect, safe_search_target, unix_now,
+    Action, Answers, Block, Cause, FilterState, MissingList, Rules, SafeSearch, SafeSearchError,
+    ScheduleNow, Verdict, Who, answer, decide, identify, inspect, safe_search_target, unix_now,
 };
 
 /// The name every step below has an opinion on (safe search included).
@@ -39,35 +39,55 @@ struct Policy {
 
 /// A policy with `group` lines in the `default` group, other TOML, and one list `ads`.
 fn policy(group: &str, rest: &str, list: &str) -> Policy {
+    let lists: &[(&str, &str)] = if list.is_empty() {
+        &[]
+    } else {
+        &[("ads", list)]
+    };
+    policy_of(&config(group, rest), ClientTable::from_config, lists)
+}
+
+fn config(group: &str, rest: &str) -> Config {
     let toml = format!(
         "[[upstream]]\nname = \"u\"\nurl = \"udp://192.0.2.53\"\n\
          [[group]]\nname = \"default\"\n{group}\n{rest}"
     );
-    let cfg: Config = wrendns_config::Loader::new()
+    wrendns_config::Loader::new()
         .toml_str("t.toml", toml)
         .load()
         .unwrap()
-        .config;
-    let clients = Arc::new(ClientTable::from_config(&cfg));
-    let compiled = wrendns_config::schedule::compile(&cfg);
-    let schedules = ScheduleNow::compute(&cfg, &compiled, clients.groups(), 1_800_000_000);
-    let filter = (!list.is_empty()).then(|| {
+        .config
+}
+
+/// The policy of `cfg` with the table that `table` makes of it, and a snapshot of `lists`.
+fn policy_of(
+    cfg: &Config,
+    table: impl FnOnce(&Config) -> ClientTable,
+    lists: &[(&str, &str)],
+) -> Policy {
+    let clients = Arc::new(table(cfg));
+    let compiled = wrendns_config::schedule::compile(cfg);
+    let schedules = ScheduleNow::compute(cfg, &compiled, clients.groups(), 1_800_000_000);
+    let filter = (!lists.is_empty()).then(|| {
         let tmp = tempfile::tempdir().unwrap();
         let out = tmp.path().join("snap");
-        let input = ListInput {
-            name: "ads".into(),
-            options: wrendns_filter::parse::ListOptions::default(),
-            data: ListData::Bytes(list.as_bytes().to_vec()),
-            source_hash: wrendns_filter::fetch::content_hash(list.as_bytes()),
-            size: list.len() as u64,
-        };
-        compile(vec![input], &out, &CompileOptions::default()).unwrap();
+        let inputs = lists
+            .iter()
+            .map(|(name, text)| ListInput {
+                name: (*name).into(),
+                options: wrendns_filter::parse::ListOptions::default(),
+                data: ListData::Bytes(text.as_bytes().to_vec()),
+                source_hash: wrendns_filter::fetch::content_hash(text.as_bytes()),
+                size: text.len() as u64,
+            })
+            .collect();
+        compile(inputs, &out, &CompileOptions::default()).unwrap();
         let snap = Arc::new(wrendns_filter::snapshot::Snapshot::open(&out).unwrap());
         let matcher = Arc::new(Matcher::with_lookup(Some(snap), Lookup::Indexed).unwrap());
         FilterState::new(matcher, Arc::clone(&clients), &schedules, &[])
     });
     Policy {
-        quick: QuickRules::from_config(&cfg, &clients),
+        quick: QuickRules::from_config(cfg, &clients),
         clients,
         schedules,
         filter,
@@ -106,15 +126,15 @@ impl Policy {
         }
     }
 
-    fn verdict(&self, name: &str, qtype: u16, who: &Who, public_only: bool) -> Verdict<'_> {
+    fn verdict(&self, name: &str, qtype: u16, who: &Who, answers: Answers) -> Verdict<'_> {
         let msg = query(name, qtype);
         let q = parse_query(&msg).unwrap();
         let ident = identify(&self.clients, who, &self.neighbors, Workloads::none());
-        decide(&self.rules(), &self.schedules, &q, ident, who, public_only)
+        decide(&self.rules(), &self.schedules, &q, ident, who, answers)
     }
 
     fn a(&self) -> Verdict<'_> {
-        self.verdict(NAME, rtype::A, &lan(), false)
+        self.verdict(NAME, rtype::A, &lan(), Answers::All)
     }
 
     fn inspect(&self, msg: &[u8]) -> Option<(Block<'_>, Cause)> {
@@ -182,7 +202,7 @@ fn flt_003_the_lists_decide_before_the_groups_rewrites() {
         LIST_BLOCK,
     );
     for qtype in [rtype::A, rtype::AAAA] {
-        let v = p.verdict(NAME, qtype, &lan(), false);
+        let v = p.verdict(NAME, qtype, &lan(), Answers::All);
         assert!(matches!(v.action, Action::Block(b) if b.reason == "blocked by list ads"));
         assert!(matches!(v.cause, Some(Cause::Blocked(a)) if a.list == 0));
     }
@@ -195,7 +215,7 @@ fn flt_016_no_ipv6_decides_before_the_groups_rewrites() {
         "",
         "",
     );
-    let v = p.verdict(NAME, rtype::AAAA, &lan(), false);
+    let v = p.verdict(NAME, rtype::AAAA, &lan(), Answers::All);
     assert!(matches!(v.action, Action::NoData));
     assert!(matches!(p.a().action, Action::Address(_)), "AAAA only");
 }
@@ -212,7 +232,7 @@ fn flt_014_a_group_rewrite_decides_before_safe_search() {
 fn flt_011_safe_search_is_the_last_step() {
     let p = policy("safe_search = true", "", "");
     assert!(is_alias(&p.a(), "forcesafesearch.google.com"));
-    let v = p.verdict("www.example.com", rtype::A, &lan(), false);
+    let v = p.verdict("www.example.com", rtype::A, &lan(), Answers::All);
     assert!(matches!(v.action, Action::Resolve) && v.cause.is_none());
 }
 
@@ -251,31 +271,200 @@ fn flt_009_a_pause_stops_blocks_but_not_rewrites() {
     assert_eq!(v.cause, None);
 }
 
-/// A key sent in clear gets no answer that points at a private address: a list's rewrite falls
-/// through to the lists, a group's to safe search.
+/// REQ: DNS-901 (ADR-1090 point 3), CLD-922 (spec/14 §6.4) - which rewrites each of the three answer modes
+/// gives: a group's and a list's, to a public address, to a private one, and to a name. One that is
+/// not given falls through: a list's to the lists (which block the name here), a group's to safe
+/// search.
 #[test]
-fn dns_901_public_only_skips_private_rewrites() {
-    let group =
-        "safe_search = true\nrewrite = [{ domain = \"www.google.com\", answer = \"10.0.0.9\" }]";
-    let list = "|www.google.com^$dnsrewrite=10.0.0.8\n||google.com^\n";
-    let p = policy(group, "", list);
-    assert!(matches!(p.a().action, Action::ListRewrite(_)));
-    assert!(matches!(
-        p.verdict(NAME, rtype::A, &lan(), true).action,
-        Action::Block(_)
-    ));
-    let p = policy(group, "", "");
-    assert!(matches!(p.a().action, Action::Address(_)));
-    assert!(is_alias(
-        &p.verdict(NAME, rtype::A, &lan(), true),
-        "forcesafesearch.google.com"
-    ));
-    // A list's rewrite to a public address stays.
-    let p = policy("", "", LIST_REWRITE);
-    assert!(matches!(
-        p.verdict(NAME, rtype::A, &lan(), true).action,
-        Action::ListRewrite(_)
-    ));
+fn dns_901_cld_922_the_three_answer_modes() {
+    use Answers::{All, PublicOnly, SentInClear};
+    let group = |answer: &str| {
+        policy(
+            &format!(
+                "safe_search = true\nrewrite = [{{ domain = \"www.google.com\", answer = \"{answer}\" }}]"
+            ),
+            "",
+            "",
+        )
+    };
+    let list = |answer: &str| {
+        policy(
+            "",
+            "",
+            &format!("|www.google.com^$dnsrewrite={answer}\n||google.com^\n"),
+        )
+    };
+    for (answer, given) in [
+        ("192.0.0.9", [true, true, false]),
+        ("2001:4860::9", [true, true, false]),
+        ("10.0.0.9", [true, false, false]),
+        ("fd00::9", [true, false, false]),
+    ] {
+        let p = group(answer);
+        for (mode, given) in [All, PublicOnly, SentInClear].into_iter().zip(given) {
+            let v = p.verdict(NAME, rtype::A, &lan(), mode);
+            if given {
+                assert!(matches!(v.action, Action::Address(ip) if ip.to_string() == answer));
+            } else {
+                assert!(
+                    is_alias(&v, "forcesafesearch.google.com"),
+                    "{answer} {mode:?}"
+                );
+            }
+        }
+    }
+    for (answer, given) in [
+        ("8.8.4.4", [true, true, true]),
+        ("10.0.0.9", [true, false, false]),
+        ("safe.example.net", [true, true, true]),
+    ] {
+        let p = list(answer);
+        for (mode, given) in [All, PublicOnly, SentInClear].into_iter().zip(given) {
+            let v = p.verdict(NAME, rtype::A, &lan(), mode);
+            if given {
+                assert!(
+                    matches!(v.action, Action::ListRewrite(_)),
+                    "{answer} {mode:?}"
+                );
+            } else {
+                assert!(matches!(v.action, Action::Block(_)), "{answer} {mode:?}");
+            }
+        }
+    }
+    let p = group("safe.example.net");
+    for mode in [All, PublicOnly, SentInClear] {
+        assert!(is_alias(
+            &p.verdict(NAME, rtype::A, &lan(), mode),
+            "safe.example.net"
+        ));
+    }
+}
+
+fn category(list: &str, category: Option<&str>) -> CategoryList {
+    CategoryList {
+        list: list.into(),
+        category: category.map(Into::into),
+    }
+}
+
+/// REQ: FLT-901, CLD-922 (spec/14 §6.4) - a group with category lists given by the caller blocks by them
+/// and names the category, though this build's catalog has neither the list nor the category; a
+/// group without them is not touched, also when it uses every list.
+#[test]
+fn flt_901_category_lists_from_the_caller() {
+    let cfg = config(
+        "",
+        "[[group]]\nname = \"kids\"\nnetworks = [\"192.0.2.0/24\"]\n",
+    );
+    assert!(wrendns_config::categories::label_of_list("cat-from-later").is_none());
+    let lists = [
+        ("ads", "||ads.example^\n"),
+        ("cat-from-later", "||bets.example^\n"),
+    ];
+    let given = |lists| std::collections::HashMap::from([("kids".into(), lists)]);
+    let kids = given(vec![category("cat-from-later", Some("Betting"))]);
+    let p = policy_of(&cfg, |c| ClientTable::with_category_lists(c, &kids), &lists);
+    let v = p.verdict("www.bets.example", rtype::A, &lan(), Answers::All);
+    let Action::Block(b) = v.action else {
+        panic!("not blocked: {v:?}")
+    };
+    assert_eq!(
+        b.reason,
+        "blocked by category Betting (list cat-from-later)"
+    );
+    let elsewhere = Who {
+        peer: IpAddr::from([198, 51, 100, 1]),
+        ..lan()
+    };
+    let other = |name| p.verdict(name, rtype::A, &elsewhere, Answers::All);
+    assert!(is_resolve(&other("www.bets.example")));
+    assert!(matches!(other("ads.example").action, Action::Block(_)));
+    // A list that is no category's, under its own name.
+    let plain = given(vec![category("cat-from-later", None)]);
+    let p = policy_of(
+        &cfg,
+        |c| ClientTable::with_category_lists(c, &plain),
+        &lists,
+    );
+    let v = p.verdict("www.bets.example", rtype::A, &lan(), Answers::All);
+    assert!(matches!(v.action, Action::Block(b) if b.reason == "blocked by list cat-from-later"));
+    // Without a word from the caller, this build's catalog knows no group that uses it.
+    let p = policy_of(&cfg, ClientTable::from_config, &lists);
+    let v = p.verdict("www.bets.example", rtype::A, &lan(), Answers::All);
+    assert!(is_resolve(&v));
+}
+
+/// REQ: CLD-922, FLT-005 - the lists that the policy uses and the snapshot does not hold are named to the
+/// caller, with the group: a category's, a named one, a blocked service's and a schedule's.
+#[test]
+fn cld_922_a_list_that_is_not_held_is_named() {
+    let mut cfg = config(
+        "schedules = [\"night\"]",
+        "[[schedule]]\nname = \"night\"\naction = \"block_services\"\nservices = [\"tiktok\"]\n\
+         window = [{ days = [\"daily\"], start = \"00:00\", end = \"24:00\" }]\n\
+         [[list]]\nname = \"ads\"\nrules = [\"||ads.example^\"]\n",
+    );
+    let name = |n: &str| wrendns_config::SafeString::new(n).unwrap();
+    cfg.group[0].lists = Some(vec![name("ads"), name("gone")]);
+    cfg.group[0].blocked_services = vec![name("from-later")];
+    let given = std::collections::HashMap::from([(
+        "default".into(),
+        vec![
+            category("cat-gone", Some("Betting")),
+            category("cat-held", None),
+        ],
+    )]);
+    let p = policy_of(
+        &cfg,
+        |c| ClientTable::with_category_lists(c, &given),
+        &[
+            ("ads", "||ads.example^\n"),
+            ("cat-held", "||bets.example^\n"),
+        ],
+    );
+    let missing = p.filter.as_ref().unwrap().missing(&p.schedules);
+    let of = |group: Option<&str>, list: &str| MissingList {
+        group: group.map(Into::into),
+        list: list.into(),
+    };
+    assert_eq!(
+        missing,
+        [
+            of(Some("default"), "gone"),
+            of(Some("default"), "cat-gone"),
+            of(Some("default"), "svc-from-later"),
+            of(None, "svc-tiktok"),
+        ]
+    );
+    let whole = policy("", "", LIST_BLOCK);
+    let missing = whole.filter.as_ref().unwrap().missing(&whole.schedules);
+    assert_eq!(missing, []);
+}
+
+/// REQ: FLT-012, CLD-922 - a blocked service that this build's catalog does not have blocks for the groups
+/// that name it and for no other: it is never taken for an ordinary list, which would apply to
+/// every group that uses all lists.
+#[test]
+fn flt_012_an_unknown_service_blocks_only_where_it_is_named() {
+    let mut cfg = config(
+        "",
+        "[[group]]\nname = \"kids\"\nnetworks = [\"192.0.2.0/24\"]\n",
+    );
+    assert!(wrendns_config::services::find("from-later").is_none());
+    cfg.group[1].blocked_services = vec![wrendns_config::SafeString::new("from-later").unwrap()];
+    let p = policy_of(
+        &cfg,
+        ClientTable::from_config,
+        &[("svc-from-later", "||app.example^\n")],
+    );
+    let v = p.verdict("app.example", rtype::A, &lan(), Answers::All);
+    assert!(matches!(v.action, Action::Block(b) if b.reason == "blocked service from-later"));
+    let elsewhere = Who {
+        peer: IpAddr::from([198, 51, 100, 1]),
+        ..lan()
+    };
+    let v = p.verdict("app.example", rtype::A, &elsewhere, Answers::All);
+    assert!(is_resolve(&v));
 }
 
 /// A relayed query is matched by its key alone, never by the address the relay reports.
@@ -291,7 +480,7 @@ fn cld_901_a_relayed_address_matches_no_rule() {
         relayed: true,
         ..lan()
     };
-    let v = p.verdict(NAME, rtype::A, &relayed, false);
+    let v = p.verdict(NAME, rtype::A, &relayed, Answers::All);
     assert!(matches!(v.action, Action::Resolve));
 
     // Nor does it name a device, and so its group.
@@ -304,7 +493,7 @@ fn cld_901_a_relayed_address_matches_no_rule() {
         "",
     );
     assert!(matches!(p.a().action, Action::Address(_)));
-    let v = p.verdict(NAME, rtype::A, &relayed, false);
+    let v = p.verdict(NAME, rtype::A, &relayed, Answers::All);
     assert!(matches!(v.action, Action::Resolve));
 }
 
@@ -382,7 +571,7 @@ fn nfr_002_the_verdict_does_not_allocate() {
                 Workloads::none(),
             );
             let rules = resolved.rules();
-            let v = decide(&rules, &resolved.schedules, &q, ident, &who, false);
+            let v = decide(&rules, &resolved.schedules, &q, ident, &who, Answers::All);
             let mut out = [0u8; 512];
             if let Action::Block(b) = v.action {
                 assert!(answer::block(&q, &mut out, b, 1232).is_some());
@@ -411,7 +600,7 @@ fn engine(id: &str, target: &str, domains: &[&str]) -> Engine {
 fn flt_011_safe_search_answers_from_the_callers_table() {
     let mut p = policy("safe_search = true", "", "");
     assert!(is_alias(&p.a(), "forcesafesearch.google.com"));
-    let bing = |p: &Policy| is_resolve(&p.verdict("www.bing.com", rtype::A, &lan(), false));
+    let bing = |p: &Policy| is_resolve(&p.verdict("www.bing.com", rtype::A, &lan(), Answers::All));
     assert!(!bing(&p));
     p.safe_search = SafeSearch::new(vec![
         engine("google", "safe.example.net", &["google.*", "www.google.*"]),
@@ -420,7 +609,7 @@ fn flt_011_safe_search_answers_from_the_callers_table() {
     .unwrap();
     assert!(is_alias(&p.a(), "safe.example.net"));
     assert!(bing(&p), "no engine in this table");
-    let v = p.verdict("Search.Example", rtype::A, &lan(), false);
+    let v = p.verdict("Search.Example", rtype::A, &lan(), Answers::All);
     assert!(is_alias(&v, "calm.example.net"));
     // The group's own list of engines still decides which of them count.
     let mut p = policy(
@@ -459,7 +648,7 @@ fn flt_011_the_nodes_table_is_the_built_in_one() {
             for d in &e.domains {
                 for tld in ["com", "de", "co.uk"] {
                     let name = d.replace('*', tld);
-                    let v = p.verdict(&name, rtype::A, &lan(), false);
+                    let v = p.verdict(&name, rtype::A, &lan(), Answers::All);
                     let want = match youtube {
                         _ if e.id != "youtube" => Some(&e.target),
                         YoutubeRestrict::Strict => Some(&e.target),
@@ -567,6 +756,6 @@ fn measure_safe_search_cost() {
     let rules = p.rules();
     let n: u64 = std::env::var("COUNT_N").map_or(1, |n| n.parse().unwrap());
     for _ in 0..n {
-        std::hint::black_box(decide(&rules, &p.schedules, &q, ident, &who, false));
+        std::hint::black_box(decide(&rules, &p.schedules, &q, ident, &who, Answers::All));
     }
 }

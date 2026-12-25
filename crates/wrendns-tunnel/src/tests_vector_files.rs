@@ -98,8 +98,13 @@ fn cld_901_vector_files_read_back() {
                     assert_eq!(got, str_of(v, "expect"), "{id}");
                 }
                 "(object)" => {
-                    let got = crate::vector_files::cloud::judge_object(v);
+                    let (got, step) = crate::vector_files::cloud::judge_object(v);
                     assert_eq!(got, str_of(v, "expect"), "{id}");
+                    assert_eq!(
+                        step,
+                        v.get("step").and_then(Value::as_str),
+                        "{id}: the step"
+                    );
                 }
                 _ => check_frame(v),
             }

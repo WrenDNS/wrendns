@@ -824,7 +824,11 @@ impl Pipeline {
             &q,
             ident,
             &who,
-            public_only(meta),
+            if public_only(meta) {
+                wrendns_verdict::Answers::SentInClear
+            } else {
+                wrendns_verdict::Answers::All
+            },
         );
         if let Some(cause) = verdict.cause {
             oc.rule = Some(rule_of(&st.policy, cause));

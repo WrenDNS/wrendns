@@ -184,7 +184,7 @@ fn cld_922_the_caps_of_a_view() {
         ViewKey, ViewList, check_view,
     };
     type Fill = fn(&mut CloudViewSigned, usize);
-    let base = CloudViewSigned {
+    let mut base = CloudViewSigned {
         format: 1,
         generation: 1,
         seq: 1,
@@ -207,6 +207,9 @@ fn cld_922_the_caps_of_a_view() {
         ViewList {
             name,
             kind: "block".into(),
+            match_mode: "subtree".into(),
+            format: "auto".into(),
+            mode: "enforce".into(),
             source_sha256: vec![1; 32],
             ..Default::default()
         }
@@ -224,15 +227,22 @@ fn cld_922_the_caps_of_a_view() {
                 .collect(),
         }
     }
+    // Rules beside the three entries that every view has.
+    fn put(v: &mut CloudViewSigned, rules: Vec<ViewEntry>) {
+        v.entries.splice(2..2, rules);
+    }
     let caps: [(&str, usize, Fill); 11] = [
         ("entries", 4096, |v, n| {
-            v.entries = (0..n).map(|i| entry(format!("{i:05}"), vec![1])).collect();
+            put(
+                v,
+                (3..n).map(|i| entry(format!("{i:05}"), vec![1])).collect(),
+            );
         }),
         ("entry", 256, |v, n| {
-            v.entries = vec![entry("n".repeat(n), vec![1])];
+            put(v, vec![entry("n".repeat(n), vec![1])]);
         }),
         ("body", 64 << 10, |v, n| {
-            v.entries = vec![entry("n".into(), vec![1; n])];
+            put(v, vec![entry("n".into(), vec![1; n])]);
         }),
         ("lists", 1024, |v, n| {
             v.lists = (0..n).map(|i| list(format!("{i:05}"))).collect();
@@ -268,6 +278,15 @@ fn cld_922_the_caps_of_a_view() {
                 })
                 .collect();
         }),
+    ];
+    let always = |kind: &str, name: &str| ViewEntry {
+        kind: kind.into(),
+        ..entry(name.into(), vec![1])
+    };
+    base.entries = vec![
+        always("filter", "filter"),
+        always("group", "default"),
+        always("special", "special"),
     ];
     assert_eq!(check_view(&base), Ok(()));
     for (what, cap, fill) in caps {
