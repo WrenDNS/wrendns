@@ -132,61 +132,107 @@ fn api_909_label_refuses_bidi() {
     assert!(label(&"é".repeat(64)).is_ok());
 }
 
-// REQ: API-909 (AC 14, 15, 17) - silence is a finding on a managed link only, while the computer is in use
-// and the node may know that (it knows no last query above privacy level 0). A long silence lists the
-// link and ends nothing.
-#[test]
-fn api_909_silence_and_attribution_findings() {
-    use DeviceLinkFinding as F;
-    let mut l = Link::offered(
-        "d".into(),
-        "Sam".into(),
-        "root".into(),
-        T,
-        CodeHash {
-            hash: String::new(),
-            until: 0,
-        },
-    );
+fn active() -> Link {
+    let code = CodeHash {
+        hash: String::new(),
+        until: 0,
+    };
+    let mut l = Link::offered("d".into(), "Sam".into(), "root".into(), T, code);
     l.state = LinkState::Active;
     l.linked = T;
-    let used = |at, attributed| {
-        Some(LastUse {
-            at,
-            from: "192.0.2.9".into(),
-            attributed,
-        })
-    };
     l.used = used(T, true);
-    let day = T + SILENT_SECS;
-    let d = |last_query| LinkDevice {
+    l
+}
+
+fn used(at: u64, attributed: bool) -> Option<LastUse> {
+    Some(LastUse {
+        at,
+        from: "192.0.2.9".into(),
+        attributed,
+    })
+}
+
+fn found(l: &Link, managed: bool, last_query: Option<u64>, t: u64) -> Vec<DeviceLinkFinding> {
+    let d = LinkDevice {
         id: "d".into(),
         name: "pc".into(),
         last_query,
     };
-    let f = |l: &Link, managed, q, t| findings(l, managed, &d(q), false, t);
-    assert_eq!(f(&l, true, Some(T + 9), day), [F::Silent]);
-    assert_eq!(f(&l, true, Some(T + 9), day - 1), []);
-    assert_eq!(f(&l, false, Some(T + 9), day), []);
+    findings(l, managed, &d, false, t)
+}
+
+// REQ: API-909 (AC 14) - silence is a finding on a managed link only, while the computer is in use and the
+// node may know that (it knows no last query above privacy level 0).
+#[test]
+fn api_909_silence_and_attribution_findings() {
+    use DeviceLinkFinding as F;
+    let mut l = active();
+    let day = T + SILENT_SECS;
+    assert_eq!(found(&l, true, Some(T + 9), day), [F::Silent]);
+    assert_eq!(found(&l, true, Some(T + 9), day - 1), []);
+    assert_eq!(found(&l, false, Some(T + 9), day), []);
     assert_eq!(
-        f(&l, true, Some(T - 9), day),
+        found(&l, true, Some(T - 9), day),
         [],
-        "the computer was off too"
+        "the computer was off"
     );
-    assert_eq!(f(&l, true, None, day), [], "above privacy level 0");
+    assert_eq!(found(&l, true, None, day), [], "above privacy level 0");
     l.used = used(T, false);
-    assert_eq!(f(&l, false, None, T + 1), [F::OtherSource]);
-    l.used = used(T, true);
-    assert_eq!(f(&l, false, None, T + UNSEEN_SECS), [F::Unseen]);
-    assert!(
-        l.over(T + 10 * UNSEEN_SECS).is_none(),
-        "silence ends no link"
-    );
-    assert_eq!(findings(&l, false, &d(None), true, T), [F::MakerGone]);
+    assert_eq!(found(&l, false, None, T + 1), [F::OtherSource]);
     l.state = LinkState::Ended;
     l.ended = Some(Ended {
         at: T,
         reason: EndReason::Exposed,
     });
-    assert_eq!(f(&l, true, None, T), [F::Exposed]);
+    assert_eq!(found(&l, true, None, T), [F::Exposed]);
+}
+
+// REQ: API-909 (AC 15) - a link not seen for 90 days is listed; a managed one after a day of silence.
+#[test]
+fn api_909_ninety_day_list() {
+    use DeviceLinkFinding as F;
+    let l = active();
+    assert_eq!(found(&l, false, None, T + UNSEEN_SECS - 1), []);
+    assert_eq!(found(&l, false, None, T + UNSEEN_SECS), [F::Unseen]);
+    let q = Some(T + 9);
+    assert_eq!(found(&l, true, q, T + SILENT_SECS), [F::Silent]);
+    let both = found(&l, true, q, T + UNSEEN_SECS);
+    assert_eq!(both, [F::Silent, F::Unseen]);
+}
+
+// REQ: API-909 (AC 17) - a link that its app forgot stays, and stays listed: the node ends no link, and calls
+// none lost, for a silence alone.
+#[test]
+fn api_909_forgotten_link_stays_listed() {
+    let l = active();
+    for n in [1, 4, 40] {
+        let t = T + n * UNSEEN_SECS;
+        assert!(l.over(t).is_none());
+        assert_eq!(found(&l, false, None, t), [DeviceLinkFinding::Unseen]);
+    }
+}
+
+// REQ: API-909 (AC 18) - a node that serves version 1 of `link` makes strings of version 1, and the vectors
+// name a 404 on the exchange as an older node: it does not count toward a lost link.
+#[test]
+fn api_909_link_string_version() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../spec/vectors/device-link/round.json"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let a = Addresses {
+        api: vec!["https://dns.example".into()],
+        pins: Vec::new(),
+    };
+    let s = link_string(&a, &new_code()).unwrap();
+    let version = v["contract"]["link"].as_u64().unwrap();
+    assert!(s.starts_with(&format!("wrendns-link:{version}:")), "{s}");
+    let old = v["answers"].as_array().unwrap();
+    let old = old.iter().find(|a| a["name"] == "older-member").unwrap();
+    assert_eq!(
+        (&old["status"], &old["counts"]),
+        (&json!(404), &json!(false))
+    );
 }

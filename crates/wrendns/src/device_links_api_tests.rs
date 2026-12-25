@@ -422,10 +422,22 @@ async fn api_909_last_use_and_source_finding() {
         ours(&r.links().await, &id)["findings"],
         json!(["other_source"])
     );
+}
 
+// REQ: API-909 (AC 8) - a second install of one token, none or one of a bad form is a finding at once. The
+// computer may still end its link; an administrator clears the finding.
+#[tokio::test]
+async fn api_909_install_conflict() {
+    let r = rig();
+    let (id, token) = r.linked(true, true).await;
+    let mut st = Progress::default();
+    let call = async |install: Option<&str>| {
+        let me = Some((token.as_str(), install));
+        assert_eq!(r.app("DELETE", "/self", PC_IP, me, None).await.0, 403);
+    };
     for install in [None, Some("another-install-id-000002"), Some("bad form!")] {
         // Seen at once, whenever the last calls were passed on.
-        call(PC_IP, install).await;
+        call(install).await;
         pass_uses(&r.h.src, &r.h.auth, &mut st).await;
         assert_eq!(
             ours(&r.links().await, &id)["findings"],
@@ -436,6 +448,49 @@ async fn api_909_last_use_and_source_finding() {
         assert_eq!(r.admin("POST", &clear, None).await.0, 200);
         assert_eq!(ours(&r.links().await, &id)["findings"], json!([]));
     }
+    call(None).await;
+    pass_uses(&r.h.src, &r.h.auth, &mut st).await;
+    let remove = format!("/clients/{PC}/links/{id}/remove");
+    assert_eq!(r.admin("POST", &remove, None).await.0, 200);
+    let me = Some((token.as_str(), Some("another-install-id-000002")));
+    assert_eq!(r.app("DELETE", "/self", PC_IP, me, None).await.0, 204);
+}
+
+// REQ: API-909 (AC 19) - the switch is off on a new managed link; an administrator sets it when they make the
+// link or later, and each change is audited with both values. It is no switch of another link, and the
+// body has no other member. (Who may call: `api_909_only_a_signed_in_administrator_changes_links`.)
+#[tokio::test]
+async fn api_909_user_may_stop_dns_admin_only() {
+    let r = rig();
+    let made = r.make("Sam's account", true, true).await;
+    assert_eq!(made["info"]["userMayStopDns"], false);
+    let one = |v: &Value| format!("/clients/{PC}/links/{}", v["info"]["id"].as_str().unwrap());
+    let path = one(&made);
+    let on = json!({ "userMayStopDns": true });
+    let (s, v) = r.admin("PATCH", &path, Some(on.clone())).await;
+    assert_eq!((s, &v["userMayStopDns"]), (200, &json!(true)));
+    let log = r.audit();
+    let entry = &log[log.find("device.link.update").unwrap()..];
+    let entry: String = entry.chars().take(600).collect();
+    assert!(
+        entry.contains("false") && entry.contains("true"),
+        "the old and the new value: {entry}"
+    );
+    let more = json!({ "userMayStopDns": false, "label": "x" });
+    assert_eq!(r.admin("PATCH", &path, Some(more)).await.0, 400);
+
+    let plain = r.make("Kim", false, false).await;
+    let (s, v) = r.admin("PATCH", &one(&plain), Some(on)).await;
+    assert_eq!((s, &v["field"]), (400, &json!("userMayStopDns")));
+    let b = json!({ "label": "Alex", "managed": true, "userMayStopDns": true });
+    let (s, v) = r
+        .admin("POST", &format!("/clients/{PC}/links"), Some(b))
+        .await;
+    assert_eq!((s, &v["info"]["userMayStopDns"]), (201, &json!(true)));
+    assert_eq!(
+        ours(&r.links().await, made["info"]["id"].as_str().unwrap())["userMayStopDns"],
+        true
+    );
 }
 
 // REQ: API-909 (AC 9) - the administrator who made a link is disabled: the link goes on working, and is

@@ -230,14 +230,19 @@ pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
         }
         return cfg;
     }
-    let (cfg, whole) = if crate::client_ids::mint(&cfg) {
+    // REQ: DSC-919 (ADR-1190) - a build that fell back shows a device without the ID it has: a new
+    // one would replace it for good, and cut the device off from its keys (CLD-923).
+    let (cfg, whole) = if whole && crate::client_ids::mint(&cfg) {
         unpinned_whole(file)
     } else {
         (cfg, whole)
     };
     // REQ: DSC-919 (T31.10a) - the CMDB hints of devices that are gone are dropped, so the hints
-    // never outgrow the registry (they are not configuration: nothing is built again).
-    crate::cmdb_hint::prune(&cfg);
+    // never outgrow the registry (they are not configuration: nothing is built again). Not after a
+    // fallback, in which devices are missing that nobody removed.
+    if whole {
+        crate::cmdb_hint::prune(&cfg);
+    }
     // REQ: CLD-923 (T36.8a, ADR-1179) - and the keys whose grace is over end, and those of removed
     // devices. A build that fell back has devices missing that nobody removed.
     crate::device_keys::tidy_at(&cfg, whole);
@@ -255,14 +260,12 @@ pub(crate) fn ids_at_start(file: &Config, cfg: Config, mints: bool) -> Config {
     if !mints || !takes_writes(file) {
         return cfg;
     }
-    let pinned = identity(file).is_some_and(|id| matches!(id.meta.role, Some(node::Role::Primary)))
-        && rollout::pinned_manifest(&node::dir_of(data_dir(file))).is_some();
-    let wrote = if pinned {
-        crate::client_ids::mint_with(&unpinned(file), true)
+    let (own, whole) = unpinned_whole(file);
+    if whole && crate::client_ids::mint_with(&own, true) {
+        effective(file)
     } else {
-        crate::client_ids::mint_with(&cfg, true)
-    };
-    if wrote { effective(file) } else { cfg }
+        cfg
+    }
 }
 
 /// REQ: DSC-919 (T42.1) - whether this node mints registry IDs: a standalone node or the primary,

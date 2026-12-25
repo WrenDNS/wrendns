@@ -247,9 +247,11 @@ async fn cld_921_the_panel_tells_the_state_of_the_key_that_signs_now() {
     let now = Fingerprint::of_spki(&key_now(&p));
     let other = Fingerprint::of_spki(&key_of_another_cluster());
     let said = |result: &str, pinned: Option<Fingerprint>| {
+        let (result, reason) = result.split_once(' ').unwrap_or((result, ""));
         let mut s = state(&p);
         s.cluster_key = Some(ClusterKeyState {
             result: result.into(),
+            reason: (!reason.is_empty()).then(|| reason.into()),
             pinned: pinned.map(Fingerprint::to_hex),
         });
         state_word(&s, now)
@@ -260,6 +262,8 @@ async fn cld_921_the_panel_tells_the_state_of_the_key_that_signs_now() {
     assert_eq!(said("key_pending", None), "pending");
     assert_eq!(said("key_pending", Some(other)), "pending");
     assert_eq!(said("key_refused", Some(other)), "refused");
+    assert_eq!(said("key_refused not_primary", None), "waiting");
+    assert_eq!(said("key_refused later", None), "refused");
     assert_eq!(said("store_unavailable", None), "unknown");
     p.stop.send(true).ok();
 }
@@ -309,6 +313,7 @@ async fn key_within(ctrl: &mut Control, now: u64, d: Duration) -> bool {
 }
 
 async fn answer(ctrl: &mut Control, k: &ClusterKey, result: &str, pinned: Option<&[u8]>) {
+    let (result, reason) = result.split_once(' ').unwrap_or((result, ""));
     let sha = |s: &[u8]| {
         ring::digest::digest(&ring::digest::SHA256, s)
             .as_ref()
@@ -317,6 +322,7 @@ async fn answer(ctrl: &mut Control, k: &ClusterKey, result: &str, pinned: Option
     ctrl.send(&frame(Body::ClusterKeyResult(ClusterKeyResult {
         request_id: k.request_id.clone(),
         result: result.into(),
+        reason: reason.into(),
         pinned_spki_sha256: pinned.map(sha).unwrap_or_default(),
     })))
     .await;
@@ -326,20 +332,14 @@ fn word(n: &NodeHarness) -> &'static str {
     state_word(&stored(n), Fingerprint::of_spki(&key_now(n)))
 }
 
-// AC 2, 3 and 6, from the node's side: no frame to a broker without the group; pending until the
-// portal's confirmation, which comes with the same request ID; then silence; and after a rotation
-// that the cloud missed, the chain from the pin.
-#[tokio::test]
-#[allow(clippy::too_many_lines)] // one tunnel's life, told in order
-async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_its_chain() {
-    const QUIET: Duration = Duration::from_millis(700);
-    let (p, _) = start_primary("pi-a").await;
+/// Links `p` and starts its tunnel to a fake broker, on `clock`.
+async fn tunnel_of(p: &NodeHarness, clock: &Arc<ManualClock>) -> (FakeBroker, watch::Sender<bool>) {
     let ca = Arc::new(TestCa::new(KeyType::Ed25519));
     let host = "tunnel.wrendns.net";
-    let mut broker = FakeBroker::start(BrokerOpts::new(ca.clone(), ca.clone(), host)).await;
+    let broker = FakeBroker::start(BrokerOpts::new(ca.clone(), ca.clone(), host)).await;
     let ids = proto::CertIds {
         tenant_id: decode_hex_16(TENANT_HEX).unwrap(),
-        cluster_id: owner(&p).cluster_id,
+        cluster_id: owner(p).cluster_id,
         node_id: decode_hex_8(&p.id()).unwrap(),
     };
     let id = p.identity();
@@ -354,10 +354,8 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
     id.save_pins(&pins).unwrap();
     id.store_certificate(&[leaf.to_vec(), ca.cert.to_vec()], &pins, &SystemClock)
         .unwrap();
-    link(&p).await;
+    link(p).await;
 
-    let now = crate::pipeline::unix_now();
-    let clock = ManualClock::new(now);
     let (stop, stop_rx) = watch::channel(false);
     let opts = RuntimeOptions {
         connect_override: Some(broker.addr.to_string()),
@@ -374,6 +372,20 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
             .start_with_options(&p.src, &cfg, opts, stop_rx)
             .unwrap()
     );
+    (broker, stop)
+}
+
+// AC 2, 3 and 6, from the node's side: no frame to a broker without the group; pending until the
+// portal's confirmation, which comes with the same request ID; then silence; and after a rotation
+// that the cloud missed, the chain from the pin.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one key's life, told in order
+async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_its_chain() {
+    const QUIET: Duration = Duration::from_millis(700);
+    let (p, _) = start_primary("pi-a").await;
+    let now = crate::pipeline::unix_now();
+    let clock = ManualClock::new(now);
+    let (mut broker, stop) = tunnel_of(&p, &clock).await;
 
     // A broker from before the group: nothing of it.
     let (conn, mut ctrl) = accept(&mut broker, &[], now).await;
@@ -384,8 +396,8 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
     let (conn, mut ctrl) = accept(&mut broker, &[CLOUD_VIEW_V1], now).await;
     let k = next_key(&mut ctrl, now).await;
     let o = SignedOwner {
-        tenant_id: ids.tenant_id.to_vec(),
-        cluster_id: ids.cluster_id.to_vec(),
+        tenant_id: owner(&p).tenant_id.to_vec(),
+        cluster_id: owner(&p).cluster_id.to_vec(),
     };
     assert_eq!(k.statements.len(), 1);
     let said = open_key_statement(&k.statements[0], None, &o).unwrap();
@@ -427,6 +439,25 @@ async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_it
         !key_within(&mut ctrl, now, QUIET).await,
         "a pinned key is not sent again"
     );
+
+    // A new tunnel: once, also for the pinned key. This cloud lost the pin in a restore, and the
+    // panel says so at once; then a tenant admin confirms again.
+    drop((conn, ctrl));
+    let (conn, mut ctrl) = accept(&mut broker, &[CLOUD_VIEW_V1], now).await;
+    let lost = next_key(&mut ctrl, now).await;
+    assert_eq!(lost.request_id, k.request_id);
+    answer(&mut ctrl, &lost, "key_pending", None).await;
+    wait_until("the lost pin", Duration::from_secs(5), || {
+        word(&p) == "pending"
+    })
+    .await;
+    answer(&mut ctrl, &lost, "key_pinned", Some(&first)).await;
+    wait_until("the pin again", Duration::from_secs(5), || {
+        word(&p) == "pinned"
+    })
+    .await;
+    clock.advance(1200);
+    assert!(!key_within(&mut ctrl, now, QUIET).await, "once on a tunnel");
 
     // The rotation happens while the cloud is away.
     drop((conn, ctrl));
@@ -472,5 +503,73 @@ async fn cld_921_an_unlinking_cluster_sends_no_key() {
     assert!(due(&p.src, &p.cluster, 7).unwrap().is_none());
     rotate(&p, "one");
     assert_eq!(stored(&p).key_statements, []);
+    p.stop.send(true).ok();
+}
+
+/// `m` stops, and `p` can no longer reach it.
+async fn leave(p: &NodeHarness, m: NodeHarness) {
+    let gone = m.id();
+    m.stop.send(true).ok();
+    drop(m);
+    wait_until("the member gone", Duration::from_secs(10), || {
+        !p.cluster.reachable_peers().contains(&gone)
+    })
+    .await;
+}
+
+// REQ: CLD-921 (spec/14 §4.6, ADR-1175 point 9) - a home of two nodes whose second one is still off: the
+// cloud sees no majority. The key goes again after 1 minute, then 2, and at once when the second
+// node is there. Any other refusal waits for the usual 10 minutes.
+#[tokio::test]
+async fn cld_921_after_not_primary_the_key_is_sent_again_sooner() {
+    const QUIET: Duration = Duration::from_millis(500);
+    let (p, url) = start_primary("pi-a").await;
+    let now = crate::pipeline::unix_now();
+    let clock = ManualClock::new(now);
+    let (mut broker, stop) = tunnel_of(&p, &clock).await;
+    let (_conn, mut ctrl) = accept(&mut broker, &[CLOUD_VIEW_V1], now).await;
+    let mut k = next_key(&mut ctrl, now).await;
+    for wait in [60, 120, 240, 480, 600, 600] {
+        answer(&mut ctrl, &k, "key_refused not_primary", None).await;
+        // The answer is in once the queue is empty and the node has had its next look.
+        assert!(!key_within(&mut ctrl, now, QUIET).await);
+        assert_eq!(word(&p), "waiting");
+        clock.advance(wait - 1);
+        assert!(!key_within(&mut ctrl, now, QUIET).await, "before {wait} s");
+        clock.advance(1);
+        k = next_key(&mut ctrl, now).await;
+    }
+
+    // The second node comes: at once, and the waiting starts from 1 minute again.
+    answer(&mut ctrl, &k, "key_refused not_primary", None).await;
+    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    let m = join_member(&p, &url, "pi-b", false, false).await;
+    k = next_key(&mut ctrl, now).await;
+    answer(&mut ctrl, &k, "key_refused not_primary", None).await;
+    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    clock.advance(60);
+    k = next_key(&mut ctrl, now).await;
+
+    // It leaves: at once too. A witness comes: the same.
+    answer(&mut ctrl, &k, "key_refused not_primary", None).await;
+    leave(&p, m).await;
+    k = next_key(&mut ctrl, now).await;
+    answer(&mut ctrl, &k, "key_refused not_primary", None).await;
+    let w = join_member(&p, &url, "pi-w", true, false).await;
+    k = next_key(&mut ctrl, now).await;
+
+    // Another refusal: 10 minutes, whoever comes or goes. (A witness holds no cloud state, so
+    // storing the answer waits for nobody and the node's next look is not late.)
+    answer(&mut ctrl, &k, "key_refused", None).await;
+    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    assert_eq!(word(&p), "refused");
+    leave(&p, w).await;
+    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    clock.advance(599);
+    assert!(!key_within(&mut ctrl, now, QUIET).await);
+    clock.advance(1);
+    next_key(&mut ctrl, now).await;
+
+    stop.send(true).ok();
     p.stop.send(true).ok();
 }
