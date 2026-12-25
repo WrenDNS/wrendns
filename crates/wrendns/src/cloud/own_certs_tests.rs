@@ -228,3 +228,38 @@ fn cld_929_the_record_is_bounded_for_each_node() {
     let newest = hex_bytes(&[255; 32]);
     assert!(all.iter().any(|c| c.key_sha256 == newest));
 }
+
+// Nodes that a primary makes up, or that left long ago, push out neither this node's own records nor
+// those of a member, however lately they were heard of.
+#[test]
+fn cld_929_nodes_that_left_push_out_no_own_key_and_no_member() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = path(dir.path());
+    let gone = |n: usize| CloudCertificate {
+        node_id: format!("{:016x}", 0x1000 + n),
+        removed: true,
+        heard_at: NOW + DAY,
+        ..row(GONE, 7, None)
+    };
+    edit(&file, NOW, |all| {
+        put(all, row("", 1, None));
+        put(all, row(PEER, 2, None));
+        for n in 0..2 * MAX_NODES {
+            put(all, gone(n));
+        }
+        true
+    })
+    .unwrap();
+    let rows = list(dir.path(), ME, None, &ids(&[ME, PEER]), NOW);
+    let of = |node: &str| rows.iter().filter(|c| c.node_id == node).count();
+    assert_eq!((of(ME), of(PEER)), (1, 1));
+    assert_eq!(
+        rows.len(),
+        1 + MAX_NODES,
+        "its own, and the most of the others"
+    );
+    // A new key of this node finds its place in a full record.
+    note(&file, SITE, b"another key", None, NOW);
+    let rows = list(dir.path(), ME, None, &ids(&[ME, PEER]), NOW);
+    assert_eq!(rows.iter().filter(|c| c.node_id == ME).count(), 2);
+}

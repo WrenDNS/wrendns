@@ -34,13 +34,15 @@ const UNUSED: u64 = 100 * DAY;
 const REFRESH: u64 = DAY;
 /// The most records of one node; past that the one that was heard of longest ago goes.
 const MAX_OF_A_NODE: usize = 64;
-/// The most nodes, those that were removed included.
+/// The most other nodes. Those in the cluster come before those that were removed, and this node's own
+/// records are never in that contest: they are what a certificate is compared with first.
 const MAX_NODES: usize = 64;
 const EVERY: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Stored {
-    /// This node's own records have no node ID here, so that they stay its own when it joins anew.
+    /// This node's own records have no node ID here, so that they stay its own when it joins anew. In
+    /// the others `removed` is as it was at the last gathering, for [`prune`].
     certificates: Vec<CloudCertificate>,
 }
 
@@ -103,10 +105,12 @@ fn live(c: &CloudCertificate, now: u64) -> bool {
 
 fn prune(all: &mut Vec<CloudCertificate>, now: u64) {
     all.retain(|c| live(c, now));
-    all.sort_by_key(|c| std::cmp::Reverse(c.heard_at));
+    all.sort_by_key(|c| (c.removed, std::cmp::Reverse(c.heard_at)));
     let mut of: BTreeMap<String, usize> = BTreeMap::new();
     all.retain(|c| {
-        if !of.contains_key(&c.node_id) && of.len() >= MAX_NODES {
+        let own = c.node_id.is_empty();
+        let others = of.len() - usize::from(of.contains_key(""));
+        if !own && !of.contains_key(&c.node_id) && others >= MAX_NODES {
             return false;
         }
         let n = of.entry(c.node_id.clone()).or_default();
@@ -269,9 +273,6 @@ pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
             .into_iter()
             .flat_map(|(is_primary, peer, rows)| admissible(rows, &peer, is_primary, &present))
             .collect();
-        if new.is_empty() {
-            return;
-        }
         let kept = edit(&path(dir), now, |all| {
             let mut changed = false;
             for mut c in new {
@@ -282,6 +283,10 @@ pub(crate) async fn gather(src: &Arc<Sources>, cluster: &Arc<Cluster>) {
                     c.heard_at.min(now)
                 };
                 changed |= put(all, c);
+            }
+            for c in all.iter_mut().filter(|c| !c.node_id.is_empty()) {
+                let removed = !present.contains(&c.node_id);
+                changed |= std::mem::replace(&mut c.removed, removed) != removed;
             }
             changed
         });
