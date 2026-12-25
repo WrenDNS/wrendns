@@ -5490,6 +5490,7 @@ impl Backend for ApiBackend {
                 "upstream_check",
                 e.upstream_check.is_some(),
             ),
+            (ManagedKind::Edns, "edns", e.edns.is_some()),
             // REQ: AGT-904 (T59.2) - `[assistant]` (the key is a secret, never here).
             (ManagedKind::Assistant, "assistant", e.assistant.is_some()),
             (
@@ -7506,6 +7507,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Slo => crate::managed::SLO,
         ManagedKind::Probe => crate::managed::PROBE,
         ManagedKind::UpstreamCheck => crate::managed::UPSTREAM_CHECK,
+        ManagedKind::Edns => crate::managed::EDNS,
         ManagedKind::Assistant => crate::managed::ASSISTANT,
         ManagedKind::TelemetryAnomaly => crate::managed::ANOMALY_SETTINGS,
         ManagedKind::TelemetryQlog => crate::managed::QLOG_SETTINGS,
@@ -8312,6 +8314,7 @@ pub(crate) fn managed_impact(
             | ManagedKind::Probe
             | ManagedKind::Access
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -8926,6 +8929,8 @@ pub(crate) fn settings_feature_gate(src: &Sources, w: &ManagedWrite) -> Result<(
             Some(wrendns_cluster::gate::Feature::MatchKinds)
         }
         ManagedKind::TelemetryDnstap => Some(wrendns_cluster::gate::Feature::Dnstap),
+        // REQ: DNS-908 (T40.7) - an older member does not know the kind or the section.
+        ManagedKind::Edns => Some(wrendns_cluster::gate::Feature::EdnsOptions),
         // REQ: OBS-902, CLU-010 (T26.7, ADR-1122 section 2) - `record_answers = false` is the one
         // value stored (on is the default and is left out of the stored entry), and an older member
         // refuses an entry that names the field.
@@ -9830,6 +9835,15 @@ pub(crate) fn plan_override(
     // REQ: DNS-909, CLU-010 (T40.8) - likewise an upstream that keeps a copy of the root zone.
     if w.kind == ManagedKind::Upstream && body_in.is_some() {
         crate::upgrade_gate::enforce_local_root(src.cluster.as_deref(), &before_cfg, &merged)
+            .map_err(|why| {
+                Problem::new(Code::UpgradeRequired, why).hint(
+                    "Upgrade the member named, then save the upstream again. DNS is unaffected.",
+                )
+            })?;
+    }
+    // REQ: DNS-908, CLU-010 (T40.7) - likewise an upstream that sends cookies.
+    if w.kind == ManagedKind::Upstream && body_in.is_some() {
+        crate::upgrade_gate::enforce_edns_options(src.cluster.as_deref(), &before_cfg, &merged)
             .map_err(|why| {
                 Problem::new(Code::UpgradeRequired, why).hint(
                     "Upgrade the member named, then save the upstream again. DNS is unaffected.",
@@ -11046,6 +11060,7 @@ fn keep_in_git(
         ManagedKind::Slo => "slo",
         ManagedKind::Probe => "probe",
         ManagedKind::UpstreamCheck => "upstream_check",
+        ManagedKind::Edns => "edns",
         ManagedKind::Assistant => "assistant",
         ManagedKind::TelemetryAnomaly => "telemetry.anomaly",
         ManagedKind::TelemetryQlog => "telemetry.qlog",
@@ -11093,6 +11108,7 @@ fn keep_in_git(
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog

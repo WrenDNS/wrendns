@@ -31,7 +31,7 @@ use crate::proto::{
     check_heartbeat_ack, frame, reason,
 };
 use crate::relay::AddressTable;
-use crate::requests::{BrokerLists, QueueError, UpQueue};
+use crate::requests::{QueueError, UpQueue};
 use crate::status::{Metrics, State, Status, health};
 use crate::streams;
 use crate::tls::{PinSet, Rollover, TunnelVerifier, client_config, provider, suite_name};
@@ -1176,6 +1176,23 @@ impl Ctl {
                         }
                         sh.emit_identity(IdentityEvent::ClusterKeyResult(r));
                     }
+                    // REQ: CLD-923 (§6.6) — the answer to a set of device keys or to a revocation.
+                    proto::Body::DeviceKeyResult(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::DEVICE_KEYS_V1) =>
+                    {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::DeviceKeyResult(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
                     // REQ: CLD-926 (§4.7) — one answer for each request; any other is ignored.
                     proto::Body::CertChain(r)
                         if sh
@@ -1305,11 +1322,7 @@ impl Ctl {
         self.next_hb = now + sh.cfg.timeouts.heartbeat;
         // Re-send every standing `identity-v1` up request on a newly established full tunnel (§4.5).
         if let Ok(mut q) = sh.up_queue.lock() {
-            let lists = |group: &str| h.features.iter().any(|f| f == group);
-            q.on_new_full_tunnel(BrokerLists {
-                cloud_view: lists(crate::cloud::CLOUD_VIEW_V1),
-                hosted_certs: lists(crate::hosted::HOSTED_CERTS_V1),
-            });
+            q.on_new_full_tunnel(&h.features);
         }
         self.flush_up_queue().await;
         Flow::Go

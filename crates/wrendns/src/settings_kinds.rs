@@ -43,6 +43,7 @@ pub(crate) fn section(kind: ManagedKind) -> &'static str {
         ManagedKind::Slo => "slo",
         ManagedKind::Probe => "probe",
         ManagedKind::UpstreamCheck => "upstream_check",
+        ManagedKind::Edns => "edns",
         ManagedKind::Assistant => "assistant",
         ManagedKind::TelemetryAnomaly => "telemetry.anomaly",
         ManagedKind::TelemetryQlog => "telemetry.qlog",
@@ -98,6 +99,7 @@ pub(crate) fn is_settings(kind: ManagedKind) -> bool {
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -206,6 +208,7 @@ pub(crate) fn keys(kind: ManagedKind) -> &'static [&'static str] {
             "network_dns",
         ],
         ManagedKind::UpstreamCheck => &["sample_every", "reference", "keep"],
+        ManagedKind::Edns => &["cookies", "padding", "keepalive"],
         // REQ: AGT-904 (T59.2) - `[assistant]`; `api_base` is a test build's and the files' only.
         ManagedKind::Assistant => &[
             "enabled",
@@ -324,6 +327,7 @@ fn section_full(kind: ManagedKind, cfg: &Config) -> Value {
         ManagedKind::Slo => serde_json::to_value(&cfg.slo),
         ManagedKind::Probe => serde_json::to_value(&cfg.probe),
         ManagedKind::UpstreamCheck => serde_json::to_value(&cfg.upstream_check),
+        ManagedKind::Edns => serde_json::to_value(cfg.edns),
         ManagedKind::Assistant => serde_json::to_value(&cfg.assistant),
         ManagedKind::TelemetryAnomaly => serde_json::to_value(&cfg.telemetry.anomaly),
         ManagedKind::TelemetryQlog => serde_json::to_value(&cfg.telemetry.qlog),
@@ -382,6 +386,9 @@ pub(crate) fn restore_api_fields(cfg: &mut Config, own: &Config, kind: ManagedKi
             ManagedKind::UpstreamCheck => {
                 cfg.upstream_check = serde_json::from_value(full.clone()).map_err(bad)?;
             }
+            ManagedKind::Edns => {
+                cfg.edns = serde_json::from_value(full.clone()).map_err(bad)?;
+            }
             ManagedKind::Assistant => {
                 cfg.assistant = serde_json::from_value(full.clone()).map_err(bad)?;
             }
@@ -403,6 +410,7 @@ pub(crate) fn restore_api_fields(cfg: &mut Config, own: &Config, kind: ManagedKi
             ManagedKind::Slo => cfg.slo = own.slo.clone(),
             ManagedKind::Probe => cfg.probe = own.probe.clone(),
             ManagedKind::UpstreamCheck => cfg.upstream_check = own.upstream_check.clone(),
+            ManagedKind::Edns => cfg.edns = own.edns,
             ManagedKind::Assistant => cfg.assistant = own.assistant.clone(),
             ManagedKind::Identify => cfg.identify = own.identify.clone(),
             ManagedKind::Dnssec => cfg.dnssec = own.dnssec.clone(),
@@ -453,6 +461,10 @@ fn normalize(kind: ManagedKind, body: &Value) -> Result<Value, Problem> {
             cfg.upstream_check =
                 serde_json::from_value::<wrendns_config::UpstreamCheckConfig>(body.clone())
                     .map_err(bad)?;
+        }
+        ManagedKind::Edns => {
+            cfg.edns =
+                serde_json::from_value::<wrendns_config::EdnsConfig>(body.clone()).map_err(bad)?;
         }
         ManagedKind::Assistant => {
             if body.get("api_base").is_some() {
@@ -731,6 +743,7 @@ pub(crate) fn apply_stored(cfg: &mut Config, own: &Config, e: &Entries) -> Vec<S
         (ManagedKind::Slo, &e.slo),
         (ManagedKind::Probe, &e.probe),
         (ManagedKind::UpstreamCheck, &e.upstream_check),
+        (ManagedKind::Edns, &e.edns),
         (ManagedKind::Assistant, &e.assistant),
         (ManagedKind::TelemetryAnomaly, &e.telemetry_anomaly),
         (ManagedKind::TelemetryQlog, &e.telemetry_qlog),
@@ -784,6 +797,9 @@ pub(crate) fn overlay(
         }
         ManagedKind::UpstreamCheck => {
             cfg.upstream_check = serde_json::from_value(cur).map_err(|e| e.to_string())?;
+        }
+        ManagedKind::Edns => {
+            cfg.edns = serde_json::from_value(cur).map_err(|e| e.to_string())?;
         }
         ManagedKind::Assistant => {
             cfg.assistant = serde_json::from_value(cur).map_err(|e| e.to_string())?;
@@ -1038,6 +1054,7 @@ pub(crate) fn none_stored(entries: &Entries, kind: ManagedKind) -> bool {
         ManagedKind::Slo => entries.slo.is_none(),
         ManagedKind::Probe => entries.probe.is_none(),
         ManagedKind::UpstreamCheck => entries.upstream_check.is_none(),
+        ManagedKind::Edns => entries.edns.is_none(),
         ManagedKind::Assistant => entries.assistant.is_none(),
         ManagedKind::TelemetryAnomaly => entries.telemetry_anomaly.is_none(),
         ManagedKind::TelemetryQlog => entries.telemetry_qlog.is_none(),
@@ -1062,6 +1079,7 @@ pub(crate) fn set_stored(entries: &mut Entries, kind: ManagedKind, v: Option<Val
         ManagedKind::Slo => entries.slo = v,
         ManagedKind::Probe => entries.probe = v,
         ManagedKind::UpstreamCheck => entries.upstream_check = v,
+        ManagedKind::Edns => entries.edns = v,
         ManagedKind::Assistant => entries.assistant = v,
         ManagedKind::TelemetryAnomaly => entries.telemetry_anomaly = v,
         ManagedKind::TelemetryQlog => entries.telemetry_qlog = v,
@@ -1086,6 +1104,7 @@ pub(crate) fn noun(kind: ManagedKind) -> &'static str {
         ManagedKind::Slo => "objectives",
         ManagedKind::Probe => "listener checks",
         ManagedKind::UpstreamCheck => "second opinions",
+        ManagedKind::Edns => "EDNS options",
         ManagedKind::Assistant => "assistant settings",
         ManagedKind::TelemetryAnomaly => "anomaly settings",
         ManagedKind::TelemetryQlog => "query log settings",
@@ -1105,6 +1124,9 @@ pub(crate) fn impact(kind: ManagedKind, put: bool) -> String {
         (ManagedKind::Slo, false) => "The config file's objectives (or the defaults) apply again on every node within a few seconds.".into(),
         (ManagedKind::Probe, true) => "Applies on every node from the next round of listener checks, with no restart.".into(),
         (ManagedKind::Probe, false) => "The config file's listener checks (or the defaults) apply again from the next round.".into(),
+        // REQ: DNS-908 (T40.7)
+        (ManagedKind::Edns, true) => "Applies on every node within a few seconds, with no restart. Clients that do not ask for an option get the same answers as before.".into(),
+        (ManagedKind::Edns, false) => "The config file's EDNS options (or the defaults: off) apply again within a few seconds.".into(),
         (ManagedKind::UpstreamCheck, true) => "Applies on every node within a few seconds: second opinions start, stop or change their sampling. Disagreements already kept stay until the history is full.".into(),
         (ManagedKind::UpstreamCheck, false) => "The config file's second-opinion settings (or none: off) apply again within a few seconds.".into(),
         // REQ: AGT-904 (T59.2) - nothing runs until a conversation starts (T59.3).

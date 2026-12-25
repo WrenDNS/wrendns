@@ -122,6 +122,10 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             put(put_upstream_check_settings).delete(delete_upstream_check_settings),
         )
         .route(
+            "/api/v1/edns-settings/default",
+            put(put_edns_settings).delete(delete_edns_settings),
+        )
+        .route(
             "/api/v1/anomaly-settings/default",
             put(put_anomaly_settings).delete(delete_anomaly_settings),
         )
@@ -3329,6 +3333,67 @@ pub(crate) async fn delete_upstream_check_settings(
     .await
 }
 
+/// Set the EDNS options of answers (`[edns]`): `cookies` (DNS cookies over UDP and TCP), `padding` (encrypted answers to clients that pad, and queries to encrypted upstreams) and `keepalive` (the idle timeout over TCP and DoT). All are off by default. Operators change them.
+///
+/// REQ: DNS-908 (T40.7, ADR-1202). Operators; agents never. 409 `upgrade_required` while a cluster member runs a build that does not know the section.
+/// The configuration files win field by field (`set_by_file`), and a field left out takes its default.
+#[utoipa::path(put, path = "/api/v1/edns-settings/default", tag = "config",
+    params(DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Not allowed for this role, or an agent."),
+        (status = 409, body = Problem, description = "`set_by_file`: a field the configuration files set."),
+        (status = 422, body = Problem, description = "A field is unknown or out of range."),
+    ))]
+pub(crate) async fn put_edns_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    put_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        b,
+        ManagedKind::Edns,
+        "/edns-settings/default",
+    )
+    .await
+}
+
+/// Go back to the configuration file's `[edns]` settings (ADR-1007).
+///
+/// Removes what the API stored, so the file's settings apply again on every node (ADR-1007).
+#[utoipa::path(delete, path = "/api/v1/edns-settings/default", tag = "config",
+    params(DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Not allowed for this role, or an agent."),
+        (status = 404, body = Problem, description = "Nothing was changed through the API: the file's settings are in effect already."),
+    ))]
+pub(crate) async fn delete_edns_settings(
+    State((backend, auth)): State<Ctx>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    delete_settings(
+        backend,
+        auth,
+        q,
+        headers,
+        ext,
+        ManagedKind::Edns,
+        "DELETE /edns-settings/default",
+    )
+    .await
+}
+
 /// Set device anomaly detection (`[telemetry.anomaly]`): on or off, the learning period, sensitivity, the device and domain limits and the NXDOMAIN storm thresholds. Admins only: the whole kind is admin-only, and no agent can change it.
 ///
 /// REQ: OBS-013 (T27.5, ADR-1007). Admin only for the telemetry sections; operators for the rest. Agents never.
@@ -4422,6 +4487,7 @@ impl Op {
             Self::Managed(ManagedKind::Slo, _) => "slo",
             Self::Managed(ManagedKind::Probe, _) => "probe",
             Self::Managed(ManagedKind::UpstreamCheck, _) => "upstream_check",
+            Self::Managed(ManagedKind::Edns, _) => "edns",
             Self::Managed(ManagedKind::Assistant, _) => "assistant_settings",
             Self::Managed(ManagedKind::TelemetryAnomaly, _) => "anomaly_settings",
             Self::Managed(ManagedKind::TelemetryQlog, _) => "qlog_settings",

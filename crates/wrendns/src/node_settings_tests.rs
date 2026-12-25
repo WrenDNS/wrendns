@@ -521,3 +521,24 @@ async fn api_910_a_file_from_ui_is_read_only() {
     assert!(out.contains("set_by_file"), "{out}");
     assert!(!h.src.config.load_full().updates.from_ui);
 }
+
+/// REQ: DNS-908 (T40.7) - `[edns]` through the API: off by default, applied without a restart, an
+/// unknown field refused, and back to the file's with a DELETE.
+#[tokio::test]
+async fn dns_908_the_edns_options_are_set_through_the_api() {
+    const PATH: &str = "/api/v1/edns-settings/default";
+    let h = bare();
+    let off = wrendns_config::EdnsConfig::default();
+    assert!(!off.cookies && !off.padding && !off.keepalive);
+    assert_eq!(h.src.config.load().edns, off);
+    let on = json!({"cookies": true, "keepalive": true});
+    let (s, _, out) = h.call("PUT", PATH, Some(&on)).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let e = h.src.config.load().edns;
+    assert!(e.cookies && !e.padding && e.keepalive);
+    let (s, _, out) = h.call("PUT", PATH, Some(&json!({"cookie": true}))).await;
+    assert!(s.is_client_error(), "{s} {out}");
+    let (s, _, out) = h.call("DELETE", PATH, None).await;
+    assert!(s.is_success(), "{s} {out}");
+    assert_eq!(h.src.config.load().edns, off);
+}

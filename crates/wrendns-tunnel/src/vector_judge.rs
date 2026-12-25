@@ -151,8 +151,14 @@ fn s(f: &Value, k: &str) -> String {
 fn h(f: &Value, k: &str) -> Vec<u8> {
     unhx(f.get(k).and_then(Value::as_str).unwrap_or(""))
 }
+/// A number, or its decimal digits in a string from 2^53 on (spec/14 §14.8), where a JSON number
+/// would lose digits in many readers.
 fn u(f: &Value, k: &str) -> u64 {
-    f.get(k).and_then(Value::as_u64).unwrap_or(0)
+    let Some(v) = f.get(k) else { return 0 };
+    v.as_str().map_or_else(
+        || v.as_u64().unwrap_or(0),
+        |s| s.parse().expect("decimal digits"),
+    )
 }
 fn b(f: &Value, k: &str) -> bool {
     f.get(k).and_then(Value::as_bool).unwrap_or(false)
@@ -406,6 +412,7 @@ fn cloud_body(frame: &str, f: &Value) -> Body {
             held_epoch: u(f, "held_epoch"),
             held_seq: u(f, "held_seq"),
             revoked_key_ids: hex_list(f, "revoked_key_ids"),
+            judged_after: u(f, "judged_after"),
         }),
         "AcceptedStatement" => Body::AcceptedStatement(AcceptedStatement {
             signed: h(f, "signed_hex"),

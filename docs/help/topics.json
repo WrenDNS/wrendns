@@ -2339,6 +2339,16 @@
       "docs": "routers"
     },
     {
+      "id": "unbound-import",
+      "title": "Bring your Unbound setup over",
+      "term": "Import from Unbound",
+      "summary": "Reads an unbound.conf, shows what would be added, changed or skipped, and applies the preview as one change once you confirm it.",
+      "when": "You run Unbound, alone or behind a Pi-hole, and want WrenDNS to take over its forward zones, stub zones, local names and DNSSEC settings.",
+      "example": "Choose unbound.conf together with the files from unbound.conf.d. The preview lists its forwarders, zones and local names, and the notes name every option without an equivalent, with its file and line.",
+      "caution": "Nothing changes until you apply. A file that unbound.conf includes is read only if you choose it too; no other file on the node is opened. Allowed networks and cache settings are shown but not applied: set them yourself. Only admins can import, and agents can't. A preview expires after ten minutes.",
+      "docs": "coming-from-unbound"
+    },
+    {
       "id": "pihole-import",
       "title": "Bring your Pi-hole setup over",
       "term": "Import from Pi-hole",
@@ -2627,6 +2637,16 @@
       "example": "A device asks for a mistyped name such as printer.lan-old. Without the copy a root server sees lan-old; with it, the node answers that the name does not exist.",
       "caution": "Off by default. The node fetches about 2 MB when it starts and each time the root changes (about twice a day), over TCP port 53. If a firewall blocks that, or the copy is bad or too old, the root servers are asked as usual and DNS keeps working.",
       "docs": "recursive-resolution-no-forwarder"
+    },
+    {
+      "id": "edns-options",
+      "title": "DNS cookies, padding and keepalive",
+      "term": "EDNS options (RFC 7873, RFC 7830, RFC 7828)",
+      "summary": "Three extras of modern DNS. A cookie is a short code that a device and the server repeat to each other, so an attacker who can't see their traffic can't forge an answer. Padding fills encrypted messages up to fixed sizes, so their length doesn't give the name away. Keepalive tells a device how long it may keep a connection open for its next question.",
+      "when": "Your devices or a forwarder in front of WrenDNS use plain DNS on a network you don't fully trust (cookies), or you use DoT, DoH or DoQ and want message sizes to say less (padding).",
+      "example": "dig +cookie example.com shows a COOKIE line that ends in (good) from the second query on.",
+      "caution": "All are off by default, and each works only with devices that ask for it. Padding makes encrypted messages larger. In a cluster each node makes its own cookies: a device that moves to another node gets a fresh one, and no query is refused.",
+      "docs": "dns-cookies-padding-and-keepalive"
     },
     {
       "id": "recursive-options",

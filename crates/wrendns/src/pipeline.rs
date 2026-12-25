@@ -20,9 +20,9 @@ use wrendns_filter::matcher::Matcher;
 use wrendns_net::{QueryHandler, RelayedMeta, RequestMeta, Response, Transport};
 use wrendns_policy::{ClientTable, Identity, LocalData, Neighbors, Pause, RateLimiter, Special};
 use wrendns_proto::{
-    EdnsOut, NameBuf, Query, QueryError, ResponseBuilder, Section, badvers_from_raw, build_query,
-    ede, error_from_raw, parse_query, rcode, records, response_edns, rtype, truncate_for_udp,
-    udp_limit,
+    EdnsOut, NameBuf, Query, QueryError, ResponseBuilder, Section, add_option, badvers_from_raw,
+    build_query, ede, error_from_raw, parse_query, rcode, records, response_edns, rtype,
+    truncate_for_udp, udp_limit,
 };
 use wrendns_telemetry::{Hub, Metrics, Proto, QueryEvent, Rule, RuleKind, Status, UpstreamEvent};
 use wrendns_upstream::{Question, Router};
@@ -172,28 +172,6 @@ fn retire<T: Send + 'static>(old: T) {
         });
     // If no thread can be started, the value is dropped here (correct, just not deferred).
     drop(spawned);
-}
-
-/// REQ: DNS-021 (T12.4) — appends an NSID option (RFC 5001) holding `id` to the response's OPT
-/// record and returns the new length. Only when the OPT is the message's last record (ours
-/// always is) and the option fits in `out`; otherwise the answer goes out as it was.
-fn add_nsid(out: &mut [u8], len: usize, id: &[u8]) -> Option<usize> {
-    let opt = records(out.get(..len)?)
-        .ok()?
-        .flatten()
-        .find(|r| r.section == Section::Additional && r.rtype == rtype::OPT)?;
-    let end = opt.rdata_off + usize::from(opt.rdlen);
-    let id_len = u16::try_from(id.len()).ok()?;
-    let rdlen = opt.rdlen.checked_add(4)?.checked_add(id_len)?;
-    let new_len = end.checked_add(4 + id.len())?;
-    if end != len || new_len > out.len() {
-        return None;
-    }
-    out[opt.rdata_off - 2..opt.rdata_off].copy_from_slice(&rdlen.to_be_bytes());
-    out[end..end + 2].copy_from_slice(&wrendns_proto::consts::opt::NSID.to_be_bytes());
-    out[end + 2..end + 4].copy_from_slice(&id_len.to_be_bytes());
-    out[end + 4..new_len].copy_from_slice(id);
-    Some(new_len)
 }
 
 /// REQ: CLU-014 — a device's `[[client]]` name and groups as identification sees them from its
@@ -347,6 +325,8 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-906 (T40.5) — the root trust anchors RFC 5011 keeps, shared by every validator
     /// and kept across reloads.
     pub(crate) rollover: Arc<wrendns_upstream::rfc5011::Rollover>,
+    /// REQ: DNS-908 (T40.7) — cookies, keepalive and padding in answers.
+    pub(crate) edns: crate::edns_answers::EdnsAnswers,
     /// REQ: OBS-019 (T11.4) — per-upstream answer quality (EDE codes, DNSSEC verdicts, second
     /// opinions), kept across reloads.
     pub(crate) quality: Arc<crate::upstream_checks::Quality>,
@@ -463,9 +443,17 @@ impl Pipeline {
             dnssec: ArcSwapOption::empty(),
             dnssec_stats: Arc::default(),
             rollover: Arc::default(),
+            edns: crate::edns_answers::EdnsAnswers::default(),
             quality: Arc::default(),
             checker: ArcSwapOption::empty(),
         })
+    }
+
+    /// REQ: DNS-908 (T40.7) — the EDNS options of answers, and padding towards upstreams.
+    pub(crate) fn set_edns(&self, cfg: &wrendns_config::Config) {
+        let e = &cfg.edns;
+        self.edns.set(e.cookies, e.padding, e.keepalive);
+        wrendns_upstream::set_query_padding(e.padding);
     }
 
     /// REQ: OBS-019 (T11.4) — second opinions on or off for `cfg` (at start and on reload).
@@ -684,7 +672,7 @@ impl Pipeline {
             st.policy
                 .nsid
                 .as_deref()
-                .and_then(|id| add_nsid(out, len, id))
+                .and_then(|id| add_option(out, len, wrendns_proto::consts::opt::NSID, id))
                 .unwrap_or(len)
         } else {
             len
@@ -2567,6 +2555,44 @@ impl Handler {
     }
 }
 
+impl Handler {
+    /// REQ: DNS-908 (T40.7) — the answer with the EDNS options its client asked for; as it is,
+    /// for one relaxed load, while every option is off.
+    #[inline]
+    fn with_options(
+        &self,
+        req: &[u8],
+        meta: &RequestMeta,
+        out: &mut [u8],
+        resp: Response,
+    ) -> Response {
+        if !self.0.edns.any() {
+            return resp;
+        }
+        let payload = self.0.settings.edns_payload;
+        #[allow(clippy::cast_possible_truncation)] // cookie times are the low 32 bits
+        let now = unix_now() as u32;
+        match resp {
+            Response::Ready(len) => {
+                Response::Ready(self.0.edns.apply(req, meta, out, len, payload, now))
+            }
+            Response::Deferred(f) => {
+                let (this, req, meta) = (Arc::clone(&self.0), req.to_vec(), *meta);
+                Response::Deferred(Box::pin(async move {
+                    let mut out = f.await?;
+                    let len = out.len();
+                    // Room for a cookie, the timeout and one block of padding.
+                    out.resize(len + crate::edns_answers::ROOM, 0);
+                    let len = this.edns.apply(&req, &meta, &mut out, len, payload, now);
+                    out.truncate(len);
+                    Some(out)
+                }))
+            }
+            r @ (Response::Drop | Response::Close) => r,
+        }
+    }
+}
+
 impl QueryHandler for Handler {
     /// REQ: DNS-901 (T36.2) — DoH and DoH3 ask before reading the body.
     fn admit(&self, meta: &RequestMeta) -> bool {
@@ -2582,11 +2608,13 @@ impl QueryHandler for Handler {
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
         // REQ: NFR-001 — the UDP and socket path, the stage compiled without the relayed
         // branches. Only the relayed entries set `relayed`, and they call `handle_relayed`.
-        self.handle_as::<false>(req, meta, out)
+        let resp = self.handle_as::<false>(req, meta, out);
+        self.with_options(req, meta, out, resp)
     }
 
     fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
-        self.handle_as::<true>(req, meta.meta(), out)
+        let resp = self.handle_as::<true>(req, meta.meta(), out);
+        self.with_options(req, meta.meta(), out, resp)
     }
 
     /// REQ: DNS-007, DNS-008 — the batch's answers are out: start the refreshes it queued.

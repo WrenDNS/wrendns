@@ -77,7 +77,7 @@
       ...(can('operator') ? [{ id: 'telemetry', label: 'Telemetry' }] : []),
       // REQ: API-007 (T24.18) — importing a Pi-hole export is an admin's (never an agent's); REQ: API-005
       // (T24.10) — so is the Pi-hole compatible API (statistics and blocking on/off for Pi-hole clients).
-      ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole' }] : []),
+      ...(can('admin') ? [{ id: 'pihole', label: 'Pi-hole and Unbound' }] : []),
       // REQ: AGT-904 (T59.2) — the assistant's settings: admins change them, operators read them.
       ...(can('operator') ? [{ id: 'assistant', label: 'Assistant' }] : []),
       // REQ: CLD-901, CLD-902 (T36.5) — WrenDNS Cloud: everyone sees status; LAN admins control linking and settings.
@@ -787,6 +787,8 @@
          T24.10, ADR-961) the Pi-hole compatible API. -->
     <PiholeApi />
     <PiholeImport />
+    <!-- REQ: API-903 (T40.10) — and the Unbound import beside it. -->
+    <PiholeImport unbound />
   {:else if tab === 'users' && can('admin')}
     <section class="card">
       <h2>Users<HelpButton id="users" /></h2>
@@ -1261,6 +1263,12 @@
     </details>
   {:else if tab === 'queries'}
     <DnssecCard />
+    <!-- REQ: DNS-908 (T40.7) — cookies, padding and keepalive in answers. -->
+    <section class="card" data-testid="edns-card">
+      <h2>Cookies, padding and keepalive</h2>
+      <p class="small">Extras a device can ask for in its queries. All are off until you turn them on; a device that does not ask gets the same answers as before.</p>
+      <TuningSettings which="edns" />
+    </section>
     <!-- REQ: DNS-006 (T6.15) — the cache has its own page now. -->
     <section class="card">
       <h2>Cache</h2>

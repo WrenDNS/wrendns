@@ -33,7 +33,21 @@ fn shown(k: &KeyInfo) -> DeviceKeyInfo {
         },
         created: k.created,
         until: (k.until != 0).then_some(k.until),
+        revoked_in_cloud: false,
     }
+}
+
+/// REQ: CLD-923 (spec/14 §6.6) - the keys that the cloud left out of the last set because they were
+/// revoked once, as every full member has them in its copy of the cloud state.
+fn revoked_in_cloud(src: &Sources) -> Vec<String> {
+    src.cluster
+        .as_deref()
+        .and_then(|c| crate::cloud::sync::identity_of(src, c).ok())
+        .filter(crate::cloud::identity::Identity::has_binding)
+        .and_then(|id| id.load_binding().ok().flatten())
+        .and_then(|b| b.state.device_keys)
+        .map(|k| k.revoked_in_cloud)
+        .unwrap_or_default()
 }
 
 fn problem(e: KeyError, id: &str) -> Problem {
@@ -73,8 +87,11 @@ pub(crate) fn keys(src: &Sources, id: &str) -> Result<DeviceKeys, Problem> {
         return Err(no_device(id));
     }
     let now = wrendns_verdict::unix_now();
+    let in_cloud = revoked_in_cloud(src);
+    let hex = |k: &DeviceKey| format!("{:032x}", u128::from_be_bytes(k.key_id));
     let of = |k: &DeviceKey| DeviceKeyInfo {
-        key_id: format!("{:032x}", u128::from_be_bytes(k.key_id)),
+        revoked_in_cloud: in_cloud.contains(&hex(k)),
+        key_id: hex(k),
         transport: match k.secret {
             KeySecret::Label(_) => DeviceKeyTransport::Dot,
             KeySecret::DohSha256(_) => DeviceKeyTransport::Doh,

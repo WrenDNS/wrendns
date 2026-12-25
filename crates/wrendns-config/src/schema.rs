@@ -170,6 +170,10 @@ pub struct Config {
     /// REQ: OBS-019 (T11.4) — second opinions: a sample of forwarded questions asked again of
     /// another upstream, and the answers compared. Off by default.
     pub upstream_check: UpstreamCheckConfig,
+    /// REQ: DNS-908 — the EDNS options answers carry. Left out while at its defaults: an older
+    /// cluster member refuses a section it doesn't know (CLU-010).
+    #[serde(skip_serializing_if = "EdnsConfig::is_default")]
+    pub edns: EdnsConfig,
     /// The REST API (and, later, the web UI).
     pub api: ApiConfig,
     /// Sign-in: sessions, HTTP Basic, two-factor policy (API-003).
@@ -266,6 +270,7 @@ impl Default for Config {
             slo: SloConfig::default(),
             probe: ProbeConfig::default(),
             upstream_check: UpstreamCheckConfig::default(),
+            edns: EdnsConfig::default(),
             api: ApiConfig::default(),
             auth: AuthConfig::default(),
         }
@@ -812,6 +817,11 @@ pub struct RecursiveConfig {
     // Left out while off: an older cluster member refuses a field it doesn't know (CLU-010).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub local_root: bool,
+    /// REQ: DNS-908 — send DNS cookies (RFC 7873) to authoritative servers: a reply with another
+    /// cookie is dropped, and a server that insists on cookies can be asked. Off by default.
+    // Left out while off: an older cluster member refuses a field it doesn't know (CLU-010).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cookies: bool,
 }
 
 impl Default for RecursiveConfig {
@@ -825,6 +835,7 @@ impl Default for RecursiveConfig {
             allow_local_servers: false,
             allow_private_servers: false,
             local_root: false,
+            cookies: false,
         }
     }
 }
@@ -2403,6 +2414,31 @@ impl Default for DnsConfig {
             edns_payload: 1232,
             nsid: false,
         }
+    }
+}
+
+/// `[edns]`: options answers carry for clients that ask for them (REQ: DNS-908, T40.7). All off
+/// by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct EdnsConfig {
+    /// DNS cookies (RFC 7873, RFC 9018) over UDP and TCP: a client that sends a cookie gets a
+    /// server cookie back, which makes a forged answer harder. No query is refused for a wrong
+    /// one. Each node has its own secret.
+    pub cookies: bool,
+    /// Padding (RFC 7830, RFC 8467), so the size of an encrypted message says less about it:
+    /// answers over DoT, DoH, DoH3 and DoQ to clients that pad, in blocks of 468 bytes, and
+    /// queries to `tls://`, `https://`, `h3://` and `quic://` upstreams, in blocks of 128.
+    pub padding: bool,
+    /// The idle timeout (RFC 7828), told over TCP and DoT to clients that ask, so they keep the
+    /// connection for their next question.
+    pub keepalive: bool,
+}
+
+impl EdnsConfig {
+    #[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+    fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

@@ -27,6 +27,7 @@
 
 mod build;
 pub mod consts;
+pub mod cookie;
 mod edns;
 pub mod header;
 mod name;
@@ -50,8 +51,8 @@ pub use record::{
 };
 pub use update::{Prereq, UpdateChange, build_update};
 pub use writer::{
-    BufferTooSmall, ResponseBuilder, Writer, append_opt, badvers_from_raw, error_from_raw,
-    response_edns, truncate_for_udp, ttl_at, udp_limit,
+    BufferTooSmall, ResponseBuilder, Writer, add_option, add_padding, append_opt, badvers_from_raw,
+    error_from_raw, response_edns, truncate_for_udp, ttl_at, udp_limit,
 };
 
 /// Why a message (or part of it) could not be parsed.

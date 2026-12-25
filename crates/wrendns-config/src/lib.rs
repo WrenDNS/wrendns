@@ -257,6 +257,7 @@ fn explicit_keys(root: &Table) -> Vec<String> {
         "slo",
         "probe",
         "upstream_check",
+        "edns",
         "cloud",
     ] {
         if let Some(Value::Table(t)) = root.get(section) {
