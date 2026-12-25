@@ -1140,9 +1140,10 @@ async fn cld_912_clu_004_background_hourly_loop_fetches_and_shuts_down_cleanly()
     let (stop_tx, stop_rx) = watch::channel(false);
     let handle = Arc::clone(&platform).spawn_hourly_refresh(sources, stop_rx);
 
-    // Wait briefly for the background loop to complete at least one HTTPS fetch cycle.
+    // Wait for the state the loop's first HTTPS fetch cycle ends in. The manifest alone is not it:
+    // the timestamp is fetched after it, and the status is "stale" until then.
     for _ in 0..50 {
-        if platform.status_summary(false, now).manifest_seq == Some(1) {
+        if platform.status_summary(false, now).freshness == "fresh" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
