@@ -222,20 +222,21 @@ pub(crate) fn effective(file: &Config) -> Config {
 /// REQ: DSC-919 (review of T42.1) - nor does a process that does not hold the data directory
 /// (`mints` false: a command-line load), which applies the stored IDs and writes nothing.
 pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
-    let cfg = unpinned(file);
+    let (cfg, whole) = unpinned_whole(file);
     if !(mints && takes_writes(file)) {
         return cfg;
     }
-    let cfg = if crate::client_ids::mint(&cfg) {
-        unpinned(file)
+    let (cfg, whole) = if crate::client_ids::mint(&cfg) {
+        unpinned_whole(file)
     } else {
-        cfg
+        (cfg, whole)
     };
     // REQ: DSC-919 (T31.10a) - the CMDB hints of devices that are gone are dropped, so the hints
     // never outgrow the registry (they are not configuration: nothing is built again).
     crate::cmdb_hint::prune(&cfg);
-    // REQ: CLD-923 (T36.8a) - and the keys of devices that are gone, or whose grace is over, end.
-    crate::device_keys::tidy_at(&cfg);
+    // REQ: CLD-923 (T36.8a, ADR-1179) - and the keys whose grace is over end, and those of removed
+    // devices. A build that fell back has devices missing that nobody removed.
+    crate::device_keys::tidy_at(&cfg, whole);
     cfg
 }
 
@@ -271,8 +272,15 @@ pub(crate) fn takes_writes(file: &Config) -> bool {
 /// REQ: CLU-013 — [`effective`] as if the cluster weren't pinned: what the primary would
 /// publish once unpinned (the pin's diff compares the two).
 pub(crate) fn unpinned(file: &Config) -> Config {
+    unpinned_whole(file).0
+}
+
+/// [`unpinned`], and whether it is the whole configuration of this node's own source: `false` for
+/// every fallback, in which entries can be missing that nobody removed. What such a build lacks
+/// must never be deleted for good.
+fn unpinned_whole(file: &Config) -> (Config, bool) {
     let Some(id) = identity(file) else {
-        return crate::managed::effective(file);
+        return crate::managed::effective_whole(file, file);
     };
     let base = last_applied(file);
     // REQ: CLU-003 (ADR-049) — a primary with a Git source uses the commit in use, else
@@ -284,7 +292,7 @@ pub(crate) fn unpinned(file: &Config) -> Config {
                     // REQ: API-016 (T23.10) — the Git source carries the node-managed rows
                     // unchanged (writes of these kinds are refused there): this node applies them.
                     crate::node_managed::overlay_own(&mut c, &crate::managed::state_path(file));
-                    return c;
+                    return (c, true);
                 }
                 Err(e) => {
                     error!("the Git commit in use doesn't merge with this node's settings: {e:?}");
@@ -294,9 +302,9 @@ pub(crate) fn unpinned(file: &Config) -> Config {
         if let Some(m) = &base
             && let Ok(c) = merged(file, m)
         {
-            return c;
+            return (c, false);
         }
-        return file.clone();
+        return (file.clone(), false);
     }
     let gitops_source = id.meta.config_authority == "gitops" && gitops_capable(file);
     // REQ: CLU-015 (ADR-968 point 4) — a replica holds no node-managed rows of its own.
@@ -315,7 +323,7 @@ pub(crate) fn unpinned(file: &Config) -> Config {
         _ => base.map(|m| (m, false)),
     };
     let Some((m, with_managed)) = m else {
-        return crate::managed::effective(file);
+        return crate::managed::effective_whole(file, file);
     };
     if !with_managed {
         warn_ignored_once(wrendns_config::shared::ignored_on_replica(file));
@@ -330,15 +338,17 @@ pub(crate) fn unpinned(file: &Config) -> Config {
             // REQ: CLU-015 (T24.37, ADR-1016) — the entries the cluster last published are this
             // node's rows now, and the version it builds on no longer carries them.
             adopt_shared(file, &m, &mut c);
-            crate::managed::effective_on(&c, file)
+            let (c, whole) = crate::managed::effective_whole(&c, file);
+            // A primary that could not seed yet lacks the device IDs of the version it inherited.
+            (c, whole && !overlay)
         }
-        Ok(c) => c,
+        Ok(c) => (c, false),
         Err(e) => {
             error!(
                 "cluster configuration seq {} unusable ({e}); using this node's own configuration",
                 m.seq
             );
-            crate::managed::effective(file)
+            (crate::managed::effective(file), false)
         }
     }
 }

@@ -976,7 +976,7 @@ Over the API, `POST /api/v1/clients/{id}/keys` with `{"transport": "doh"}` or `{
 - `DELETE /api/v1/clients/{id}/keys/{keyId}` revokes a key. Every node refuses it as soon as it has the new configuration version, also while the cluster is pinned to a version. A revoked key cannot be taken back.
 - Only an admin can do this. An agent can list the keys and send `"dryRun": true` for a plan. The audit log has `device_key.create`, `device_key.rotate` and `device_key.revoke`, with the key ID.
 - In a cluster, the first key waits until every node runs a version that knows device keys.
-- A key belongs to the device: a new name keeps it, and removing the device ends it. A backup holds the DoT labels and the hashes, so restoring an old backup brings back keys that were revoked after it was made: revoke them again.
+- A key belongs to the device: a new name keeps it, and removing the device ends it, also when you add the device again. A device that is only missing for a while, because an entry has an error, gets its key back when you repair it. A backup holds the DoT labels and the hashes, so restoring an old backup brings back keys that were revoked after it was made: revoke them again.
 
 ## Encrypted upstreams
 ```toml

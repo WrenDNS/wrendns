@@ -1099,21 +1099,22 @@ pub(crate) fn merge_clients(
 /// The effective config: `file` plus what the API stored. Opens `state.db` briefly; any
 /// problem falls back to `file`.
 pub(crate) fn effective(file: &Config) -> Config {
-    effective_on(file, file)
+    effective_whole(file, file).0
 }
 
 /// [`effective`] over `file`, a cluster version built on this node's own files `own` (see
-/// [`merge_on`]).
-pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
+/// [`merge_on`]), and whether it is the whole configuration: `false` when what the API stored
+/// could not be used, so entries are missing that nobody removed.
+pub(crate) fn effective_whole(file: &Config, own: &Config) -> (Config, bool) {
     let path = state_path(file);
     if !path.exists() {
-        return file.clone();
+        return (file.clone(), true);
     }
     let state = match State::open(&path) {
         Ok(s) => s,
         Err(e) => {
             warn!("config made in the UI is unavailable ({e}); using the config files only");
-            return file.clone();
+            return (file.clone(), false);
         }
     };
     let e = entries(&state);
@@ -1121,7 +1122,7 @@ pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
         warn!(kind = i.kind, name = %i.name, field = i.field, "a path set through the UI or API: {}", i.reason);
     }
     match merge_on(file, own, &e) {
-        Ok(c) => c,
+        Ok(c) => (c, true),
         Err(errs) => {
             for e in &errs {
                 error!("config made in the UI/API: {e}");
@@ -1129,7 +1130,7 @@ pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
             error!(
                 "ignoring config made in the UI until this is fixed; using the config files only"
             );
-            file.clone()
+            (file.clone(), false)
         }
     }
 }

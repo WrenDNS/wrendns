@@ -202,10 +202,10 @@ fn cld_923_a_key_goes_by_the_registry_id() {
         gated(&table(&s, &cfg), Wire::Doh, &doh.value).as_deref(),
         Some("slate")
     );
-    assert!(!tidy(&s, &cfg, NOW), "nothing to end");
+    assert!(!tidy(&s, &cfg, true, NOW), "nothing to end");
     cfg.client.remove(0);
     assert_eq!(gated(&table(&s, &cfg), Wire::Doh, &doh.value), None);
-    assert!(tidy(&s, &cfg, NOW));
+    assert!(tidy(&s, &cfg, true, NOW));
     // The device's ID given to a new entry does not bring the key back.
     assert_eq!(gated(&table(&s, &config()), Wire::Doh, &doh.value), None);
 }
@@ -258,11 +258,11 @@ fn cld_923_the_rows_of_revoked_keys_are_bounded() {
         .map(|(n, b)| (KIND, n.as_str(), b.as_str()))
         .collect();
     s.put_managed_batch(&puts, None, NOW, "test").unwrap();
-    assert!(!tidy(&s, &cfg, NOW));
+    assert!(!tidy(&s, &cfg, true, NOW));
     let k = create(&s, &cfg, TABLET, Transport::Dot, NOW, "admin").unwrap();
     rotate(&s, &cfg, &k.info.key_id, 60, NOW, "admin").unwrap();
-    assert!(!tidy(&s, &cfg, NOW + 59));
-    assert!(tidy(&s, &cfg, NOW + 60));
+    assert!(!tidy(&s, &cfg, true, NOW + 59));
+    assert!(tidy(&s, &cfg, true, NOW + 60));
     let left = rows(&s).unwrap();
     assert_eq!(
         left.iter().filter(|(_, r)| r.revoked != 0).count(),
@@ -546,4 +546,162 @@ fn cld_923_a_pinned_primary_refuses_a_revoked_key() {
     assert_eq!(serves(&old.value), None);
     let new = create(&s, &file, TABLET, Transport::Doh, NOW, "admin").unwrap();
     assert_eq!(serves(&new.value).as_deref(), Some("tablet"));
+}
+
+// ---- when the node ends a key itself (ADR-1179 point 8) -------------------------------------------
+
+/// A standalone node's directory with the device `tablet` made through the API (in the group `kids`,
+/// which the file defines) and a DoH key of it, and the node's file.
+fn api_device() -> (tempfile::TempDir, State, Config, Made) {
+    let (d, s) = state();
+    let mut file: Config = toml::from_str("[[group]]\nname = \"kids\"\n").unwrap();
+    file.node.data_dir = wrendns_config::SafeString::new(d.path().to_str().unwrap()).unwrap();
+    let row = json!({"name": "tablet", "id": TABLET, "match": ["192.0.2.7"], "groups": ["kids"]});
+    s.put_managed("client", "tablet", &row.to_string(), None, None, NOW, "t")
+        .unwrap();
+    let cfg = crate::replication::with_device_ids(&file, true);
+    let key = create(&s, &cfg, TABLET, Transport::Doh, NOW, "admin").unwrap();
+    (d, s, file, key)
+}
+
+/// The device as which the node that builds from `file` answers `value`, as a reload builds it.
+fn after_a_build(file: &Config, value: &str) -> Option<String> {
+    let cfg = crate::replication::with_device_ids(file, true);
+    gated(&ClientTable::from_config(&cfg), Wire::Doh, value)
+}
+
+fn keeps_its_value(s: &State, key: &Made) -> bool {
+    rows(s)
+        .unwrap()
+        .iter()
+        .any(|(id, r)| *id == key.info.key_id && r.revoked == 0 && !r.value.is_empty())
+}
+
+// REQ: CLD-923 (ADR-1179) - a file change that makes the UI's entries unusable hides the device for a
+// while. Its key is refused meanwhile, and opens the listener again after the repair.
+#[test]
+fn cld_923_a_failed_merge_ends_no_key() {
+    let (_d, s, file, key) = api_device();
+    assert_eq!(after_a_build(&file, &key.value).as_deref(), Some("tablet"));
+    let mut broken = file.clone();
+    broken.group.clear();
+    let built = crate::replication::with_device_ids(&broken, true);
+    assert!(built.client.is_empty(), "the build fell back to the file");
+    assert_eq!(after_a_build(&broken, &key.value), None);
+    assert!(keeps_its_value(&s, &key));
+    assert_eq!(after_a_build(&file, &key.value).as_deref(), Some("tablet"));
+}
+
+// REQ: CLD-923 (ADR-1179) - so does a stored device that does not read; the build itself is whole.
+#[test]
+fn cld_923_a_device_row_that_does_not_read_ends_no_key() {
+    let (_d, s, file, key) = api_device();
+    let good = s.managed("client").unwrap().remove(0).body;
+    let put = |b: &str| s.put_managed("client", "tablet", b, None, None, NOW, "t");
+    put(&good.replace("[\"192.0.2.7\"]", "7")).unwrap();
+    let built = crate::replication::with_device_ids(&file, true);
+    assert!(built.client.is_empty(), "the row is skipped");
+    assert!(keeps_its_value(&s, &key));
+    put(&good).unwrap();
+    assert_eq!(after_a_build(&file, &key.value).as_deref(), Some("tablet"));
+}
+
+// REQ: CLD-923 (ADR-1179) - a device that was really removed ends its key, and the same device added
+// again does not get it back. The grace of a rotation ends in a fallback build too.
+#[test]
+fn cld_923_a_removed_device_ends_its_key() {
+    let (_d, s, file, key) = api_device();
+    let row = s.managed("client").unwrap().remove(0).body;
+    s.put_and_remove_managed(&[], &[("client", "tablet")], None, NOW, "t", None)
+        .unwrap();
+    assert_eq!(after_a_build(&file, &key.value), None);
+    assert!(!keeps_its_value(&s, &key));
+    s.put_managed("client", "tablet", &row, None, None, NOW, "t")
+        .unwrap();
+    assert_eq!(after_a_build(&file, &key.value), None);
+
+    let cfg = config();
+    let old = create(&s, &cfg, TABLET, Transport::Doh, NOW, "admin").unwrap();
+    rotate(&s, &cfg, &old.info.key_id, 60, NOW, "admin").unwrap();
+    assert!(!tidy(&s, &Config::default(), false, NOW + 59));
+    assert!(tidy(&s, &Config::default(), false, NOW + 60));
+    assert!(!keeps_its_value(&s, &old));
+}
+
+// REQ: CLD-923, DSC-919 (ADR-1179) - a device of a file whose kept ID is not applied (a wrong `id`
+// line elsewhere holds it) keeps its key until the file no longer names the device.
+#[test]
+fn cld_923_a_kept_device_id_keeps_the_key() {
+    let (_d, s) = state();
+    let mut cfg = config();
+    let key = create(&s, &cfg, TABLET, Transport::Doh, NOW, "admin").unwrap();
+    s.put_managed(
+        "client_id",
+        "tablet",
+        &format!("{{\"id\":\"{TABLET}\"}}"),
+        None,
+        None,
+        NOW,
+        "t",
+    )
+    .unwrap();
+    cfg.client[0].id = None;
+    assert!(!tidy(&s, &cfg, true, NOW));
+    assert!(keeps_its_value(&s, &key));
+    cfg.client.remove(0);
+    assert!(tidy(&s, &cfg, true, NOW));
+    assert!(!keeps_its_value(&s, &key));
+}
+
+// REQ: CLD-923, CLU-015 (ADR-1179) - a primary that cannot use the version it inherited, or has not
+// taken over its rows yet, ends no key: `state.db` alone does not show every device then.
+#[test]
+fn cld_923_a_primary_that_fell_back_ends_no_key() {
+    use wrendns_cluster::sync::{BlobStore, ClusterManifest, blob_ref};
+    let (d, s) = state();
+    let mut file = Config::default();
+    file.node.data_dir = wrendns_config::SafeString::new(d.path().to_str().unwrap()).unwrap();
+    wrendns_cluster::node::Identity::init(
+        d.path(),
+        "home",
+        vec!["https://127.0.0.1:1".into()],
+        "k8s",
+    )
+    .unwrap();
+    let key = create(&s, &config(), TABLET, Transport::Doh, NOW, "admin").unwrap();
+    let store = BlobStore::open(d.path()).unwrap();
+    // The cluster's version: the device is in it, and the blob of the rows is not on this node.
+    let shared = |c: &Config| serde_json::to_vec(&wrendns_config::shared::shared_part(c)).unwrap();
+    let apply = |conf: &[u8], rows: Option<&[u8]>, seq: u64| {
+        let m = ClusterManifest {
+            seq,
+            config: blob_ref("config.json", conf),
+            node_managed: rows.map(|r| blob_ref(crate::node_managed::BLOB, r)),
+            ..ClusterManifest::default()
+        };
+        std::fs::write(
+            wrendns_cluster::node::dir_of(d.path()).join(crate::replication::APPLIED),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+    };
+    let with = shared(&config());
+    apply(&with, None, 1);
+    assert_eq!(after_a_build(&file, &key.value), None);
+    assert!(keeps_its_value(&s, &key), "the version cannot be read");
+
+    let without = shared(&Config::default());
+    store
+        .put(&blob_ref("config.json", &without), &without)
+        .unwrap();
+    apply(&without, Some(b"not here"), 2);
+    assert_eq!(after_a_build(&file, &key.value), None);
+    assert!(keeps_its_value(&s, &key), "the rows are not taken over");
+
+    apply(&without, None, 3);
+    assert_eq!(after_a_build(&file, &key.value), None);
+    assert!(
+        !keeps_its_value(&s, &key),
+        "the whole version has no such device"
+    );
 }
