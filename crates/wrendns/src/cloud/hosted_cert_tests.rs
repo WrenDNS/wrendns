@@ -336,6 +336,7 @@ fn cld_926_another_site_gets_neither_the_certificate_nor_the_waiting_key() {
             unlink: unlink.map(|reason| UnlinkMarker { reason }),
             key_statements: Vec::new(),
             cluster_key: None,
+            device_keys: None,
         };
         Some(BindingFile::new(1, 1, state))
     };
