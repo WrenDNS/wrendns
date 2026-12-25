@@ -336,6 +336,22 @@ pub(crate) fn strip_ids(blob: &[u8], in_force: &[(String, String)]) -> Vec<u8> {
     serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
 }
 
+/// `blob` with its entries of `kind` replaced by those of `from` (either one unreadable: `blob`
+/// without any of `kind`, or as it is when it cannot be read itself).
+pub(crate) fn with_kind_of(blob: &[u8], from: &[u8], kind: &str) -> Vec<u8> {
+    let Ok(mut doc) = serde_json::from_slice::<Doc>(blob) else {
+        return blob.to_vec();
+    };
+    doc.entries.retain(|e| e.kind != kind);
+    if let Ok(from) = serde_json::from_slice::<Doc>(from) {
+        doc.entries
+            .extend(from.entries.into_iter().filter(|e| e.kind == kind));
+    }
+    doc.entries
+        .sort_by(|a, b| (&a.kind, &a.name).cmp(&(&b.kind, &b.name)));
+    serde_json::to_vec(&doc).unwrap_or_else(|_| blob.to_vec())
+}
+
 /// The blob to publish from `state`'s rows.
 pub(crate) fn export(state: &State) -> Vec<u8> {
     encode(&rows_of(state))

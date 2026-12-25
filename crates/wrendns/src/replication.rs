@@ -195,7 +195,14 @@ pub(crate) fn effective(file: &Config) -> Config {
         && let Some(pm) = rollout::pinned_manifest(&node::dir_of(data_dir(file)))
     {
         match merged(file, &pm) {
-            Ok(c) => return c,
+            Ok(mut c) => {
+                // REQ: CLD-923 (T36.8a) - keys are no part of a pinned version: the ones of now
+                // apply, so a pin to an older version brings no revoked key back.
+                if let Some(keys) = crate::device_keys::keys_at(file) {
+                    c.device_key = keys;
+                }
+                return c;
+            }
             Err(e) => {
                 error!("the pinned cluster version doesn't merge with this node's settings: {e}");
             }
@@ -1630,6 +1637,17 @@ impl Primary {
             let b: Option<Vec<u8>> = kept
                 .and_then(|m| m.node_managed)
                 .and_then(|b| self.store.as_ref().and_then(|s| s.read(&b).ok()));
+            // REQ: CLD-923 (T36.8a) - a pinned version goes out with the device keys of now.
+            let b = if self.emergency {
+                b
+            } else {
+                export_node_managed(&self.sources, &mut self.nm_cache).await;
+                let now = self.nm_cache.as_ref().map(|(_, now, _)| now.as_slice());
+                match (b, now) {
+                    (Some(b), Some(now)) => Some(crate::device_keys::with_keys_of(&b, now)),
+                    (b, _) => b,
+                }
+            };
             let h = b.as_deref().map(hash).unwrap_or_default();
             (b, h)
         } else {

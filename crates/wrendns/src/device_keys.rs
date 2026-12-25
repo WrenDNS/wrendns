@@ -237,6 +237,55 @@ fn room(rows: &[(String, Row)], device: &str, now: u64) -> Result<(), KeyError> 
     Ok(())
 }
 
+/// Refuses what [`create`] would refuse (a dry run asks this alone).
+pub(crate) fn may_create(
+    state: &State,
+    cfg: &Config,
+    device: &str,
+    now: u64,
+) -> Result<(), KeyError> {
+    if !registry(cfg).contains(device) {
+        return Err(KeyError::NoDevice);
+    }
+    room(&rows(state)?, device, now)
+}
+
+/// Refuses what [`rotate`] would refuse (a dry run asks this alone).
+pub(crate) fn may_rotate(
+    state: &State,
+    cfg: &Config,
+    key_id: &str,
+    grace: u64,
+    now: u64,
+) -> Result<(), KeyError> {
+    rotatable(state, cfg, key_id, grace, now).map(|_| ())
+}
+
+/// The row to rotate. With a grace, both values count for a while.
+fn rotatable(
+    state: &State,
+    cfg: &Config,
+    key_id: &str,
+    grace: u64,
+    now: u64,
+) -> Result<Row, KeyError> {
+    let all = rows(state)?;
+    let (_, old) = all
+        .iter()
+        .find(|(id, r)| id == key_id && r.live(now))
+        .ok_or(KeyError::NoKey)?;
+    if old.until != 0 {
+        return Err(KeyError::Rotated);
+    }
+    if !registry(cfg).contains(old.device.as_str()) {
+        return Err(KeyError::NoDevice);
+    }
+    if grace != 0 {
+        room(&all, &old.device, now)?;
+    }
+    Ok(old.clone())
+}
+
 /// REQ: CLD-923 - makes a key for the registry device `device` of `cfg`.
 pub(crate) fn create(
     state: &State,
@@ -246,10 +295,7 @@ pub(crate) fn create(
     now: u64,
     by: &str,
 ) -> Result<Made, KeyError> {
-    if !registry(cfg).contains(device) {
-        return Err(KeyError::NoDevice);
-    }
-    room(&rows(state)?, device, now)?;
+    may_create(state, cfg, device, now)?;
     let (key_id, row, value) = fresh(device, transport, now)?;
     let version = state.put_managed(KIND, &key_id, &row.body(), None, None, now, by)?;
     Ok(Made {
@@ -269,21 +315,10 @@ pub(crate) fn rotate(
     now: u64,
     by: &str,
 ) -> Result<Made, KeyError> {
-    let all = rows(state)?;
-    let (_, old) = all
-        .iter()
-        .find(|(id, r)| id == key_id && r.live(now))
-        .ok_or(KeyError::NoKey)?;
-    if old.until != 0 {
-        return Err(KeyError::Rotated);
-    }
-    if !registry(cfg).contains(old.device.as_str()) {
-        return Err(KeyError::NoDevice);
-    }
+    let old = rotatable(state, cfg, key_id, grace, now)?;
     let replaced = if grace == 0 {
         old.ended(now)
     } else {
-        room(&all, &old.device, now)?;
         Row {
             until: now.saturating_add(grace.min(MAX_GRACE_SECS)),
             ..old.clone()
@@ -344,6 +379,7 @@ fn of_row(key_id: &str, r: &Row) -> Option<DeviceKey> {
         key_id: unhex(key_id)?,
         device: r.device.as_str().into(),
         secret,
+        created: r.created,
         until: r.until,
     })
 }
@@ -366,6 +402,21 @@ pub(crate) fn keys_of_entries(entries: &[crate::node_managed::Entry]) -> Vec<Dev
         .filter(|e| e.kind == KIND)
         .filter_map(|e| of_row(&e.name, &serde_json::from_value(e.body.clone()).ok()?))
         .collect()
+}
+
+/// REQ: CLD-923, CLU-013 - the keys in the `state.db` of `cfg`'s node; `None` when it has none to read.
+pub(crate) fn keys_at(cfg: &Config) -> Option<Vec<DeviceKey>> {
+    let path = Path::new(cfg.node.data_dir.as_str()).join("state.db");
+    path.is_file()
+        .then(|| State::open(&path).ok())
+        .flatten()
+        .map(|s| keys_of(&s))
+}
+
+/// REQ: CLD-923, CLU-013 - the blob `pinned` of an older version with the device keys of `now`: a pin
+/// changes the configuration, and must not make a revoked key valid again.
+pub(crate) fn with_keys_of(pinned: &[u8], now: &[u8]) -> Vec<u8> {
+    crate::node_managed::with_kind_of(pinned, now, KIND)
 }
 
 /// REQ: CLD-923 - on the node that takes the writes: ends the keys whose grace is over and those of

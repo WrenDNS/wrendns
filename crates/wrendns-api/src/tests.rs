@@ -3034,7 +3034,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 294 with API-016/OBS-025's /identify-settings/default (T23.13).
     // 295 with OBS-020's /system/network-dns (T47.1, ADR-1161).
     // 297 with DSC-918/DSC-004's /observations/live and /discovery/health (T38.11, ADR-1131).
-    assert_eq!(paths.len(), 297);
+    // 300 with CLD-923's /clients/{id}/keys, /keys/{key_id} and /keys/{key_id}/rotate (T36.8a).
+    assert_eq!(paths.len(), 300);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

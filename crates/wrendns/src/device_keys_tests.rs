@@ -323,3 +323,166 @@ fn cld_923_the_pipeline_answers_a_key() {
     assert!(h.admit(&meta(Wire::Doh, &doh.value, true)));
     assert!(!h.admit(&meta(Wire::Doh, "abcdefghijklmnopqrstuvwxyz", true)));
 }
+
+// ---- over the API ------------------------------------------------------------------------------
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{Value, json};
+
+use crate::credential_tests::{Harness, harness_with};
+
+fn node() -> Harness {
+    harness_with(
+        "",
+        None,
+        vec![wrendns_config::Cidr::parse("127.0.0.0/8").unwrap()],
+        wrendns_api::auth::Settings::default(),
+    )
+}
+
+async fn call(h: &Harness, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let b = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {}", h.bearer))
+        .header("content-type", "application/json")
+        .header("x-wrendns-reason", "a test")
+        .extension(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            40000,
+        ))));
+    let r = b
+        .body(body.map_or_else(Body::empty, |v| Body::from(v.to_string())))
+        .unwrap();
+    let (s, _, t) = h.send(r).await;
+    (s, serde_json::from_str(&t).unwrap_or(Value::String(t)))
+}
+
+// REQ: CLD-923 AC 1, AC 2, AC 3, AC 4 - over the API: a key is made with its value once, listed without
+// it, rotated and revoked, and the audit log and the state hold no DoH key.
+#[tokio::test(flavor = "multi_thread")]
+async fn cld_923_keys_over_the_api() {
+    let h = node();
+    let (s, v) = call(
+        &h,
+        "PUT",
+        "/api/v1/clients/tablet",
+        Some(json!({"match": ["192.0.2.7"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, all) = call(&h, "GET", "/api/v1/clients/tablet", None).await;
+    let id = all["id"].as_str().unwrap().to_owned();
+    let keys = format!("/api/v1/clients/{id}/keys");
+    let (s, plan) = call(
+        &h,
+        "POST",
+        &keys,
+        Some(json!({"transport": "doh", "dryRun": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{plan}");
+    assert_eq!(plan["applied"], false);
+    assert!(plan.get("value").is_none() && plan.get("key").is_none());
+    let (_, none) = call(&h, "GET", &keys, None).await;
+    assert_eq!(none["keys"], json!([]));
+
+    let (s, made) = call(&h, "POST", &keys, Some(json!({"transport": "doh"}))).await;
+    assert_eq!(s, StatusCode::OK, "{made}");
+    let value = made["value"].as_str().unwrap().to_owned();
+    let key_id = made["key"]["keyId"].as_str().unwrap().to_owned();
+    assert!(is_key(&value));
+    let (_, listed) = call(&h, "GET", &keys, None).await;
+    assert_eq!(listed["keys"][0]["keyId"], key_id.as_str());
+    assert!(!listed.to_string().contains(&value));
+
+    let one = format!("{keys}/{key_id}");
+    let (s, new) = call(&h, "POST", &format!("{one}/rotate"), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{new}");
+    let (s, _) = call(&h, "POST", &format!("{one}/rotate"), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::CONFLICT, "in its grace already");
+    // A plan fails where the call would.
+    let (s, _) = call(
+        &h,
+        "POST",
+        &format!("{one}/rotate"),
+        Some(json!({"dryRun": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (_, two) = call(&h, "GET", &keys, None).await;
+    let until = two["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|k| k["until"].as_u64())
+        .unwrap();
+    let day = wrendns_api::device_keys_api::GRACE_SECS;
+    assert!(until.abs_diff(wrendns_verdict::unix_now() + day) < 60);
+
+    // A key of another device is not found under this one.
+    let (_, _) = call(
+        &h,
+        "PUT",
+        "/api/v1/clients/phone",
+        Some(json!({"match": ["192.0.2.8"]})),
+    )
+    .await;
+    let (_, phone) = call(&h, "GET", "/api/v1/clients/phone", None).await;
+    let other = format!(
+        "/api/v1/clients/{}/keys/{key_id}",
+        phone["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(&h, "DELETE", &other, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (s, gone) = call(&h, "DELETE", &one, None).await;
+    assert_eq!(s, StatusCode::OK, "{gone}");
+    assert_eq!(
+        call(&h, "DELETE", &one, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, left) = call(&h, "GET", &keys, None).await;
+    assert_eq!(left["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(left["keys"][0]["keyId"], new["key"]["keyId"]);
+
+    let (s, audit) = call(&h, "GET", "/api/v1/audit?limit=50", None).await;
+    assert_eq!(s, StatusCode::OK, "{audit}");
+    let audit = audit.to_string();
+    for what in [
+        "device_key.create",
+        "device_key.rotate",
+        "device_key.revoke",
+    ] {
+        assert!(audit.contains(what), "{what}: {audit}");
+    }
+    for v in [&value, new["value"].as_str().unwrap()] {
+        assert!(!audit.contains(v));
+    }
+}
+
+// REQ: CLD-923, CLU-013 - a pin to an older version brings no revoked key back: the pinned blob goes
+// out with the keys of now, and with nothing else changed.
+#[test]
+fn cld_923_a_pinned_version_takes_the_keys_of_now() {
+    let (_d, s) = state();
+    let cfg = config();
+    let old = create(&s, &cfg, TABLET, Transport::Doh, NOW, "admin").unwrap();
+    s.put_managed("client_id", "lamp", "{\"id\":\"x\"}", None, None, NOW, "t")
+        .unwrap();
+    let pinned = crate::node_managed::export(&s);
+    revoke(&s, &old.info.key_id, NOW, "admin").unwrap();
+    let new = create(&s, &cfg, TABLET, Transport::Doh, NOW, "admin").unwrap();
+    s.put_managed("client_id", "lamp", "{\"id\":\"y\"}", None, None, NOW, "t")
+        .unwrap();
+    let out = with_keys_of(&pinned, &crate::node_managed::export(&s));
+    let mut c = cfg.clone();
+    crate::node_managed::overlay_blob(&mut c, &out);
+    let t = ClientTable::from_config(&c);
+    assert_eq!(gated(&t, Wire::Doh, &old.value), None);
+    assert_eq!(gated(&t, Wire::Doh, &new.value).as_deref(), Some("tablet"));
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("\"x\"") && !text.contains("\"y\""), "{text}");
+}

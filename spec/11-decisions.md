@@ -8343,3 +8343,18 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 5. **Home is back** when the broker acknowledges the first ready heartbeat of a member it may route to. The cloud closes a held connection when it is idle, at the latest 110 s after that. The node counts its 120 s from the moment it receives that acknowledgement, on the broker's clock.
 
 **Consequences.** Devices return home in under 2 minutes, and a busy connection is cut once. The alert finds a routing fault, not a broker that also withholds the events; ADR-1064 point 8 is to be read with that limit. Rejected: 110 s from the node's own readiness (a false alert after each restart), and keeping 5 minutes with a longer grace (it would double the time in which a wrong route goes unseen).
+
+## ADR-1179 — Device keys on the node: where the rows live, what a revoked key leaves, and why a pinned version does not carry keys (Proposed 2026-12-25; completes ADR-1177; CLD-923, CLU-010, CLU-013; T36.8a)
+
+**Context.** ADR-1177 fixes what a key is and what leaves the node. It leaves open how the node stores keys, how a query with a key is recognised, and what a pinned or restored cluster does with them.
+
+**Decision.**
+1. **Storage.** A key is a row of the node-managed kind `device_key`, named by its key ID, so it travels to the members in the manifest's node-managed blob. It is never part of `[[client]]`, a configuration file or a support package.
+2. **Recognition.** The gate turns a key into the ID `key:<key ID>`, which no client can send, and everything after it goes by that ID. A label counts on DoT and DoQ only. A DoH path is hashed only on a gated or relayed stream, and only when a DoH key exists.
+3. **The end of a grace** is a time in the row, checked at each use, so it needs no write and holds on a member that is cut off from the primary.
+4. **A revoked key leaves a row** with its key ID and the time and no value, at most 1,024 of them, the oldest dropped first. A promoted primary inherits it.
+5. **A pinned version is served with the keys of now.** Otherwise a pin to an older version would make a revoked key valid again, and a lost phone would have to wait for the pin to end.
+6. **The gate of ADR-1096** (`device_keys`) holds back a new key and a rotation while a member does not know them. A revocation never waits.
+7. **Who.** Making, rotating and revoking need the admin role, and on a hosted name the setting that allows an admin there. An agent may list the keys and ask for a dry run.
+
+**Consequences.** A cluster restored from a backup that is older than a revocation accepts that key at home until it is revoked again; the user guide says so, and T36.8a's panel offers it once the broker names such keys (ADR-1177 point 5).

@@ -35,6 +35,8 @@ pub struct DeviceKey {
     /// The device's registry ID (`[[client]] id`).
     pub device: Box<str>,
     pub secret: KeySecret,
+    /// When it was made (Unix seconds).
+    pub created: u64,
     /// After a rotation: the Unix second from which the old value is refused. 0: no end.
     pub until: u64,
 }

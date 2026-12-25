@@ -564,6 +564,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             _ if policy_path(p) => return Need::Scope("config:read"),
             // REQ: DSC-919, API-909 (T42.1) - one configured device, by its registry ID or name.
             _ if client_path(p) => return Need::Scope("config:read"),
+            // REQ: CLD-923 (T36.8a) - its keys, without their values.
+            _ if device_keys_path(p) => return Need::Scope("config:read"),
             // REQ: FLT-902 (T24.29) - a group's content.
             _ if content_path(p) => return Need::Scope("config:read"),
             // REQ: DSC-913 (T36.10a) - one location.
@@ -834,6 +836,13 @@ fn policy_path(p: &str) -> bool {
 fn client_path(p: &str) -> bool {
     p.strip_prefix("/api/v1/clients/")
         .is_some_and(|n| !n.is_empty() && !n.contains('/') && n != "identities" && n != "affinity")
+}
+
+/// REQ: CLD-923 (T36.8a) - `/api/v1/clients/{id}/keys`.
+fn device_keys_path(p: &str) -> bool {
+    p.strip_prefix("/api/v1/clients/")
+        .and_then(|r| r.strip_suffix("/keys"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
 }
 
 /// REQ: DSC-919 (T31.10a) - `/api/v1/clients/{id}/cmdb-hint`.

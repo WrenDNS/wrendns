@@ -4387,6 +4387,25 @@ impl Backend for Federated {
             WriteRoute::NoLease => Box::pin(async { Err(no_lease()) }),
         }
     }
+    fn device_keys(&self, id: &str) -> Result<wrendns_api::device_keys_api::DeviceKeys, Problem> {
+        self.local.device_keys(id)
+    }
+    // REQ: CLD-923 (T36.8a) - a key is made where the writes are taken: a replica forwards the call,
+    // and the value comes back over the cluster's own channel.
+    fn device_key_op(
+        &self,
+        op: wrendns_api::device_keys_api::DeviceKeyOp,
+    ) -> BoxFuture<Result<wrendns_api::device_keys_api::DeviceKeyChange, Problem>> {
+        match self.write_route() {
+            WriteRoute::Primary(primary) => Box::pin(crate::forward::device_key(
+                Arc::clone(&self.cluster),
+                primary,
+                op,
+            )),
+            WriteRoute::Here => self.local.device_key_op(op),
+            WriteRoute::NoLease => Box::pin(async { Err(no_lease()) }),
+        }
+    }
     // REQ: DSC-919 (T31.10a) - a hint is stored where the writes are taken: a replica forwards it
     // (an older primary refuses the write it does not know, and the replica says so).
     fn write_cmdb_hint(

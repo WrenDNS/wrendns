@@ -7597,6 +7597,29 @@ mod relayed_tests {
         assert!(rows.iter().all(|e| e.attempts_made() == 0));
     }
 
+    /// Serves from a table in which `key` is the DoH key of a device, kept as its hash.
+    fn with_a_device_key(p: &Pipeline, key: &str) {
+        let id = "dev_00000000000000000000000000000001";
+        let mut cfg: wrendns_config::Config = toml::from_str(&format!(
+            "[[client]]\nname = \"phone\"\nid = \"{id}\"\nmatch = [\"192.0.2.1\"]\n"
+        ))
+        .unwrap();
+        cfg.device_key = vec![wrendns_config::device_key::DeviceKey {
+            key_id: [7; 16],
+            device: id.into(),
+            secret: wrendns_config::device_key::KeySecret::DohSha256(crate::key_gate::doh_sha256(
+                key,
+            )),
+            created: 1,
+            until: 0,
+        }];
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        p.reload(
+            Arc::clone(&p.current().router),
+            Policy::from_config(&cfg, local),
+        );
+    }
+
     /// A measurement tool for AGENTS rule 4, not a gate (it asserts no budget) — what the
     /// pipeline's handler costs for a cache hit, on the path the UDP workers call (`handle`) and
     /// on the relayed one (`handle_relayed`), with no socket and no load generator.
@@ -7609,7 +7632,9 @@ mod relayed_tests {
     /// --cache-sim=yes --branch-sim=yes` with `COUNT_N=2000` and with `COUNT_N=6000`, seven times,
     /// and divides the difference of the two totals by 4000: the instructions, branches,
     /// mispredicted branches and D1 misses per query, the median of the 7 runs last. `COUNT_LISTS=1`
-    /// loads a filter; `COUNT_PATH=relayed` counts the relayed entry instead. Build both trees the
+    /// loads a filter; `COUNT_PATH=relayed` counts the relayed entry instead, and
+    /// `COUNT_PATH=device_key` the same query with a DoH key that is kept as its hash (REQ: CLD-923,
+    /// ADR-1177 point 3): their difference is what recognising such a key costs. Build both trees the
     /// same way (release profile, the same flags: the mispredicted-branch count moves by whole
     /// units with the layout of the code, see T26.7 in spec/10) and compare the medians.
     #[tokio::test]
@@ -7647,7 +7672,11 @@ mod relayed_tests {
         if let Ok(n) = std::env::var("COUNT_N") {
             let n: u64 = n.parse().unwrap();
             let relayed = RelayedMeta::new(meta(INSIDE, Some(KEY), true, true).m);
-            let on_relayed = std::env::var("COUNT_PATH").is_ok_and(|p| p == "relayed");
+            let path = std::env::var("COUNT_PATH").unwrap_or_default();
+            if path == "device_key" {
+                with_a_device_key(&p, KEY);
+            }
+            let on_relayed = path == "relayed" || path == "device_key";
             for _ in 0..n {
                 let reply = if on_relayed {
                     handler.handle_relayed(&req, &relayed, &mut out)

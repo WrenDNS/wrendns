@@ -84,23 +84,29 @@ pub(crate) fn key_shape(id: &str) -> bool {
 /// first line.
 #[inline]
 pub(crate) fn presented(meta: &RequestMeta, clients: &ClientTable) -> Option<ClientId> {
-    let id = meta.client_id?;
-    Some(recognise(meta, &id, clients).map_or(id, |k| ClientId::of_key(&k)))
+    // Without device keys nothing is looked at: the ID stays as it came.
+    if meta.client_id.is_none() || !clients.has_device_keys() {
+        return meta.client_id;
+    }
+    recognise(meta, clients)
 }
 
-/// The key ID behind `id`, if it is a device key in force.
-fn recognise(meta: &RequestMeta, id: &ClientId, clients: &ClientTable) -> Option<[u8; 16]> {
-    let id = id.as_str();
-    if !wrendns_config::device_key::is_key(id) {
-        return None;
-    }
-    match meta.transport {
-        Transport::Dot | Transport::Doq => clients.key_of_label(id, wrendns_verdict::unix_now),
-        Transport::Doh if meta.gated && clients.has_doh_keys() => {
-            clients.key_of_doh(&doh_sha256(id), wrendns_verdict::unix_now)
-        }
-        _ => None,
-    }
+/// [`presented`] when there is an ID and there are device keys. Out of line: plain DNS never gets
+/// here.
+#[inline(never)]
+fn recognise(meta: &RequestMeta, clients: &ClientTable) -> Option<ClientId> {
+    let id = meta.client_id?;
+    let key = id.as_str();
+    let found = if !wrendns_config::device_key::is_key(key) {
+        None
+    } else if matches!(meta.transport, Transport::Dot | Transport::Doq) {
+        clients.key_of_label(key, wrendns_verdict::unix_now)
+    } else if meta.transport == Transport::Doh && meta.gated && clients.has_doh_keys() {
+        clients.key_of_doh(&doh_sha256(key), wrendns_verdict::unix_now)
+    } else {
+        None
+    };
+    Some(found.map_or(id, |k| ClientId::of_key(&k)))
 }
 
 /// The SHA-256 a DoH key is kept as.
