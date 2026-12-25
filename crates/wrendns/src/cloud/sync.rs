@@ -274,6 +274,14 @@ pub(crate) fn audit_change(
 /// saves `binding.json` atomically, updates the heartbeat head, records an audit entry, and pushes
 /// the new `BindingFile` to every reachable full member.
 ///
+/// The store on this node counts: the pushes run in the background, so a slow member holds back
+/// neither the caller nor the other members. They may overtake each other: a member takes only a
+/// higher `(epoch, seq)` than that of its own `binding.json`, which is on its disk, so an older push
+/// changes nothing after a restart either. A member that was away or missed the push gets the
+/// newest state without another change, within seconds: the primary pushes to every member whose
+/// heartbeat names another head ([`push_lagging_members`]), and the member fetches when the
+/// primary's heartbeat names a higher one ([`pull_if_behind`]).
+///
 /// Returning `Ok(None)` from `mutate` is an idempotent no-op that returns the current stored
 /// `BindingFile` without bumping `seq`, re-auditing, or pushing.
 pub(crate) async fn commit_binding(
@@ -297,7 +305,7 @@ pub(crate) async fn commit_binding(
 
     if changed {
         src.oidc_changed.notify_one();
-        push_to_full_members(cluster, &file).await;
+        tokio::spawn(push_to_full_members(Arc::clone(cluster), file.clone()));
     }
     Ok(file)
 }
@@ -362,25 +370,27 @@ fn target_full_members(cluster: &Cluster) -> Vec<Member> {
 
 /// Pushes `file` to every reachable full member announcing `cloud`. Best-effort: members that do
 /// not answer will catch up on their next heartbeat check via `cloud.binding.fetch`.
-async fn push_to_full_members(cluster: &Arc<Cluster>, file: &BindingFile) {
-    let Ok(body) = serde_json::to_vec(&PushReq {
-        binding: file.clone(),
-    }) else {
+async fn push_to_full_members(cluster: Arc<Cluster>, file: BindingFile) {
+    let (epoch, seq) = (file.epoch, file.seq);
+    let Ok(body) = serde_json::to_vec(&PushReq { binding: file }) else {
         return;
     };
-    let c = Arc::clone(cluster);
+    let c = Arc::clone(&cluster);
     let Ok(targets) = tokio::task::spawn_blocking(move || target_full_members(&c)).await else {
         return;
     };
     for member in targets {
-        if let Err(why) = push_bytes(cluster, &member.node_id, body.clone()).await {
-            debug!(
-                peer = %member.node_id,
-                epoch = file.epoch,
-                seq = file.seq,
-                "cloud: binding push failed (member will catch up via fetch): {why}"
-            );
-        }
+        let (cluster, body) = (Arc::clone(&cluster), body.clone());
+        tokio::spawn(async move {
+            if let Err(why) = push_bytes(&cluster, &member.node_id, body).await {
+                debug!(
+                    peer = %member.node_id,
+                    epoch,
+                    seq,
+                    "cloud: binding push failed (member will catch up via fetch): {why}"
+                );
+            }
+        });
     }
 }
 

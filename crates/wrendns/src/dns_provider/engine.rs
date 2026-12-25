@@ -419,6 +419,11 @@ impl Engine {
         current: Option<&RecordSet>,
     ) -> Result<(), EngineError> {
         match (owned, current) {
+            (Some(o), Some(c)) if o.wrote.is_none() => Err(EngineError::NotOwned(format!(
+                "`{}` {} is in the ledger from an older version, which did not keep what was written, so this node can't tell whether it was changed since: an admin adopts it again to let the node change it",
+                c.name,
+                c.rtype.as_str()
+            ))),
             (Some(o), Some(c)) if !o.matches(c) => Err(EngineError::NotOwned(format!(
                 "`{}` {} was changed at the provider since this node wrote it, so it is left alone: an admin adopts it again to let the node change it",
                 c.name,
