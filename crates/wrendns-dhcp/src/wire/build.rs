@@ -13,7 +13,6 @@ const CEILING_MESSAGE: usize = 1472;
 /// What the size fit keeps of the optional options.
 #[derive(Clone, Copy)]
 struct Keep {
-    boot: bool,
     search: bool,
     ntp: bool,
     domain: bool,
@@ -149,12 +148,12 @@ fn fit(c: &ReplyConfig, p: &Packet, reply: Reply, boot: bool) -> (Vec<u8>, bool)
             p,
             reply,
             Keep {
-                boot,
                 search,
                 ntp,
                 domain,
                 dns,
             },
+            boot,
         )
     };
     for (search, ntp, domain) in [
@@ -202,7 +201,7 @@ fn put_boot(b: &mut Vec<u8>, boot: &BootReply, p: &Packet) {
     }
 }
 
-fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep) -> Vec<u8> {
+fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep, boot: bool) -> Vec<u8> {
     let mut b = vec![0u8; 240];
     put(&mut b, 0, &[2, p.htype, p.hlen]); // BOOTREPLY, hardware type, hlen
     put(&mut b, 4, &p.xid.to_be_bytes());
@@ -252,7 +251,7 @@ fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep) -> Vec<u8> 
         }
         let bcast = u32::from(c.server_ip) | !u32::from(c.mask);
         opt(&mut b, 28, &Ipv4Addr::from(bcast).octets());
-        if let Some(boot) = c.boot.as_ref().filter(|_| keep.boot) {
+        if let Some(boot) = c.boot.as_ref().filter(|_| boot) {
             put_boot(&mut b, boot, p);
         }
     }

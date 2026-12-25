@@ -33018,6 +33018,40 @@
           }
         }
       },
+      "DhcpBootBody": {
+        "type": "object",
+        "description": "What one kind of network boot client is told: `server` and `file`, or `url`.",
+        "required": [
+          "client"
+        ],
+        "properties": {
+          "client": {
+            "type": "string",
+            "description": "`bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most\nonce in a pool."
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file name on `server`, at most 127 characters."
+          },
+          "server": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The TFTP server's IPv4 address, with `file`."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255\ncharacters, with no user name or password."
+          }
+        }
+      },
       "DhcpCheckResponse": {
         "type": "object",
         "description": "Result of `POST /api/v1/dhcp/check`.",
@@ -33602,6 +33636,13 @@
           "range_end"
         ],
         "properties": {
+          "boot": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpBootBody"
+            },
+            "description": "REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are\nsent. A device that does not ask to boot gets the same reply with and without entries."
+          },
           "dns": {
             "type": "array",
             "items": {
