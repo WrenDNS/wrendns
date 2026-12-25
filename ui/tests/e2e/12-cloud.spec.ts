@@ -187,6 +187,8 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     renewOnly: true,
     healthReasons: ['cloud_node_removed'],
     keyFingerprint: FINGERPRINT,
+    signingKeyFingerprint: FINGERPRINT,
+    signingKeyState: 'pending',
     certNotBefore: now - 86_400 * 20,
     certNotAfter: now + 86_400 * 10,
     renewAt: now + 86_400 * 2,
@@ -278,6 +280,8 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     await expect(card().getByTestId('cloud-tenant')).toHaveText('0123456789abcdef0123456789abcdef');
     await expect(card().getByTestId('cloud-tunnel-host')).toHaveText('tunnel.wrendns.net');
     await expect(card().getByTestId('cloud-fingerprint')).toHaveText(FINGERPRINT);
+    // REQ: CLD-921 — the cluster key waits for the portal, and the panel says so.
+    await expect(card().getByTestId('cloud-signing-key')).toHaveText(`${FINGERPRINT} · confirm in the portal`);
     await expect(card().getByTestId('cloud-cert')).toContainText('Expires');
 
     // Cluster members, node names, and removals render cleanly.

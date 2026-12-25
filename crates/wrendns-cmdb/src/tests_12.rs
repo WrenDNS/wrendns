@@ -1583,6 +1583,7 @@ async fn dsc_920_api_cis_detail_link_unlink_merge_split_and_writeback() {
     let app = crate::api::App {
         db: db.clone(),
         dev_token: Some(dev_tok.into()),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: Some(signin),
         settings: Arc::new(crate::config::Settings {

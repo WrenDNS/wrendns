@@ -12,6 +12,7 @@
 pub mod api;
 pub mod api_cmdb;
 pub mod backup;
+pub mod catalog;
 pub mod client;
 pub mod config;
 pub mod health;
@@ -25,6 +26,7 @@ pub mod node_import;
 pub mod pull;
 pub mod queries;
 pub mod rebuild;
+pub mod resolve;
 pub mod review;
 pub mod signin;
 pub mod store;
@@ -49,6 +51,8 @@ mod tests_11b_signin;
 mod tests_11c;
 #[cfg(test)]
 mod tests_12;
+#[cfg(test)]
+mod tests_14;
 #[cfg(test)]
 mod tests_9c;
 #[cfg(test)]
