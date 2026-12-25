@@ -5,20 +5,24 @@ use super::*;
 
 fn link(state: LinkState, changed: Stamp, line: u64) -> Link {
     Link {
-        device: "d".into(),
-        label: "Sam's account".into(),
-        managed: false,
         state,
-        created: 1,
-        created_by: "root".into(),
         token: Some(TokenHash {
             id: "AAAAAAAAAAAAAAAA".into(),
             hash: "00".into(),
         }),
-        install_conflict: false,
-        ended: None,
+        code: None,
         changed,
         line,
+        ..Link::offered(
+            "d".into(),
+            "Sam's account".into(),
+            "root".into(),
+            1,
+            CodeHash {
+                hash: String::new(),
+                until: 0,
+            },
+        )
     }
 }
 

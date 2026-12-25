@@ -780,6 +780,11 @@ pub(crate) fn rpc_handler(
                 }
                 return crate::device_links::answer_fetch(&src, &cluster, &peer);
             }
+            if kind == crate::device_links::KIND_ADDRESSES {
+                // REQ: API-909 (T42.4) - this node's API addresses and certificate key, both public.
+                return serde_json::to_vec(&crate::device_links::own_addresses(&src))
+                    .map_err(|e| e.to_string());
+            }
             if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
                 // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
                 // `move_applied` so the primary records the `slug_moved` unlink marker.
@@ -4449,7 +4454,7 @@ impl Backend for Federated {
     fn device_link_write(
         &self,
         w: wrendns_api::device_link::ops::LinkWrite,
-    ) -> BoxFuture<Result<(), Problem>> {
+    ) -> BoxFuture<Result<Option<wrendns_api::device_link::ops::LinkNow>, Problem>> {
         if self.cluster.is_primary() {
             // It checks its lease itself.
             return self.local.device_link_write(w);
@@ -4459,6 +4464,22 @@ impl Backend for Federated {
             self.cluster.reachable_primary(),
             w,
         ))
+    }
+    fn device_link_device(
+        &self,
+        segment: &str,
+    ) -> Option<wrendns_api::device_link::api::LinkDevice> {
+        self.local.device_link_device(segment)
+    }
+    fn device_link_source(
+        &self,
+        id: &str,
+        ip: IpAddr,
+    ) -> wrendns_api::device_link::api::SourceView {
+        self.local.device_link_source(id, ip)
+    }
+    fn device_link_addresses(&self) -> BoxFuture<wrendns_api::device_link::api::Addresses> {
+        self.local.device_link_addresses()
     }
     // REQ: DSC-919 (T31.10a) - a hint is stored where the writes are taken: a replica forwards it
     // (an older primary refuses the write it does not know, and the replica says so).
@@ -5397,6 +5418,7 @@ mod bounded_tests {
             crate::assistant::cluster_ledger::KIND_USAGE,
             wrendns_cluster::wire::CLOUD_BINDING_FETCH,
             wrendns_cluster::wire::DEVICE_LINKS_FETCH,
+            crate::device_links::KIND_ADDRESSES,
             wrendns_cluster::wire::CLOUD_KEY_QUERY,
         ] {
             assert!(!is_order_kind(k), "{k} is a read");
