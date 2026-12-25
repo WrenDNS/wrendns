@@ -230,6 +230,14 @@
       ];
     });
 
+  // OPS-908
+  const V6_STATE: Record<string, string> = { off: 'off on this node', listen_only: 'listen-only', bind_failed: 'cannot listen' };
+  const V6_FLAG: Record<string, string> = {
+    set: 'the router tells devices to ask for DHCPv6 settings',
+    not_set: 'the router does not tell devices to ask for DHCPv6 settings',
+    unknown: 'what the router tells devices is not known',
+  };
+
   async function load() {
     try {
       const [p, r, st, obs, ls] = await Promise.all([
@@ -564,6 +572,24 @@
       {#if status?.serviceImpact}
         <section class="card">
           <DhcpImpactPanel impact={status.serviceImpact} testId="dhcp-page-service-impact" />
+        </section>
+      {/if}
+      {#if status?.v6}
+        {@const v6 = status.v6}
+        <section class="card" data-testid="dhcp-v6-card">
+          <h3>DHCPv6<HelpButton id="dhcp-v6" /> <span class="badge {v6.state === 'bind_failed' ? 'warn' : 'info'}" data-testid="dhcp-v6-state">{V6_STATE[v6.state] ?? v6.state}</span></h3>
+          {#if v6.bindError}<p class="notice warn small">Port 547 could not be opened: {v6.bindError}. DNS and DHCPv4 are not affected.</p>{/if}
+          {#if v6.serversSeenCount}
+            <p class="notice warn small" data-testid="dhcp-v6-servers">
+              {v6.serversSeenCount} other DHCPv6 server{v6.serversSeenCount === 1 ? '' : 's'} seen in the last 24 hours{v6.serversSeen.length ? ':' : '.'}
+              {#each v6.serversSeen as s (s.identifier)}<br /><span class="mono">{s.identifier}</span>, {ago(s.lastSeenSecsAgo)}{/each}
+            </p>
+          {:else if v6.state === 'listen_only'}<p class="muted small">Listening for {fmtDur(v6.listenOnlySecs ?? 0)}. No other DHCPv6 server seen. Nothing is answered.</p>{/if}
+          <ul class="small">
+            {#each v6.links as l (l.name)}
+              <li data-testid="dhcp-v6-link"><span class="mono">{l.name}</span>: {l.listening ? 'listening' : 'not listening'}; {V6_FLAG[l.routerFlag] ?? l.routerFlag}</li>
+            {/each}
+          </ul>
         </section>
       {/if}
     </section>

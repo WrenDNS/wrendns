@@ -3246,6 +3246,16 @@
       "docs": "running"
     },
     {
+      "id": "dhcp-v6",
+      "title": "DHCPv6, listening only",
+      "term": "v6",
+      "summary": "With `[dhcp.v6] enabled = true` in the configuration file the node listens for DHCPv6 messages on UDP port 547. It answers nothing and gives no addresses. The page shows other DHCPv6 servers that devices use, and whether your router tells devices to ask for DHCPv6 settings.",
+      "when": "Finding out who answers DHCPv6 on your network.",
+      "example": "A line with an identifier under DHCPv6 means that a device chose another DHCPv6 server, often the router.",
+      "caution": "A server that only hands out settings, without addresses, is not named by devices and stays unseen. \"Not known\" means that this host took no router advertisement. In a cluster every member must run a build that knows DHCPv6 first.",
+      "docs": "running"
+    },
+    {
       "id": "dhcp-vendor-options",
       "title": "DHCP vendor options",
       "term": "vendor",
