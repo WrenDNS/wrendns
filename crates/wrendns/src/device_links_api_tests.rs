@@ -767,7 +767,7 @@ async fn api_908_a_client_id_attributes_the_address() {
     for ip in [PC_IP, [192, 0, 2, 80]] {
         r.h.src
             .link_seen
-            .note(now, 1, Some(ip.into()), (true, true), |_| None);
+            .note(now * 1_000_000, 1, Some(ip.into()), (true, true), |_| None);
     }
     let (_, v) = r.me(&token, PC_IP).await;
     assert_eq!(

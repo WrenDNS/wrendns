@@ -885,7 +885,7 @@ async fn api_908_doh_sightings_are_cluster_shared() {
     let now = wrendns_verdict::unix_now();
     c.src
         .link_seen
-        .note(now, 1, Some(from), (true, true), |_| None);
+        .note(now * 1_000_000, 1, Some(from), (true, true), |_| None);
     let f = facts(&a.src, DEVICE, from).await;
     assert_eq!((f.matched, f.by.as_deref()), (true, Some("client_id")));
     assert_eq!(f.recent, Ok(true), "seen by another member");

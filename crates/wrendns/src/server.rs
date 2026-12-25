@@ -2489,7 +2489,12 @@ async fn reload(
         health.abort();
         *health = spawn_health_checks(&router);
     }
-    pipeline.reload(router, policy);
+    // REQ: API-908 (T42.5) - with the devices as a linked computer's read knows them, in one step: an event of
+    // the ring numbers its device by this policy.
+    sources.link_seen.change(&new, || {
+        pipeline.reload(router, policy);
+        pipeline.telemetry.ts_us(std::time::Instant::now())
+    });
     crate::node_resolver::configure(&new, pipeline);
     pipeline.set_dnssec(&new);
     // REQ: API-016 (T23.7, ADR-922) — the router poll loop reads the new list at once.
@@ -2544,8 +2549,6 @@ async fn reload(
     if let Some(a) = &sources.anomalies {
         a.reconfigure(&new);
     }
-    // REQ: API-908 (T42.5) - the devices as they are now.
-    sources.link_seen.reconfigure(&new);
     // REQ: DSC-919, ADR-102 (T31.10b) — update device slots and clear state if privacy rises >= 1.
     {
         let (src, cfg) = (Arc::clone(sources), new.clone());

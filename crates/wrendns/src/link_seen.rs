@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use wrendns_config::{ClientConfig, Config, MatchKey};
 use wrendns_telemetry::event::Record;
@@ -21,6 +22,9 @@ const MAX_DEVICES: usize = 4096;
 const MAX_SIGHTINGS: usize = 4096;
 /// At most this often, a full table is searched for what is over.
 const PRUNE_EVERY: u64 = 10;
+/// By then the telemetry ring holds nothing from before a change of the configuration (it is read many
+/// times a second), and the time of the change is forgotten: the wall clock may step.
+const SETTLED: Duration = Duration::from_secs(60);
 
 /// What makes a configured device one computer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,6 +77,10 @@ impl Host {
 #[derive(Debug, Default)]
 struct Inner {
     hosts: Vec<Host>,
+    /// The device table is being replaced: an event's number may be of either.
+    changing: bool,
+    /// When `hosts` came into force, by this process's clock and by that of the events (microseconds).
+    since: Option<(Instant, u64)>,
     /// Above privacy level 0 the time of a query is not kept.
     level: u8,
     last: HashMap<Arc<str>, u64>,
@@ -93,7 +101,7 @@ pub(crate) const fn recent_from(now: u64) -> u64 {
 impl LinkSeen {
     pub(crate) fn new(cfg: &Config) -> Self {
         let s = Self::default();
-        s.reconfigure(cfg);
+        s.change(cfg, || 0);
         s
     }
 
@@ -101,9 +109,15 @@ impl LinkSeen {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes the devices of `cfg`. What was seen of a device whose matchers changed is forgotten: it may
-    /// have been another computer.
-    pub(crate) fn reconfigure(&self, cfg: &Config) {
+    /// REQ: API-908 (review of T42.5) - puts the devices of `cfg` in force together with the policy: `swap`
+    /// replaces that one, and says when it was done on the events' clock. An event numbers its device by
+    /// its place in the policy it was answered with. So one that is read while they change, and one of a
+    /// query that began before both were in force, is let go: it could count for another device.
+    ///
+    /// What was seen of a device whose matchers changed is forgotten: it may have been another computer.
+    pub(crate) fn change(&self, cfg: &Config, swap: impl FnOnce() -> u64) {
+        self.lock().changing = true;
+        let done = swap();
         let hosts: Vec<Host> = cfg.client.iter().map(|c| Host::of(c, cfg)).collect();
         let mut g = self.lock();
         let i = &mut *g;
@@ -119,12 +133,14 @@ impl LinkSeen {
             i.told.clear();
         }
         i.hosts = hosts;
+        i.since = (done > 0).then(|| (Instant::now(), done));
+        i.changing = false;
     }
 
-    /// A query of the client `client_ref` (its place in the configuration, from 1).
+    /// A query of the client `client_ref` (its place in the configuration, from 1) that began at `ts_us`.
     pub(crate) fn note(
         &self,
-        t: u64,
+        ts_us: u64,
         client_ref: u32,
         ip: Option<IpAddr>,
         (by_id, in_path): (bool, bool),
@@ -136,8 +152,15 @@ impl LinkSeen {
         else {
             return;
         };
+        let t = ts_us / 1_000_000;
         let mut g = self.lock();
         let i = &mut *g;
+        if i.since.is_some_and(|(at, _)| at.elapsed() >= SETTLED) {
+            i.since = None;
+        }
+        if i.changing || i.since.is_some_and(|(_, from)| ts_us <= from) {
+            return;
+        }
         let Some(h) = i.hosts.get(at).filter(|h| !h.id.is_empty() && h.per_host()) else {
             return;
         };
@@ -211,7 +234,7 @@ impl Sink for LinkSeenSink {
         let v6 = Ipv6Addr::from(e.client_ip);
         let ip = (!e.relayed() && !v6.is_unspecified()).then(|| v6.to_canonical());
         self.store.note(
-            e.ts_us / 1_000_000,
+            e.ts_us,
             e.client_ref,
             ip,
             (e.by_id(), e.id_in_path()),
