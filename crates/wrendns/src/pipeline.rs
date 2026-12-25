@@ -107,6 +107,14 @@ pub(crate) struct Zone {
 }
 
 impl Policy {
+    /// REQ: FLT-005 - one log line for each quick rule that is not applied as written, when the policy
+    /// comes into force. Validation refuses such a rule, so this says that something got past it.
+    fn warn_passed_over(&self) {
+        for p in self.quick.passed_over() {
+            tracing::warn!(rule = %p.rule, "a quick rule is not applied as written: {}", p.why);
+        }
+    }
+
     pub(crate) fn from_config(cfg: &wrendns_config::Config, local: LocalData) -> Self {
         let clients = ClientTable::from_config(cfg);
         let quick = Arc::new(wrendns_policy::QuickRules::from_config(cfg, &clients));
@@ -413,6 +421,7 @@ impl Pipeline {
         router: Arc<Router>,
         policy: Policy,
     ) -> Arc<Self> {
+        policy.warn_passed_over();
         Arc::new(Self {
             inflight: Arc::new(Semaphore::new(settings.max_inflight.max(1))),
             metrics: Arc::new(Metrics::new(wrendns_net::default_workers() * 2 + 4)),
@@ -599,6 +608,7 @@ impl Pipeline {
     /// Swaps in new routing/policy (OPS-009). In-flight queries finish with the state they
     /// started with; new queries see the new state immediately.
     pub(crate) fn reload(&self, router: Arc<Router>, policy: Policy) {
+        policy.warn_passed_over();
         retire(self.state.swap(Arc::new(Dynamic { router, policy })));
         // Group/client changes re-derive the per-client list masks for the current snapshot.
         self.set_filter(None);

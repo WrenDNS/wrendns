@@ -12,7 +12,9 @@ use wrendns_config::{Config, YoutubeRestrict};
 use wrendns_filter::compile::{CompileOptions, ListData, ListInput, compile};
 use wrendns_filter::matcher::{Lookup, Matcher};
 use wrendns_filter::rewrite::ListRewrite;
-use wrendns_policy::{CategoryList, ClientTable, Neighbors, Pause, QuickRules, Workloads};
+use wrendns_policy::{
+    CategoryList, ClientTable, Neighbors, PassedOver, PassedWhy, Pause, QuickRules, Workloads,
+};
 use wrendns_proto::{NameBuf, ResponseBuilder, build_query, parse_query, rcode, rtype};
 use wrendns_verdict::{
     Action, Answers, Block, Cause, FilterState, MissingList, Rules, SafeSearch, SafeSearchError,
@@ -439,6 +441,50 @@ fn cld_922_a_list_that_is_not_held_is_named() {
     let whole = policy("", "", LIST_BLOCK);
     let missing = whole.filter.as_ref().unwrap().missing(&whole.schedules);
     assert_eq!(missing, []);
+}
+
+/// REQ: CLD-922, FLT-005 - each quick rule that is not applied as it is written is named with the reason;
+/// a good policy names none.
+#[test]
+fn cld_922_a_rule_that_is_not_applied_is_named() {
+    let safe = |s: &str| wrendns_config::SafeString::new(s).unwrap();
+    let rule = |id: &str, more: &str| {
+        format!("[[rule]]\nid = \"{id}\"\naction = \"block\"\ndomain = \"shop.example\"\n{more}")
+    };
+    let good = [
+        rule("all", ""),
+        rule("group", "groups = [\"default\"]\n"),
+        rule("net", "devices = [\"192.0.2.0/24\"]\n"),
+        rule("end", "expires = \"2030-01-01T00:00:00Z\"\n"),
+        rule("regex", "match = \"regex\"\n"),
+    ]
+    .concat();
+    let mut cfg = config("", &good);
+    let passed = |cfg: &Config| {
+        QuickRules::from_config(cfg, &ClientTable::from_config(cfg))
+            .passed_over()
+            .to_vec()
+    };
+    assert_eq!(passed(&cfg), []);
+    cfg.rule[0].domain = safe("a..b");
+    cfg.rule[1].groups.push(safe("gone"));
+    cfg.rule[2].devices.push(safe("dev_gone"));
+    cfg.rule[3].expires = Some(safe("soon"));
+    cfg.rule[4].domain = safe("(");
+    let of = |rule: &str, why| PassedOver {
+        rule: rule.into(),
+        why,
+    };
+    assert_eq!(
+        passed(&cfg),
+        [
+            of("all", PassedWhy::Name),
+            of("group", PassedWhy::Group("gone".into())),
+            of("net", PassedWhy::Device("dev_gone".into())),
+            of("end", PassedWhy::Expires),
+            of("regex", PassedWhy::Regex),
+        ]
+    );
 }
 
 /// REQ: FLT-012, CLD-922 - a blocked service that this build's catalog does not have blocks for the groups
