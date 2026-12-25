@@ -120,3 +120,16 @@ fn api_908_recent_query_steps() {
     s.note(T + 20, 2, Some(ip("192.0.2.7")), (false, false), |_| None);
     assert!(told(&s, T + 30), "in the current step");
 }
+
+// REQ: API-908 (AC 4) - the mark of a DoH path does not make a client ID another one: a table keyed by IDs finds it
+// with the mark and without.
+#[test]
+fn api_908_the_path_mark_is_no_part_of_the_id() {
+    use wrendns_net::ClientId;
+    let id = ClientId::new("phone").unwrap();
+    let marked = id.from_path();
+    assert!(marked.in_path() && !id.in_path());
+    assert_eq!((marked, marked.as_str()), (id, "phone"));
+    let known: std::collections::HashSet<_> = [id].into();
+    assert!(known.contains(&marked));
+}

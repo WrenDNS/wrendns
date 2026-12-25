@@ -230,6 +230,22 @@ async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_ope
     let cfg = n.src.config.load_full();
     let started = (n.src.cloud).start_with_options(&n.src, &cfg, opts, stop_rx);
     assert!(started.unwrap());
+    // One device has a key, and its DoT label is that key.
+    let phone = wrendns_config::Loader::new()
+        .toml_str(
+            "t.toml",
+            "[[client]]\nname = \"phone\"\nmatch = [\"id:abcdefghijklmnopqrstuvwxy2\"]\n",
+        )
+        .env(Vec::<(String, String)>::new())
+        .load()
+        .unwrap()
+        .config;
+    let policy = crate::pipeline::Policy {
+        clients: Arc::new(wrendns_policy::ClientTable::from_config(&phone)),
+        ..crate::pipeline::Policy::open()
+    };
+    let router = Arc::clone(&n.src.pipeline.current().router);
+    n.src.pipeline.reload(router, policy);
 
     // A cloud that does not offer it is asked nothing, and the state says so.
     let (conn, mut ctrl) = accept(&mut broker, &[], now).await;
@@ -264,12 +280,19 @@ async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_ope
     let mut open = dial(&mut conn, &authority, SITE, 853).await.unwrap();
     assert_eq!(leaf(&open), first.certificate_chain[0]);
     dot_query(&mut open).await;
-    for name in [SITE, below.as_str()] {
+    let made_up = format!("abcdefghijklmnopqrstuvwxy3.{SITE}");
+    for name in [SITE, below.as_str(), made_up.as_str()] {
         let mut dot = dial(&mut conn, &authority, name, 853).await.unwrap();
         dot_query(&mut dot).await;
     }
     let mut doh = dial(&mut conn, &authority, SITE, 443).await.unwrap();
     doh_answers(&mut doh).await;
+    // REQ: CLD-903 — of the DoT connections under the site's names, the one with a key that the node
+    // knows is noted.
+    let label = wrendns_net::ClientId::new(below.split('.').next().unwrap());
+    let noted: Vec<_> = used.take_users().into_keys().collect();
+    assert_eq!(noted.len(), 1);
+    assert!(noted[0].relayed && noted[0].gated && noted[0].client_id == label);
 
     // The renewal, with a new key; the connection from before it goes on.
     clock.advance(HALF_DAY);

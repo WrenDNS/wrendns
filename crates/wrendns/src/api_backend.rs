@@ -2962,6 +2962,11 @@ impl Backend for ApiBackend {
             .collect()
     }
 
+    // REQ: CLD-903 (T36.7, ADR-1184)
+    fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
+        self.src.cloud.hosted_use.read(&self.src)
+    }
+
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — strictly this node's own observations.
     fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
         self.src.device_last_seen.local_snapshot()
@@ -7526,6 +7531,11 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudStatus, Problem>> {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::cloud::api::build_status(src).await })
+    }
+
+    fn cloud_dns_site(&self) -> Option<(String, u64)> {
+        let cfg = self.src.config.load();
+        crate::cloud::hosted_use::site(std::path::Path::new(cfg.node.data_dir.as_str()))
     }
 
     fn cloud_remote_guarded_allowed(&self) -> bool {

@@ -269,7 +269,7 @@
               <span class="badge warn">{ageLabel(c.age_secs)}</span>
               {#if c.protected}<span class="badge bad">Protected</span>{/if}
               {#if c.muted}<span class="badge">Muted</span>{/if}
-              {#if c.open_macd}<span class="badge accent" data-testid="cmdb-conflict-macd-badge">MACD #{c.open_macd.id} {c.open_macd.state}</span>{/if}
+              {#if c.open_macd}<a href="#/changes" class="badge accent" data-testid="cmdb-conflict-macd-badge">MACD #{c.open_macd.id} {c.open_macd.state}</a>{/if}
             </div>
           </div>
 

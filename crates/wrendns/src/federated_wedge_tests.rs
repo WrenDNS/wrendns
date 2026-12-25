@@ -1865,6 +1865,59 @@ fn dsc_919_device_seen_on_member_reaches_primary_in_one_merge() {
     });
 }
 
+/// REQ: CLD-903 (T36.7, ADR-1184) — the list before an unlink has the devices that another member saw,
+/// and names a member that does not know the question instead of leaving its devices out unsaid.
+#[test]
+fn cld_903_the_devices_of_another_member_are_listed_and_an_older_one_is_named() {
+    finish_within(|| {
+        use wrendns_api::cloud_api::{CloudHostedDevice, HostedUse};
+        for knows in [true, false] {
+            let rt = multi_thread_runtime(2);
+            let phone = CloudHostedDevice {
+                key: "name:phone".into(),
+                last_at_home: Some(1_764_460_800),
+                ..CloudHostedDevice::default()
+            };
+            let theirs = HostedUse {
+                known: true,
+                since: 1_764_000_000,
+                devices: vec![phone.clone()],
+            };
+            let rpc: wrendns_cluster::net::RpcHandler = Arc::new(move |_peer, _kind, body| {
+                let asked = String::from_utf8_lossy(&body).contains("\"hosted_use\"");
+                let theirs = theirs.clone();
+                Box::pin(async move {
+                    if !(asked && knows) {
+                        return Err("unknown read".to_owned());
+                    }
+                    serde_json::to_vec(&theirs).map_err(|e| e.to_string())
+                })
+            });
+            let (replica, primary, stop, dirs) = rt.block_on(replica_of(rpc));
+            let h = rt.block_on(async { harness_in("", Some(Arc::clone(&replica))) });
+            let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+                src: Arc::clone(&h.src),
+            });
+            let fed = crate::federated::Federated::new(
+                local,
+                Arc::clone(&replica),
+                Arc::clone(&h.src.cmdb),
+            );
+            let (all, missing) = rt.block_on(async {
+                tokio::task::spawn_blocking(move || (fed.hosted_use(), fed.missing_nodes()))
+                    .await
+                    .unwrap()
+            });
+            assert!(all.known);
+            assert_eq!(all.devices, if knows { vec![phone] } else { vec![] });
+            assert_eq!(missing.len(), usize::from(!knows), "{missing:?}");
+            let _ = stop.send(true);
+            rt.shutdown_background();
+            drop((h, replica, primary, dirs));
+        }
+    });
+}
+
 /// REQ: DSC-919, API-901 (T46.1 AC 4) — over a real loopback mTLS cluster channel, the evaluating
 /// node fetches both `DiscoveryHealth` and `InventoryAlerts` from the node `[discovery]`
 /// designates, firing `infra_offline`, `infra_cpu`, `ip_conflict`, and `new_devices_burst`.

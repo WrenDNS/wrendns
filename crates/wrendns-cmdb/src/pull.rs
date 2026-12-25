@@ -289,7 +289,7 @@ async fn snapshot<F: Feed>(
     }
     // Complete: sweep the records it did not carry, then resume from its cursor.
     let gone = db.write(|tx| {
-        let g = ingest::sweep(tx, peer, snap)?;
+        let g = ingest::sweep_at(tx, peer, snap, now_ms)?;
         if let Some((c, e, _)) = &resume {
             tx.set_meta(CURSOR, c)?;
             tx.set_meta("pull.epoch", e)?;

@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -112,8 +113,7 @@ test('cld_902_api_901 admin edits and persists LAN networks and relay opt-ins li
   await expect(card().getByTestId('cloud-relay-policy')).toContainText('Remote admin: on · Remote guarded: off');
 
   // Navigate away and back to confirm persistence from the real backend.
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=cloud');
+  await reopen(page, '/#/settings?tab=cloud');
   await expect(card().getByTestId('cloud-configured-lan')).toContainText('192.0.2.0/24', { timeout: 15_000 });
   await expect(card().getByTestId('cloud-lan-input')).toHaveValue('192.0.2.0/24, 2001:db8:1::/48');
   await expect(card().getByTestId('cloud-remote-admin')).toBeChecked();
@@ -256,6 +256,22 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
       },
     });
   });
+  // REQ: CLD-903 (T36.7 AC 7) — the unlink question lists the devices that use the hosted names.
+  await page.route('**/api/v1/cloud/hosted-devices', (route) =>
+    route.fulfill({
+      json: {
+        site: 'example-dns.wrendns.net',
+        worksUntil: 1_900_000_000,
+        known: true,
+        since: 1_760_000_000,
+        devices: [
+          { key: 'dev_00000000000000000000000000000001', name: 'Kim <b>phone</b>', lastAtHome: 1_764_000_000, lastAway: 1_764_000_500 },
+          { key: 'ip:192.0.2.77', address: '192.0.2.77', lastAtHome: 1_763_000_000 },
+        ],
+        missingNodes: ['pi-b'],
+      },
+    }),
+  );
   await page.route('**/api/v1/cloud/unlink', async (route) => {
     unlinkCalls += 1;
     await route.fulfill({
@@ -269,8 +285,7 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
   });
 
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=cloud');
+    await reopen(page, '/#/settings?tab=cloud');
 
     await expect(card().getByTestId('cloud-tunnel-badge')).toHaveText('Stopped', { timeout: 15_000 });
     await expect(card().getByTestId('cloud-nonprod-banner')).toContainText('staging.wrendns.com');
@@ -333,6 +348,12 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     await card().getByTestId('cloud-unlink-btn').click();
     const unlinkBox = card().getByTestId('cloud-unlink-confirm-box');
     await expect(unlinkBox).toContainText('Disconnect');
+    const moving = unlinkBox.getByTestId('cloud-hosted-devices');
+    await expect(moving).toContainText('example-dns.wrendns.net');
+    await expect(moving.locator('li')).toHaveCount(2);
+    await expect(moving.locator('li').first()).toContainText('Kim <b>phone</b> · at home');
+    await expect(moving.locator('li').last()).toContainText('192.0.2.77');
+    await expect(moving).toContainText('Not asked: pi-b.');
     await unlinkBox.getByTestId('cloud-unlink-confirm').click();
     await expect(card().getByTestId('cloud-notice')).toContainText('Cluster marked as unlinking.');
     expect(unlinkCalls).toBe(1);
@@ -342,6 +363,7 @@ test('cld_901_cld_902 linked status rendering, XSS-safe move-slug, retry, new-ke
     await page.unroute('**/api/v1/cloud/retry');
     await page.unroute('**/api/v1/cloud/key/new');
     await page.unroute('**/api/v1/cloud/unlink');
+    await page.unroute('**/api/v1/cloud/hosted-devices');
   }
 });
 
@@ -394,8 +416,7 @@ test('cld_902 device-code link flow polls cleanly, cancels cleanly, and complete
   });
 
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=cloud');
+    await reopen(page, '/#/settings?tab=cloud');
 
     // Flow 1: start device code, wait for one poll, then cancel cleanly.
     await card().getByTestId('cloud-link-btn').click();

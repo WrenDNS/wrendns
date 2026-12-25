@@ -11,7 +11,7 @@ use std::pin::Pin;
 use crate::udp::LocalAddr;
 
 /// Which transport a query arrived on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Transport {
     Udp,
     Tcp,
@@ -92,6 +92,11 @@ impl PartialEq for ClientId {
     }
 }
 impl Eq for ClientId {}
+impl std::hash::Hash for ClientId {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.as_str().hash(h);
+    }
+}
 
 impl ClientId {
     /// The same ID, marked as one that came in a DoH path.
@@ -206,6 +211,13 @@ pub trait QueryHandler: Send + Sync + 'static {
     /// known-ID context, and every other transport, is admitted here (those are refused in
     /// `handle`, with REFUSED and an extended error).
     fn admit(&self, _meta: &RequestMeta) -> bool {
+        true
+    }
+
+    /// REQ: CLD-903 (ADR-1184) — whether a connection with these facts has a key that is known, asked
+    /// once when a gated DoT or DoQ connection is opened. Unlike [`Self::admit`] it counts nothing: the
+    /// queries of the connection are judged and counted in `handle`.
+    fn knows(&self, _meta: &RequestMeta) -> bool {
         true
     }
 

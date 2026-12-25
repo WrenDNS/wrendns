@@ -201,6 +201,8 @@ pub struct Batch<'a> {
     /// batch goes.
     pub ci_room: i64,
     pub record_room: i64,
+    /// True during `rebuild` replay so authored MACD and history rows are not mutated.
+    pub replaying: bool,
 }
 
 impl<'a> Batch<'a> {
@@ -216,6 +218,7 @@ impl<'a> Batch<'a> {
             snap,
             ci_room: MAX_CIS - cis,
             record_room: MAX_SOURCE_RECORDS - recs,
+            replaying: false,
         })
     }
 }
@@ -445,7 +448,18 @@ pub fn apply(
         params![id, rid, obs.window, kind_code(obs.kind), body_key, outbound, obs.observed_at, batch.now_ms],
     )?;
     if !outbound {
-        update_state(tx, batch, rid, &body_key, obs, batch.origin, batch.snap)?;
+        update_state_with_flags(
+            tx,
+            batch,
+            rid,
+            &body_key,
+            obs,
+            batch.origin,
+            batch.snap,
+            ann.echo_of.is_some(),
+        )?;
+    } else if !batch.replaying {
+        crate::macd::on_outbound(tx, obs, batch.now_ms)?;
     }
     Ok(if outbound {
         Outcome::OutboundStored
@@ -497,13 +511,37 @@ pub fn update_state(
     origin: &str,
     snap: i64,
 ) -> Result<()> {
+    update_state_with_flags(tx, batch, rid, body_key, obs, origin, snap, false)
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn update_state_with_flags(
+    tx: &Tx<'_>,
+    batch: &mut Batch<'_>,
+    rid: i64,
+    body_key: &str,
+    obs: &Observation,
+    origin: &str,
+    snap: i64,
+    is_echo: bool,
+) -> Result<()> {
     // Only the newest observation of a record sets its latest state (a late older one does not).
-    let last_obs: i64 = tx.c.query_row(
-        "SELECT last_obs FROM source_record WHERE rid = ?1",
+    let (last_obs, prev_body_key): (i64, Option<String>) = tx.c.query_row(
+        "SELECT last_obs, body FROM source_record WHERE rid = ?1",
         [rid],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let newest = obs.observed_at >= last_obs;
+    let prev_obs = if !batch.replaying
+        && newest
+        && !is_echo
+        && !obs.source_system.is_wren_app()
+        && let Some(pkey) = prev_body_key.as_deref()
+    {
+        read_body(tx, pkey)?.map(|(o, _)| o)
+    } else {
+        None
+    };
     if newest {
         let state = if obs.kind == Kind::Gone {
             "gone"
@@ -631,6 +669,24 @@ pub fn update_state(
             )?;
         }
     }
+    if let Some(uid) = &outcome.uid
+        && outcome.quarantine.is_none()
+        && !outcome.is_wren_app
+    {
+        // Always update CI-level presence so rebuild reconstructs `last_seen_ms` / `days_seen`.
+        crate::macd::record_presence(tx, uid, obs)?;
+        if !batch.replaying && newest && !is_echo {
+            crate::macd::on_observation(
+                tx,
+                uid,
+                obs,
+                prev_obs.as_ref(),
+                outcome.minted,
+                outcome.location.as_deref(),
+                batch.now_ms,
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -638,6 +694,11 @@ pub fn update_state(
 /// (`snap` differs) has missed one more complete snapshot, and is `gone` at the second (design
 /// section 3.3, ADR-924). A record the snapshot carried has `miss = 0`.
 pub fn sweep(tx: &Tx<'_>, origin: &str, snap: i64) -> Result<u64> {
+    sweep_at(tx, origin, snap, crate::now_ms())
+}
+
+/// [`sweep`] with an explicit clock for MACD reversion timestamps.
+pub fn sweep_at(tx: &Tx<'_>, origin: &str, snap: i64, now_ms: i64) -> Result<u64> {
     tx.c.execute(
         "UPDATE source_record SET miss = miss + 1 WHERE origin = ?1 AND snap <> ?2 AND state = 'present'",
         params![origin, snap],
@@ -664,6 +725,7 @@ pub fn sweep(tx: &Tx<'_>, origin: &str, snap: i64) -> Result<u64> {
                AND state = 'active'",
             params![s, i, r],
         )?;
+        crate::macd::on_record_gone(tx, s, i, r, now_ms)?;
     }
     Ok(gone.len() as u64)
 }

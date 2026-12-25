@@ -120,6 +120,7 @@ pub struct ResolvedAttr {
     pub pin_source: Option<String>,
     pub manual_value: Option<String>,
     pub attr_protected: bool,
+    pub unexpected_flag: bool,
     pub conflict: Option<AttrConflict>,
 }
 
@@ -554,6 +555,7 @@ fn resolve_set(
         pin_source: pin.map(|p| p.source.clone()),
         manual_value: manual.map(|m| m.value.clone()),
         attr_protected: spec.admin_only || manual.is_some_and(|m| m.protected),
+        unexpected_flag: false,
         conflict: None,
     }
 }
@@ -604,6 +606,7 @@ fn resolve_single(
             pin_source: pin.map(|p| p.source.clone()),
             manual_value: manual.map(|m| m.value.clone()),
             attr_protected: spec.admin_only || manual.is_some_and(|m| m.protected),
+            unexpected_flag: false,
             conflict: None,
         };
     };
@@ -692,6 +695,7 @@ fn resolve_single(
         pin_source: pin.map(|p| p.source.clone()),
         manual_value: manual.map(|m| m.value.clone()),
         attr_protected: spec.admin_only || manual.is_some_and(|m| m.protected),
+        unexpected_flag: false,
         conflict,
     }
 }
@@ -801,9 +805,9 @@ pub fn resolve_ci_with_rules(
     };
     let open_macds: BTreeMap<String, OpenMacdInfo> = {
         let mut st = tx.c.prepare_cached(
-            "SELECT attribute, id, to_value, source, state, created_at
-             FROM conflict_macd_request
-             WHERE uid = ?1 AND state = 'requested'
+            "SELECT attribute, id, to_value, source_key, state, created_at
+             FROM macd
+             WHERE uid = ?1 AND state IN ('requested', 'approved') AND attribute IS NOT NULL
              ORDER BY id DESC",
         )?;
         let mut map = BTreeMap::new();
@@ -813,7 +817,7 @@ pub fn resolve_ci_with_rules(
                 OpenMacdInfo {
                     id: r.get(1)?,
                     to_value: r.get(2)?,
-                    source: r.get(3)?,
+                    source: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     state: r.get(4)?,
                     created_at: r.get(5)?,
                 },
@@ -843,7 +847,7 @@ pub fn resolve_ci_with_rules(
         let (chain, silent_mode, hold_days) =
             build_chain(spec, pin, &override_sources, scoped_rule, type_rule);
         let cands = build_candidates(spec, manual, &linked, ci_protected, now_ms);
-        let attr = match spec.cardinality {
+        let mut attr = match spec.cardinality {
             Cardinality::Set => {
                 resolve_set(spec, &cands, &chain, silent_mode, hold_days, pin, manual)
             }
@@ -860,6 +864,8 @@ pub fn resolve_ci_with_rules(
                 now_ms,
             ),
         };
+        // REQ: DSC-905 - reflect unexpected-change flags from rejected observed baselines.
+        attr.unexpected_flag = crate::macd::is_attr_flagged(tx, &uid, spec.name)?;
         if attr.conflict.as_ref().is_some_and(|c| c.muted.is_none()) {
             conflict_count += 1;
         }
@@ -1356,6 +1362,14 @@ pub fn put_ci_attribute(
         })));
     }
 
+    let old_merged: Option<String> = if input.manual_value.is_some() {
+        resolve_ci(tx, &uid, now_ms)?
+            .and_then(|r| r.attributes.into_iter().find(|a| a.name == attr))
+            .and_then(|a| a.value)
+    } else {
+        None
+    };
+
     if let Some(mv_opt) = &input.manual_value {
         match mv_opt {
             Some(v) => {
@@ -1427,6 +1441,22 @@ pub fn put_ci_attribute(
         ),
     )?;
     let resolved = resolve_ci(tx, &uid, now_ms)?;
+    if input.manual_value.is_some() {
+        let new_merged = resolved
+            .as_ref()
+            .and_then(|r| r.attributes.iter().find(|a| a.name == attr))
+            .and_then(|a| a.value.as_deref());
+        // REQ: DSC-905 - record merged-value history when a manual edit changes the merged value.
+        crate::macd::record_manual_history(
+            tx,
+            &uid,
+            &ci_type,
+            attr,
+            old_merged.as_deref(),
+            new_merged,
+            now_ms,
+        )?;
+    }
     Ok(Ok(
         json!({ "dry_run": false, "uid": uid, "resolution": resolved }),
     ))
@@ -1779,41 +1809,23 @@ pub fn raise_conflict_macd(
             "source": source,
         })));
     }
-    let existing: Option<i64> =
-        tx.c.query_row(
-            "SELECT id FROM conflict_macd_request
-             WHERE uid = ?1 AND attribute = ?2 AND state = 'requested' LIMIT 1",
-            params![res.uid, attr],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let id = if let Some(id) = existing {
-        id
-    } else {
-        tx.c.execute(
-            "INSERT INTO conflict_macd_request (uid, attribute, from_value, to_value, source, reason, state, created_at, created_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'requested', ?7, ?8)",
-            params![res.uid, attr, a.value, to_value, source, reason, now_ms, actor],
-        )?;
-        let new_id = tx.c.last_insert_rowid();
-        identity::decide(
-            tx,
-            now_ms,
-            "conflict_macd",
-            Some(&res.uid),
-            None,
-            Some("manual"),
-            actor,
-            Some(&json!({ "id": new_id, "attribute": attr, "to_value": to_value, "source": source, "reason": reason }).to_string()),
-        )?;
-        new_id
-    };
+    let (id, is_existing) = crate::macd::insert_conflict_macd(
+        tx,
+        &res.uid,
+        attr,
+        a.value.as_deref(),
+        to_value,
+        source,
+        reason,
+        actor,
+        now_ms,
+    )?;
     Ok(Ok(json!({
         "dry_run": false,
         "id": id,
         "uid": res.uid,
         "attribute": attr,
         "state": "requested",
-        "existing": existing.is_some(),
+        "existing": is_existing,
     })))
 }
