@@ -787,7 +787,7 @@ The cloud view is what the primary tells the cloud about the cluster's filtering
 
 | `kind` | Fields of the body |
 |---|---|
-| `group` | `priority`, `lists`, `block_mode`, `block_ips`, `block_ttl`, `ede`, `ede_text`, `blocked_services`, `schedules`, `safe_search`, `safe_search_engines`, `youtube_restrict`, `rebinding_protection`, `block_answer_ips`, `rewrite`, `filter_aaaa`, `category_lists` (each `{list, category}`: the category lists that the group uses now, already resolved, so the cloud needs no category catalog; `category` is the category's name, a text that is never empty, or `null` for a list that is no category's, such as ad block's; the member is never left out) |
+| `group` | `priority`, `lists`, `block_mode`, `block_ips`, `block_ttl`, `ede`, `ede_text`, `blocked_services`, `schedules`, `safe_search`, `safe_search_engines`, `youtube_restrict`, `rebinding_protection`, `block_answer_ips`, `rewrite`, `filter_aaaa`, `category_lists` (each `{list, category}`: the category lists that the group uses now, already resolved, so the cloud needs no category catalog; `category` is the category's name, a text that is never empty, or `null` for a list that is no category's; ad block's lists have a category; the member is never left out) |
 | `rule` | `action`, `domain`, `match`, `devices` (opaque device IDs), `groups`, `expires` |
 | `schedule` | `action`, `lists`, `services`, `tz` (always an IANA name: the node's own zone is resolved), `window` |
 | `special` | `block_firefox_canary`, `localhost`, `private_ptr_nxdomain`, `refuse_chaos`, `block_icloud_private_relay`, `single_label_nxdomain` |

@@ -572,6 +572,52 @@ pub const fn privacy_level(field: u32) -> u8 {
     }
 }
 
+/// REQ: CLD-922 (§6.4 "Canonical bytes") — the bytes of a view that are signed and that
+/// `view_sha256` is over.
+#[must_use]
+pub fn view_bytes(v: &CloudViewSigned) -> Vec<u8> {
+    v.encode_to_vec()
+}
+
+/// REQ: CLD-922 (§6.4 "Canonical bytes") — RFC 8785: no spaces, members sorted by name. The bodies hold strings, whole numbers, booleans and
+/// `null`, for which `serde_json` writes the canonical form itself.
+#[must_use]
+pub fn canonical_json(v: &serde_json::Value) -> Vec<u8> {
+    use serde_json::Value;
+    fn write(v: &Value, out: &mut String) {
+        match v {
+            Value::Object(m) => {
+                let mut names: Vec<&String> = m.keys().collect();
+                names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+                out.push('{');
+                for (i, n) in names.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::from(n.as_str()).to_string());
+                    out.push(':');
+                    write(&m[n], out);
+                }
+                out.push('}');
+            }
+            Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write(x, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(v, &mut out);
+    out.into_bytes()
+}
+
 /// A DoT label or DoH key: exactly 26 characters of `a-z` and `2-7` (§6.6).
 #[must_use]
 pub fn is_device_key(s: &str) -> bool {
@@ -612,7 +658,8 @@ fn text(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max
 }
 
-pub(crate) fn check_view(v: &CloudViewSigned) -> Result<(), ObjectFault> {
+#[doc(hidden)]
+pub fn check_view(v: &CloudViewSigned) -> Result<(), ObjectFault> {
     need(
         v.generation > 0 && v.seq > 0 && v.revision > 0,
         "version or revision",

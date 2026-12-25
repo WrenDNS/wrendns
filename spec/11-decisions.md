@@ -8404,6 +8404,21 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 
 **Consequences.** A new device in a file gets its ID only after the error is repaired, and a key can be made for it only then.
 
+## ADR-1191 — How the cloud view is made: what leaves is listed, and what is left out only takes away (Proposed 2026-12-25; completes ADR-1176; CLD-922; T36.16b)
+
+**Context:** `spec/14` §6.4 says what the view holds and what it never carries. It leaves a few cases to the builder.
+
+**Decision:**
+1. **What may leave is listed, not what may not.** The builder takes each configuration type that it reads apart field by field. A new field does not compile until somebody has decided there whether it leaves the house.
+2. **A device without a key is not in the view,** and is taken from the rules that name it. Such a device can never ask the cloud, and the cloud could not find it. This is not counted in `omitted`, because no roaming device loses anything. A rule that has no device left is left out whole.
+3. **A regular expression** cannot be judged as a name. It stays home, as `internal_name`, when its text without the escapes holds one of the owner's domains or ends a name in a local-only one. This can keep a harmless rule at home, and is counted.
+4. **Local-only domains** are the special-use ones and those that home routers use: `local`, `localhost`, `localdomain`, `internal`, `intranet`, `private`, `corp`, `home`, `lan`, `home.arpa`, the reverse zones, `test`, `invalid`, `onion` and `alt`.
+5. **A network in `block_answer_ips`** is sent without its host bits, and only when some of it is public.
+6. **A list that is switched off** is named nowhere and not counted, because it does nothing at home either.
+7. **A device key that has ended** is not in the view.
+
+**Consequences.** The view is one pure function of the configuration in force, so two members make the same bytes. Rejected: a list of forbidden fields, which a new field would pass unseen.
+
 ## ADR-1210 — DHCP boot and vendor options are typed and matched by client, and DHCPv6 begins stateless (Accepted 2026-12-25, owner decision; OPS-906 to OPS-909, OPS-008, OPS-905, CLU-903, CLU-010; GitHub issue 316; M52, T52.1; implements ADR-1138 point 5; design `docs/design/dhcp-options-and-v6.md`)
 
 **Context.** ADR-1138 point 5 ended ADR-1132's deferral of PXE, vendor options and DHCPv6. A wrong DHCP answer can take a network down or make a device run foreign code, and existing DHCPv4 users must see no change until they set an option. ADR-1132 point 9 already asked for a typed, admin-only list.
