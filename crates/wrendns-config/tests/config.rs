@@ -252,6 +252,7 @@ fn ops_005_semantic_errors_are_all_reported() {
 [[listen]]
 proto = "dot"
 addr = "0.0.0.0:853"
+path = "/dns-query"
 
 [[upstream]]
 name = "a"
@@ -273,7 +274,7 @@ max_ttl = 10
     .unwrap_err();
     let p = paths(&errs);
     for want in [
-        "listen[0].tls",
+        "listen[0].path",
         "upstream[0].url",
         "upstream_group[0].members[1]",
         "route[0].upstream_group",
@@ -281,6 +282,24 @@ max_ttl = 10
     ] {
         assert!(p.contains(&want), "missing {want} in {p:?}");
     }
+}
+
+// REQ: CLD-927 (ADR-1180 point 7) — an encrypted listener without files is good, and a warning says
+// which certificate it uses; files on a plain one are still an error.
+#[test]
+fn cld_927_an_encrypted_listener_without_files_is_a_warning() {
+    for proto in ["dot", "doh", "doh3", "doq"] {
+        let text = format!("[[listen]]\nproto = \"{proto}\"\naddr = \"0.0.0.0:8443\"\n");
+        let loaded = load_str(&text).unwrap();
+        assert_eq!(loaded.config.listen[0].tls, None);
+        let mut warnings = loaded.warnings.iter();
+        let said =
+            warnings.any(|w| w.contains("listen[0].tls is not set") && w.contains("DNS site"));
+        assert!(said, "{proto}: {:?}", loaded.warnings);
+    }
+    let plain = "[[listen]]\nproto = \"tcp\"\naddr = \"0.0.0.0:53\"\ntls = { cert = \"/c\", key = \"/k\" }\n";
+    let errs = load_str(plain).unwrap_err();
+    assert!(paths(&errs).contains(&"listen[0].tls"));
 }
 
 #[test]

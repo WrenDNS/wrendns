@@ -182,6 +182,30 @@ pub(crate) fn listener_not_applied_reasons(listeners: &[(String, bool)]) -> Vec<
     )]
 }
 
+/// REQ: CLD-927 (ADR-1180 point 7) — the listeners that have no certificate yet: they use the one of the
+/// node's DNS site, and it has not come.
+pub(crate) fn hosted_certificate_waiting_reasons(
+    listen: &[wrendns_config::Listener],
+) -> Vec<HealthReason> {
+    let waiting: Vec<String> = listen
+        .iter()
+        .filter(|l| crate::cloud::hosted_cert::waits(l))
+        .map(crate::gate_host::key)
+        .collect();
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    vec![reason(
+        DEGRADED,
+        "hosted_certificate_waiting",
+        format!(
+            "the listener(s) {} refuse every connection: they have no `tls` files and use the certificate of this node's DNS site, which has not come yet. They start to answer when it does, without a restart. Link the node to WrenDNS Cloud, or set `tls`; plain DNS is not affected",
+            waiting.join(", ")
+        ),
+        "#/settings?tab=cloud",
+    )]
+}
+
 /// REQ: DSC-906 (T31.2, ADR-1005 section 13) — the CMDB dropping things at a cap, or failing to write, is
 /// degraded. It never makes DNS unhealthy: the CMDB is not on the query path (CLU-004).
 pub(crate) fn cmdb_reasons(s: &wrendns_api::cmdb_api::CmdbStatus) -> Vec<HealthReason> {

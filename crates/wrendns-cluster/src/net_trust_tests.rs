@@ -939,3 +939,96 @@ fn clu_005_fresh_join_accepts_joined_via_epoch_and_manifest_until_registry_arriv
     assert!(c.may_be_primary("other-p"));
     assert!(c.may_announce_epoch("other-p"));
 }
+
+// REQ: CLU-901 (T42.2 AC 3, ADR-1123 point 5) - only the primary of the highest epoch seen keeps a
+// member current: a deposed primary's heartbeat does not, and neither does a replica's or that of a
+// node that may not be primary.
+#[test]
+fn clu_901_deposed_primary_keeps_no_member_current() {
+    use crate::links::{Currency, LinksHead};
+    use crate::wire::{Frame, Heartbeat, Hello, LinksHeadMsg};
+    let r = Rotating::new();
+    let c = &r.node;
+    for (id, eligible) in [("old-p", true), ("new-p", true), ("pod", false)] {
+        r.register(id, eligible, false, !eligible);
+    }
+    c.set_role(crate::node::Role::Replica, 1).unwrap();
+    let head = LinksHead {
+        epoch: 1,
+        seq: 4,
+        digest: [7; 16],
+    };
+    c.set_links_head(Some(head));
+    let send = |id: &str, body| {
+        let mut peer = Some(id.to_owned());
+        let f = Frame { body: Some(body) };
+        c.on_frame(&mut peer, f, "outbound", &EchoSlot::default())
+            .unwrap();
+    };
+    let beat = |id: &str, primary: bool, epoch: u64| {
+        send(
+            id,
+            Body::Heartbeat(Heartbeat {
+                ts_ms: 1,
+                epoch,
+                primary: Some(primary),
+                links_head: Some(LinksHeadMsg {
+                    epoch: 1,
+                    seq: 4,
+                    digest: vec![7; 16],
+                }),
+                ..Heartbeat::default()
+            }),
+        );
+    };
+    for id in ["old-p", "new-p", "pod"] {
+        send(
+            id,
+            Body::Hello(Hello {
+                protocol: crate::wire::PROTOCOL,
+                cluster_id: c.identity.meta.cluster_id.clone(),
+                node_id: id.into(),
+                ..Hello::default()
+            }),
+        );
+    }
+    beat("new-p", false, 1);
+    assert_eq!(c.links_currency(), Currency::CutOff, "a replica's word");
+    beat("pod", true, 1);
+    assert_eq!(c.links_currency(), Currency::CutOff, "a pod's word");
+    beat("old-p", true, 1);
+    assert_eq!(c.links_currency(), Currency::Current);
+
+    // A new primary in epoch 2, which this member hears once; then only the deposed one goes on.
+    beat("new-p", true, 2);
+    c.links.lock().unwrap().heard(
+        crate::clock::now_ms(),
+        Some(LinksHead { seq: 5, ..head }),
+        Some(head),
+    );
+    assert_eq!(c.links_currency(), Currency::Stale);
+    beat("old-p", true, 1);
+    assert_eq!(
+        c.links_currency(),
+        Currency::Stale,
+        "a primary of a lower epoch kept the member current"
+    );
+    beat("new-p", true, 2);
+    assert_eq!(c.links_currency(), Currency::Current);
+}
+
+// REQ: CLU-901 (ADR-1220) - the primary is current while it may write; when its lease lapses it is a
+// member that is cut off.
+#[test]
+fn clu_901_a_primary_without_its_lease_is_not_current() {
+    use crate::links::Currency;
+    let r = Rotating::new();
+    assert!(r.node.is_primary());
+    assert_eq!(r.node.links_currency(), Currency::Current);
+    r.node.set_lease_ok(false);
+    assert_eq!(r.node.links_currency(), Currency::Stale);
+    // 15 minutes later. Not "it led 15 minutes ago": the clock counts from the machine's start, and a
+    // CI runner may have started later than that.
+    let later = crate::clock::now_ms() + crate::links::CUT_OFF_MS;
+    assert_eq!(r.node.links.lock().unwrap().at(later), Currency::CutOff);
+}
