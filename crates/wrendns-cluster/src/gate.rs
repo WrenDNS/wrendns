@@ -202,9 +202,6 @@ features! {
     /// REQ: CLU-901, CLU-010 (T42.2, ADR-1123) - device links: an older member answers 404 to a linked
     /// computer. The first link waits until every member announces this; ending one never waits.
     DeviceLinks: "device_links", "device links";
-    /// REQ: API-908, CLU-010 (T42.5, ADR-1223) - `fixed` on `[[client]]`, `display_name` on `[[group]]` and
-    /// `resolvers` in `[clients]`: an older member refuses a configuration that has one of them.
-    DeviceLinkSettings: "device_link_settings", "the settings of device links";
     /// REQ: DSC-915, CLU-010 (T36.10e, ADR-1230) - the `[[dynamic_dns]]` table and its forwarded actions:
     /// an older member refuses the unknown shared section.
     DynamicDns: "dynamic_dns", "dynamic DNS";
@@ -224,6 +221,12 @@ features! {
     /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
     /// condition: older members reject unknown `AlertWhen` variants.
     CmdbCompanion: "cmdb_companion", "the cmdb_companion alert rule condition";
+    /// REQ: DSC-917, CLU-010 (T36.10f, ADR-1231) - the `[[public_name]]` table and its forwarded actions: an
+    /// older member refuses the unknown table and does not know the actions.
+    PublicNames: "public_names", "published names";
+    /// REQ: API-908, CLU-010 (T42.5, ADR-1223) - `fixed` on `[[client]]`, `display_name` on `[[group]]` and
+    /// `resolvers` in `[clients]`: an older member refuses a configuration that has one of them.
+    DeviceLinkSettings: "device_link_settings", "the settings of device links";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -398,13 +401,14 @@ mod tests {
                 "network_alert_rules".to_owned(),
                 "device_keys".to_owned(),
                 "device_links".to_owned(),
-                "device_link_settings".to_owned(),
                 "dynamic_dns".to_owned(),
                 "local_root".to_owned(),
                 "cloud_home_addresses".to_owned(),
                 "edns_options".to_owned(),
                 "shared_cookie_secret".to_owned(),
-                "cmdb_companion".to_owned()
+                "cmdb_companion".to_owned(),
+                "public_names".to_owned(),
+                "device_link_settings".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));

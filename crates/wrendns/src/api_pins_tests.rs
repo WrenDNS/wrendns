@@ -86,6 +86,25 @@ fn api_908_pins_are_kept_when_the_certificate_is_made_again() {
     assert_eq!(fs::read(&key).unwrap(), b"no key");
 }
 
+// REQ: API-908 (AC 9) - a crash while the first key was written leaves no key, and the next start makes one.
+#[test]
+fn api_908_pins_a_crash_at_the_first_key_is_made_good() {
+    let n = node();
+    let (cert, key) = n.files();
+    let half = key.with_extension("tmp");
+    fs::remove_file(&cert).unwrap();
+    fs::remove_file(&key).unwrap();
+    fs::write(&half, "-----BEGIN PRIV").unwrap();
+    n.start();
+    assert!(n.served().starts_with("sha256/") && !half.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&key).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "for this user only");
+    }
+}
+
 // REQ: API-908 (AC 9) - a next pin is told at once and served 30 days after linked computers could read it, not a
 // second sooner, and not by the time it was made.
 #[test]

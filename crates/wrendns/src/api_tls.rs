@@ -307,10 +307,8 @@ pub(crate) fn setup(cfg: &Config, tls: &ApiTls) -> io::Result<ApiTlsSetup> {
     } else {
         let pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
             .map_err(|e| io::Error::other(format!("the API's key: {e}")))?;
-        if let Some(dir) = key.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        write_private(&key, pair.serialize_pem().as_bytes())?;
+        // Whole or not at all: half a key would stop every start from now on.
+        crate::api_pins::replace(&key, pair.serialize_pem().as_bytes())?;
         true
     };
     if made {

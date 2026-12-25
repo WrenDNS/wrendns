@@ -15,9 +15,18 @@
 //! It runs on a background thread of its own, `wrendns-ddns`, off the runtime that answers queries
 //! (ADR-912's rule for router reads). The thread exists only while an entry does. A failure is a
 //! health reason only.
+//!
+//! REQ: DSC-917 (T36.10f; ADR-1097, ADR-1231) - the local names an admin chose to publish are the second
+//! kind of entry: the same worker, checks, limits and engine, with the address of a configured
+//! device or record ([`source`]) in place of the WAN address. What was published is answered at home
+//! too ([`local`]).
 
+pub(crate) mod local;
+#[cfg(test)]
+mod name_tests;
 pub(crate) mod ops;
 pub(crate) mod settings;
+pub(crate) mod source;
 #[cfg(test)]
 mod tests;
 pub(crate) mod wan;
@@ -27,7 +36,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use wrendns_config::{Config, DynamicDnsConfig, RouterKind};
+use wrendns_config::{Config, DynamicDnsConfig, PublicNameConfig, RouterKind};
 
 use crate::dns_provider::engine::{EngineError, Outcome, Who, engine};
 use crate::dns_provider::{RecordSet, RecordType};
@@ -43,6 +52,97 @@ const NOT_OWNED_RETRY: Duration = Duration::from_mins(10);
 /// The first and the longest wait after a failure; each one in a row doubles it.
 const FIRST_RETRY: Duration = Duration::from_secs(30);
 const MAX_RETRY: Duration = Duration::from_mins(15);
+
+/// The two kinds of entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Kind {
+    /// A location's WAN address (`[[dynamic_dns]]`, by the location's slug).
+    Wan,
+    /// REQ: DSC-917 - a published local name (`[[public_name]]`, by the public name).
+    Name,
+}
+
+/// One entry: a public name and what its records follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Wan(DynamicDnsConfig),
+    Name(PublicNameConfig),
+}
+
+/// The fields both kinds have.
+struct Common<'a> {
+    id: &'a str,
+    name: &'a str,
+    provider: &'a str,
+    enabled: bool,
+    ipv4: bool,
+    ipv6: bool,
+    ttl: u32,
+    debounce_secs: u32,
+    min_interval_secs: u32,
+}
+
+impl Entry {
+    /// Every entry of the configuration.
+    fn all(cfg: &Config) -> impl Iterator<Item = Self> + '_ {
+        let wan = cfg.dynamic_dns.iter().cloned().map(Self::Wan);
+        wan.chain(cfg.public_name.iter().cloned().map(Self::Name))
+    }
+
+    const fn kind(&self) -> Kind {
+        match self {
+            Self::Wan(_) => Kind::Wan,
+            Self::Name(_) => Kind::Name,
+        }
+    }
+
+    fn common(&self) -> Common<'_> {
+        match self {
+            Self::Wan(d) => Common {
+                id: d.location.as_str(),
+                name: d.name.as_str(),
+                provider: d.provider.as_str(),
+                enabled: d.enabled,
+                ipv4: d.ipv4,
+                ipv6: d.ipv6,
+                ttl: d.ttl,
+                debounce_secs: d.debounce_secs,
+                min_interval_secs: d.min_interval_secs,
+            },
+            Self::Name(d) => Common {
+                id: d.name.as_str(),
+                name: d.name.as_str(),
+                provider: d.provider.as_str(),
+                enabled: d.enabled,
+                ipv4: d.ipv4,
+                ipv6: d.ipv6,
+                ttl: d.ttl,
+                debounce_secs: d.debounce_secs,
+                min_interval_secs: d.min_interval_secs,
+            },
+        }
+    }
+
+    fn key(&self, rtype: RecordType) -> Key {
+        (self.kind(), self.common().id.to_owned(), rtype)
+    }
+
+    /// What it is called in the audit log and in messages.
+    fn what(&self) -> String {
+        match self {
+            Self::Wan(d) => format!("dynamic DNS for {}", d.location),
+            Self::Name(d) => format!("the published name {}", d.name),
+        }
+    }
+
+    /// The families it publishes.
+    fn families(&self) -> impl Iterator<Item = RecordType> + use<> {
+        let c = self.common();
+        [(c.ipv4, RecordType::A), (c.ipv6, RecordType::Aaaa)]
+            .into_iter()
+            .filter_map(|(on, t)| on.then_some(t))
+    }
+}
 
 /// Where one record stands.
 #[derive(Debug, Clone)]
@@ -85,11 +185,11 @@ impl Track {
     }
 
     /// Takes the router's latest word in, and says which address is due to be written now.
-    fn observe(&mut self, d: &DynamicDnsConfig, wanted: Wanted, now: Instant) -> Option<IpAddr> {
+    fn observe(&mut self, d: &Common<'_>, wanted: Wanted, now: Instant) -> Option<IpAddr> {
         let ip = match wanted {
             Wanted::Address(ip) => ip,
             Wanted::Refused { address, why } => {
-                self.current = Some(address);
+                self.current = address;
                 self.pending = None;
                 self.set("refused", Some(self.with_stale(why)));
                 return None;
@@ -98,6 +198,13 @@ impl Track {
                 self.current = None;
                 self.pending = None;
                 self.set("no_read", Some(self.with_stale(why)));
+                return None;
+            }
+            // REQ: DSC-917 (ADR-1231 point 3) - stop, keep the old record, and ask for an admin.
+            Wanted::Confirm(why) => {
+                self.current = None;
+                self.pending = None;
+                self.set("confirm", Some(self.with_stale(why)));
                 return None;
             }
         };
@@ -243,7 +350,7 @@ enum NotWritten {
     Failed(EngineError),
 }
 
-type Key = (String, RecordType);
+type Key = (Kind, String, RecordType);
 
 /// The dynamic DNS worker: where each record stands, and the lock that keeps the task and an admin's
 /// action from writing at once.
@@ -267,18 +374,11 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// The families an entry publishes.
-fn families(d: &DynamicDnsConfig) -> impl Iterator<Item = RecordType> {
-    [(d.ipv4, RecordType::A), (d.ipv6, RecordType::Aaaa)]
-        .into_iter()
-        .filter_map(|(on, t)| on.then_some(t))
-}
-
 /// REQ: DSC-915 (owner decision 2026-12-25; ADR-1230 point 3 amends ADR-1083 point 4) - whether this
 /// node writes the public records, or why not: the primary with its lease, or a standalone node. The
 /// job moves with the primary, which inherits the ownership ledger; what the ledger does not vouch
 /// for is refused, never taken over. An emergency primary never writes: the real one may be alive.
-pub(crate) fn writer(src: &Sources) -> Result<(), String> {
+pub(crate) fn writer(src: &Sources, kind: Kind) -> Result<(), String> {
     if let Some(c) = src.cluster.as_deref() {
         if c.role().0 != wrendns_cluster::node::Role::Primary {
             return Err("only the cluster's primary publishes addresses".to_owned());
@@ -291,7 +391,10 @@ pub(crate) fn writer(src: &Sources) -> Result<(), String> {
         }
         for f in [
             wrendns_cluster::gate::Feature::DnsProviderLedger,
-            wrendns_cluster::gate::Feature::DynamicDns,
+            match kind {
+                Kind::Wan => wrendns_cluster::gate::Feature::DynamicDns,
+                Kind::Name => wrendns_cluster::gate::Feature::PublicNames,
+            },
         ] {
             crate::upgrade_gate::judge(Some(c), f).map_err(|r| r.to_string())?;
         }
@@ -330,7 +433,7 @@ fn router_of<'a>(
 /// REQ: DSC-915 - the routers whose WAN address this node needs: none unless an entry is on and this
 /// node is the writer, so nobody pays for a read that no one uses.
 pub(crate) fn routers_needed(src: &Sources, cfg: &Config) -> HashSet<String> {
-    if cfg.dynamic_dns.iter().all(|d| !d.enabled) || writer(src).is_err() {
+    if cfg.dynamic_dns.iter().all(|d| !d.enabled) || writer(src, Kind::Wan).is_err() {
         return HashSet::new();
     }
     cfg.dynamic_dns
@@ -341,14 +444,19 @@ pub(crate) fn routers_needed(src: &Sources, cfg: &Config) -> HashSet<String> {
         .collect()
 }
 
-/// The address `d` should have now, from the router's latest read.
+/// The address an entry's record should have now.
 fn wanted_now(
     w: &Worker,
+    src: &Sources,
     cfg: &Config,
-    d: &DynamicDnsConfig,
+    d: &Entry,
     rtype: RecordType,
     keep: Option<IpAddr>,
 ) -> Wanted {
+    let d = match d {
+        Entry::Wan(d) => d,
+        Entry::Name(d) => return source::address(src, cfg, d, rtype == RecordType::Aaaa),
+    };
     let router = match router_of(cfg, d) {
         Ok(r) => r,
         Err(why) => return Wanted::None(why),
@@ -363,9 +471,17 @@ fn wanted_now(
 }
 
 /// What decides a record: a change of any of it starts the record's track again.
-fn settings_of(cfg: &Config, d: &DynamicDnsConfig) -> String {
-    let p = cfg.dns_provider.iter().find(|p| p.name == d.provider);
-    serde_json::to_string(&(d, p)).unwrap_or_default()
+fn settings_of(cfg: &Config, d: &Entry) -> String {
+    let provider = d.common().provider;
+    let p = cfg
+        .dns_provider
+        .iter()
+        .find(|p| p.name.as_str() == provider);
+    match d {
+        Entry::Wan(d) => serde_json::to_string(&(d, p)),
+        Entry::Name(d) => serde_json::to_string(&(d, p)),
+    }
+    .unwrap_or_default()
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -423,30 +539,24 @@ impl Worker {
     /// One look at every entry: takes the routers' reads in, and writes what is due.
     pub(crate) async fn tick(&self, src: &Arc<Sources>, now: Instant) {
         let cfg = src.config.load_full();
-        let on: Vec<&DynamicDnsConfig> = cfg.dynamic_dns.iter().filter(|d| d.enabled).collect();
-        self.tracks().retain(|(loc, t), _| {
+        let mut on: Vec<Entry> = Entry::all(&cfg).filter(|d| d.common().enabled).collect();
+        // Another node may write from here on: what this one knew is out of date.
+        on.retain(|d| writer(src, d.kind()).is_ok());
+        self.tracks().retain(|k, _| {
             on.iter()
-                .any(|d| d.location.as_str() == loc && families(d).any(|f| f == *t))
+                .any(|d| d.families().any(|rtype| d.key(rtype) == *k))
         });
-        if on.is_empty() {
-            return;
-        }
-        if writer(src).is_err() {
-            // Another node may write from here on: what this one knew is out of date.
-            self.tracks().clear();
-            return;
-        }
-        for d in on {
-            for rtype in families(d) {
-                let due = self.look(&cfg, d, rtype, now);
-                if let Some(ip) = due {
-                    let r = self.write(src, d, rtype, ip).await;
-                    if let Some(t) = self.tracks().get_mut(&(d.location.to_string(), rtype)) {
-                        match r {
-                            Ok(done) => t.wrote(ip, &Ok(done), now, unix_now()),
-                            Err(NotWritten::Failed(e)) => t.wrote(ip, &Err(e), now, unix_now()),
-                            Err(NotWritten::Overtaken) => t.overtaken(),
-                        }
+        for d in &on {
+            for rtype in d.families() {
+                let Some(ip) = self.look(src, &cfg, d, rtype, now) else {
+                    continue;
+                };
+                let r = self.write(src, d, rtype, ip).await;
+                if let Some(t) = self.tracks().get_mut(&d.key(rtype)) {
+                    match r {
+                        Ok(done) => t.wrote(ip, &Ok(done), now, unix_now()),
+                        Err(NotWritten::Failed(e)) => t.wrote(ip, &Err(e), now, unix_now()),
+                        Err(NotWritten::Overtaken) => t.overtaken(),
                     }
                 }
             }
@@ -456,15 +566,16 @@ impl Worker {
     /// Takes the router's latest read in for one record; the address that is due, if any.
     fn look(
         &self,
+        src: &Sources,
         cfg: &Config,
-        d: &DynamicDnsConfig,
+        d: &Entry,
         rtype: RecordType,
         now: Instant,
     ) -> Option<IpAddr> {
         let settings = settings_of(cfg, d);
         let mut g = self.tracks();
         let t = g
-            .entry((d.location.to_string(), rtype))
+            .entry(d.key(rtype))
             .or_insert_with(|| Track::new(settings.clone()));
         if t.settings != settings {
             // The limit between writes outlives a change of settings.
@@ -473,8 +584,8 @@ impl Worker {
                 ..Track::new(settings)
             };
         }
-        let wanted = wanted_now(self, cfg, d, rtype, t.settled.map(|(ip, _)| ip));
-        t.observe(d, wanted, now)
+        let wanted = wanted_now(self, src, cfg, d, rtype, t.settled.map(|(ip, _)| ip));
+        t.observe(&d.common(), wanted, now)
     }
 
     /// Writes one record through the provider engine. Everything that lets it write is checked again
@@ -482,24 +593,22 @@ impl Worker {
     async fn write(
         &self,
         src: &Arc<Sources>,
-        d: &DynamicDnsConfig,
+        d: &Entry,
         rtype: RecordType,
         ip: IpAddr,
     ) -> Result<Done, NotWritten> {
         let _one = self.writing.lock().await;
         let cfg = src.config.load_full();
-        if !cfg.dynamic_dns.iter().any(|x| x == d && x.enabled) {
+        if !d.common().enabled || !Entry::all(&cfg).any(|x| x == *d) {
             return Err(NotWritten::Overtaken);
         }
-        if writer(src).is_err() {
+        if writer(src, d.kind()).is_err() {
             return Err(NotWritten::Overtaken);
         }
-        if wanted_now(self, &cfg, d, rtype, Some(ip)) != Wanted::Address(ip) {
+        if wanted_now(self, src, &cfg, d, rtype, Some(ip)) != Wanted::Address(ip) {
             return Err(NotWritten::Overtaken);
         }
-        let who = Who::System {
-            cause: format!("dynamic DNS for {}", d.location),
-        };
+        let who = Who::System { cause: d.what() };
         let o = send(src, d, rtype, ip, &who, false)
             .await
             .map_err(NotWritten::Failed)?;
@@ -510,20 +619,20 @@ impl Worker {
         })
     }
 
-    /// REQ: CLU-004 - the locations whose record could not be written, for health. A provider that fails
-    /// has its own reason.
-    pub(crate) fn failures(&self, cfg: &Config) -> Vec<(String, String)> {
+    /// REQ: CLU-004 - the entries of a kind whose record could not be written (or needs an admin), for
+    /// health. A provider that fails has its own reason.
+    pub(crate) fn failures(&self, cfg: &Config, kind: Kind) -> Vec<(String, String)> {
+        let on: HashSet<Key> = Entry::all(cfg)
+            .filter(|d| d.kind() == kind && d.common().enabled)
+            .flat_map(|d| d.families().map(move |t| d.key(t)).collect::<Vec<_>>())
+            .collect();
         let mut out: Vec<(String, String)> = self
             .tracks()
             .iter()
-            .filter(|((loc, _), t)| {
-                matches!(t.state, "failed" | "not_owned")
-                    && cfg
-                        .dynamic_dns
-                        .iter()
-                        .any(|d| d.enabled && d.location.as_str() == loc)
+            .filter(|(k, t)| {
+                matches!(t.state, "failed" | "not_owned" | "confirm") && on.contains(k)
             })
-            .map(|((loc, _), t)| (loc.clone(), t.reason.clone().unwrap_or_default()))
+            .map(|((_, id, _), t)| (id.clone(), t.reason.clone().unwrap_or_default()))
             .collect();
         out.sort();
         out.dedup_by(|a, b| a.0 == b.0);
@@ -535,7 +644,7 @@ impl Worker {
 /// caller checked. `preview` computes the change and sends nothing.
 async fn send(
     src: &Arc<Sources>,
-    d: &DynamicDnsConfig,
+    d: &Entry,
     rtype: RecordType,
     ip: IpAddr,
     who: &Who,
@@ -546,8 +655,9 @@ async fn send(
             "the address is {why}, so it is not published"
         )));
     }
+    let d = d.common();
     let refused = |p: wrendns_api::problem::Problem| EngineError::Refused(p.detail);
-    let mut provider = crate::dns_provider_ops::find(src, d.provider.as_str()).map_err(refused)?;
+    let mut provider = crate::dns_provider_ops::find(src, d.provider).map_err(refused)?;
     provider.dry_run |= preview;
     let h = crate::dns_provider_ops::handle(src, &provider).map_err(refused)?;
     let auth = src
@@ -583,6 +693,11 @@ async fn send(
     Ok(o)
 }
 
+/// Whether the configuration has any entry.
+pub(crate) fn any(cfg: &Config) -> bool {
+    !cfg.dynamic_dns.is_empty() || !cfg.public_name.is_empty()
+}
+
 /// The worker's thread: a current-thread runtime of its own, at background priority. It ends when no
 /// entry is left or `stop` says so.
 fn start(
@@ -601,7 +716,7 @@ fn start(
         .spawn(move || {
             wrendns_net::background_thread();
             rt.block_on(async {
-                while !src.config.load().dynamic_dns.is_empty() {
+                while any(&src.config.load()) {
                     let now = Instant::now();
                     w.read_routers(&src, &resolver, now).await;
                     w.tick(&src, now).await;
@@ -620,11 +735,13 @@ fn start(
 pub(crate) fn spawn(src: Arc<Sources>, mut stop: tokio::sync::watch::Receiver<bool>) {
     tokio::spawn(async move {
         let mut running: Option<std::thread::JoinHandle<()>> = None;
+        let mut answers = local::Answers::default();
         loop {
+            answers.refresh(&src).await;
             if running
                 .as_ref()
                 .is_none_or(std::thread::JoinHandle::is_finished)
-                && !src.config.load().dynamic_dns.is_empty()
+                && any(&src.config.load())
             {
                 let resolver = crate::node_resolver::shared();
                 match start(worker(), Arc::clone(&src), resolver, stop.clone(), TICK) {

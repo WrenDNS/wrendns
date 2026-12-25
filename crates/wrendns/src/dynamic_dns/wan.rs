@@ -85,13 +85,15 @@ pub(crate) async fn read(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Wanted {
     Address(IpAddr),
-    /// The router reports an address that may not be published.
+    /// There is an address and it may not be published (`address`: which one, when it is one).
     Refused {
-        address: IpAddr,
+        address: Option<IpAddr>,
         why: String,
     },
     /// The router reports no address (or could not be read).
     None(String),
+    /// REQ: DSC-917 (ADR-1231 point 3) - what is published changed since an admin confirmed it.
+    Confirm(String),
 }
 
 /// An address with or without a prefix length (`198.51.100.7/24`).
@@ -269,7 +271,7 @@ pub(crate) fn wanted(read: &WanRead, pin: Option<&str>, v6: bool, keep: Option<I
     }
     match all.first() {
         Some(a) => Wanted::Refused {
-            address: *a,
+            address: Some(*a),
             why: format!(
                 "the router's WAN address is {}, so it is not published",
                 wrendns_config::publishable::unpublishable(*a).unwrap_or("not public")

@@ -99,6 +99,8 @@ pub(crate) const SHARED_KINDS: &[&str] = &[
     crate::managed::DNS_PROVIDER,
     // REQ: DSC-915 (T36.10e) - the dynamic DNS entries.
     crate::managed::DYNAMIC_DNS,
+    // REQ: DSC-917 (T36.10f) - the published names.
+    crate::managed::PUBLIC_NAME,
     // REQ: OPS-008, DSC-919 (T51.3) - and the DHCP pools and reservations (the same skip rule).
     crate::managed::DHCP_POOL,
     crate::managed::DHCP_RESERVATION,

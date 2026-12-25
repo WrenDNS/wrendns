@@ -94,7 +94,7 @@ fn read(cfg: &Config) -> io::Result<Pins> {
 }
 
 /// Replaces the file whole, so that a crash leaves the old one or the new one.
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d)?;
     }

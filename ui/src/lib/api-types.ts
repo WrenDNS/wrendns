@@ -6391,6 +6391,114 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public-names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The local names published in a public zone, and where their records stand.
+         * @description DSC-917. Everything here is an admin's choice, one name at a time, and the names and addresses that
+         *     were published are visible to everyone on the internet. The state comes from the primary, as for
+         *     dynamic DNS; `currentAddress` is shown to admins only.
+         */
+        get: operations["list_public_names"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public-names/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Publish a local name in a public zone, or change how it is published.
+         * @description DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
+         *     up. The body has the fields of `[[public_name]]` (the public name comes from the path):
+         *     `provider`, one of `device` (a configured device, whose address the routers report) and `record`
+         *     (a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+         *     `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
+         *     `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
+         *     are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
+         *     `mac`, `address4` and `address6` of its `after` back with the write: when the device or record
+         *     changed in between, the write is refused (422). Leave out a field that `after` does not have: a
+         *     device without a picked address is followed. When someone changes them later, nothing more is
+         *     written until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a
+         *     private location, is refused (422). Saving it writes nothing by itself: the record follows after the
+         *     debounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,
+         *     never agents (403). An entry the config files define is read-only here (409 `set_by_file`). The
+         *     first entry waits until every cluster member's build knows the table (409 `upgrade_required`;
+         *     dry runs too).
+         */
+        put: operations["put_public_name"];
+        post?: never;
+        /**
+         * Stop publishing a local name that the API added.
+         * @description DSC-917 (T36.10f). The record already published stays at the DNS host: to take it away, turn the
+         *     entry off and use `POST .../withdraw` first. Admins only.
+         */
+        delete: operations["delete_public_name"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public-names/{name}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Publish a local name's address now.
+         * @description DSC-917. Writes the address without waiting for the debounce. Every check stands: a private,
+         *     carrier-grade NAT, link-local or reserved address and anything of a private location is refused, so
+         *     is a device or record that changed since an admin confirmed it, and a record this node did not
+         *     make is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says
+         *     what would change (audited as a dry run). Admin only, never for agents.
+         */
+        post: operations["update_public_name"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public-names/{name}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Take a published name's records away.
+         * @description DSC-917. Deletes the A and AAAA records of the name at the DNS host, only while the entry is off, and
+         *     only record sets this node made or an admin adopted, unchanged since. With `dryRun` nothing is
+         *     sent. Admin only, never for agents.
+         */
+        post: operations["withdraw_public_name"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/qlog-settings/default": {
         parameters: {
             query?: never;
@@ -13995,8 +14103,8 @@ export interface components {
         /** @description REQ: DSC-915 (T36.10e) - one public address record and where it stands. */
         DynamicDnsRecord: {
             /**
-             * @description The WAN address the router reports now. Only an admin sees it: it may be one that is not
-             *     published.
+             * @description The address the router or the entry's source gives now. Only an admin sees it: it may be one that
+             *     is not published.
              */
             currentAddress?: string | null;
             /** @description The address this node last saw written, since it started. */
@@ -19017,6 +19125,28 @@ export interface components {
             password?: string | null;
             /** @description From a signed-in session with two-factor sign-in on: the current code. */
             totp?: string | null;
+        };
+        /** @description REQ: DSC-917 (T36.10f) - one published name. */
+        PublicNameEntry: {
+            /** @description The settings in effect: the `[[public_name]]` fields as JSON. */
+            definition: Record<string, never>;
+            /** @description The public name. */
+            name: string;
+            /** @description The provider only computes changes until its first successful test. */
+            providerDryRun: boolean;
+            /**
+             * @description One for each address family that is on. Empty when the state could not be read. The state
+             *     `confirm` means that the device or record changed since an admin saved the entry.
+             */
+            records: components["schemas"]["DynamicDnsRecord"][];
+            /** @description `file` (read-only here) or `api`. */
+            source: string;
+        };
+        /** @description REQ: DSC-917 (T36.10f) - the local names published in a public zone (`GET /api/v1/public-names`). */
+        PublicNameList: {
+            /** @description Why nothing is published now, as in [`DynamicDnsList`]. */
+            blocked?: string | null;
+            items: components["schemas"]["PublicNameEntry"][];
         };
         /** @description Pulls by one token (or user). */
         Puller: {
@@ -36244,6 +36374,320 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProfileDevices"];
+                };
+            };
+        };
+    };
+    list_public_names: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The published names. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicNameList"];
+                };
+            };
+        };
+    };
+    put_public_name: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The public name, such as `nas.example.net`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Applied (or, with dryRun, what would change). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can publish a name. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A field is wrong, or the name or address may not be published; the message says why. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    delete_public_name: {
+        parameters: {
+            query?: {
+                /** @description Validate and report the change without applying it. */
+                dryRun?: boolean;
+                /**
+                 * @description REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,
+                 *     `7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the
+                 *     change would have done to those queries (`simulation`). `auto`: only when
+                 *     `[simulate] plans_by_default` is on.
+                 */
+                simulate?: string;
+                /**
+                 * @description REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).
+                 *     Default now.
+                 */
+                simulateUntil?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The public name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigChange"];
+                };
+            };
+            /** @description Only an admin can remove a published name. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The name is not published. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `set_by_file`: the config files define it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The configuration changed since the If-Match version: re-read it and retry. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    update_public_name: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The public name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can publish an address (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The name is not published. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is off, this cluster has no node that may write, the record is not this node's to change, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    withdraw_public_name: {
+        parameters: {
+            query?: {
+                /** @description Check and report without changing anything. */
+                dryRun?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description The public name. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was done, or would be, to each record. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DynamicDnsResult"];
+                };
+            };
+            /** @description Only an admin can withdraw a record (agents never). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The name is not published. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The entry is still on, the record is not this node's to delete, or `upgrade_required`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A write limit is reached; `Retry-After` says when to come back. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The provider refused or did not answer the call. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
                 };
             };
         };
