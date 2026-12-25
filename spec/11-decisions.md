@@ -8275,7 +8275,8 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 1. **At linking** the node sends the public key in `link_request`, and the confirmation page shows its fingerprint. A portal that does not know the field ignores it, and the frame of point 2 follows.
 2. **A linked cluster** sends it by `ClusterKey`, and a tenant admin confirms the fingerprint once. Without the confirmation, whoever holds a member's cloud key could name the key that decides the roaming policy.
 3. **A rotation** is proved by a statement that both keys sign, made in the phase in which the primary holds both. Statements are chained by the old key's hash, so no counter can go backwards after a restore.
-4. **No chain, no move:** a lost key, or a restore from before a rotation, needs the tenant admin's confirmation again.
+4. **Linking again starts a new chain,** and a replaced key never comes back.
+5. **No chain, no move:** a lost key, or a restore from before a rotation, needs the tenant admin's confirmation again.
 
 **Consequences.** Linking stays one step for a new cluster. An already linked cluster needs one confirmation before sync works. Rejected: signing the new key with the primary's cloud key (a stolen cloud key would then decide the policy), and pinning on first use without a confirmation.
 
@@ -8285,19 +8286,20 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 
 **Decision.**
 1. **The broker lists its features** in `BrokerHello`, as the node does, so a node never sends a frame group into the dark.
-2. **The bytes:** a protobuf envelope whose signed part is verified as received, with each entry's body as RFC 8785 JSON.
+2. **The bytes:** a protobuf envelope whose signed part is verified as received, with each entry's body as RFC 8785 JSON that holds every field of the view's revision, so nobody keeps a table of defaults.
 3. **Always the whole view.** A policy is small (the lists go by hash), so a delta would save little and would need a base, a digest and a repair path.
 4. **Entries from files are included**, marked `file`. A policy without them would be another policy.
 5. **A fixed list of fields per entry.** A field that nobody has classified stays out and fails a test. Device display names stay out until something needs them. What is left out is counted by a code and the groups it touches. An omission never widens a rule, and the cloud never puts anything in its place.
-6. **A generation comes before `(epoch, seq)`.** It is made when sync is turned on and when an admin starts again after a restore. It is signed, so it can only rise, and an older view can never be accepted again.
-7. **The Accepted statement names the view's hash,** so that a statement for a version fits one content only. Every member counts, as ADR-1063 point 6 says; the panel names the member that is waited for.
+6. **A generation comes before `(epoch, seq)`.** It is made when sync is turned on and when an admin starts again after a restore. It is signed, so it can only rise, and an older view can never be accepted again. The cloud refuses one that is more than a day ahead of its own clock, so a node with a wrong clock leaves no mark that it could not follow later.
+7. **The Accepted statement names the view's hash,** so that a statement for a version fits one content only. It is answered by `view_accepted` and repeated until then, so a statement that met a store that was down is not lost. Every member counts, as ADR-1063 point 6 says; the panel names the member that is waited for.
 8. **Switching off is signed and confirmed.** It deletes what is at or below its generation, so an old statement cannot delete a newer view.
 9. **The cloud's limits are told by the refusal**, not announced: `view_limit` with the limit, its value and the view's. Some limits can be judged only after a compile, an announced number could be out of date, and a node that knew the limits could do no more than show them, because it must not choose what to leave out.
 10. **A pause of blocking is not in the view.** Blocking goes on away from home, and the page says so.
 11. **Presets are resolved at home.** Service and category lists travel as lists, a group names its category lists, and the safe-search table is in the view, so two versions of the presets cannot give two verdicts.
 12. **The privacy level is in the view,** and a missing or unknown one means the strictest.
-13. **The cloud resolver is always public-only,** for every transport. The node keeps ADR-1090 point 3: public-only for a key in clear, the full policy for a DoH key, also through the home relay. Making the node public-only for relayed DoH too would change an accepted record and T36.8's criterion 3, so it is not done here. The two differ on purpose.
-14. **A cloud that is older than the node is named, not worked around.** The fields of the bodies have a revision, and `BrokerHello` says the highest one that the cloud serves. A policy that needs more is not sent; roaming devices keep the last Accepted policy, and a health reason and the panel name the field. Leaving the field out would give another verdict without a word.
+13. **The cloud resolver is always public-only,** for every transport. The node keeps ADR-1090 point 3: public-only for a key in clear, the full policy for a DoH key, also through the home relay. Making the node public-only for relayed DoH too would change an accepted record and T36.8's criterion 3, so it is not done here. The two differ on purpose. The cloud also blocks a private address in the upstream answer to a public name, for every group.
+14. **A cloud that is older than the node is named, not worked around.** The fields of the bodies have a revision, and `BrokerHello` says the highest one that the cloud serves. A view is written at the lowest revision that says all of the policy, and the service is updated before the nodes. A policy that needs more is not sent; roaming devices keep the last Accepted policy, and a health reason and the panel name the field. Leaving the field out would give another verdict without a word.
+15. **The cloud says what it serves** on each new tunnel, so a cloud restored from a backup is found and gets the current view.
 
 **Consequences.** Each change to the policy sends up to a few hundred kilobytes, at most once in 10 s. A node with an unusual configuration sees what its roaming devices will not have. A member that is off for days holds back the roaming policy. Rejected: deltas in version 1, a generation raised without an admin (a node that is wrong about being current would overrule the others), and shrinking a view to the cloud's limits.
 
@@ -8310,7 +8312,7 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 2. **Storage.** The DoH key is stored as its SHA-256 and shown once; the DoT label is stored as it is. Both belong to the device's registry ID. A key of 130 random bits needs no slow hash.
 3. **The lookup** of a DoH key hashes the path's value, only on a gated or relayed stream, and has its own benchmark. An `id:` match key goes on working as ADR-1090 says.
 4. **Rotation** registers the new value, keeps both for a grace that the admin chooses (24 h by default), then revokes the old one.
-5. **At the broker:** ordered sets, a revocation that applies whatever its order, and key IDs that are never used again, so a late set cannot bring a key back. Without sync only DoT labels are registered, so that Private DNS works through the home relay. The hash of a DoH key travels only in the signed view, because only the cloud resolver needs it.
+5. **At the broker:** ordered sets, a revocation that applies whatever its order, and key IDs that are never used again, so a late set cannot bring a key back. Nor can a restored cluster: the cloud keeps the revoked IDs as long as its mark, takes the set or view without them and names them, and the panel offers to revoke them at home too. A cluster has at most 1,024 keys. Without sync only DoT labels are registered, so that Private DNS works through the home relay. The hash of a DoH key travels only in the signed view, because only the cloud resolver needs it.
 6. **While the tenant is suspended or without the resolver,** what takes power away is always applied, and registrations are recorded.
 
 **Consequences.** A lost DoH key cannot be shown again; the admin rotates it. The new storage waits until every member knows it (the gate of ADR-1096). Rejected: one value for both transports, and keys derived from one secret per device (one leak would give all).
@@ -8321,7 +8323,7 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 
 **Decision.**
 1. **HPKE** (RFC 9180) base mode with X25519, HKDF-SHA256 and ChaCha20-Poly1305, one shot per batch, to a key whose public half is in the signed view.
-2. **The private half** is a stored secret on every full member, so a failover loses no events.
+2. **The private half** is a stored secret on every full member, so a failover loses no events. The old key is kept until 7 days after a view with the new one was accepted.
 3. **The limit is stated:** the broker can still drop batches, and can forge them, because base mode does not authenticate the sender. Batch numbers make a gap visible. Fields are reserved for a signature by the resolver.
 4. **No caller address** is in an event, and names and devices only as the privacy level allows. Counts and times are in every batch, so the alert works at every level.
 5. **Home is back** when the broker acknowledges the first ready heartbeat of a member it may route to. The cloud closes a held connection when it is idle, at the latest 110 s after that. The node counts its 120 s from the moment it receives that acknowledgement, on the broker's clock.
