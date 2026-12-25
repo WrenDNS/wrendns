@@ -238,6 +238,17 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
     {
         return true;
     }
+    // REQ: DSC-907 (T31.16; ADR-1187) — let the CMDB companion proxy a joined device's effective
+    // DNS policy strictly by registry device ID (`^(ci|dev)_[0-9a-f]{32}$`), never by IP/name.
+    if read
+        && grant.companion_id == "cmdb"
+        && grant.scopes.contains("cmdb:observe")
+        && p.strip_prefix("/api/v1/clients/")
+            .and_then(|r| r.strip_suffix("/policy"))
+            .is_some_and(wrendns_config::is_device_id)
+    {
+        return true;
+    }
     if *method == Method::PUT
         && grant.scopes.contains("cmdb:writeback")
         && p.strip_prefix("/api/v1/clients/")

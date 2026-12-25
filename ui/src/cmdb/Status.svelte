@@ -55,9 +55,29 @@
           <span class="badge bad">{status.macd_detected_overflow} overflow</span>
         {/if}
       </dd>
+      <dt>Pending agent plans</dt>
+      <dd data-testid="cmdb-plans-pending">
+        <a href="#/changes">{status.plans_pending} pending</a>
+      </dd>
       <dt>Silent sources (&gt; 24 h)</dt><dd data-testid="cmdb-silent-sources">{status.silent_sources}</dd>
       <dt>Precedence rules</dt><dd data-testid="cmdb-precedence-rules">{status.precedence_rules}</dd>
     </dl>
+  </div>
+
+  <div class="card" data-testid="cmdb-api-mcp-card">
+    <div class="title-row">
+      <h2>API &amp; MCP</h2>
+      <HelpButton id="cmdb-companion-api-mcp" />
+    </div>
+    <dl class="kv">
+      <dt>OpenAPI 3.1</dt>
+      <dd><a href="/api/v1/openapi.json" target="_blank" rel="noopener"><code>/api/v1/openapi.json</code></a></dd>
+      <dt>MCP endpoint</dt>
+      <dd><code>POST /mcp</code> <span class="muted">(Streamable HTTP, 15 tools: 8 read, 4 plan-only, request_cmdb_macd, human-only apply_plan, discard_plan)</span></dd>
+      <dt>Agent authentication</dt>
+      <dd>WrenDNS companion-scoped bearer token (<code>companion:cmdb:&lt;role&gt;</code>)</dd>
+    </dl>
+    <p class="small muted">Agent writes are plan-only and expire after 10 minutes; a person must apply them on <a href="#/changes">Changes</a>.</p>
   </div>
 
   <div class="card" data-testid="cmdb-alerts-status">
@@ -80,6 +100,11 @@
 
   <div class="card" data-testid="cmdb-pull">
     <h2>The pull from WrenDNS</h2>
+    {#if status.signin.paired && (status.signin.failing?.length ?? 0) > 0}
+      <p class="notice warn" role="status" data-testid="cmdb-signin-failing">
+        New sign-ins and agent token checks wait while these WrenDNS nodes fail: <code>{status.signin.failing?.join(', ')}</code>.
+      </p>
+    {/if}
     {#if !s.node_url && !s.pull && !s.pull_problem}
       <p class="muted">No WrenDNS node is set (<code>WRENDNS_CMDB_NODE_URL</code>): the CMDB takes records through its own API only.</p>
     {:else if !s.pull}

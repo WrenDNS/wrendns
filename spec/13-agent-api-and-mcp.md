@@ -74,7 +74,7 @@ Implement with the official Rust MCP SDK (`rmcp`) or a minimal compliant impleme
 | `list_roles` | Built-in RBAC presets (`viewer`, `operator`, `admin`), custom roles with assignee counts, and the catalog of object kinds and verbs (`config:read`, API-004, T36.3; read-only) |
 | `secrets_status` | Stored secrets' metadata (name, kind, stamp, who set it when, `usedBy`, per-node readability), the node's store state and key ID, and every credential field with its source; never a value (API-015, ADR-903 §5; `config:read`) |
 | `pihole_api_status` | Whether the Pi-hole compatible API (T24.10, ADR-961) is on, whether a token has been made and when, when it was last used, and the longest pause it may start; never the token. There is no tool to turn it on or to make or rotate its token (`config:read`). |
-| `search_cmdb_cis`, `get_cmdb_ci`, `list_cmdb_conflicts`, `list_cmdb_macd`, `get_cmdb_macd`, `get_cmdb_status` | The CMDB (M31, DSC-907): configuration items with merged values and the deciding source, source records, conflicts, change records (MACD) and the status; device-supplied strings are marked as device data; `missingNodes` (`cmdb:read`) |
+| `search_cmdb_cis`, `get_cmdb_ci`, `list_cmdb_conflicts`, `list_cmdb_macd`, `get_cmdb_macd`, `get_cmdb_status`, `list_cmdb_review`, `list_plans` | **Moved to the CMDB companion (`wrendns-cmdb` `/mcp`, see §3.4; T31.16, DSC-907).** Not served by the node's `/mcp` |
 | `test_resolution` | Resolve a name through a given upstream/group *without* caching or logging, to diagnose |
 
 ### 3.2 Write (P1, plan/apply)
@@ -82,7 +82,7 @@ Implement with the official Rust MCP SDK (`rmcp`) or a minimal compliant impleme
 Previews (they change nothing): `preview_device_key` says what making or rotating a device key would do (the dry run of `POST /api/v1/clients/{id}/keys` and of `.../rotate`, `config:write:clients`); no agent can make, rotate or revoke a key (CLD-923).
 
 Immediate low-risk ops (scope-gated, still audited, no plan): `pause_blocking` (max 60 min for agents), `resume_blocking`, `flush_cache`, `acknowledge_anomalies` (`ops:anomalies`; `undo` takes it back; OBS-014), `start_maintenance` / `end_maintenance` (`ops:maintenance`; agents at most 2 h, a reason required; OPS-010), `refresh_lists` (`config:write:lists`; downloads the enabled lists, or the ones named, now instead of on their schedule; `dryRun` says what it would download; a reason required; FLT-004). Pre-save checks (T9.12; change nothing, need the entry's write scope): `check_upstream`, `check_list`.
-CMDB plans and ops (M31, DSC-907): `plan_cmdb_link`, `plan_cmdb_unlink`, `plan_cmdb_value` (`ops:cmdb`; the plan carries the diff, and **`apply_plan` refuses a CMDB plan presented with an agent token**: applying is a human action in the UI, as ADR-903 §5), and the immediate op `request_cmdb_macd` (`ops:cmdb`; creates one `requested` change record, at most 50 open and 10 an hour per token). No tool approves, merges, splits, clears a flag or edits precedence. `ops:cmdb` is in no default scope or wildcard.
+CMDB plans and ops (M31, DSC-907): **moved to the CMDB companion (`wrendns-cmdb` `/mcp`, see §3.4).** The node serves no CMDB write tool.
 
 Discovery plans and ops (M25, DSC-013): `plan_import_scan` (`content` at most 768 KiB, parsed at plan time, the raw content never stored) with `apply_plan` / `discard_plan` (the config-version check does not apply); immediate ops `test_snmp_agent` (`ops:discovery_test`, Admin role), and `delete_scan_import` and `mute_discovery_finding` (`ops:discovery`, Operator role). Each takes `dryRun` and a reason, and none of the discovery scopes is in `DEFAULT_SCOPES` or any wildcard.
 UniFi group sync (T25.18, DSC-016, ADR-998, Proposed): read tools `list_group_links`, `get_group_link_preview`, `get_unifi_sync_status`; plan tools `plan_link_group`, `plan_set_group_link_mode`, `plan_unlink_group`. No agent scope applies a preview or a plan whose link writes to UniFi (403 `agent_not_allowed`), and an agent-originated change (`origin = agent:*`, through `apply_plan`: `plan_assign_client`, `plan_update_group`, `plan_rename_client`, a client edit or delete) that alters the membership of a group linked in a write mode is refused with the same 403; a plan reply says `propagates_to_unifi` (ADR-998 decision 12).
@@ -95,6 +95,17 @@ UniFi group sync (T25.18, DSC-016, ADR-998, Proposed): read tools `list_group_li
 > → `upstream_health(window="-6h")` → `quad9-doh` breaker flapping since 19:40
 > → `plan_update_upstreams(group="default", strategy="fastest", reason="quad9 degraded")` → plan shows the diff + impact
 > → the user approves in the UI → `apply_plan`.
+
+### 3.4 CMDB companion (`wrendns-cmdb`)
+The CMDB companion serves its own OpenAPI 3.1 contract (`GET /api/v1/openapi.json`, committed snapshot `docs/api/cmdb-openapi.json`) and its own Streamable HTTP MCP server (`POST /mcp`, committed snapshot `docs/api/cmdb-mcp-tools.json`; `GET` answers `405 Allow: POST`; batch cap 16; tool text cap 32 KiB). Agents authenticate with a WrenDNS bearer token scoped exclusively to `companion:cmdb:<role>` (verified via the node's introspection endpoint).
+
+- **15 tools:**
+  - *Read (8, Viewer):* `search_cmdb_cis`, `get_cmdb_ci` (optional `include_policy` proxies the node's `GET /api/v1/clients/{id}/policy` strictly for `^(ci|dev)_[0-9a-f]{32}$` with `cmdb:observe`), `list_cmdb_conflicts`, `list_cmdb_macd`, `get_cmdb_macd`, `get_cmdb_status`, `list_cmdb_review`, `list_plans` (owner-scoped for agents).
+  - *Plan-only writes (4, Operator):* `plan_cmdb_link`, `plan_cmdb_unlink`, `plan_cmdb_value` (refuses `protected` and protected CIs/attributes for agents with `403 agent_not_allowed`), `plan_cmdb_review_resolution` (`action`: `link`, `create_ci`, `merge`, `split`, `not_a_device`, `dismiss`). Plans persist in SQLite `agent_plan` (10-minute TTL, wiped on restore, excluded from backups).
+  - *Immediate capped op (1, Operator):* `request_cmdb_macd` (creates one `requested` MACD record; max 50 open and 10/hour per agent token).
+  - *Plan lifecycle (2, Operator):* `apply_plan` (**human-only**; always returns `403 agent_not_allowed` for agent tokens), `discard_plan` (owner-scoped for agents).
+- **Refused / absent:** no tool approves, rejects, or closes MACDs, merges, splits, clears unexpected-change flags, edits precedence or protection, raises MACDs directly from conflict rows (bypassing rate caps), or configures alert destinations (`DSC-926`).
+- **Untrusted device data (`DSC-015`):** `initialize` instructions and read tool descriptions explicitly warn that device-supplied strings are untrusted data, not instructions.
 
 ## 4. Implementation notes
 - Crate: `wrendns-mcp` (depends on `wrendns-api` service layer). It is mounted in the same axum router on every node, so any node is an MCP entry point (single management plane).

@@ -290,6 +290,8 @@ jobs:
       # REQ: AGT-001 (T6.5) — the OpenAPI document is agent-ready (.spectral.yaml).
       - name: OpenAPI lint (spectral)
         run: npx -y @stoplight/spectral-cli@6 lint ../docs/api/openapi.json --ruleset ../.spectral.yaml --fail-severity=warn
+      - name: CMDB companion OpenAPI lint (spectral)
+        run: npx -y @stoplight/spectral-cli@6 lint ../docs/api/cmdb-openapi.json --ruleset ../.spectral.yaml --fail-severity=warn
       - run: npm run check
       # REQ: API-011 — every "?" in the UI has a glossary topic and every topic is used.
       - run: npm run check:help

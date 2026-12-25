@@ -24,7 +24,10 @@ pub mod import;
 pub mod ingest;
 pub mod macd;
 pub mod matching;
+pub mod mcp;
 pub mod node_import;
+pub mod openapi;
+pub mod plans;
 pub mod pull;
 pub mod queries;
 pub mod rebuild;
@@ -43,6 +46,8 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
+#[cfg(test)]
+mod t31_16_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

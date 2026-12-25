@@ -18,6 +18,28 @@ use crate::matching::MatchingSettings;
 use crate::review::QUARANTINE_CAP;
 use crate::store::{Result, Tx};
 
+/// Maximum serialized JSON byte size for a single paginated list page (256 KiB, ADR-1005 §8).
+pub const MAX_PAGE_BYTES: usize = 256 * 1024;
+
+/// Slices `rows` from `cursor` taking at most `limit` items while serialized JSON stays within
+/// [`MAX_PAGE_BYTES`] (always returning at least one item when `cursor < rows.len()`).
+pub fn paginate_values(rows: &[Value], cursor: usize, limit: usize) -> (Vec<Value>, Option<usize>) {
+    let offset = cursor.min(rows.len());
+    let cap = limit.max(1);
+    let mut out = Vec::new();
+    let mut bytes = 2usize;
+    for row in rows.iter().skip(offset).take(cap) {
+        let sz = serde_json::to_string(row).map_or(0, |s| s.len()) + usize::from(!out.is_empty());
+        if !out.is_empty() && bytes + sz > MAX_PAGE_BYTES {
+            break;
+        }
+        bytes += sz;
+        out.push(row.clone());
+    }
+    let next_cursor = (offset + out.len() < rows.len()).then_some(offset + out.len());
+    (out, next_cursor)
+}
+
 struct CiRow {
     uid: String,
     category: String,
@@ -556,40 +578,45 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
 
     let total = rows.len();
     let offset = q.cursor.unwrap_or(0).min(total);
-    let limit = q.limit.unwrap_or(50).clamp(1, 200);
-    let end = (offset + limit).min(total);
-    let next_cursor = (end < total).then_some(end);
-    let items: Vec<Value> = rows[offset..end]
-        .iter()
-        .map(|r| {
-            json!({
-                "uid": r.uid,
-                "category": r.category,
-                "class": r.class,
-                "name": r.name,
-                "confirmed_name": r.confirmed_name,
-                "confirmed_class": r.confirmed_class,
-                "location": r.location,
-                "manufacturer": r.manufacturer,
-                "model": r.model,
-                "state": r.state,
-                "randomised": r.randomised,
-                "created": r.created,
-                "last_seen": (r.last_seen > 0).then_some(r.last_seen),
-                "source_count": r.source_count,
-                "sources": r.source_systems.iter().cloned().collect::<Vec<_>>(),
-                "quarantine_open": r.quarantine_open,
-                "review_open": r.review_open,
-                "held_count": r.held_count,
-                "protected": r.protected,
-                "conflict_count": r.conflict_count,
-                "fallback_count": r.fallback_count,
-                "macd_open": r.macd_open,
-                "unexpected_flags": r.unexpected_flags,
-                "aliases": r.aliases,
-            })
-        })
-        .collect();
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let mut items: Vec<Value> = Vec::new();
+    let mut bytes = 2usize;
+    for r in rows.iter().skip(offset).take(limit) {
+        let item = json!({
+            "uid": r.uid,
+            "category": r.category,
+            "class": r.class,
+            "name": r.name,
+            "confirmed_name": r.confirmed_name,
+            "confirmed_class": r.confirmed_class,
+            "location": r.location,
+            "manufacturer": r.manufacturer,
+            "model": r.model,
+            "state": r.state,
+            "randomised": r.randomised,
+            "created": r.created,
+            "last_seen": (r.last_seen > 0).then_some(r.last_seen),
+            "source_count": r.source_count,
+            "sources": r.source_systems.iter().cloned().collect::<Vec<_>>(),
+            "quarantine_open": r.quarantine_open,
+            "review_open": r.review_open,
+            "held_count": r.held_count,
+            "protected": r.protected,
+            "conflict_count": r.conflict_count,
+            "fallback_count": r.fallback_count,
+            "macd_open": r.macd_open,
+            "unexpected_flags": r.unexpected_flags,
+            "aliases": r.aliases,
+        });
+        let sz =
+            serde_json::to_string(&item).map_or(0, |s| s.len()) + usize::from(!items.is_empty());
+        if !items.is_empty() && bytes + sz > MAX_PAGE_BYTES {
+            break;
+        }
+        bytes += sz;
+        items.push(item);
+    }
+    let next_cursor = (offset + items.len() < total).then_some(offset + items.len());
 
     Ok(json!({
         "items": items,
@@ -999,6 +1026,11 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
         "macd": macd_rows,
         "history": history_rows,
         "unexpected_flags": unexpected_flags,
+        "policy": registry_device_id.as_ref().map(|dev_id| json!({
+            "registry_device_id": dev_id,
+            "node_path": format!("/api/v1/clients/{}/policy", crate::client::enc(dev_id)),
+            "href": format!("/api/v1/cis/{}/policy", crate::client::enc(&uid)),
+        })),
     })))
 }
 
@@ -1125,10 +1157,10 @@ pub fn list_review(
 
     let total = filtered.len();
     let offset = cursor.min(total);
-    let end = (offset + limit.clamp(1, 200)).min(total);
-    let next_cursor = (end < total).then_some(end);
+    let cap = limit.clamp(1, 500);
     let mut items = Vec::new();
-    for r in &filtered[offset..end] {
+    let mut bytes = 2usize;
+    for r in filtered.iter().skip(offset).take(cap) {
         let hide = viewer && r.reason == "wren_app_claim";
         let members: Vec<Value> = if r.kind == "address_group" {
             let mut st = tx.c.prepare_cached(
@@ -1159,7 +1191,7 @@ pub fn list_review(
         } else {
             0
         };
-        items.push(json!({
+        let item = json!({
             "id": r.id,
             "kind": r.kind,
             "reason": r.reason,
@@ -1178,8 +1210,16 @@ pub fn list_review(
             "resolution": r.resolution,
             "member_count": member_open,
             "members": members,
-        }));
+        });
+        let sz =
+            serde_json::to_string(&item).map_or(0, |s| s.len()) + usize::from(!items.is_empty());
+        if !items.is_empty() && bytes + sz > MAX_PAGE_BYTES {
+            break;
+        }
+        bytes += sz;
+        items.push(item);
     }
+    let next_cursor = (offset + items.len() < total).then_some(offset + items.len());
 
     Ok(json!({
         "items": items,
@@ -1193,8 +1233,13 @@ pub fn list_review(
     }))
 }
 
-/// Lists quarantine items.
-pub fn list_quarantine(tx: &Tx<'_>, state: Option<&str>, limit: usize) -> Result<Value> {
+/// Lists quarantine items with cursor pagination and the 256 KiB page cap.
+pub fn list_quarantine(
+    tx: &Tx<'_>,
+    state: Option<&str>,
+    limit: usize,
+    cursor: usize,
+) -> Result<Value> {
     let st_filter = state.unwrap_or("open");
     let total_open: i64 = tx.c.query_row(
         "SELECT COUNT(*) FROM quarantine WHERE state = 'open'",
@@ -1212,36 +1257,36 @@ pub fn list_quarantine(tx: &Tx<'_>, state: Option<&str>, limit: usize) -> Result
          FROM quarantine q
          LEFT JOIN ci c ON c.uid = q.uid
          WHERE (?1 = 'all' OR q.state = ?1)
-         ORDER BY (q.state = 'open') DESC, q.last_seen DESC, q.id DESC
-         LIMIT ?2",
+         ORDER BY (q.state = 'open') DESC, q.last_seen DESC, q.id DESC",
     )?;
-    let items: Vec<Value> = st
-        .query_map(
-            params![st_filter, i64::try_from(limit.clamp(1, 500)).unwrap_or(100)],
-            |r| {
-                Ok(json!({
-                    "id": r.get::<_, i64>(0)?,
-                    "uid": r.get::<_, String>(1)?,
-                    "ci_name": r.get::<_, Option<String>>(2)?,
-                    "ci_class": r.get::<_, Option<String>>(3)?,
-                    "source_system": r.get::<_, String>(4)?,
-                    "source_instance": r.get::<_, String>(5)?,
-                    "source_record_id": r.get::<_, String>(6)?,
-                    "conflict_kind": r.get::<_, String>(7)?,
-                    "existing_value": r.get::<_, String>(8)?,
-                    "incoming_value": r.get::<_, String>(9)?,
-                    "detail": r.get::<_, Option<String>>(10)?,
-                    "state": r.get::<_, String>(11)?,
-                    "first_seen": r.get::<_, i64>(12)?,
-                    "last_seen": r.get::<_, i64>(13)?,
-                    "resolved_at": r.get::<_, Option<i64>>(14)?,
-                    "resolved_by": r.get::<_, Option<String>>(15)?,
-                }))
-            },
-        )?
+    let all_items: Vec<Value> = st
+        .query_map(params![st_filter], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "uid": r.get::<_, String>(1)?,
+                "ci_name": r.get::<_, Option<String>>(2)?,
+                "ci_class": r.get::<_, Option<String>>(3)?,
+                "source_system": r.get::<_, String>(4)?,
+                "source_instance": r.get::<_, String>(5)?,
+                "source_record_id": r.get::<_, String>(6)?,
+                "conflict_kind": r.get::<_, String>(7)?,
+                "existing_value": r.get::<_, String>(8)?,
+                "incoming_value": r.get::<_, String>(9)?,
+                "detail": r.get::<_, Option<String>>(10)?,
+                "state": r.get::<_, String>(11)?,
+                "first_seen": r.get::<_, i64>(12)?,
+                "last_seen": r.get::<_, i64>(13)?,
+                "resolved_at": r.get::<_, Option<i64>>(14)?,
+                "resolved_by": r.get::<_, Option<String>>(15)?,
+            }))
+        })?
         .collect::<rusqlite::Result<_>>()?;
+    let total = all_items.len();
+    let (items, next_cursor) = paginate_values(&all_items, cursor, limit.clamp(1, 500));
     Ok(json!({
         "items": items,
+        "next_cursor": next_cursor,
+        "total": total,
         "total_open": total_open,
         "overflow": overflow,
         "cap": QUARANTINE_CAP,

@@ -77,6 +77,8 @@ pub(crate) struct Fake {
     /// REQ: API-906 (T31.20) — companion entries and enabled origins served by the fake backend.
     companions: Mutex<Vec<crate::companions_api::CompanionEntry>>,
     companion_origins: Mutex<Vec<String>>,
+    /// REQ: DSC-907 (T31.16) — registry ID -> device name map for `client_name_of_id`.
+    device_ids: Mutex<BTreeMap<String, String>>,
 }
 
 /// What the fake's primary did: the rollout `r1`, performed on `pi-a` for `pi-b`.
@@ -1084,6 +1086,9 @@ impl Backend for Fake {
         }))
         .unwrap();
         Ok(rx) // the sender drops here, so the stream ends after these two
+    }
+    fn client_name_of_id(&self, id: &str) -> Option<String> {
+        self.device_ids.lock().unwrap().get(id).cloned()
     }
     fn client_policy(&self, client: &str) -> Result<crate::policy_api::ClientPolicy, Problem> {
         if client != "tv" {

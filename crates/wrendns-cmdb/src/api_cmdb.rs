@@ -111,6 +111,11 @@ pub fn router() -> Router<App> {
             post(post_clear_flag),
         )
         .route("/api/v1/cis/{uid}/history", get(get_ci_history))
+        .route("/api/v1/cis/{uid}/policy", get(get_ci_policy))
+        .route("/api/v1/plans", get(get_plans).post(post_plan_create))
+        .route("/api/v1/plans/{id}", get(get_plan_one))
+        .route("/api/v1/plans/{id}/apply", post(post_plan_apply))
+        .route("/api/v1/plans/{id}/discard", post(post_plan_discard))
 }
 
 async fn blocking<T: Send + 'static>(
@@ -130,7 +135,7 @@ async fn signed_in_json<T: serde::de::DeserializeOwned>(
     app: &App,
     req: Request,
     need: Role,
-) -> Result<(Principal, HeaderMap, T, String), Problem> {
+) -> Result<(Principal, HeaderMap, axum::http::Uri, T, String), Problem> {
     let (parts, body) = req.into_parts();
     let who = signed_in(app, &parts.headers, need, true).await?;
     let bytes: Bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| {
@@ -143,7 +148,24 @@ async fn signed_in_json<T: serde::de::DeserializeOwned>(
     let hash = sha256_hex(&bytes);
     let parsed: T = serde_json::from_slice(&bytes)
         .map_err(|e| Problem::invalid(format!("invalid JSON body: {e}")))?;
-    Ok((who, parts.headers, parsed, hash))
+    Ok((who, parts.headers, parts.uri, parsed, hash))
+}
+
+fn query_dry_run(uri: &axum::http::Uri) -> bool {
+    uri.query().is_some_and(|q| {
+        q.split('&').any(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            matches!(k, "dryRun" | "dry_run") && matches!(v, "true" | "1")
+        })
+    })
+}
+
+fn header_reason(h: &HeaderMap) -> Option<String> {
+    h.get("x-reason")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -156,7 +178,15 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn is_human(who: &Principal) -> bool {
-    matches!(who.source, "wrendns" | "dev")
+    crate::plans::is_human(who)
+}
+
+fn require_human(who: &Principal, detail: &str, hint: &str) -> Result<(), Problem> {
+    if is_human(who) {
+        Ok(())
+    } else {
+        Err(Problem::agent_not_allowed(detail).hint(hint))
+    }
 }
 
 fn idem_key(h: &HeaderMap) -> Option<String> {
@@ -299,14 +329,24 @@ struct RecordLinkInput {
 }
 
 async fn post_link(State(app): State<App>, Path(uid): Path<String>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<RecordLinkInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    if !dry
+        && let Err(p) = require_human(
+            &who,
+            "agents cannot link records directly; create a plan instead",
+            "Use POST /api/v1/plans (action: \"link\") or MCP plan_cmdb_link.",
+        )
+    {
+        return p.into_response();
+    }
     let route = format!("POST /api/v1/cis/{uid}/link");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -315,8 +355,9 @@ async fn post_link(State(app): State<App>, Path(uid): Path<String>, req: Request
     }
     let db = app.db.clone();
     let actor = who.name.clone();
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
-        if input.dry_run {
+        if dry {
             return db.read(|tx| {
                 let target = identity::resolve(tx, &uid)?;
                 let exists: bool =
@@ -345,7 +386,7 @@ async fn post_link(State(app): State<App>, Path(uid): Path<String>, req: Request
             if !exists {
                 return Ok(Err((404u16, format!("no CI `{target}`"))));
             }
-            let why = input.reason.as_deref().unwrap_or("");
+            let why = reason.as_deref().unwrap_or("");
             identity::manual_link(
                 tx,
                 &target,
@@ -367,7 +408,7 @@ async fn post_link(State(app): State<App>, Path(uid): Path<String>, req: Request
     .await;
     match res {
         Ok(Ok(v)) => {
-            if !input.dry_run {
+            if !dry {
                 store_idem(
                     &app.db,
                     ikey.as_deref(),
@@ -386,14 +427,24 @@ async fn post_link(State(app): State<App>, Path(uid): Path<String>, req: Request
 }
 
 async fn post_unlink(State(app): State<App>, Path(uid): Path<String>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<RecordLinkInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    if !dry
+        && let Err(p) = require_human(
+            &who,
+            "agents cannot unlink records directly; create a plan instead",
+            "Use POST /api/v1/plans (action: \"unlink\") or MCP plan_cmdb_unlink.",
+        )
+    {
+        return p.into_response();
+    }
     let route = format!("POST /api/v1/cis/{uid}/unlink");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -402,8 +453,9 @@ async fn post_unlink(State(app): State<App>, Path(uid): Path<String>, req: Reque
     }
     let db = app.db.clone();
     let actor = who.name.clone();
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
-        if input.dry_run {
+        if dry {
             return db.read(|tx| {
                 let target = identity::resolve(tx, &uid)?;
                 Ok(json!({
@@ -418,7 +470,7 @@ async fn post_unlink(State(app): State<App>, Path(uid): Path<String>, req: Reque
         }
         db.write(|tx| {
             let target = identity::resolve(tx, &uid)?;
-            let why = input.reason.as_deref().unwrap_or("");
+            let why = reason.as_deref().unwrap_or("");
             identity::unlink(
                 tx,
                 &target,
@@ -435,7 +487,7 @@ async fn post_unlink(State(app): State<App>, Path(uid): Path<String>, req: Reque
     .await;
     match res {
         Ok(v) => {
-            if !input.dry_run {
+            if !dry {
                 store_idem(
                     &app.db,
                     ikey.as_deref(),
@@ -463,14 +515,22 @@ struct MergeInput {
 }
 
 async fn post_merge(State(app): State<App>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<MergeInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "merging CIs is human-only",
+        "Merge CIs from the CMDB UI or with a human session.",
+    ) {
+        return p.into_response();
+    }
+    let dry = input.dry_run || query_dry_run(&uri);
     let route = "POST /api/v1/cis/merge";
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -479,8 +539,9 @@ async fn post_merge(State(app): State<App>, req: Request) -> Response {
     }
     let db = app.db.clone();
     let actor = who.name.clone();
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
-        if input.dry_run {
+        if dry {
             return db.read(|tx| {
                 let a = identity::resolve(tx, &input.into)?;
                 let b = identity::resolve(tx, &input.from)?;
@@ -513,7 +574,7 @@ async fn post_merge(State(app): State<App>, req: Request) -> Response {
         }
         db.write(|tx| match identity::merge(tx, &input.into, &input.from, &actor, crate::now_ms())? {
             Ok(winner) => {
-                if let Some(why) = input.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(why) = reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     let detail = json!({ "from": input.from, "into": winner, "reason": why }).to_string();
                     tx.c.execute(
                         "UPDATE decision SET detail = ?2
@@ -534,7 +595,7 @@ async fn post_merge(State(app): State<App>, req: Request) -> Response {
     .await;
     match res {
         Ok(Ok(v)) => {
-            if !input.dry_run {
+            if !dry {
                 store_idem(
                     &app.db,
                     ikey.as_deref(),
@@ -562,14 +623,22 @@ struct SplitInput {
 }
 
 async fn post_split(State(app): State<App>, Path(uid): Path<String>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<SplitInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "splitting CIs is human-only",
+        "Split CIs from the CMDB UI or with a human session.",
+    ) {
+        return p.into_response();
+    }
+    let dry = input.dry_run || query_dry_run(&uri);
     let route = format!("POST /api/v1/cis/{uid}/split");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -578,13 +647,14 @@ async fn post_split(State(app): State<App>, Path(uid): Path<String>, req: Reques
     }
     let db = app.db.clone();
     let actor = who.name.clone();
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let records: Vec<(String, String, String)> = input
         .records
         .into_iter()
         .map(|m| (m.source_system, m.source_instance, m.source_record_id))
         .collect();
     let res = blocking(move || {
-        if input.dry_run {
+        if dry {
             return db.read(|tx| {
                 let orig = identity::resolve(tx, &uid)?;
                 if records.is_empty() {
@@ -602,7 +672,7 @@ async fn post_split(State(app): State<App>, Path(uid): Path<String>, req: Reques
             });
         }
         db.write(|tx| {
-            let why = input.reason.as_deref().unwrap_or("");
+            let why = reason.as_deref().unwrap_or("");
             match identity::split(tx, &uid, &records, &actor, why, crate::now_ms())? {
                 Ok(new_uid) => Ok(Ok(json!({
                     "dry_run": false,
@@ -616,7 +686,7 @@ async fn post_split(State(app): State<App>, Path(uid): Path<String>, req: Reques
     .await;
     match res {
         Ok(Ok(v)) => {
-            if !input.dry_run {
+            if !dry {
                 store_idem(
                     &app.db,
                     ikey.as_deref(),
@@ -645,16 +715,24 @@ async fn post_revert_alias(
     Path((uid, alias)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (who, _headers, input, _hash) =
+    let (who, headers, _uri, input, _hash) =
         match signed_in_json::<ReasonInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "reverting an alias is human-only",
+        "Revert aliases from the CMDB UI or with a human session.",
+    ) {
+        return p.into_response();
+    }
     let db = app.db.clone();
     let actor = who.name.clone();
+    let reason = input.reason.or_else(|| header_reason(&headers));
     match blocking(move || {
         db.write(|tx| {
-            let why = input.reason.as_deref().unwrap_or("");
+            let why = reason.as_deref().unwrap_or("");
             match identity::revert_alias(tx, &alias, &actor, why, crate::now_ms())? {
                 Ok(target) => Ok(Ok(json!({
                     "reverted": true,
@@ -687,11 +765,18 @@ struct ConfirmInput {
 
 #[allow(clippy::too_many_lines)]
 async fn post_confirm(State(app): State<App>, Path(uid): Path<String>, req: Request) -> Response {
-    let (who, _headers, input, _hash) =
+    let (who, headers, _uri, input, _hash) =
         match signed_in_json::<ConfirmInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "confirming a CI name/class is human-only",
+        "Confirm CIs from the CMDB UI or with a human session.",
+    ) {
+        return p.into_response();
+    }
     let clean = wrendns_observation::clean_text(&input.name, 64);
     if clean.is_empty() {
         return Problem::invalid("confirmed name must be non-empty (at most 64 bytes)")
@@ -712,7 +797,10 @@ async fn post_confirm(State(app): State<App>, Path(uid): Path<String>, req: Requ
     let actor = who.name.clone();
     let clean_db = clean.clone();
     let class_db = class.clone();
-    let why = input.reason.clone().unwrap_or_default();
+    let why = input
+        .reason
+        .or_else(|| header_reason(&headers))
+        .unwrap_or_default();
     let res = blocking(move || {
         db.write(|tx| {
             let target = identity::resolve(tx, &uid)?;
@@ -847,23 +935,29 @@ async fn post_resolve_review(
     Path(id): Path<i64>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, mut input, body_hash) =
         match signed_in_json::<ResolveReviewInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    input.dry_run = dry;
+    if input.reason.is_none() {
+        input.reason = header_reason(&headers);
+    }
     // Agents may read and propose (dry_run), never apply (design section 5.8).
-    if !input.dry_run && !is_human(&who) {
-        return Problem::new(
-            403,
-            Code::Forbidden,
+    if !dry
+        && let Err(p) = require_human(
+            &who,
             "agents may only propose review resolutions (set dry_run: true); a person must apply them",
+            "Use POST /api/v1/plans (action: \"review_resolution\") or MCP plan_cmdb_review_resolution.",
         )
-        .into_response();
+    {
+        return p.into_response();
     }
     let route = format!("POST /api/v1/review/{id}/resolve");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -872,7 +966,6 @@ async fn post_resolve_review(
     }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let dry = input.dry_run;
     match blocking(move || {
         if dry {
             db.read(|tx| review::resolve_review(tx, id, &input, &actor, crate::now_ms()))
@@ -907,6 +1000,8 @@ struct QuarantineQuery {
     state: Option<String>,
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    cursor: Option<usize>,
 }
 
 async fn get_quarantine(
@@ -919,7 +1014,14 @@ async fn get_quarantine(
     }
     let db = app.db.clone();
     match blocking(move || {
-        db.read(|tx| queries::list_quarantine(tx, q.state.as_deref(), q.limit.unwrap_or(100)))
+        db.read(|tx| {
+            queries::list_quarantine(
+                tx,
+                q.state.as_deref(),
+                q.limit.unwrap_or(100),
+                q.cursor.unwrap_or(0),
+            )
+        })
     })
     .await
     {
@@ -933,22 +1035,28 @@ async fn post_resolve_quarantine(
     Path(id): Path<i64>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, mut input, body_hash) =
         match signed_in_json::<ResolveQuarantineInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
-    if !input.dry_run && !is_human(&who) {
-        return Problem::new(
-            403,
-            Code::Forbidden,
+    let dry = input.dry_run || query_dry_run(&uri);
+    input.dry_run = dry;
+    if input.reason.is_none() {
+        input.reason = header_reason(&headers);
+    }
+    if !dry
+        && let Err(p) = require_human(
+            &who,
             "agents may only propose quarantine resolutions (set dry_run: true); a person must apply them",
+            "Resolve quarantine items from the CMDB UI or with a human session.",
         )
-        .into_response();
+    {
+        return p.into_response();
     }
     let route = format!("POST /api/v1/quarantine/{id}/resolve");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -957,7 +1065,6 @@ async fn post_resolve_quarantine(
     }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let dry = input.dry_run;
     match blocking(move || {
         if dry {
             db.read(|tx| review::resolve_quarantine(tx, id, &input, &actor, crate::now_ms()))
@@ -1008,11 +1115,18 @@ struct SourceConfigInput {
 }
 
 async fn put_source_config(State(app): State<App>, req: Request) -> Response {
-    let (who, _h, input, _hash) =
+    let (who, _h, _uri, input, _hash) =
         match signed_in_json::<SourceConfigInput>(&app, req, Role::Admin).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "source authority settings are human-only",
+        "Edit source settings from the CMDB UI or with an Admin session.",
+    ) {
+        return p.into_response();
+    }
     if input.source_system == "wren_app" {
         return Problem::invalid(
             "wren_app can never be raised to authoritative or identity-bearing serials",
@@ -1059,11 +1173,18 @@ struct LocationMapInput {
 }
 
 async fn put_location(State(app): State<App>, req: Request) -> Response {
-    let (_who, _h, input, _hash) =
+    let (who, _h, _uri, input, _hash) =
         match signed_in_json::<LocationMapInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "location crosswalk edits are human-only",
+        "Edit location mappings from the CMDB Sources page.",
+    ) {
+        return p.into_response();
+    }
     if !wrendns_observation::record::is_location_slug(&input.location) {
         return Problem::invalid("location must be a slug ([a-z0-9-], 1..=32)").into_response();
     }
@@ -1104,11 +1225,18 @@ struct LocationKeyInput {
 }
 
 async fn delete_location(State(app): State<App>, req: Request) -> Response {
-    let (_who, _h, input, _hash) =
+    let (who, _h, _uri, input, _hash) =
         match signed_in_json::<LocationKeyInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "location crosswalk edits are human-only",
+        "Edit location mappings from the CMDB Sources page.",
+    ) {
+        return p.into_response();
+    }
     let db = app.db.clone();
     match blocking(move || {
         db.write(|tx| {
@@ -1138,11 +1266,18 @@ async fn get_settings(State(app): State<App>, h: HeaderMap) -> Response {
 }
 
 async fn put_settings(State(app): State<App>, req: Request) -> Response {
-    let (_who, _h, input, _hash) =
+    let (who, _h, _uri, input, _hash) =
         match signed_in_json::<MatchingSettings>(&app, req, Role::Admin).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "matching settings are human-only",
+        "Change matching settings from the CMDB Settings page.",
+    ) {
+        return p.into_response();
+    }
     if let Err(e) = input.validate() {
         return Problem::invalid(e).into_response();
     }
@@ -1204,14 +1339,24 @@ struct PrecedencePutInput {
 }
 
 async fn put_precedence(State(app): State<App>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<PrecedencePutInput>(&app, req, Role::Admin).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    if !dry
+        && let Err(p) = require_human(
+            &who,
+            "changing source precedence is human-only",
+            "Preview with dryRun=true, then update precedence in the CMDB UI.",
+        )
+    {
+        return p.into_response();
+    }
     let route = "PUT /api/v1/precedence";
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1220,9 +1365,9 @@ async fn put_precedence(State(app): State<App>, req: Request) -> Response {
     }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let dry = input.dry_run;
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
-        let why = input.reason.as_deref().unwrap_or("");
+        let why = reason.as_deref().unwrap_or("");
         if dry {
             db.read(|tx| {
                 crate::resolve::replace_precedence(
@@ -1273,24 +1418,42 @@ async fn put_ci_attribute(
     Path((uid, name)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, mut input, body_hash) =
         match signed_in_json::<crate::resolve::AttrEditInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    input.dry_run = dry;
+    if !is_human(&who) && (name == "protected" || input.protected.is_some()) {
+        return Problem::agent_not_allowed("agents cannot change protected flags")
+            .hint("Ask an administrator to change CI protection in the CMDB UI.")
+            .into_response();
+    }
+    if !dry
+        && let Err(p) = require_human(
+            &who,
+            "agents cannot edit CI attributes directly; create a plan instead",
+            "Use POST /api/v1/plans (action: \"value\") or MCP plan_cmdb_value.",
+        )
+    {
+        return p.into_response();
+    }
     let route = format!("PUT /api/v1/cis/{uid}/attributes/{name}");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
             Err(p) => return p.into_response(),
         }
     }
+    if input.reason.is_none() {
+        input.reason = header_reason(&headers);
+    }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let is_admin = who.role == Role::Admin;
-    let dry = input.dry_run;
+    let is_admin = is_human(&who) && who.role == Role::Admin;
     let res = blocking(move || {
         if dry {
             db.read(|tx| {
@@ -1353,14 +1516,24 @@ async fn put_ci_override(
     Path(uid): Path<String>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<OverrideInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    if !dry
+        && let Err(p) = require_human(
+            &who,
+            "changing per-CI source overrides is human-only",
+            "Preview with dryRun=true, then update overrides in the CMDB UI.",
+        )
+    {
+        return p.into_response();
+    }
     let route = format!("PUT /api/v1/cis/{uid}/override");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1369,10 +1542,10 @@ async fn put_ci_override(
     }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let is_admin = who.role == Role::Admin;
-    let dry = input.dry_run;
+    let is_admin = is_human(&who) && who.role == Role::Admin;
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
-        let why = input.reason.as_deref().unwrap_or("");
+        let why = reason.as_deref().unwrap_or("");
         if dry {
             db.read(|tx| {
                 crate::resolve::put_ci_override(
@@ -1453,22 +1626,24 @@ async fn post_conflict_accept(
     Path((uid, attribute)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<ConflictAcceptInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
-    if !input.dry_run && !is_human(&who) {
-        return Problem::new(
-            403,
-            Code::Forbidden,
+    let dry = input.dry_run || query_dry_run(&uri);
+    if !dry
+        && let Err(p) = require_human(
+            &who,
             "agents may only propose conflict accepts (set dry_run: true); a person must apply them",
+            "Use POST /api/v1/plans (action: \"value\") or MCP plan_cmdb_value to propose a pinned value.",
         )
-        .into_response();
+    {
+        return p.into_response();
     }
     let route = format!("POST /api/v1/conflicts/{uid}/{attribute}/accept");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1477,10 +1652,10 @@ async fn post_conflict_accept(
     }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let is_admin = who.role == Role::Admin;
-    let dry = input.dry_run;
+    let is_admin = is_human(&who) && who.role == Role::Admin;
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
-        let why = input.reason.as_deref().unwrap_or("");
+        let why = reason.as_deref().unwrap_or("");
         if dry {
             db.read(|tx| {
                 crate::resolve::accept_conflict(
@@ -1551,17 +1726,27 @@ async fn post_conflict_keep(
     Path((uid, attribute)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<ConflictKeepInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    if !dry
+        && let Err(p) = require_human(
+            &who,
+            "muting a conflict is human-only",
+            "Preview with dryRun=true, then mute conflicts from the CMDB Conflicts page.",
+        )
+    {
+        return p.into_response();
+    }
     if input.expires_at.is_none() && input.expires_in_hours == Some(0) {
         return Problem::invalid("expires_in_hours must be at least 1").into_response();
     }
     let route = format!("POST /api/v1/conflicts/{uid}/{attribute}/keep");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1570,7 +1755,7 @@ async fn post_conflict_keep(
     }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let dry = input.dry_run;
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
         let now_ms = crate::now_ms();
         let expires_at = input.expires_at.or_else(|| {
@@ -1578,7 +1763,7 @@ async fn post_conflict_keep(
                 now_ms.saturating_add(i64::try_from(h).unwrap_or(87_600).saturating_mul(3_600_000))
             })
         });
-        let why = input.reason.as_deref().unwrap_or("");
+        let why = reason.as_deref().unwrap_or("");
         if dry {
             db.read(|tx| {
                 crate::resolve::keep_conflict(
@@ -1639,6 +1824,13 @@ async fn delete_conflict_keep(
         Ok(p) => p,
         Err(p) => return p.into_response(),
     };
+    if let Err(p) = require_human(
+        &who,
+        "unmuting a conflict is human-only",
+        "Unmute conflicts from the CMDB Conflicts page.",
+    ) {
+        return p.into_response();
+    }
     let db = app.db.clone();
     let actor = who.name.clone();
     match blocking(move || {
@@ -1670,14 +1862,24 @@ async fn post_conflict_macd(
     Path((uid, attribute)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json::<ConflictMacdInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    if !dry
+        && let Err(p) = require_human(
+            &who,
+            "raising a MACD from a conflict row is human-only; agents should use POST /api/v1/macd",
+            "Use POST /api/v1/macd or MCP request_cmdb_macd.",
+        )
+    {
+        return p.into_response();
+    }
     let route = format!("POST /api/v1/conflicts/{uid}/{attribute}/macd");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1686,9 +1888,9 @@ async fn post_conflict_macd(
     }
     let db = app.db.clone();
     let actor = who.name.clone();
-    let dry = input.dry_run;
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
-        let why = input.reason.as_deref().unwrap_or("");
+        let why = reason.as_deref().unwrap_or("");
         if dry {
             db.read(|tx| {
                 crate::resolve::raise_conflict_macd(
@@ -1754,7 +1956,7 @@ async fn signed_in_json_or_empty<T: serde::de::DeserializeOwned + Default>(
     app: &App,
     req: Request,
     need: Role,
-) -> Result<(Principal, HeaderMap, T, String), Problem> {
+) -> Result<(Principal, HeaderMap, axum::http::Uri, T, String), Problem> {
     let (parts, body) = req.into_parts();
     let who = signed_in(app, &parts.headers, need, true).await?;
     let bytes: Bytes = axum::body::to_bytes(body, MAX_BODY).await.map_err(|_| {
@@ -1771,7 +1973,7 @@ async fn signed_in_json_or_empty<T: serde::de::DeserializeOwned + Default>(
         serde_json::from_slice(&bytes)
             .map_err(|e| Problem::invalid(format!("invalid JSON body: {e}")))?
     };
-    Ok((who, parts.headers, parsed, hash))
+    Ok((who, parts.headers, parts.uri, parsed, hash))
 }
 
 async fn get_macd_list(
@@ -1802,14 +2004,19 @@ async fn get_macd_one(State(app): State<App>, h: HeaderMap, Path(id): Path<i64>)
 }
 
 async fn post_macd_create(State(app): State<App>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, mut input, body_hash) =
         match signed_in_json::<crate::macd::MacdRequestInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    let dry = input.dry_run || query_dry_run(&uri);
+    input.dry_run = dry;
+    if input.reason.is_none() {
+        input.reason = header_reason(&headers);
+    }
     let route = "POST /api/v1/macd";
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1817,7 +2024,6 @@ async fn post_macd_create(State(app): State<App>, req: Request) -> Response {
         }
     }
     let db = app.db.clone();
-    let dry = input.dry_run;
     let actor = who.name.clone();
     let res = blocking(move || {
         let now_ms = crate::now_ms();
@@ -1869,22 +2075,22 @@ async fn run_macd_action(
     action: crate::macd::Action,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json_or_empty::<MacdActionInput>(app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
-    if !is_human(&who) {
-        return Problem::new(
-            403,
-            Code::Forbidden,
-            "agent tokens cannot approve, reject, or close MACD records",
-        )
-        .into_response();
+    if let Err(p) = require_human(
+        &who,
+        "agent tokens cannot approve, reject, or close MACD records",
+        "Review and act on MACD records from the CMDB Changes page.",
+    ) {
+        return p.into_response();
     }
+    let dry = input.dry_run || query_dry_run(&uri);
     let route = format!("POST /api/v1/macd/{id}/{}", action.as_str());
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1892,9 +2098,11 @@ async fn run_macd_action(
         }
     }
     let db = app.db.clone();
-    let dry = input.dry_run;
     let actor = who.name.clone();
-    let note = input.comment.or(input.reason);
+    let note = input
+        .comment
+        .or(input.reason)
+        .or_else(|| header_reason(&headers));
     let res = blocking(move || {
         let now_ms = crate::now_ms();
         if dry {
@@ -1951,22 +2159,22 @@ struct BulkApproveInput {
 }
 
 async fn post_macd_bulk_approve(State(app): State<App>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json_or_empty::<BulkApproveInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
-    if !is_human(&who) {
-        return Problem::new(
-            403,
-            Code::Forbidden,
-            "agent tokens cannot approve MACD records",
-        )
-        .into_response();
+    if let Err(p) = require_human(
+        &who,
+        "agent tokens cannot approve MACD records",
+        "Review and approve MACD records from the CMDB Changes page.",
+    ) {
+        return p.into_response();
     }
+    let dry = input.dry_run || query_dry_run(&uri);
     let route = "POST /api/v1/macd/bulk-approve";
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -1974,8 +2182,8 @@ async fn post_macd_bulk_approve(State(app): State<App>, req: Request) -> Respons
         }
     }
     let db = app.db.clone();
-    let dry = input.dry_run;
     let actor = who.name.clone();
+    let comment = input.comment.or_else(|| header_reason(&headers));
     let res = blocking(move || {
         let now_ms = crate::now_ms();
         if dry {
@@ -1983,7 +2191,7 @@ async fn post_macd_bulk_approve(State(app): State<App>, req: Request) -> Respons
                 crate::macd::bulk_approve_adds(
                     tx,
                     input.ids.as_deref(),
-                    input.comment.as_deref(),
+                    comment.as_deref(),
                     &who,
                     true,
                     now_ms,
@@ -1994,7 +2202,7 @@ async fn post_macd_bulk_approve(State(app): State<App>, req: Request) -> Respons
                 crate::macd::bulk_approve_adds(
                     tx,
                     input.ids.as_deref(),
-                    input.comment.as_deref(),
+                    comment.as_deref(),
                     &who,
                     false,
                     now_ms,
@@ -2030,22 +2238,22 @@ async fn post_clear_flag(
     Path((uid, name)): Path<(String, String)>,
     req: Request,
 ) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, uri, input, body_hash) =
         match signed_in_json_or_empty::<ClearFlagInput>(&app, req, Role::Operator).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
-    if !is_human(&who) {
-        return Problem::new(
-            403,
-            Code::Forbidden,
-            "agent tokens cannot clear unexpected-change flags",
-        )
-        .into_response();
+    if let Err(p) = require_human(
+        &who,
+        "agent tokens cannot clear unexpected-change flags",
+        "Clear unexpected-change flags from the CMDB CI Detail page.",
+    ) {
+        return p.into_response();
     }
+    let dry = input.dry_run || query_dry_run(&uri);
     let route = format!("POST /api/v1/cis/{uid}/attributes/{name}/clear-flag");
     let ikey = idem_key(&headers);
-    if !input.dry_run {
+    if !dry {
         match check_idem(&app.db, ikey.as_deref(), &route, &who.name, &body_hash) {
             Ok(Some(r)) => return r,
             Ok(None) => {}
@@ -2053,8 +2261,8 @@ async fn post_clear_flag(
         }
     }
     let db = app.db.clone();
-    let dry = input.dry_run;
     let actor = who.name.clone();
+    let reason = input.reason.or_else(|| header_reason(&headers));
     let res = blocking(move || {
         let now_ms = crate::now_ms();
         if dry {
@@ -2064,7 +2272,7 @@ async fn post_clear_flag(
                     &uid,
                     &name,
                     input.source.as_deref(),
-                    input.reason.as_deref(),
+                    reason.as_deref(),
                     &who,
                     true,
                     now_ms,
@@ -2077,7 +2285,7 @@ async fn post_clear_flag(
                     &uid,
                     &name,
                     input.source.as_deref(),
-                    input.reason.as_deref(),
+                    reason.as_deref(),
                     &who,
                     false,
                     now_ms,
@@ -2110,6 +2318,8 @@ async fn post_clear_flag(
 struct HistoryQuery {
     #[serde(default)]
     limit: Option<usize>,
+    #[serde(default)]
+    cursor: Option<usize>,
 }
 
 async fn get_ci_history(
@@ -2122,7 +2332,8 @@ async fn get_ci_history(
         return p.into_response();
     }
     let db = app.db.clone();
-    let lim = q.limit.unwrap_or(100);
+    let lim = q.limit.unwrap_or(100).clamp(1, 500);
+    let cursor = q.cursor.unwrap_or(0);
     let target = uid.clone();
     match blocking(move || {
         db.read(|tx| {
@@ -2134,8 +2345,15 @@ async fn get_ci_history(
             if !exists {
                 return Ok(None);
             }
-            let items = crate::macd::list_ci_history(tx, &resolved, lim)?;
-            Ok(Some(json!({ "uid": resolved, "items": items })))
+            let all = crate::macd::list_ci_history(tx, &resolved, 500)?;
+            let total = all.len();
+            let (items, next_cursor) = queries::paginate_values(&all, cursor, lim);
+            Ok(Some(json!({
+                "uid": resolved,
+                "items": items,
+                "next_cursor": next_cursor,
+                "total": total,
+            })))
         })
     })
     .await
@@ -2158,11 +2376,18 @@ async fn get_macd_settings(State(app): State<App>, h: HeaderMap) -> Response {
 }
 
 async fn put_macd_settings(State(app): State<App>, req: Request) -> Response {
-    let (who, headers, input, body_hash) =
+    let (who, headers, _uri, input, body_hash) =
         match signed_in_json::<crate::macd::MacdSettings>(&app, req, Role::Admin).await {
             Ok(v) => v,
             Err(p) => return p.into_response(),
         };
+    if let Err(p) = require_human(
+        &who,
+        "MACD settings are human-only",
+        "Update MACD settings from the CMDB Changes page.",
+    ) {
+        return p.into_response();
+    }
     if let Err(e) = input.validate() {
         return Problem::invalid(e).into_response();
     }
@@ -2206,6 +2431,228 @@ async fn put_macd_settings(State(app): State<App>, req: Request) -> Response {
             );
             Json(s).into_response()
         }
+        Err(p) => p.into_response(),
+    }
+}
+
+// REQ: DSC-907 (T31.16; ADR-1187) - CI effective DNS policy proxy and plan-only agent write queue.
+
+fn is_registry_device_id(id: &str) -> bool {
+    let hex = id.strip_prefix("ci_").or_else(|| id.strip_prefix("dev_"));
+    hex.is_some_and(|h| {
+        h.len() == 32
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn problem_from_plan(e: crate::plans::PlanError) -> Problem {
+    e.into_problem()
+}
+
+async fn get_ci_policy(State(app): State<App>, h: HeaderMap, Path(uid): Path<String>) -> Response {
+    if let Err(p) = signed_in(&app, &h, Role::Viewer, false).await {
+        return p.into_response();
+    }
+    let db = app.db.clone();
+    let target = uid.clone();
+    let lookup = blocking(move || {
+        db.read(|tx| {
+            let resolved = identity::resolve(tx, &target)?;
+            let exists: bool =
+                tx.c.query_row("SELECT 1 FROM ci WHERE uid = ?1", [&resolved], |_| Ok(true))
+                    .optional()?
+                    .unwrap_or(false);
+            if !exists {
+                return Ok(None);
+            }
+            let reg_id: Option<String> =
+                tx.c.query_row(
+                    "SELECT source_record_id FROM xwalk
+                     WHERE uid = ?1 AND source_system = 'wrendns_registry'
+                       AND state IN ('active', 'gone')
+                     ORDER BY source_record_id ASC LIMIT 1",
+                    [&resolved],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(Some((resolved, reg_id)))
+        })
+    })
+    .await;
+    let (resolved, reg_id) = match lookup {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Problem::not_found(format!("no configuration item `{uid}`")).into_response();
+        }
+        Err(p) => return p.into_response(),
+    };
+    let Some(dev_id) = reg_id else {
+        return Problem::not_found(format!("CI `{resolved}` is not joined to a WrenDNS client"))
+            .hint("Link a wrendns_registry record to view this device's effective DNS policy.")
+            .into_response();
+    };
+    if !is_registry_device_id(&dev_id) {
+        return Problem::invalid("the linked registry ID is not a valid client ID").into_response();
+    }
+    let Some(feed) = &app.feed else {
+        return Problem::new(
+            503,
+            Code::Unavailable,
+            "the CMDB companion is not connected to a WrenDNS node feed",
+        )
+        .into_response();
+    };
+    let path = format!("/api/v1/clients/{}/policy", crate::client::enc(&dev_id));
+    match feed.get_raw(&path).await {
+        Ok((st, body)) if st.is_success() => match serde_json::from_slice::<Value>(&body) {
+            Ok(mut v) => {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert("uid".into(), json!(resolved));
+                    obj.insert("registry_device_id".into(), json!(dev_id));
+                }
+                Json(v).into_response()
+            }
+            Err(_) => Problem::new(
+                502,
+                Code::Unavailable,
+                "the WrenDNS node returned invalid JSON for client policy",
+            )
+            .into_response(),
+        },
+        Ok((st, body)) => {
+            let status = st.as_u16();
+            let detail = serde_json::from_slice::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("detail").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| format!("the WrenDNS node returned HTTP {status}"));
+            let code = match status {
+                401 => Code::Unauthorized,
+                403 => Code::Forbidden,
+                404 => Code::NotFound,
+                _ => Code::Unavailable,
+            };
+            let out_status = if matches!(status, 403 | 404) {
+                status
+            } else {
+                502
+            };
+            Problem::new(out_status, code, detail).into_response()
+        }
+        Err(e) => Problem::new(
+            502,
+            Code::Unavailable,
+            format!("could not read effective DNS policy from the WrenDNS node: {e}"),
+        )
+        .into_response(),
+    }
+}
+
+async fn get_plans(
+    State(app): State<App>,
+    h: HeaderMap,
+    Query(q): Query<crate::plans::PlanFilter>,
+) -> Response {
+    let who = match signed_in(&app, &h, Role::Viewer, false).await {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let db = app.db.clone();
+    match blocking(move || db.read(|tx| crate::plans::list_plans(tx, &q, &who, crate::now_ms())))
+        .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn post_plan_create(State(app): State<App>, req: Request) -> Response {
+    let (who, headers, _uri, input, _hash) =
+        match signed_in_json::<crate::plans::CreatePlanInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    let mut input = input;
+    if input.reason.trim().is_empty()
+        && let Some(r) = header_reason(&headers)
+    {
+        input.reason = r;
+    }
+    let db = app.db.clone();
+    match blocking(move || {
+        db.write(|tx| crate::plans::create_plan(tx, &input, &who, None, crate::now_ms()))
+    })
+    .await
+    {
+        Ok(Ok(v)) => (StatusCode::CREATED, Json(v)).into_response(),
+        Ok(Err(e)) => problem_from_plan(e).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn get_plan_one(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    let who = match signed_in(&app, &h, Role::Viewer, false).await {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let db = app.db.clone();
+    let target = id.clone();
+    match blocking(move || db.read(|tx| crate::plans::get_plan(tx, &target, &who, crate::now_ms())))
+        .await
+    {
+        Ok(Some(v)) => Json(v).into_response(),
+        Ok(None) => Problem::not_found(format!("no plan `{id}`")).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PlanApplyInput {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+async fn post_plan_apply(State(app): State<App>, Path(id): Path<String>, req: Request) -> Response {
+    let (who, _headers, uri, input, _hash) =
+        match signed_in_json_or_empty::<PlanApplyInput>(&app, req, Role::Operator).await {
+            Ok(v) => v,
+            Err(p) => return p.into_response(),
+        };
+    let dry = input.dry_run || query_dry_run(&uri);
+    let db = app.db.clone();
+    let res = blocking(move || {
+        let now_ms = crate::now_ms();
+        if dry {
+            db.read(|tx| crate::plans::apply_plan(tx, &id, &who, true, now_ms))
+        } else {
+            db.write(|tx| crate::plans::apply_plan(tx, &id, &who, false, now_ms))
+        }
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => problem_from_plan(e).into_response(),
+        Err(p) => p.into_response(),
+    }
+}
+
+async fn post_plan_discard(
+    State(app): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let who = match signed_in(&app, &h, Role::Operator, true).await {
+        Ok(p) => p,
+        Err(p) => return p.into_response(),
+    };
+    let db = app.db.clone();
+    match blocking(move || {
+        db.write(|tx| crate::plans::discard_plan(tx, &id, &who, crate::now_ms()))
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => problem_from_plan(e).into_response(),
         Err(p) => p.into_response(),
     }
 }

@@ -1360,3 +1360,84 @@ async fn dsc_918_the_companion_409_on_cmdb_settings_follows_the_role_check() {
         }
     }
 }
+
+// REQ: DSC-907 (T31.16; ADR-1187) - only companion `cmdb` holding `cmdb:observe` may GET
+// `/api/v1/clients/{id}/policy`, and strictly for canonical registry IDs (`^(ci|dev)_[0-9a-f]{32}$`).
+#[tokio::test]
+async fn dsc_907_cmdb_companion_reads_client_policy_for_registry_id_only() {
+    let (app, fake) = app();
+    *fake.companions.lock().unwrap() = vec![
+        sample_entry("cmdb", "viewer", true),
+        sample_entry("xdr", "viewer", true),
+    ];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let bearer = |method: &str, path: &str, tok: &str| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let scopes = ["companion:self".into(), "cmdb:observe".into()];
+    let cmdb_tok = app
+        .auth
+        .issue_companion_token("cmdb", &scopes, now)
+        .unwrap();
+    let xdr_tok = app.auth.issue_companion_token("xdr", &scopes, now).unwrap();
+
+    let dev_id = "dev_0123456789abcdef0123456789abcdef";
+    let ci_id = "ci_fedcba9876543210fedcba9876543210";
+    {
+        let mut ids = fake.device_ids.lock().unwrap();
+        ids.insert(dev_id.into(), "tv".into());
+        ids.insert(ci_id.into(), "tv".into());
+    }
+
+    for valid in [dev_id, ci_id] {
+        let path = format!("/api/v1/clients/{valid}/policy");
+        let (s_adm, _, v_adm) =
+            send(&app, app.signed_in("GET", &path, serde_json::Value::Null)).await;
+        assert_eq!(s_adm, StatusCode::OK, "admin {path}: {v_adm}");
+        let (s_ok, _, v_ok) = send(&app, bearer("GET", &path, &cmdb_tok)).await;
+        assert_eq!(s_ok, StatusCode::OK, "cmdb {path}: {v_ok}");
+        assert_eq!(v_ok, v_adm, "companion policy must match admin answer");
+    }
+
+    // Refused: non-registry IDs, uppercase hex, wrong length, and non-policy client routes.
+    for bad_path in [
+        "/api/v1/clients/192.0.2.10/policy",
+        "/api/v1/clients/laptop.example.test/policy",
+        "/api/v1/clients/dev_0123456789ABCDEF0123456789abcdef/policy",
+        "/api/v1/clients/dev_0123/policy",
+        "/api/v1/clients/other_0123456789abcdef0123456789abcdef/policy",
+        "/api/v1/clients",
+    ] {
+        let (s, _, v) = send(&app, bearer("GET", bad_path, &cmdb_tok)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{bad_path}: {v}");
+        assert_eq!(v["code"], "companion_token_refused", "{bad_path}: {v}");
+    }
+
+    // Refused: another companion even with cmdb:observe, and non-GET methods.
+    let valid_path = format!("/api/v1/clients/{dev_id}/policy");
+    let (s, _, v) = send(&app, bearer("GET", &valid_path, &xdr_tok)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "xdr: {v}");
+    assert_eq!(v["code"], "companion_token_refused", "xdr: {v}");
+    for method in ["POST", "PUT", "DELETE"] {
+        let (s, _, v) = send(&app, bearer(method, &valid_path, &cmdb_tok)).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method}: {v}");
+        assert_eq!(v["code"], "companion_token_refused", "{method}: {v}");
+    }
+
+    // Refused: cmdb without cmdb:observe (issued last so it does not replace cmdb_tok earlier).
+    let no_scope = app
+        .auth
+        .issue_companion_token("cmdb", &["companion:self".into()], now)
+        .unwrap();
+    let (s, _, v) = send(&app, bearer("GET", &valid_path, &no_scope)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "no_scope: {v}");
+    assert_eq!(v["code"], "companion_token_refused", "no_scope: {v}");
+}
