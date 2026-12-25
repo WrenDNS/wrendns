@@ -1061,6 +1061,10 @@ pub fn route_permission(method: &Method, path: &str) -> RoutePerm {
             _ if p.starts_with("/api/v1/clients/") && p.ends_with("/policy") => {
                 RoutePerm::Exact(ObjectKind::Clients, Verb::Read)
             }
+            // REQ: CLD-923 (T36.8a) - a device's keys, without their values; changes are an admin's.
+            _ if p.starts_with("/api/v1/clients/") && p.ends_with("/keys") => {
+                RoutePerm::Exact(ObjectKind::Clients, Verb::Read)
+            }
             _ if single_seg("/api/v1/clients/") => {
                 RoutePerm::Exact(ObjectKind::Clients, Verb::Read)
             }

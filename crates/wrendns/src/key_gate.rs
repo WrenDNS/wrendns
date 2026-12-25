@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use wrendns_net::{RequestMeta, Transport};
+use wrendns_net::{ClientId, RequestMeta, Transport};
 use wrendns_policy::ClientTable;
 
 /// Refusals one address may cost per window before it is answered no more (an IPv6 /64 counts as
@@ -77,11 +77,56 @@ pub(crate) fn key_shape(id: &str) -> bool {
     (26..=63).contains(&id.len()) && id.bytes().all(|c| matches!(c, b'a'..=b'z' | b'2'..=b'7'))
 }
 
+/// REQ: CLD-923, FLT-006 (T36.8a, ADR-1177) — the ID a query goes by: that of the device key it
+/// presents, else the client ID as it came. A DoT label counts on DoT and DoQ alone, because it is
+/// sent in clear: in a DoH path it is an unknown key. A DoH path is hashed only on a gated or
+/// relayed stream, and only when a DoH key exists. Plain DNS has no client ID and stops at the
+/// first line.
+#[inline]
+pub(crate) fn presented(meta: &RequestMeta, clients: &ClientTable) -> Option<ClientId> {
+    // Without device keys nothing is looked at: the ID stays as it came.
+    if meta.client_id.is_none() || !clients.has_device_keys() {
+        return meta.client_id;
+    }
+    recognise(meta, clients)
+}
+
+/// [`presented`] when there is an ID and there are device keys. Out of line: plain DNS never gets
+/// here.
+#[inline(never)]
+fn recognise(meta: &RequestMeta, clients: &ClientTable) -> Option<ClientId> {
+    let id = meta.client_id?;
+    let key = id.as_str();
+    let found = if !wrendns_config::device_key::is_key(key) {
+        None
+    } else if matches!(meta.transport, Transport::Dot | Transport::Doq) {
+        clients.key_of_label(key, wrendns_verdict::unix_now)
+    } else if meta.transport == Transport::Doh && meta.gated && clients.has_doh_keys() {
+        clients.key_of_doh(&doh_sha256(key), wrendns_verdict::unix_now)
+    } else {
+        None
+    };
+    Some(found.map_or(id, |k| ClientId::of_key(&k)))
+}
+
+/// The SHA-256 a DoH key is kept as.
+pub(crate) fn doh_sha256(key: &str) -> [u8; 32] {
+    let d = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+    let mut out = [0; 32];
+    out.copy_from_slice(d.as_ref());
+    out
+}
+
 impl KeyGate {
-    /// Decides a gated query. Call only when `meta.gated`.
-    pub(crate) fn check(&self, meta: &RequestMeta, clients: &ClientTable) -> Verdict {
-        if let Some(id) = &meta.client_id
-            && key_shape(id.as_str())
+    /// Decides a gated query. Call only when `meta.gated`; `id` is what [`presented`] made of it.
+    pub(crate) fn check(
+        &self,
+        meta: &RequestMeta,
+        id: Option<&ClientId>,
+        clients: &ClientTable,
+    ) -> Verdict {
+        if let Some(id) = id
+            && (key_shape(id.as_str()) || id.as_str().starts_with("key:"))
             && clients.has_client_id(id.as_str())
         {
             return Verdict::Known;

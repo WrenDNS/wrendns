@@ -113,6 +113,9 @@ pub(crate) enum Write {
     /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
     /// here, never read: an older primary refuses the unknown write (the replica says 503).
     CmdbHint(wrendns_api::cmdb_hint_api::CmdbHintWrite),
+    /// REQ: CLD-923 (T36.8a) - a device key made, rotated or revoked on the primary. It names what to do
+    /// and holds no key. An older primary refuses the unknown write (the replica says 503).
+    DeviceKey(wrendns_api::device_keys_api::DeviceKeyOp),
 }
 
 /// REQ: API-014 (ADR-903 §4) — what forward logging shows of a write: everything but a
@@ -189,6 +192,7 @@ impl std::fmt::Debug for Write {
             Self::DnsProvider(a) => f.debug_tuple("DnsProvider").field(a).finish(),
             Self::DynamicDns(a) => f.debug_tuple("DynamicDns").field(a).finish(),
             // The hint's own fields are not logged.
+            Self::DeviceKey(a) => f.debug_tuple("DeviceKey").field(a).finish(),
             Self::CmdbHint(a) => f
                 .debug_struct("CmdbHint")
                 .field("id", &a.id)
@@ -454,6 +458,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
             };
         }
         Write::CmdbHint(w) => return apply_cmdb_hint(src, local, peer, via, w).await,
+        Write::DeviceKey(w) => return apply_device_key(src, local, peer, via, w).await,
     };
     match result {
         Ok(c) => {
@@ -642,6 +647,41 @@ async fn apply_cmdb_hint(
     }
     match r {
         Ok(c) => Answer::Ok(serde_json::to_value(c).unwrap_or_default()),
+        Err(p) => Answer::Err(p.into()),
+    }
+}
+
+/// REQ: CLD-923 (T36.8a) - a forwarded device-key call, checked again and run here (the primary), and
+/// audited with the caller and the entry node, by key ID.
+async fn apply_device_key(
+    src: &Sources,
+    local: &Shared,
+    peer: &str,
+    via: &str,
+    mut op: wrendns_api::device_keys_api::DeviceKeyOp,
+) -> Answer {
+    use wrendns_api::device_keys_api::{audit_detail, check};
+    if let Err(p) = check(&op) {
+        return Answer::Err(p.into());
+    }
+    op.by = wrendns_api::cmdb_hint_api::by_via(&op.by, via);
+    let (by, id, what) = (op.by.clone(), op.id.clone(), op.action.audit());
+    match local.device_key_op(op).await {
+        Ok(c) => {
+            if c.applied
+                && let Some(auth) = src.auth.get()
+            {
+                let actor = Actor {
+                    name: by,
+                    kind: "cluster",
+                    remote: Some(format!("node {peer}")),
+                    reason: None,
+                    relay: None,
+                };
+                auth.record(&actor, what, &id, &audit_detail(&c));
+            }
+            Answer::Ok(serde_json::to_value(c).unwrap_or_default())
+        }
         Err(p) => Answer::Err(p.into()),
     }
 }
@@ -1062,6 +1102,15 @@ pub(crate) async fn client(
             })?;
     }
     send(&cluster, primary, w.into()).await
+}
+
+/// REQ: CLD-923 (T36.8a) - forwards a device-key call to the primary.
+pub(crate) async fn device_key(
+    cluster: Arc<Cluster>,
+    primary: Option<String>,
+    op: wrendns_api::device_keys_api::DeviceKeyOp,
+) -> Result<wrendns_api::device_keys_api::DeviceKeyChange, Problem> {
+    send(&cluster, primary, Write::DeviceKey(op)).await
 }
 
 /// REQ: DSC-919 (T31.10a) - forwards a display hint (`cmdb_hint`) to the primary.
@@ -1648,6 +1697,55 @@ mod tests {
             panic!("a 257-byte writer was taken")
         };
         assert_eq!(Problem::from(p).code, Code::InvalidParameter);
+    }
+
+    /// REQ: CLD-923, API-014 (T36.8a) - a forwarded device-key call is checked again on the primary, whatever
+    /// the entry node let through, and audited there with the entry node and without the value.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cld_923_a_forwarded_key_call_is_checked_again() {
+        use wrendns_api::device_keys_api::{
+            DeviceKeyAction, DeviceKeyChange, DeviceKeyOp, DeviceKeyTransport,
+        };
+        let id = "dev_abababababababababababababababab";
+        let h = crate::credential_tests::harness(&format!(
+            "[[client]]\nname = \"phone\"\nmatch = [\"192.0.2.70\"]\nid = \"{id}\"\n"
+        ));
+        let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(&h.src),
+        });
+        let op = |role, agent| DeviceKeyOp {
+            id: id.into(),
+            action: DeviceKeyAction::Create {
+                transport: DeviceKeyTransport::Doh,
+            },
+            dry_run: false,
+            by: "alice".into(),
+            role,
+            agent,
+        };
+        for (role, agent, code) in [
+            (None, false, Code::Forbidden),
+            (Some(Role::Operator), false, Code::Forbidden),
+            (Some(Role::Admin), true, Code::AgentNotAllowed),
+        ] {
+            let w = Write::DeviceKey(op(role, agent));
+            let Answer::Err(p) = apply(&h.src, &local, "node-b", "pi", w).await else {
+                panic!("{role:?} {agent} was let through")
+            };
+            assert_eq!(Problem::from(p).code, code);
+        }
+        let w = Write::DeviceKey(op(Some(Role::Admin), false));
+        let Answer::Ok(v) = apply(&h.src, &local, "node-b", "pi", w).await else {
+            panic!("an admin's call was refused")
+        };
+        let c: DeviceKeyChange = serde_json::from_value(v).unwrap();
+        let value = c.value.unwrap();
+        let audit = format!(
+            "{:?}",
+            h.auth.state().audit_page(None, 50, None, None).unwrap()
+        );
+        assert!(audit.contains("device_key.create") && audit.contains("alice via pi"));
+        assert!(!audit.contains(&value));
     }
 
     /// REQ: API-004 (T36.3 AC 2; ADR-1049 point 6) — create vs update is enforced on the primary

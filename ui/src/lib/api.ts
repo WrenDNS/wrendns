@@ -909,4 +909,11 @@ export const api = {
     delCfg(`/${path}/${enc(name)}`, dryRun, undefined, ifMatch ? { 'if-match': ifMatch } : undefined),
   deleteRule: (id: string, ifMatch?: string) => delCfg(`/rules/${enc(id)}`, false, undefined, ifMatch ? { 'if-match': ifMatch } : undefined),
   deleteClient: (name: string) => delCfg<S['ClientChange']>(`/clients/${enc(name)}`),
+  // REQ: CLD-923 (T36.8a) — a device's keys; a value is only in the answer of the call that made it.
+  deviceKeys: (id: string) => call<S['DeviceKeys']>('GET', `/clients/${enc(id)}/keys`),
+  createDeviceKey: (id: string, transport: S['DeviceKeyTransport']) =>
+    call<S['DeviceKeyChange']>('POST', `/clients/${enc(id)}/keys`, { body: { transport } }),
+  rotateDeviceKey: (id: string, keyId: string, graceSecs: number) =>
+    call<S['DeviceKeyChange']>('POST', `/clients/${enc(id)}/keys/${enc(keyId)}/rotate`, { body: { graceSecs } }),
+  revokeDeviceKey: (id: string, keyId: string) => call<S['DeviceKeyChange']>('DELETE', `/clients/${enc(id)}/keys/${enc(keyId)}`),
 };

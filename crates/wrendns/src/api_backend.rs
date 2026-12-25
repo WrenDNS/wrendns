@@ -6711,6 +6711,29 @@ impl Backend for ApiBackend {
     // standalone node or the primary) as node-managed state and carried to the members with the
     // next version. Refused where a device write is (a replica, a GitOps authority, a pinned
     // cluster), and 404 for an ID no configured device holds.
+    fn device_keys(&self, id: &str) -> Result<wrendns_api::device_keys_api::DeviceKeys, Problem> {
+        crate::device_key_ops::keys(&self.src, id)
+    }
+
+    // REQ: CLD-923 (T36.8a) - checked again where the key is made. A pinned cluster takes it: keys
+    // are no part of a pinned version, and a lost phone must not wait for the pin to end.
+    fn device_key_op(
+        &self,
+        op: wrendns_api::device_keys_api::DeviceKeyOp,
+    ) -> BoxFuture<Result<wrendns_api::device_keys_api::DeviceKeyChange, Problem>> {
+        if let Err(p) = wrendns_api::device_keys_api::check(&op) {
+            return Box::pin(async move { Err(p) });
+        }
+        if let Some(p) = self.replica_read_only() {
+            return Box::pin(async move { Err(p) });
+        }
+        let (src, dry_run) = (Arc::clone(&self.src), op.dry_run);
+        detach_write(
+            dry_run,
+            Box::pin(async move { crate::device_key_ops::run(&src, op).await }),
+        )
+    }
+
     fn write_cmdb_hint(
         &self,
         w: wrendns_api::cmdb_hint_api::CmdbHintWrite,

@@ -189,6 +189,11 @@ pub struct Config {
     /// the TOML.
     #[serde(skip)]
     pub client_id_from_map: Vec<String>,
+    /// REQ: CLD-923 (T36.8a, ADR-1177) - the device keys in force, filled in by the merge that reads
+    /// them from the node-managed entries. Not part of the TOML, so no copy of the configuration
+    /// (a file, an API answer, a support package) carries one.
+    #[serde(skip)]
+    pub device_key: Vec<crate::device_key::DeviceKey>,
 }
 
 impl Default for Config {
@@ -246,6 +251,7 @@ impl Default for Config {
             file_set: Vec::new(),
             client_stored: Vec::new(),
             client_id_from_map: Vec::new(),
+            device_key: Vec::new(),
             cache: CacheConfig::default(),
             dnssec: DnssecConfig::default(),
             agents: AgentsConfig::default(),
