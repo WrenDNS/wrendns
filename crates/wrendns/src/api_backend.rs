@@ -6718,6 +6718,19 @@ impl Backend for ApiBackend {
         )
     }
 
+    // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
+    // refuses it.
+    fn device_link_write(
+        &self,
+        w: wrendns_api::device_link::ops::LinkWrite,
+    ) -> BoxFuture<Result<(), Problem>> {
+        let src = Arc::clone(&self.src);
+        detach_write(
+            false,
+            Box::pin(async move { crate::device_links::write(&src, w).await }),
+        )
+    }
+
     fn write_cmdb_hint(
         &self,
         w: wrendns_api::cmdb_hint_api::CmdbHintWrite,

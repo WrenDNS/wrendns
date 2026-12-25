@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! REQ: CLU-901 (T42.2; spec/12 §10) - three nodes over real mTLS streams: a write reaches the members
+//! while a configuration write is held, a member cut off stops saying 401, a write lost in a
+//! failover waits under Conflicts, and link writes pass a `GitOps` authority.
+
+#![allow(clippy::unwrap_used)] // test assertions
+#![allow(clippy::many_single_char_names)] // the nodes, by letter
+
+use tokio::net::TcpListener;
+use wrendns_api::auth::{Role, Settings};
+use wrendns_api::device_link::ops::{TokenOf, device_actor};
+use wrendns_api::device_link::rows::{Link, LinkState, LostKind, TokenHash};
+use wrendns_api::{ManagedKind, ManagedWrite, Shared};
+use wrendns_cluster::net::{dial, join, serve_on};
+use wrendns_cluster::node::{Identity, JoinRequest, NodeRecord, Role as NodeRole, TokenGrants};
+use wrendns_cluster::pki;
+
+use super::*;
+
+const DEVICE: &str = "dev_abababababababababababababababab";
+
+struct Node {
+    dir: Arc<tempfile::TempDir>,
+    url: String,
+    cluster: Arc<Cluster>,
+    src: Arc<Sources>,
+    auth: Arc<Auth>,
+    api: Shared,
+    /// Everything the node runs; taken when it goes down.
+    tasks: std::sync::Mutex<Option<tokio::runtime::Runtime>>,
+    _stop: watch::Sender<bool>,
+}
+
+impl Node {
+    fn id(&self) -> String {
+        self.cluster.identity.meta.node_id.clone()
+    }
+
+    fn accepts(&self, token: &str) -> bool {
+        self.auth.links().authenticate(token).is_ok()
+    }
+
+    /// What it says to `token`: the status, and the reason.
+    fn says(&self, token: &str) -> (u16, String) {
+        match self.auth.links().authenticate(token) {
+            Ok(_) => (200, String::new()),
+            Err(p) => (p.status, p.reason_of().unwrap_or_default().to_owned()),
+        }
+    }
+
+    /// A write as this node's API sends it.
+    async fn write(&self, op: LinkOp, caller: Caller) -> Result<(), Problem> {
+        self.api
+            .device_link_write(LinkWrite {
+                op,
+                caller,
+                remote: Some("192.0.2.7".into()),
+                node: self.cluster.identity.meta.site.clone(),
+            })
+            .await
+    }
+
+    /// Puts a link in the rows of this node, which takes the writes, as T42.4's exchange does.
+    fn link(&self, id: &str) -> String {
+        let (token, secret) = (crypto::random_id(), crypto::random_secret());
+        let row = Link {
+            device: DEVICE.into(),
+            label: "Sam's account".into(),
+            managed: false,
+            state: LinkState::Active,
+            created: 1,
+            created_by: "root".into(),
+            token: Some(TokenHash {
+                id: token.clone(),
+                hash: crypto::hex(&crypto::secret_hash(&secret)),
+            }),
+            install_conflict: false,
+            ended: None,
+            changed: Stamp::default(),
+        };
+        self.auth
+            .links()
+            .change(
+                self.auth.state(),
+                epoch(Some(&self.cluster)).unwrap(),
+                |r| {
+                    r.links.insert(id.into(), row);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        self.cluster.set_links_head(head(self.auth.links()));
+        format!("tt_{token}_{secret}")
+    }
+
+    /// Ends its streams and its tasks, as a node that lost power.
+    fn down(&self) {
+        if let Some(rt) = self.tasks.lock().unwrap().take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        self.down();
+    }
+}
+
+async fn until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) -> Duration {
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(secs) {
+        if ok() {
+            return start.elapsed();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("not in {secs} s: {what}");
+}
+
+/// Runs a node on what `dir` holds.
+fn run(dir: Arc<tempfile::TempDir>, listener: TcpListener, url: &str) -> Node {
+    let identity = Identity::load(dir.path()).unwrap().unwrap();
+    let cluster = Cluster::new(identity, "1.1.0");
+    let base = crate::http::tests::sources_in(dir.path());
+    let mut cfg = (**base.config.load()).clone();
+    cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    let src = Arc::new(Sources {
+        cluster: Some(Arc::clone(&cluster)),
+        config: arc_swap::ArcSwap::from_pointee(cfg.clone()),
+        file_config: arc_swap::ArcSwap::from_pointee(cfg),
+        ..base
+    });
+    crate::http::serve_peers(&src);
+    let state = Arc::new(State::open(&dir.path().join("state.db")).unwrap());
+    let auth = Arc::new(Auth::new(state, Settings::default()));
+    attach(&src, &auth);
+    let _ = src.auth.set(Arc::clone(&auth));
+    let local: Shared = Arc::new(crate::api_backend::ApiBackend {
+        src: Arc::clone(&src),
+    });
+    let api: Shared = Arc::new(crate::federated::Federated::new(
+        local,
+        Arc::clone(&cluster),
+        Arc::clone(&src.cmdb),
+    ));
+    let (stop, rx) = watch::channel(false);
+    let tasks = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    {
+        let _in = tasks.enter();
+        tokio::spawn(serve_on(Arc::clone(&cluster), listener, rx.clone()));
+        tokio::spawn(dial(Arc::clone(&cluster), rx.clone()));
+        spawn(Arc::clone(&src), rx);
+    }
+    Node {
+        dir,
+        url: url.to_owned(),
+        cluster,
+        src,
+        auth,
+        api,
+        tasks: std::sync::Mutex::new(Some(tasks)),
+        _stop: stop,
+    }
+}
+
+async fn listener() -> (TcpListener, String) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}", l.local_addr().unwrap());
+    (l, url)
+}
+
+/// A primary and two eligible members, linked, each knowing the others.
+async fn three() -> [Node; 3] {
+    let (l, url) = listener().await;
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    Identity::init(dir.path(), "links-test", vec![url.clone()], "pi-a").unwrap();
+    let a = run(dir, l, &url);
+    let mut nodes = vec![a];
+    for site in ["pi-b", "pi-c"] {
+        let (l, url) = listener().await;
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let key = pki::new_node_key().unwrap();
+        let grants = TokenGrants {
+            eligible: true,
+            witness: false,
+        };
+        let from = nodes[0].url.clone();
+        let token = nodes[0]
+            .cluster
+            .identity
+            .create_token_for(600, Some(vec![from]), grants)
+            .unwrap();
+        let req = JoinRequest {
+            witness: false,
+            ephemeral: false,
+            secret: token.secret.clone(),
+            csr_pem: key.csr_pem.clone(),
+            advertise: vec![url.clone()],
+            site: site.into(),
+            eligible: true,
+            version: "1.1.0".into(),
+            assertion_key: String::new(),
+        };
+        let resp = join(&token, &req).await.unwrap();
+        Identity::save_joined(
+            dir.path(),
+            &key.key_pem,
+            &resp,
+            site,
+            true,
+            vec![url.clone()],
+        )
+        .unwrap();
+        nodes.push(run(dir, l, &url));
+    }
+    // What the first manifest would carry (no configuration is published in these tests).
+    let registry: Vec<NodeRecord> = nodes[0].cluster.identity.registry();
+    assert_eq!(registry.len(), 3);
+    for n in &nodes[1..] {
+        n.cluster.identity.save_registry(&registry).unwrap();
+    }
+    let ids: Vec<String> = nodes.iter().map(Node::id).collect();
+    until("both members are linked to the primary", 20, || {
+        let p = nodes[0].cluster.reachable_peers();
+        ids[1..].iter().all(|i| p.contains(i))
+            && nodes[1..]
+                .iter()
+                .all(|n| n.cluster.reachable_primary().is_some())
+    })
+    .await;
+    nodes.try_into().map_err(|_| "three").unwrap()
+}
+
+fn admin() -> Caller {
+    Caller::Session {
+        name: "root".into(),
+        role: Role::Admin,
+    }
+}
+
+fn revoke(link: &str) -> LinkOp {
+    LinkOp::Revoke {
+        device: DEVICE.into(),
+        link: link.into(),
+    }
+}
+
+fn audit(n: &Node) -> String {
+    format!(
+        "{:?}",
+        n.auth.state().audit_page(None, 50, None, None).unwrap()
+    )
+}
+
+// REQ: CLU-901 (AC 1) - a new row, and the end of one, reach both members well inside 30 seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clu_901_link_rows_reach_members_within_30_seconds() {
+    let [a, b, c] = three().await;
+    assert!(
+        a.auth
+            .state()
+            .meta_get("device_links.rows")
+            .unwrap()
+            .is_none(),
+        "a cluster without a link writes nothing"
+    );
+    let token = a.link("l1");
+    until("both members take the token", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    // Current members: an unknown token is unknown.
+    let unknown = format!("tt_{}_{}", crypto::random_id(), crypto::random_secret());
+    until("both members are current", 20, || {
+        [&b, &c].iter().all(|n| n.says(&unknown).0 == 401)
+    })
+    .await;
+
+    // AC 5 and 6 of the audit rule: the write came in on a member.
+    b.write(revoke("l1"), admin()).await.unwrap();
+    until("the revoke ends the token on every node", 30, || {
+        [&a, &b, &c].iter().all(|n| n.says(&token).0 == 401)
+    })
+    .await;
+    let log = audit(&a);
+    assert!(
+        log.contains("device.link.revoke") && log.contains("pi-b") && log.contains("192.0.2.7"),
+        "{log}"
+    );
+    let secret = &token[20..];
+    assert!(!log.contains(secret));
+}
+
+// REQ: CLU-901 (AC 1; ADR-1123 point 5) - the same while an API configuration write is in flight: the
+// link rows never wait for its lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clu_901_link_rows_do_not_wait_for_a_configuration_write() {
+    let [a, b, c] = three().await;
+    let held = [
+        a.src.config_writes.lock().await,
+        b.src.config_writes.lock().await,
+        c.src.config_writes.lock().await,
+    ];
+    let token = a.link("l1");
+    until("both members take the token", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    b.write(revoke("l1"), admin()).await.unwrap();
+    until("the revoke arrives too", 30, || {
+        !b.accepts(&token) && !c.accepts(&token)
+    })
+    .await;
+    drop(held);
+}
+
+// REQ: CLU-901 (AC 5, AC 8) - a forwarded write made with a link token is checked against the primary's own
+// rows, and only an administrator may end another's link; every member has the primary's hourly
+// keys, also one that starts again from older rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clu_901_a_member_forwards_and_the_primary_decides() {
+    let [a, b, c] = three().await;
+    let _ = a.link("l1");
+    let token = a.link("l2");
+    until("the members have both links", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    let of = |n: &Node| TokenOf::from(&n.auth.links().authenticate(&token).unwrap());
+    let caller = Caller::Device {
+        name: device_actor(DEVICE, "l2"),
+    };
+    let mine = of(&b);
+    // The primary ended it, and this member still holds the row: its word does not count.
+    a.auth
+        .links()
+        .change(a.auth.state(), 1, |r| {
+            r.links
+                .get_mut("l2")
+                .unwrap()
+                .end(5, wrendns_api::device_link::rows::EndReason::Revoked);
+            Ok(())
+        })
+        .unwrap();
+    for op in [
+        LinkOp::Unlink {
+            token: mine.clone(),
+        },
+        LinkOp::Report { token: mine },
+    ] {
+        let p = b.write(op, caller.clone()).await.unwrap_err();
+        assert_eq!((p.status, p.reason_of()), (401, None));
+    }
+    let operator = Caller::Session {
+        name: "olive".into(),
+        role: Role::Operator,
+    };
+    for by in [caller, operator, Caller::Node] {
+        assert_eq!(b.write(revoke("l1"), by).await.unwrap_err().status, 403);
+    }
+    assert!(a.auth.links().held().unwrap().rows.links["l1"].live());
+
+    // The hourly keys: the same on every node, and again after one is rebuilt from older rows.
+    let keys = |n: &Node| n.auth.links().held().unwrap().rows.hour_keys.clone();
+    let older = c.auth.links().held().unwrap().text().to_owned();
+    until("the keys are made and shared", 30, || {
+        !keys(&a).is_empty() && keys(&a) == keys(&b) && keys(&a) == keys(&c)
+    })
+    .await;
+    let dir = Arc::clone(&c.dir);
+    c.down();
+    drop(c);
+    let st = State::open(&dir.path().join("state.db")).unwrap();
+    st.meta_set("device_links.rows", Some(&older)).unwrap();
+    drop(st);
+    let (l, url) = listener().await;
+    let c = run(dir, l, &url);
+    until("the rebuilt member has them again", 30, || {
+        keys(&c) == keys(&a) && !c.accepts(&token)
+    })
+    .await;
+}
+
+// REQ: CLU-901 (AC 6; ADR-1123 point 16) - under a GitOps authority a replica forwards a link write and the
+// primary applies it, while a configuration write is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clu_901_link_writes_pass_gitops() {
+    let [a, b, _c] = three().await;
+    for n in [&a, &b] {
+        n.cluster.identity.save_authority("gitops").unwrap();
+        n.cluster.set_config_source("gitops");
+    }
+    let token = a.link("l1");
+    until("the member takes the token", 30, || b.accepts(&token)).await;
+    let refused = b
+        .api
+        .write_managed(ManagedWrite {
+            kind: ManagedKind::Rule,
+            name: "r1".into(),
+            body: Some(serde_json::json!({ "pattern": "ads.example", "action": "block" })),
+            dry_run: false,
+            expect: None,
+            by: "root".into(),
+            simulate: None,
+            role: Some(Role::Admin),
+            role_name: None,
+            session: true,
+            agent: None,
+            origin: None,
+            node_view: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, wrendns_api::problem::Code::GitopsManaged);
+    b.write(revoke("l1"), admin()).await.unwrap();
+    assert!(!a.accepts(&token));
+}
+
+// REQ: CLU-901 (AC 2 to 5; spec/12 §5 rule 3) - the primary goes away: a member says 503 to a token it does
+// not know, still takes one it knows, and a write finds no primary. Another node is promoted; the
+// old primary comes back with a revoke and an exchange that nobody saw. Both wait under Conflicts
+// on every node, change nothing by themselves, and take effect when an administrator applies them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)] // one failover, start to end
+async fn clu_901_revoke_then_failover_is_an_orphaned_change() {
+    let [a, b, c] = three().await;
+    let token = a.link("l1");
+    let unknown = format!("tt_{}_{}", crypto::random_id(), crypto::random_secret());
+    until("the members are current", 30, || {
+        [&b, &c]
+            .iter()
+            .all(|n| n.accepts(&token) && n.says(&unknown).0 == 401)
+    })
+    .await;
+
+    // The primary loses its peers, and then ends one link and makes another.
+    a.down();
+    until("the streams are gone", 10, || {
+        b.cluster.reachable_primary().is_none() && c.cluster.reachable_primary().is_none()
+    })
+    .await;
+    a.auth
+        .links()
+        .change(a.auth.state(), 1, |r| ops::perform(r, &revoke("l1"), 50))
+        .unwrap();
+    let late = a.link("l2");
+    assert!(!a.accepts(&token));
+
+    let p = b.write(revoke("l1"), admin()).await.unwrap_err();
+    assert_eq!((p.status, p.reason_of()), (503, Some(NO_PRIMARY)));
+    let took = until("an unknown token gets 503", 20, || {
+        b.says(&unknown) == (503, "identities_stale".into())
+    })
+    .await;
+    assert!(took <= Duration::from_secs(16), "{took:?}");
+    assert!(b.accepts(&token), "a token it knows still counts");
+
+    // Failover: `b` leads in epoch 2.
+    b.cluster.set_role(NodeRole::Primary, 2).unwrap();
+    until("the other member follows the new primary", 40, || {
+        c.cluster.reachable_primary() == Some(b.id()) && c.says(&unknown).0 == 401
+    })
+    .await;
+    assert!(c.accepts(&token));
+
+    // The old primary comes back, and steps down when it hears of epoch 2.
+    let dir = Arc::clone(&a.dir);
+    let url = a.url.clone();
+    drop(a);
+    let addr = url.strip_prefix("https://").unwrap().to_owned();
+    let a = run(dir, TcpListener::bind(addr).await.unwrap(), &url);
+    let lost = |n: &Node| {
+        let held = n.auth.links().held().unwrap();
+        let mut l: Vec<_> = held
+            .rows
+            .lost
+            .iter()
+            .map(|l| (l.link.clone(), l.kind))
+            .collect();
+        l.sort();
+        l
+    };
+    let want = vec![
+        ("l1".to_owned(), LostKind::Ended),
+        ("l2".to_owned(), LostKind::Linked),
+    ];
+    until(
+        "both lost writes are under Conflicts everywhere",
+        60,
+        || [&a, &b, &c].iter().all(|n| lost(n) == want),
+    )
+    .await;
+    // Nothing was applied by itself.
+    for n in [&a, &b, &c] {
+        assert!(n.accepts(&token) && !n.accepts(&late));
+    }
+
+    for (link, kind) in want {
+        let op = LinkOp::Reapply {
+            device: DEVICE.into(),
+            link,
+            kind,
+        };
+        c.write(op, admin()).await.unwrap();
+    }
+    until("applied everywhere", 30, || {
+        [&a, &b, &c]
+            .iter()
+            .all(|n| !n.accepts(&token) && n.accepts(&late) && lost(n).is_empty())
+    })
+    .await;
+}
+
+// REQ: CLU-901, API-007 (T42.2) - the rows are in a backup, and in force on the node it is restored to.
+#[test]
+fn clu_901_the_rows_are_kept_in_backups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let conf = tmp.path().join("wrendns.toml");
+    let toml = format!("[node]\ndata_dir = \"{}\"\n", data.display());
+    std::fs::write(&conf, toml).unwrap();
+    let cfg = wrendns_config::Loader::new()
+        .file(&conf)
+        .load()
+        .unwrap()
+        .config;
+    let st = State::open(&data.join("state.db")).unwrap();
+    let links = LinkStore::load(&st);
+    let answers = wrendns_api::device_link::rows::DeviceAnswers {
+        shared_use: true,
+        child_use: false,
+    };
+    links
+        .change(&st, 0, |r| {
+            r.devices.insert(DEVICE.into(), answers);
+            Ok(())
+        })
+        .unwrap();
+    let out = tmp.path().join("b.ttbk");
+    crate::backup::create(&[conf], &cfg, false, &out).unwrap();
+    let new = tmp.path().join("new");
+    crate::backup::restore(&out, Some(&new), Some(&tmp.path().join("etc")), false).unwrap();
+    let st = State::open(&new.join("state.db")).unwrap();
+    let held = LinkStore::load(&st).held().unwrap();
+    assert_eq!(held.rows.devices.get(DEVICE), Some(&answers));
+    assert_eq!(held.version, links.held().unwrap().version);
+}

@@ -28,6 +28,7 @@ pub mod compare;
 pub mod config_api;
 pub mod device_backups_api;
 pub mod device_keys_api;
+pub mod device_link;
 pub mod dhcp_actions_api;
 pub mod dhcp_api;
 pub mod dhcp_config_api;
@@ -592,6 +593,16 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(async {
             Err(Problem::unavailable(
                 "device keys aren't available on this node",
+            ))
+        })
+    }
+    /// REQ: CLU-901, API-907 (T42.2, ADR-1123 point 4) - a write on device links: on this node when it
+    /// takes the writes, else on the primary (a replica forwards), also under a `GitOps` authority.
+    fn device_link_write(&self, w: device_link::ops::LinkWrite) -> BoxFuture<Result<(), Problem>> {
+        let _ = w;
+        Box::pin(async {
+            Err(Problem::unavailable(
+                "device links aren't available on this node",
             ))
         })
     }
