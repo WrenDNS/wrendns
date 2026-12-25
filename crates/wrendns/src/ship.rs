@@ -646,6 +646,7 @@ mod tests {
             ts_us: (now_s() / 3600) * 3_600_000_000 + i,
             client_ip: [1; 16],
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype: 1,
             qclass: 1,

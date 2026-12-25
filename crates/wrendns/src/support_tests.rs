@@ -434,6 +434,7 @@ fn ops_011_the_answer_address_is_redacted_like_the_client() {
         ts_us: ts,
         client_ip: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 168, 1, 9],
         client_ref: 0,
+        numbered: 0,
         group: 0,
         qtype: 1,
         qclass: 1,

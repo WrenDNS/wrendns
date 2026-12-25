@@ -26,6 +26,7 @@ fn ev(ts_us: u64, client: u8, status: Status, upstream: u16, t_total_us: u32) ->
         ts_us,
         client_ip: ip,
         client_ref: 0,
+        numbered: 0,
         group: 1,
         qtype: 1,
         qclass: 1,
