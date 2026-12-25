@@ -17,8 +17,8 @@ fn config(extra: &str) -> Config {
     l.env(Vec::<(String, String)>::new()).load().unwrap().config
 }
 
-fn ip(s: &str) -> Option<IpAddr> {
-    Some(s.parse().unwrap())
+fn ip(s: &str) -> IpAddr {
+    s.parse().unwrap()
 }
 
 // REQ: API-908 (AC 4) - a client ID in a DoH path makes the address it came from the device's for 15 minutes; one
@@ -26,7 +26,7 @@ fn ip(s: &str) -> Option<IpAddr> {
 #[test]
 fn api_908_doh_sightings() {
     let s = LinkSeen::new(&config(""));
-    let at = ip("203.0.113.9").unwrap();
+    let at = ip("203.0.113.9");
     s.note(T, 1, Some(at), (true, false), |_| None);
     assert!(!s.sighted(PHONE, at, T), "in a server name");
     s.note(T, 1, None, (true, true), |_| None);
@@ -35,10 +35,7 @@ fn api_908_doh_sightings() {
     assert!(s.sighted(PHONE, at, T + SIGHTING_SECS - 1));
     assert!(!s.sighted(PHONE, at, T + SIGHTING_SECS));
     assert!(!s.sighted(PC, at, T), "another device");
-    assert!(
-        !s.sighted(PHONE, ip("203.0.113.8").unwrap(), T),
-        "another address"
-    );
+    assert!(!s.sighted(PHONE, ip("203.0.113.8"), T), "another address");
     // Independent of the privacy level, which forgets the times of queries.
     assert!(s.asked_since(PHONE, T));
     s.reconfigure(&config("[telemetry.qlog]\nprivacy_level = 1\n"));
@@ -69,11 +66,11 @@ fn api_908_sightings_are_bounded() {
 fn api_908_only_own_queries_count_as_use() {
     let s = LinkSeen::new(&config(""));
     let mac = Some([2, 0, 0x5e, 0, 0x53, 1]);
-    s.note(T, 2, ip("198.51.100.4"), (false, false), |_| None);
+    s.note(T, 2, Some(ip("198.51.100.4")), (false, false), |_| None);
     assert!(!s.asked_since(PC, T));
-    s.note(T + 1, 2, ip("198.51.100.4"), (false, false), |_| mac);
+    s.note(T + 1, 2, Some(ip("198.51.100.4")), (false, false), |_| mac);
     assert!(s.asked_since(PC, T + 1));
-    s.note(T + 2, 2, ip("192.0.2.7"), (false, false), |_| None);
+    s.note(T + 2, 2, Some(ip("192.0.2.7")), (false, false), |_| None);
     assert!(s.asked_since(PC, T + 2));
     // The fixed mark goes: the address may be another computer's now, and nothing of before counts.
     let toml = config("");
@@ -81,7 +78,7 @@ fn api_908_only_own_queries_count_as_use() {
     unmarked.client[1].fixed.clear();
     s.reconfigure(&unmarked);
     assert!(!s.asked_since(PC, T));
-    s.note(T + 3, 2, ip("192.0.2.7"), (false, false), |_| None);
+    s.note(T + 3, 2, Some(ip("192.0.2.7")), (false, false), |_| None);
     assert!(!s.asked_since(PC, T));
 }
 
@@ -92,7 +89,7 @@ fn api_908_recent_query_steps() {
     let s = LinkSeen::new(&config(""));
     let told = |s: &LinkSeen, now| s.tell(PC, s.asked_since(PC, recent_from(now)), now);
     assert!(!told(&s, T + 10));
-    s.note(T + 20, 2, ip("192.0.2.7"), (false, false), |_| None);
+    s.note(T + 20, 2, Some(ip("192.0.2.7")), (false, false), |_| None);
     for t in [T + 21, T + STEP_SECS - 1] {
         assert!(!told(&s, t), "told no in this step");
     }
@@ -102,6 +99,6 @@ fn api_908_recent_query_steps() {
     assert!(!told(&s, T + 4 * STEP_SECS));
 
     let s = LinkSeen::new(&config(""));
-    s.note(T + 20, 2, ip("192.0.2.7"), (false, false), |_| None);
+    s.note(T + 20, 2, Some(ip("192.0.2.7")), (false, false), |_| None);
     assert!(told(&s, T + 30), "in the current step");
 }

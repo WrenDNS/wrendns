@@ -798,7 +798,7 @@ async fn api_908_settings_reach_the_computer() {
         let toml = shown.map_or(String::new(), |d| format!("display_name = \"{d}\"\n"));
         let l = wrendns_config::Loader::new().toml_str(
             "t.toml",
-            &format!("[[group]]\nname = \"secret-kids\"\n{toml}"),
+            format!("[[group]]\nname = \"secret-kids\"\n{toml}"),
         );
         l.env(Vec::<(String, String)>::new())
             .load()
