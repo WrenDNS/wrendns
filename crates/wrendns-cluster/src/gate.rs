@@ -177,6 +177,9 @@ pub enum Feature {
     /// REQ: DNS-908, CLU-010 (T40.7, ADR-1202) — the `[edns]` section and its settings kind, and
     /// `cookies` in a `recursive://` upstream's options: older members refuse both.
     EdnsOptions,
+    /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
+    /// condition: older members reject unknown `AlertWhen` variants.
+    CmdbCompanion,
 }
 
 impl Feature {
@@ -225,6 +228,7 @@ impl Feature {
         Self::LocalRoot,
         Self::CloudHomeAddresses,
         Self::EdnsOptions,
+        Self::CmdbCompanion,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -273,6 +277,7 @@ impl Feature {
             Self::LocalRoot => "local_root",
             Self::CloudHomeAddresses => "cloud_home_addresses",
             Self::EdnsOptions => "edns_options",
+            Self::CmdbCompanion => "cmdb_companion",
         }
     }
 
@@ -332,6 +337,7 @@ impl Feature {
             Self::LocalRoot => "the local copy of the root zone",
             Self::CloudHomeAddresses => "the home address of the DNS site",
             Self::EdnsOptions => "DNS cookies, padding and keepalive",
+            Self::CmdbCompanion => "the cmdb_companion alert rule condition",
         }
     }
 }
@@ -390,6 +396,7 @@ const ANNOUNCED: [Feature; 43] = [
     Feature::LocalRoot,
     Feature::CloudHomeAddresses,
     Feature::EdnsOptions,
+    Feature::CmdbCompanion,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -559,12 +566,36 @@ mod tests {
                 "dynamic_dns".to_owned(),
                 "local_root".to_owned(),
                 "cloud_home_addresses".to_owned(),
-                "edns_options".to_owned()
+                "edns_options".to_owned(),
+                "cmdb_companion".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
         assert!(knows(&own, Feature::DnsProviders));
+        assert!(knows(&own, Feature::CmdbCompanion));
         assert!(Feature::ALL.iter().all(|f| knows(&own, *f)));
+    }
+
+    // REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — a member without `cmdb_companion` blocks
+    // the feature check and is named with its version.
+    #[test]
+    fn clu_010_cmdb_companion_gate() {
+        let all = feats(&Feature::ALL);
+        let without: Vec<String> = all
+            .iter()
+            .filter(|f| f.as_str() != "cmdb_companion")
+            .cloned()
+            .collect();
+        let ms = [
+            ("pi-a", "1.2.0", all.as_slice()),
+            ("pi-b", "1.1.0", without.as_slice()),
+        ];
+        let r = check(ms, Feature::CmdbCompanion).unwrap_err();
+        assert_eq!(
+            r.to_string(),
+            "node pi-b runs version 1.1.0, which does not know the cmdb_companion alert rule condition; upgrade it first"
+        );
+        assert!(check([("pi-a", "1.2.0", all.as_slice())], Feature::CmdbCompanion).is_ok());
     }
 
     #[test]

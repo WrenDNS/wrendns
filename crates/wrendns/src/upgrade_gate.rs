@@ -490,6 +490,26 @@ pub(crate) fn enforce_network_alert_rules(
     enforce(cluster, Feature::NetworkAlertRules)
 }
 
+/// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — `Ok` unless `after` adds or modifies a
+/// `cmdb_companion` alert rule not identically present in `before` while a cluster member does not
+/// announce `cmdb_companion`.
+pub(crate) fn enforce_cmdb_companion(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .alerts
+        .rule
+        .iter()
+        .filter(|r| r.when == wrendns_config::AlertWhen::CmdbCompanion)
+        .any(|r| !before.alerts.rule.iter().any(|b| b == r));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::CmdbCompanion)
+}
+
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` with its home address, and companions. A node holds the set of
 /// them its configuration uses.
