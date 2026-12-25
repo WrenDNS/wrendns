@@ -134,6 +134,10 @@ pub enum LinkOp {
     Report { token: TokenOf },
     /// A member hands over writes that this primary never saw. No person did this.
     KeepLost { lost: Vec<Lost> },
+    /// The primary writes down where the members are reached.
+    Members {
+        members: std::collections::BTreeMap<String, super::api::Addresses>,
+    },
     /// The primary writes down what is over by itself, and ends the links of removed devices.
     Tidy { gone: Vec<String> },
 }
@@ -177,6 +181,7 @@ impl LinkWrite {
         match (&self.op, &self.caller) {
             (
                 LinkOp::KeepLost { .. }
+                | LinkOp::Members { .. }
                 | LinkOp::Expose { .. }
                 | LinkOp::ExposeCode { .. }
                 | LinkOp::Used { .. }
@@ -527,6 +532,10 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
         LinkOp::Report { .. } => Err(Problem::unavailable(
             "this node does not take device reports yet",
         )),
+        LinkOp::Members { members } => {
+            rows.members.clone_from(members);
+            Ok(Outcome::default())
+        }
         LinkOp::KeepLost { lost } => {
             // Only what is still a difference here.
             let lost = lost

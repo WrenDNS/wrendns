@@ -224,6 +224,9 @@ features! {
     /// REQ: DSC-917, CLU-010 (T36.10f, ADR-1231) - the `[[public_name]]` table and its forwarded actions: an
     /// older member refuses the unknown table and does not know the actions.
     PublicNames: "public_names", "published names";
+    /// REQ: API-908, CLU-010 (T42.5, ADR-1223) - `fixed` on `[[client]]`, `display_name` on `[[group]]` and
+    /// `resolvers` in `[clients]`: an older member refuses a configuration that has one of them.
+    DeviceLinkSettings: "device_link_settings", "the settings of device links";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
@@ -405,6 +408,7 @@ mod tests {
                 "shared_cookie_secret".to_owned(),
                 "cmdb_companion".to_owned(),
                 "public_names".to_owned(),
+                "device_link_settings".to_owned(),
             ]
         );
         assert!(knows(&own, Feature::Locations));
