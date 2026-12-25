@@ -530,6 +530,7 @@ mod tests {
                 vendor: Vec::new(),
             }],
             reservation: Vec::new(),
+            v6: wrendns_config::DhcpV6Config::default(),
         });
         let mut ifnames = HashMap::new();
         ifnames.insert(2u32, "eth0".to_owned());

@@ -54,7 +54,7 @@ pub use companion::{
 };
 pub use dhcp::{
     DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, DhcpSubOption,
-    DhcpVendorEntry, normalize_mac,
+    DhcpV6Config, DhcpVendorEntry, normalize_mac,
 };
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,

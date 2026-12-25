@@ -2198,7 +2198,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
     let cmdb = Arc::clone(&sources.cmdb);
     let _ = tokio::task::spawn_blocking(move || cmdb.stop()).await;
     // REQ: OPS-008 (T51.3 stage 2) — stop the DHCP thread cleanly before draining.
-    let _ = tokio::task::spawn_blocking(|| crate::dhcp::runtime::global().stop()).await;
+    let _ = tokio::task::spawn_blocking(|| {
+        crate::dhcp6::global().stop();
+        crate::dhcp::runtime::global().stop();
+    })
+    .await;
     // REQ: CLD-901 — drain and close the outbound cloud tunnel cleanly (no-op when unlinked).
     sources.cloud.stop().await;
     // REQ: CLU-009 — a resolver pod leaves the cluster now rather than showing as down until
@@ -2364,6 +2368,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_v6(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),
@@ -2846,6 +2851,19 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let rt = crate::dhcp::runtime::global();
     let generation = rt.next_generation();
     drop(tokio::task::spawn_blocking(move || {
+        // REQ: OPS-908 (T52.4) - the DHCPv6 listener follows the same roles and reload order.
+        let eligible = feeds
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.identity.meta.eligible && !c.identity.meta.witness);
+        crate::dhcp6::global().reconcile(
+            generation,
+            &cfg_clone,
+            &own,
+            eligible,
+            crate::dhcp6::listen_addr(),
+            crate::dhcp6::from_lan,
+        );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
 }

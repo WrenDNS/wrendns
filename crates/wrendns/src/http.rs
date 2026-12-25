@@ -1021,6 +1021,7 @@ pub(crate) fn render(src: &Sources) -> String {
     src.cmdb.feed().render_metrics(&mut w);
     // REQ: OPS-008, OPS-905 (T51.3 stage 2) — DHCP listen-only & safety wait gauges, when on.
     crate::dhcp::metrics::render(&mut w);
+    crate::dhcp6::render_metrics(&mut w);
     // REQ: API-906 (T31.20, §8.8) — per-companion health gauge, when configured.
     src.companions.render_metrics(&src.config.load(), &mut w);
     crate::simulate::render(&mut w);

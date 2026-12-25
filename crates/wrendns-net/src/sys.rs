@@ -159,6 +159,28 @@ pub(crate) fn interface_addrs() -> io::Result<Vec<crate::iface::RawAddr>> {
 /// Dumps the kernel neighbor table over rtnetlink (FLT-006). Parsing is safe code in
 /// `neigh`; this function only owns the socket.
 pub(crate) fn neighbor_dump() -> io::Result<Vec<crate::neigh::Neighbor>> {
+    let mut out = Vec::new();
+    netlink_dump(&crate::neigh::dump_request(1), |b| {
+        crate::neigh::parse(b, &mut out)
+    })?;
+    Ok(out)
+}
+
+/// The IPv6 state of every link, for the router's advertisement flags (REQ: OPS-908).
+pub(crate) fn router_flags_dump() -> io::Result<Vec<crate::ra_flags::LinkRouterFlags>> {
+    let mut out = Vec::new();
+    netlink_dump(&crate::ra_flags::dump_request(1), |b| {
+        crate::ra_flags::parse(b, &mut out)
+    })?;
+    Ok(out)
+}
+
+/// Sends one rtnetlink dump request and hands each datagram of the reply to `take` until it says
+/// that the dump is done.
+fn netlink_dump(
+    req: &[u8],
+    mut take: impl FnMut(&[u8]) -> io::Result<crate::neigh::Chunk>,
+) -> io::Result<()> {
     use std::os::fd::{FromRawFd, OwnedFd};
 
     // SAFETY: plain socket(2) call with constant arguments; the result is checked below.
@@ -195,7 +217,6 @@ pub(crate) fn neighbor_dump() -> io::Result<Vec<crate::neigh::Neighbor>> {
     // SAFETY: sockaddr_nl is plain old data; all-zero is a valid value (pid 0 = the kernel).
     let mut addr: libc::sockaddr_nl = unsafe { mem::zeroed() };
     addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    let req = crate::neigh::dump_request(1);
     // SAFETY: `req` and `addr` outlive the call; the lengths match the buffers.
     let sent = unsafe {
         libc::sendto(
@@ -210,7 +231,6 @@ pub(crate) fn neighbor_dump() -> io::Result<Vec<crate::neigh::Neighbor>> {
     if sent < 0 {
         return Err(io::Error::last_os_error());
     }
-    let mut out = Vec::new();
     let mut buf = vec![0u8; 32 * 1024];
     loop {
         // SAFETY: `buf` is a valid, writable buffer of the given length.
@@ -220,10 +240,10 @@ pub(crate) fn neighbor_dump() -> io::Result<Vec<crate::neigh::Neighbor>> {
         }
         let n = usize::try_from(n).map_err(io::Error::other)?;
         if n == 0 {
-            return Ok(out);
+            return Ok(());
         }
-        if crate::neigh::parse(&buf[..n], &mut out)? == crate::neigh::Chunk::Done {
-            return Ok(out);
+        if take(&buf[..n])? == crate::neigh::Chunk::Done {
+            return Ok(());
         }
     }
 }
