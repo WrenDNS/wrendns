@@ -48,7 +48,10 @@ use wrendns_net::{
 };
 use wrendns_telemetry::prom::PromWriter;
 use wrendns_tunnel::client::Tunnel;
-use wrendns_tunnel::cloud::{CLOUD_VIEW_V1, ClusterKey, ClusterKeyResult};
+use wrendns_tunnel::cloud::{
+    CLOUD_VIEW_V1, ClusterKey, ClusterKeyResult, DEVICE_KEYS_V1, DeviceKeyRegistered,
+    DeviceKeyResult, DeviceKeyRevoked,
+};
 use wrendns_tunnel::conn::{
     Binding, ClusterView, Config as TunnelConfig, HeartbeatState, HostResolver, IdentityEvent,
     Limits, PipeIo, RelayAcceptor, RelayGuard, RelayedStream, Timeouts,
@@ -64,11 +67,12 @@ use wrendns_tunnel::status::{Snapshot, State, health as tunnel_health, metric as
 use wrendns_tunnel::tls::cpu_has_aes;
 
 use super::binding::{
-    BindingFile, CloudState, ClusterKeyState, NameEntryResult, NamesCode, NamesResult, Removal,
-    RemovalAnswer, UnlinkMarker, UnlinkReason,
+    BindingFile, CloudState, ClusterKeyState, KeySetState, NameEntryResult, NamesCode, NamesResult,
+    Removal, RemovalAnswer, UnlinkMarker, UnlinkReason,
 };
 use super::cluster_key;
 use super::cluster_ops::{CertAcquireOutcome, CertRelayPurpose, CertRetryState};
+use super::device_key_sync;
 use super::identity::{
     CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, RenewalPhase, SystemClock,
 };
@@ -264,12 +268,31 @@ struct HookState {
     key_retry: Option<u64>,
     /// The tunnel (its number of reconnects) on which the key last went out.
     key_tunnel: Option<u64>,
+    /// REQ: CLD-923 (spec/14 §6.6) — the device keys as they were last told.
+    keys_told: Option<KeysTold>,
     key_members: BTreeSet<String>,
     last_lease_ok: bool,
     last_tunnel_reconnects: u64,
     saw_tunnel_up: bool,
     renewal: RenewalScheduler,
     slug_may_have_moved: Option<String>,
+}
+
+/// REQ: CLD-923 — a set of device keys on its way: the frames without their IDs, the IDs, and what
+/// is still open. A frame that is sent again has the same ID.
+#[derive(Debug)]
+struct KeysTold {
+    frames: device_key_sync::Frames,
+    set_id: [u8; 16],
+    revoked_id: [u8; 16],
+    /// Not answered with an answer that settles it.
+    set_open: bool,
+    revoked_open: bool,
+    at: u64,
+    tunnel: u64,
+    /// After `not_primary`, as [`HookState::key_retry`].
+    retry: Option<u64>,
+    members: BTreeSet<String>,
 }
 
 struct ActiveRuntime {
@@ -286,6 +309,9 @@ struct ActiveRuntime {
     cert_refused: Arc<CertRefusedCounts>,
     stop_tx: watch::Sender<bool>,
     hook_task: Mutex<Option<JoinHandle<()>>>,
+    /// REQ: CLD-923 — the configuration changed: a new or a revoked device key goes out at once, not
+    /// at the next look.
+    changed: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for ActiveRuntime {
@@ -773,7 +799,9 @@ impl CloudRuntime {
             pins_path: Some(identity.pins_path()),
             // `cloud-view-v1`: this build knows the signing key's frames of it (§4.6). The others
             // are ignored and counted until T36.16b and T36.16c.
-            features: vec![IDENTITY_V1.to_owned(), CLOUD_VIEW_V1.to_owned()],
+            features: [IDENTITY_V1, CLOUD_VIEW_V1, DEVICE_KEYS_V1]
+                .map(str::to_owned)
+                .to_vec(),
             has_aes: cpu_has_aes(),
             table,
             timeouts: opts.timeouts.unwrap_or_else(Timeouts::production),
@@ -822,6 +850,7 @@ impl CloudRuntime {
             cert_refused,
             stop_tx: local_stop_tx,
             hook_task: Mutex::new(None),
+            changed: tokio::sync::Notify::new(),
         });
 
         *self.active.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
@@ -866,6 +895,7 @@ impl CloudRuntime {
         active
             .tunnel
             .set_own_name(validate_node_name(&crate::http::node_name(cfg)));
+        active.changed.notify_one();
     }
 
     /// Stops the outbound tunnel and its background hook task cleanly (no-op when unlinked).
@@ -1831,6 +1861,10 @@ async fn run_identity_hooks(
                 let Some(ev) = maybe else { return };
                 handle_identity_event(&active, &sources, ev).await;
             }
+            () = active.changed.notified() => {
+                let snap = active.tunnel.status.snapshot();
+                send_device_keys(&active, &sources, &snap, false).await;
+            }
             _ = tick.tick() => {
                 periodic_hook_tick(&active, &sources).await;
             }
@@ -1849,6 +1883,7 @@ async fn handle_identity_event(
         IdentityEvent::MoveSlugResult(res) => on_move_slug_result(active, sources, res).await,
         IdentityEvent::NodeNamesResult(res) => on_node_names_result(active, sources, res).await,
         IdentityEvent::ClusterKeyResult(res) => on_cluster_key_result(active, sources, res).await,
+        IdentityEvent::DeviceKeyResult(res) => on_device_key_result(active, sources, res).await,
         IdentityEvent::CloudCert(cert) => on_cloud_cert(active, cert).await,
         IdentityEvent::RenewCertReceived {
             certificate_chain, ..
@@ -2209,10 +2244,7 @@ async fn on_cluster_key_result(
         if ours {
             let again =
                 res.result == cluster_key::KEY_REFUSED && res.reason == cluster_key::NOT_PRIMARY;
-            h.key_retry = again.then(|| {
-                h.key_retry
-                    .map_or(KEY_RETRY_MIN_SECS, |w| (w * 2).min(KEY_RESEND_SECS))
-            });
+            h.key_retry = again.then(|| next_wait(h.key_retry));
         }
         ours
     };
@@ -2314,6 +2346,171 @@ async fn send_cluster_key(
         h.key_members = members;
         h.key_tunnel = Some(tunnel);
     }
+}
+
+/// REQ: CLD-923 (spec/14 §6.6) — keeps the broker's answer about the device keys, for the panel, and
+/// decides whether they go out again.
+async fn on_device_key_result(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    res: DeviceKeyResult,
+) {
+    use device_key_sync::{RECORDED, STALE};
+    let of_the_set = {
+        let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(t) = h.keys_told.as_mut() else {
+            return;
+        };
+        let set = t.set_id.as_slice() == res.request_id;
+        if !set && t.revoked_id.as_slice() != res.request_id {
+            // The answer to a set that a newer one replaced.
+            return;
+        }
+        // A stale order is not cured by asking again: an admin has to look.
+        let open = res.result != RECORDED && res.result != STALE;
+        if set {
+            t.set_open = open;
+        } else {
+            t.revoked_open = open;
+        }
+        if res.reason == cluster_key::NOT_PRIMARY {
+            // Both frames are refused for the same cause: one step of the wait for the two.
+            if set || !t.set_open {
+                t.retry = Some(next_wait(t.retry));
+            }
+        } else {
+            t.retry = None;
+        }
+        set
+    };
+    // The set is what the panel tells of. A refused revocation is told by it as well: the set goes
+    // with the same sender and the same order.
+    let Some(cluster) = sources.cluster.as_ref().filter(|_| of_the_set) else {
+        return;
+    };
+    let ids = res.revoked_key_ids.iter().map(|i| hex_bytes(i)).collect();
+    let meta = CommitMeta {
+        actor: Actor::system("cloud"),
+        action: "cloud.device_keys_result",
+        detail: serde_json::json!({
+            "result": res.result, "reason": res.reason, "leftOut": res.revoked_key_ids.len(),
+        }),
+        allow_emergency: true,
+    };
+    let done = sync::commit_binding(sources, cluster, meta, move |cur| {
+        let Some((cur, keys)) = cur.and_then(|c| Some((c, c.device_keys.as_ref()?))) else {
+            return Ok(None);
+        };
+        let said = KeySetState {
+            reason: (!res.reason.is_empty()).then_some(res.reason),
+            revoked_in_cloud: if res.result == RECORDED {
+                ids
+            } else {
+                keys.revoked_in_cloud.clone()
+            },
+            result: Some(res.result),
+            held_generation: res.held_generation,
+            ..keys.clone()
+        };
+        Ok((said != *keys).then(|| CloudState {
+            device_keys: Some(said),
+            ..cur.clone()
+        }))
+    })
+    .await;
+    if let Err(why) = done {
+        warn!("cloud: the answer about the device keys was not kept: {why}");
+    }
+}
+
+/// The wait after another `not_primary`: 1 minute, doubling to 10.
+fn next_wait(last: Option<u64>) -> u64 {
+    last.map_or(KEY_RETRY_MIN_SECS, |w| (w * 2).min(KEY_RESEND_SECS))
+}
+
+/// REQ: CLD-923 (spec/14 §6.6, §4.6) — the primary tells the broker the device keys: the revoked ones
+/// and the whole set, at once when they change, on each new tunnel, and again while an answer is
+/// open (after `not_primary` as the cluster key, otherwise every 10 minutes). Only a broker that
+/// lists `device-keys-v1` gets them.
+async fn send_device_keys(
+    active: &Arc<ActiveRuntime>,
+    sources: &Arc<Sources>,
+    snap: &Snapshot,
+    became_ok: bool,
+) {
+    let listed = snap.broker_features.iter().any(|f| f == DEVICE_KEYS_V1);
+    if snap.state != State::Up || snap.lease_status != "ok" || !listed {
+        return;
+    }
+    let Some(cluster) = sources.cluster.clone() else {
+        return;
+    };
+    if sync::write_epoch(&cluster, true).is_err() {
+        return;
+    }
+    let now = active.clock.now_unix();
+    let frames = match device_key_sync::due(sources, &cluster, now).await {
+        Ok(Some(f)) => f,
+        Ok(None) => return,
+        Err(why) => {
+            tracing::debug!("cloud: the device keys were not told: {why}");
+            return;
+        }
+    };
+    let members: BTreeSet<String> = cluster.reachable_peers().into_iter().collect();
+    let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut told = match h.keys_told.take() {
+        Some(t) if t.frames == frames => t,
+        old => KeysTold {
+            set_id: random_16(),
+            revoked_id: random_16(),
+            set_open: true,
+            revoked_open: frames.revoked.is_some(),
+            at: 0,
+            tunnel: snap.reconnects,
+            // The members did not change with the keys: the wait goes on where it was.
+            retry: old.as_ref().and_then(|t| t.retry),
+            members: old.map(|t| t.members).unwrap_or_default(),
+            frames,
+        },
+    };
+    let new_tunnel = told.tunnel != snap.reconnects;
+    if new_tunnel {
+        told.set_open = true;
+        told.revoked_open = told.frames.revoked.is_some();
+    }
+    let joined = told.retry.is_some() && told.members != members;
+    if joined {
+        told.retry = None;
+    }
+    let first = told.at == 0;
+    let waited = now.saturating_sub(told.at) >= told.retry.unwrap_or(KEY_RESEND_SECS);
+    let open = told.set_open || told.revoked_open;
+    if open && (first || new_tunnel || joined || waited || became_ok) {
+        let mut out = Vec::new();
+        if let Some(r) = told.frames.revoked.clone().filter(|_| told.revoked_open) {
+            out.push(Body::DeviceKeyRevoked(DeviceKeyRevoked {
+                request_id: told.revoked_id.to_vec(),
+                ..r
+            }));
+        }
+        if told.set_open {
+            out.push(Body::DeviceKeyRegistered(DeviceKeyRegistered {
+                request_id: told.set_id.to_vec(),
+                ..told.frames.set.clone()
+            }));
+        }
+        let mut sent = true;
+        for body in out {
+            sent &= active.tunnel.send_identity(proto::frame(body)).is_ok();
+        }
+        if sent {
+            told.at = now;
+            told.tunnel = snap.reconnects;
+            told.members = members;
+        }
+    }
+    h.keys_told = Some(told);
 }
 
 async fn on_cloud_cert(active: &Arc<ActiveRuntime>, cert: CloudCert) {
@@ -2575,6 +2772,9 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
     if lease_ok && snap.broker_features.iter().any(|f| f == CLOUD_VIEW_V1) {
         send_cluster_key(active, sources, now, became_ok, snap.reconnects).await;
     }
+
+    // The device keys (`spec/14` §6.6).
+    send_device_keys(active, sources, &snap, became_ok).await;
 
     // 2. Primary `MemberRemoved` re-send scheduler (`spec/14` §9 rule 4):
     //    Re-sends `removal_held`, `removal_refused`, `store_unavailable`, unanswered, or unknown

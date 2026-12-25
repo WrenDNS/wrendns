@@ -674,6 +674,7 @@ async fn cld_902_three_node_cluster_key_query_countersign_enrolment_names_remova
         unlink: None,
         key_statements: Vec::new(),
         cluster_key: None,
+        device_keys: None,
     };
     let meta = CommitMeta {
         actor: Actor::system("test"),
@@ -692,6 +693,18 @@ async fn cld_902_three_node_cluster_key_query_countersign_enrolment_names_remova
         "cloud_binding pushed to full members",
         Duration::from_secs(5),
         || member_b.identity().has_binding() && member_c.identity().has_binding(),
+    )
+    .await;
+    // Each member asks for its certificate by itself when it takes the state. The primary has no
+    // tunnel yet, so that is put off; wait for it, or it would mix with the requests below.
+    wait_until(
+        "the members' own requests are put off",
+        Duration::from_secs(5),
+        || {
+            [&member_b, &member_c]
+                .iter()
+                .all(|m| m.src.cloud.with_member_retry(|r| r.next_try_unix > now))
+        },
     )
     .await;
 
@@ -1296,6 +1309,7 @@ async fn cld_902_a_slow_member_holds_back_nobody() {
             unlink: None,
             key_statements: Vec::new(),
             cluster_key: None,
+            device_keys: None,
         };
         let meta = CommitMeta {
             actor: Actor::system("test"),

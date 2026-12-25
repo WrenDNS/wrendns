@@ -53,6 +53,7 @@ fn state(n: &NodeHarness) -> CloudState {
         unlink: None,
         key_statements: Vec::new(),
         cluster_key: None,
+        device_keys: None,
     }
 }
 
@@ -69,7 +70,7 @@ async fn link(n: &NodeHarness) {
         .unwrap();
 }
 
-fn stored(n: &NodeHarness) -> CloudState {
+pub(super) fn stored(n: &NodeHarness) -> CloudState {
     n.identity().load_binding().unwrap().unwrap().state
 }
 
@@ -271,7 +272,11 @@ async fn cld_921_the_panel_tells_the_state_of_the_key_that_signs_now() {
 // ---- with the fake broker -----------------------------------------------------------------------
 
 /// Accepts a tunnel whose broker lists `features`, and answers the first heartbeat with `ok`.
-async fn accept(broker: &mut FakeBroker, features: &[&str], now: u64) -> (BrokerConn, Control) {
+pub(super) async fn accept(
+    broker: &mut FakeBroker,
+    features: &[&str],
+    now: u64,
+) -> (BrokerConn, Control) {
     let mut conn = broker.accept().await;
     let mut ctrl = conn.open_control().await;
     let hello = ctrl.recv().await.expect("NodeHello");
@@ -334,9 +339,20 @@ fn word(n: &NodeHarness) -> &'static str {
 
 /// Links `p` and starts its tunnel to a fake broker, on `clock`.
 async fn tunnel_of(p: &NodeHarness, clock: &Arc<ManualClock>) -> (FakeBroker, watch::Sender<bool>) {
+    tunnel_with(p, clock, Duration::from_millis(50)).await
+}
+
+/// [`tunnel_of`] with the time between the node's looks.
+pub(super) async fn tunnel_with(
+    p: &NodeHarness,
+    clock: &Arc<ManualClock>,
+    look: Duration,
+) -> (FakeBroker, watch::Sender<bool>) {
     let ca = Arc::new(TestCa::new(KeyType::Ed25519));
     let host = "tunnel.wrendns.net";
-    let broker = FakeBroker::start(BrokerOpts::new(ca.clone(), ca.clone(), host)).await;
+    let mut bo = BrokerOpts::new(ca.clone(), ca.clone(), host);
+    bo.capture = true;
+    let broker = FakeBroker::start(bo).await;
     let ids = proto::CertIds {
         tenant_id: decode_hex_16(TENANT_HEX).unwrap(),
         cluster_id: owner(p).cluster_id,
@@ -362,7 +378,7 @@ async fn tunnel_of(p: &NodeHarness, clock: &Arc<ManualClock>) -> (FakeBroker, wa
         table_override: Some(AddressTable::for_tests(vec![])),
         timeouts: Some(fast_timeouts()),
         clock: Some(clock.clone()),
-        hook_tick: Some(Duration::from_millis(50)),
+        hook_tick: Some(look),
         ..RuntimeOptions::default()
     };
     let cfg = p.src.config.load_full();
@@ -507,7 +523,7 @@ async fn cld_921_an_unlinking_cluster_sends_no_key() {
 }
 
 /// `m` stops, and `p` can no longer reach it.
-async fn leave(p: &NodeHarness, m: NodeHarness) {
+pub(super) async fn leave(p: &NodeHarness, m: NodeHarness) {
     let gone = m.id();
     m.stop.send(true).ok();
     drop(m);

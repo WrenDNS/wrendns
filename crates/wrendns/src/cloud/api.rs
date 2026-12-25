@@ -396,13 +396,24 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
 
     // REQ: CLD-921 (spec/14 §3 "The broker's features") — a cloud that does not list the group gets
     // no key, and the panel says so.
-    let unsupported = snap.as_ref().is_some_and(|s| {
-        s.state == TunnelState::Up
-            && !s
-                .broker_features
-                .iter()
-                .any(|f| f == wrendns_tunnel::cloud::CLOUD_VIEW_V1)
-    });
+    let lacks = |group: &str| {
+        snap.as_ref().is_some_and(|s| {
+            s.state == TunnelState::Up && !s.broker_features.iter().any(|f| f == group)
+        })
+    };
+    let unsupported = lacks(wrendns_tunnel::cloud::CLOUD_VIEW_V1);
+    // REQ: CLD-923 (spec/14 §6.6).
+    let device_keys_state = if lacks(wrendns_tunnel::cloud::DEVICE_KEYS_V1) {
+        Some("unsupported".to_owned()).filter(|_| {
+            state.device_keys.is_some()
+                || cfg
+                    .device_key
+                    .iter()
+                    .any(|k| matches!(k.secret, wrendns_config::device_key::KeySecret::Label(_)))
+        })
+    } else {
+        super::device_key_sync::state_word(&state).map(str::to_owned)
+    };
     let signing_key_state = signer.map(|k| match super::cluster_key::state_word(&state, k) {
         "unknown" if unsupported => "unsupported".to_owned(),
         word => word.to_owned(),
@@ -497,6 +508,7 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         key_fingerprint: fp.map(Fingerprint::display_groups),
         signing_key_fingerprint: signer.map(Fingerprint::display_groups),
         signing_key_state,
+        device_keys_state,
         cert_not_before: validity.as_ref().map(|v| v.not_before),
         cert_not_after: validity.as_ref().map(|v| v.not_after),
         renew_at: validity

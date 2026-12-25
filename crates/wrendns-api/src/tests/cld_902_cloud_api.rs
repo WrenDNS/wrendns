@@ -212,6 +212,7 @@ fn sample_linked_status() -> CloudStatus {
         ),
         signing_key_fingerprint: None,
         signing_key_state: None,
+        device_keys_state: None,
         cert_not_before: Some(1_800_000_000),
         cert_not_after: Some(1_802_592_000),
         renew_at: Some(1_801_728_000),
