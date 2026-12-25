@@ -990,10 +990,16 @@ mod tests {
                 );
                 out.immediate_reply.or(out.queued_reply).unwrap().payload
             };
-            let none = Ipv4Addr::UNSPECIFIED;
-            let offer = ask(&pkt(MessageType::Discover, mac, none, None, None), now);
+            let unset = Ipv4Addr::UNSPECIFIED;
+            let offer = ask(&pkt(MessageType::Discover, mac, unset, None, None), now);
             let addr = Ipv4Addr::new(offer[16], offer[17], offer[18], offer[19]);
-            let sel = pkt(MessageType::Request, mac, none, Some(addr), Some(server_ip));
+            let sel = pkt(
+                MessageType::Request,
+                mac,
+                unset,
+                Some(addr),
+                Some(server_ip),
+            );
             let ack = ask(&sel, now);
             let renew = pkt(MessageType::Request, mac, addr, None, None);
             let renewed = ask(&renew, now.plus(450_000));
