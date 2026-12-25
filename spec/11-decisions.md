@@ -8411,3 +8411,21 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 **Alternatives rejected.** Keeping 560 KiB and trimming existing UI first: the savings measured in `docs/design/ui-bundle-audit.md` are a few KiB each and not certain, and the next feature would use them up. Settings without a screen: API-901 does not allow it.
 
 **Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 600. The raise adds no code, so the UI and the image are the same size as before. The image gate (25 MiB per architecture, ADR-916) is unaffected: if all 40 KiB is used, that is under 0.2 % of it.
+
+## ADR-1203 — The Unbound importer: a pure conversion of the given files, through the import plan (Proposed 2026-12-25; API-903, API-007, DNS-910; M40, T40.10)
+
+**Context.** T40.10 asks for an `unbound.conf` importer, run like the Pi-hole importer (ADR-939, ADR-940), that reports what it can't map and never reads outside the given files. Unbound's configuration includes other files by path and pattern, and names files such as trust anchors.
+
+**Decision.**
+1. **A pure function.** The conversion takes the texts by base name and returns TOML and notes. An `include:` is followed only to a file of the same import, by its base name and with `*` and `?`; any other include is a note. A path the configuration names is never opened. The command line reads exactly its arguments, at most 16 MiB each.
+2. **The same worker and plans** as the Pi-hole import: one hidden command with a flag, one plan store, routes and an audit action of its own (`import.unbound`).
+3. **Local zones with an answer of their own** become `$dnsrewrite` rules in one list `unbound-local-zones` (`always_nxdomain`, `refuse`, `redirect` with an address), and `static` zones become `[[zone]]`. `deny` becomes REFUSED: WrenDNS does not leave a client without an answer.
+4. **Not applied from the web UI:** `access-control`, because an import must not let anyone in unseen, and the cache settings, which are each node's own. The preview shows both. The command line's file holds them.
+5. **Differences in defaults are said, not copied:** `prefetch` and `serve-expired` are off in Unbound when they are not set; the import leaves WrenDNS's own default on and notes it.
+6. **Names that can't stand in a rule or a route are left out,** with a note, so a value can't become configuration.
+
+**Special names (DNS-910).** Compared with RFC 6761, RFC 6303, RFC 7686 and RFC 8375, WrenDNS does not answer these itself: `onion`, `test`, `home.arpa` (unless it is the device domain or a zone), the reverse names of the three documentation networks, of `255.255.255.255`, of `::` and of `2001:db8::/32`. They are recorded in `docs/running.md` with a rule to add. **Open for the owner:** whether they are answered NXDOMAIN by default, unless local data or a route covers them. It is a new default on the query path. Recommended: yes for `onion` (a leak to every upstream) and for the reverse names; `test` and `home.arpa` only after a release note, since networks use them.
+
+**Alternatives rejected.** Reading includes from the node's disk (a hostile file could name any path). A second worker and plan store. Applying `access-control`.
+
+**Consequences.** An import of `/etc/unbound/unbound.conf` alone, as Debian ships it, holds one include and little else: the note says to add the files of `unbound.conf.d`.

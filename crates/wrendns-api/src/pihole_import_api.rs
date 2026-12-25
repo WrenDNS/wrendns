@@ -45,14 +45,26 @@ pub(crate) fn admin_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router
         .route("/api/v1/import/pihole", post(preview))
         .route("/api/v1/import/pihole/plans/{id}/apply", post(apply))
         .route("/api/v1/import/pihole/plans/{id}", delete(discard))
+        // REQ: API-903 (T40.10) — an unbound.conf, through the same worker and plans.
+        .route("/api/v1/import/unbound", post(preview_unbound))
+        .route(
+            "/api/v1/import/unbound/plans/{id}/apply",
+            post(apply_unbound),
+        )
+        .route("/api/v1/import/unbound/plans/{id}", delete(discard_unbound))
         .layer(DefaultBodyLimit::max(UPLOAD_LIMIT))
         .with_state((backend, auth))
+}
+
+/// REQ: API-903 — what is imported, as the audit log and the idempotency records name it.
+const fn format_name(unbound: bool) -> &'static str {
+    if unbound { "unbound" } else { "pihole" }
 }
 
 fn agent_refused() -> Response {
     Problem::new(
         Code::AgentNotAllowed,
-        "agents can't import a configuration: an admin does it on the Settings page, or with `wrendns import pihole`",
+        "agents can't import a configuration: an admin does it on the Settings page, or with `wrendns import`",
     )
     .into_response()
 }
@@ -126,20 +138,59 @@ fn remember(auth: &Auth, (key, fingerprint): &(String, Vec<u8>), text: &str, now
         (status = 422, body = Problem, description = "The file isn't a Pi-hole export the import can read."),
     ))]
 pub(crate) async fn preview(
-    State((backend, auth)): State<Ctx>,
+    State(ctx): State<Ctx>,
     Query(q): Query<PreviewQuery>,
     headers: HeaderMap,
     ext: Extensions,
     body: Bytes,
 ) -> Response {
-    let p = match principal(&ext) {
+    preview_of(ctx, q, &headers, &ext, body, false).await
+}
+
+/// Preview an Unbound import.
+///
+/// The body holds the text of `unbound.conf` and of the files it includes. Nothing changes. The
+/// answer is a plan (what would be added, changed or skipped, and in `notes` every option without
+/// an equivalent, with its file and line) that an admin applies with its `planId`. An `include:`
+/// of a file that is not in the body is reported, never read from the node.
+#[utoipa::path(post, path = "/api/v1/import/unbound", tag = "config",
+    request_body = crate::UnboundFiles,
+    responses(
+        (status = 200, body = Object, description = "The plan: what would be added, changed or skipped, and what has no equivalent."),
+        (status = 403, body = Problem, description = "Admins only; agents can't import."),
+        (status = 413, description = "The upload is larger than 64 MiB."),
+        (status = 422, body = Problem, description = "The first file isn't an unbound.conf."),
+    ))]
+pub(crate) async fn preview_unbound(
+    State(ctx): State<Ctx>,
+    headers: HeaderMap,
+    ext: Extensions,
+    body: Bytes,
+) -> Response {
+    let q = PreviewQuery {
+        compare: None,
+        wrendns: None,
+        samples: None,
+    };
+    preview_of(ctx, q, &headers, &ext, body, true).await
+}
+
+async fn preview_of(
+    (backend, auth): Ctx,
+    q: PreviewQuery,
+    headers: &HeaderMap,
+    ext: &Extensions,
+    body: Bytes,
+    unbound: bool,
+) -> Response {
+    let p = match principal(ext) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
     if p.agent.is_some() {
         return agent_refused();
     }
-    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let actor = auth.actor(&p, remote(&auth, ext, headers), reason(headers));
     let samples: Vec<String> = q
         .samples
         .clone()
@@ -151,13 +202,14 @@ pub(crate) async fn preview(
         .collect();
     let now = backend.now_unix_seconds();
     let request = format!(
-        "pihole-preview {} {:?} {:?} {:?}",
+        "{}-preview {} {:?} {:?} {:?}",
+        format_name(unbound),
         blake3::hash(&body).to_hex(),
         q.compare,
         q.wrendns,
         samples
     );
-    let keyed = match keyed(backend.as_ref(), &headers, p.user_id, "preview", &request) {
+    let keyed = match keyed(backend.as_ref(), headers, p.user_id, "preview", &request) {
         Ok(k) => k,
         Err(e) => return e.into_response(),
     };
@@ -172,6 +224,7 @@ pub(crate) async fn preview(
         wrendns: q.wrendns,
         samples,
         by: actor.name.clone(),
+        unbound,
     };
     match backend.pihole_import_preview(req).await {
         Ok(v) => {
@@ -201,26 +254,60 @@ pub(crate) async fn preview(
         (status = 500, body = Problem, description = "The change was stored but the node couldn't reload it; the audit record says so."),
     ))]
 pub(crate) async fn apply(
-    State((backend, auth)): State<Ctx>,
+    State(ctx): State<Ctx>,
     Path(id): Path<String>,
     headers: HeaderMap,
     ext: Extensions,
 ) -> Response {
-    let p = match principal(&ext) {
+    apply_of(ctx, id, &headers, &ext, false).await
+}
+
+/// Apply a previewed Unbound import.
+///
+/// The plan's entries are written as one configuration change, audited as `import.unbound`. The
+/// configuration must be the one the preview saw; otherwise the answer is 409 and the preview
+/// runs again. The plan belongs to the admin who previewed it.
+#[utoipa::path(post, path = "/api/v1/import/unbound/plans/{id}/apply", tag = "config",
+    params(("id" = String, Path, description = "The plan's ID, from the preview.")),
+    responses(
+        (status = 200, body = Object, description = "Applied: counts of what was added, changed and skipped."),
+        (status = 403, body = Problem, description = "Admins only; agents can't import."),
+        (status = 404, body = Problem, description = "No such plan (it expired, or was applied or discarded)."),
+        (status = 409, body = Problem, description = "The configuration changed since the preview."),
+        (status = 422, body = Problem, description = "The plan no longer loads with the configuration."),
+        (status = 500, body = Problem, description = "The change was stored but the node couldn't reload it; the audit record says so."),
+    ))]
+pub(crate) async fn apply_unbound(
+    State(ctx): State<Ctx>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    apply_of(ctx, id, &headers, &ext, true).await
+}
+
+async fn apply_of(
+    (backend, auth): Ctx,
+    id: String,
+    headers: &HeaderMap,
+    ext: &Extensions,
+    unbound: bool,
+) -> Response {
+    let p = match principal(ext) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
     if p.agent.is_some() {
         return agent_refused();
     }
-    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let actor = auth.actor(&p, remote(&auth, ext, headers), reason(headers));
     let now = backend.now_unix_seconds();
     let keyed = match keyed(
         backend.as_ref(),
-        &headers,
+        headers,
         p.user_id,
         "apply",
-        &format!("pihole-apply {id}"),
+        &format!("{}-apply {id}", format_name(unbound)),
     ) {
         Ok(k) => k,
         Err(e) => return e.into_response(),
@@ -233,7 +320,12 @@ pub(crate) async fn apply(
     match backend.pihole_import_apply(id, actor.name.clone()).await {
         Ok(v) => {
             // The change is audited once it's stored, even when the reload that follows fails.
-            auth.record(&actor, "import.pihole", "pihole", &v);
+            let action = if unbound {
+                "import.unbound"
+            } else {
+                "import.pihole"
+            };
+            auth.record(&actor, action, format_name(unbound), &v);
             if v["applied"] != serde_json::Value::Bool(true) {
                 return Problem::internal(
                     "the change was saved but couldn't be applied; the server log says why",
@@ -261,26 +353,55 @@ pub(crate) async fn apply(
         (status = 404, body = Problem, description = "No such plan."),
     ))]
 pub(crate) async fn discard(
-    State((backend, auth)): State<Ctx>,
+    State(ctx): State<Ctx>,
     Path(id): Path<String>,
     headers: HeaderMap,
     ext: Extensions,
 ) -> Response {
-    let p = match principal(&ext) {
+    discard_of(ctx, id, &headers, &ext, false).await
+}
+
+/// Discard a previewed Unbound import.
+///
+/// The plan is forgotten and nothing is written. Plans also expire after ten minutes.
+#[utoipa::path(delete, path = "/api/v1/import/unbound/plans/{id}", tag = "config",
+    params(("id" = String, Path, description = "The plan's ID.")),
+    responses(
+        (status = 200, body = Object, description = "Discarded."),
+        (status = 403, body = Problem, description = "Admins only; agents can't import."),
+        (status = 404, body = Problem, description = "No such plan."),
+    ))]
+pub(crate) async fn discard_unbound(
+    State(ctx): State<Ctx>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ext: Extensions,
+) -> Response {
+    discard_of(ctx, id, &headers, &ext, true).await
+}
+
+async fn discard_of(
+    (backend, auth): Ctx,
+    id: String,
+    headers: &HeaderMap,
+    ext: &Extensions,
+    unbound: bool,
+) -> Response {
+    let p = match principal(ext) {
         Ok(p) => p,
         Err(e) => return e.into_response(),
     };
     if p.agent.is_some() {
         return agent_refused();
     }
-    let actor = auth.actor(&p, remote(&auth, &ext, &headers), reason(&headers));
+    let actor = auth.actor(&p, remote(&auth, ext, headers), reason(headers));
     let now = backend.now_unix_seconds();
     let keyed = match keyed(
         backend.as_ref(),
-        &headers,
+        headers,
         p.user_id,
         "discard",
-        &format!("pihole-discard {id}"),
+        &format!("{}-discard {id}", format_name(unbound)),
     ) {
         Ok(k) => k,
         Err(e) => return e.into_response(),
