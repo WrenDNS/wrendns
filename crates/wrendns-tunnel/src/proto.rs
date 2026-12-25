@@ -8,13 +8,13 @@
 use prost::Message;
 
 /// The tunnel's top-level frame: one `oneof`, tags 1 to 7 for T36.4, 16 to 26 for T36.5's
-/// feature group `identity-v1` (§2.4, §4.5), and 36 to 38, 52, 53 and 72 to 77 for `device-keys-v1`
+/// feature group `identity-v1` (§2.4, §4.5), 32 and 33 for `hosted-certs-v1` ([`crate::hosted`]), and 36 to 38, 52, 53 and 72 to 77 for `device-keys-v1`
 /// and `cloud-view-v1` ([`crate::cloud`]).
 #[derive(Clone, PartialEq, Message)]
 pub struct TunnelFrame {
     #[prost(
         oneof = "tunnel_frame::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 36, 37, 38, 52, 53, 72, 73, 74, 75, 76, 77"
+        tags = "1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 32, 33, 36, 37, 38, 52, 53, 72, 73, 74, 75, 76, 77"
     )]
     pub body: Option<tunnel_frame::Body>,
 }
@@ -26,6 +26,7 @@ pub mod tunnel_frame {
         ClusterKeyResult, DeviceKeyRegistered, DeviceKeyResult, DeviceKeyRevoked, ListBlobRequest,
         ListBlobResult,
     };
+    use crate::hosted::{CertChain, CertRequest};
 
     use super::{
         BlobDone, BlobOffer, BrokerHello, Close, CloudCert, CloudCertRenew, Disconnect, Heartbeat,
@@ -72,6 +73,10 @@ pub mod tunnel_frame {
         NodeNames(NodeNames),
         #[prost(message, tag = "26")]
         NodeNamesResult(NodeNamesResult),
+        #[prost(message, tag = "32")]
+        CertRequest(CertRequest),
+        #[prost(message, tag = "33")]
+        CertChain(CertChain),
         #[prost(message, tag = "36")]
         DeviceKeyRegistered(DeviceKeyRegistered),
         #[prost(message, tag = "37")]
@@ -973,6 +978,7 @@ impl Body {
             | Body::Disconnect(_)
             | Body::MoveSlugConfirm(_)
             | Body::NodeNames(_)
+            | Body::CertRequest(_)
             | Body::DeviceKeyRegistered(_)
             | Body::DeviceKeyRevoked(_)
             | Body::ListBlobResult(_)
@@ -986,6 +992,7 @@ impl Body {
             | Body::MoveSlugRequest(_)
             | Body::MoveSlugResult(_)
             | Body::NodeNamesResult(_)
+            | Body::CertChain(_)
             | Body::DeviceKeyResult(_)
             | Body::ListBlobRequest(_)
             | Body::ClusterKeyResult(_)

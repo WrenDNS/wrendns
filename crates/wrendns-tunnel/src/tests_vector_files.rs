@@ -97,6 +97,11 @@ fn cld_901_vector_files_read_back() {
                     );
                     assert_eq!(got, str_of(v, "expect"), "{id}");
                 }
+                // REQ: CLD-926 — a PKCS#10 request, judged alone.
+                "(object)" if v["object"] == "CertRequestCsr" => {
+                    let got = crate::vector_files::hosted::judge_csr(v);
+                    assert_eq!(got, str_of(v, "expect"), "{id}");
+                }
                 "(object)" => {
                     let (got, step) = crate::vector_files::cloud::judge_object(v);
                     assert_eq!(got, str_of(v, "expect"), "{id}");
@@ -227,6 +232,8 @@ fn cld_901_vector_files_cover_every_frame_type() {
         "Close",
         "BlobOffer",
         "BlobDone",
+        "CertRequest",
+        "CertChain",
         "DeviceKeyRegistered",
         "DeviceKeyRevoked",
         "DeviceKeyResult",
