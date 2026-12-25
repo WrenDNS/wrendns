@@ -3,6 +3,8 @@
 //! `device-keys-v1` and `cloud-view-v1`: the control frames in the form of the other files, and
 //! the objects signed by the cluster signing key in a form of their own (`object`). Test data only.
 
+mod policy;
+
 use prost::Message as _;
 use serde_json::{Map, Value, json};
 
@@ -319,11 +321,14 @@ fn answer<T>(r: Result<T, ObjectFault>) -> &'static str {
 
 /// The outcome of the real check for the object of a vector (`object`, `signed_hex`, `sig_hex`,
 /// and for a key statement `old_sig_hex` and `old_key_spki_der_hex`).
-pub(crate) fn judge_object(v: &Value) -> &'static str {
+///
+/// The second value is the step that refuses, when it is not the object's own: `policy`, for a view
+/// whose signature, owner and fields are good and whose content is not (`policy::judge`).
+pub(crate) fn judge_object(v: &Value) -> (&'static str, Option<&'static str>) {
     let bytes = |k: &str| v.get(k).and_then(Value::as_str).map_or(vec![], unhx);
     let key = |k: &str| CaKey::from_spki(&bytes(k)).expect("key");
     let (signed, sig) = (bytes("signed_hex"), bytes("sig_hex"));
-    match v["object"].as_str().expect("object") {
+    let own = match v["object"].as_str().expect("object") {
         "AcceptedSigned" => answer(open_accepted(
             &AcceptedStatement { signed, sig },
             &key("key_spki_der_hex"),
@@ -338,15 +343,24 @@ pub(crate) fn judge_object(v: &Value) -> &'static str {
             &key("key_spki_der_hex"),
             &owner(),
         )),
-        "CloudViewSigned" => answer(open_view(
-            &CloudView {
-                signed,
-                sig,
-                signer_spki_sha256: unhx(&sha256(&bytes("key_spki_der_hex"))),
-            },
-            &key("key_spki_der_hex"),
-            &owner(),
-        )),
+        "CloudViewSigned" => {
+            let view = open_view(
+                &CloudView {
+                    signed,
+                    sig,
+                    signer_spki_sha256: unhx(&sha256(&bytes("key_spki_der_hex"))),
+                },
+                &key("key_spki_der_hex"),
+                &owner(),
+            );
+            return match view {
+                Ok(v) => match policy::judge(&v) {
+                    "accept" => ("accept", None),
+                    refused => (refused, Some("policy")),
+                },
+                Err(_) => (answer(view), None),
+            };
+        }
         "ClusterKeySigned" => {
             let m = KeyStatement {
                 signed,
@@ -366,7 +380,8 @@ pub(crate) fn judge_object(v: &Value) -> &'static str {
             ))
         }
         other => panic!("{other}"),
-    }
+    };
+    (own, None)
 }
 
 struct Obj {
@@ -438,8 +453,12 @@ impl Obj {
         }
         m.extend(self.extra);
         let mut v = Value::Object(m);
-        assert_eq!(judge_object(&v), expect, "{}", self.id);
+        let (got, step) = judge_object(&v);
+        assert_eq!(got, expect, "{}", self.id);
         v["expect"] = json!(expect);
+        if let Some(step) = step {
+            v["step"] = json!(step);
+        }
         v
     }
 }
@@ -888,6 +907,55 @@ fn cluster_key_file() -> Value {
     )
 }
 
+/// The policy's entries; `default` comes from a file, the others from the API.
+fn entries() -> Vec<ViewEntry> {
+    policy::entries()
+        .iter()
+        .map(|(kind, name, body)| {
+            let body = String::from_utf8(policy::canonical(body)).expect("text");
+            entry(kind, name, if name == "default" { 2 } else { 1 }, &body)
+        })
+        .collect()
+}
+
+/// The three entries that every view has.
+fn always() -> Vec<ViewEntry> {
+    let mut e = entries();
+    e.retain(|e| ["filter", "default", "special"].contains(&e.name.as_str()));
+    e
+}
+
+/// Changes the body of the entry `kind`/`name` as JSON and signs for the hash of what it became.
+fn edit(v: &mut CloudViewSigned, kind: &str, name: &str, f: impl FnOnce(&mut Value)) {
+    let e = v
+        .entries
+        .iter_mut()
+        .find(|e| e.kind == kind && e.name == name)
+        .expect("the entry");
+    let mut body: Value = serde_json::from_slice(&e.body).expect("JSON");
+    f(&mut body);
+    rebody(e, policy::canonical(&body));
+}
+
+fn rebody(e: &mut ViewEntry, body: Vec<u8>) {
+    e.body_sha256 = unhx(&sha256(&body));
+    e.body = body;
+}
+
+/// A list of the vectors: its options are the configuration's own values.
+fn list(name: &str, text: &str) -> ViewList {
+    let word = |v: Value| v.as_str().expect("a word").to_owned();
+    ViewList {
+        name: name.into(),
+        kind: word(json!(wrendns_config::ListKind::Block)),
+        match_mode: word(json!(wrendns_config::ListMatch::Subtree)),
+        format: word(json!(wrendns_config::ListFormat::Auto)),
+        mode: word(json!(wrendns_config::ListMode::Enforce)),
+        source_sha256: unhx(&sha256(text.as_bytes())),
+        size: text.len() as u64,
+    }
+}
+
 fn entry(kind: &str, name: &str, origin: u32, body: &str) -> ViewEntry {
     ViewEntry {
         kind: kind.into(),
@@ -898,10 +966,8 @@ fn entry(kind: &str, name: &str, origin: u32, body: &str) -> ViewEntry {
     }
 }
 
-/// A small view that uses every part. Bodies here are short: their fields are §6.4's table's, and
-/// their own vectors come with the builder (T36.16b).
+/// A small view that uses every part, each body with every field of revision 1.
 fn good_view() -> CloudViewSigned {
-    let text = "||ads.example^\n";
     CloudViewSigned {
         format: 1,
         tenant_id: unhx(TENANT_HEX),
@@ -914,20 +980,13 @@ fn good_view() -> CloudViewSigned {
         timezone: "Europe/Berlin".into(),
         privacy_level: 1,
         presets_sha256: vec![0x33; 32],
-        entries: vec![
-            entry("filter", "filter", 1, "{\"max_regexes\":1000}"),
-            entry("group", "default", 2, "{\"priority\":0}"),
-            entry("group", "kids", 1, "{\"priority\":10}"),
+        entries: entries(),
+        lists: vec![
+            list("ads", "||ads.example^\n"),
+            list("cat-later", "||bets.example^\n"),
+            list("cat-none", "||banner.example^\n"),
+            list("svc-tiktok", "||tiktok.example^\n"),
         ],
-        lists: vec![ViewList {
-            name: "ads".into(),
-            kind: "block".into(),
-            match_mode: "auto".into(),
-            format: "auto".into(),
-            mode: "enforce".into(),
-            source_sha256: unhx(&sha256(text.as_bytes())),
-            size: text.len() as u64,
-        }],
         devices: vec![ViewDevice {
             device_id: format!("dev_{}", "0a".repeat(16)),
             groups: vec!["kids".into()],
@@ -998,7 +1057,7 @@ fn view_file() -> Value {
     let rows: Vec<(&str, &str, Vec<u8>, &str)> = vec![
         (
             "smallest",
-            "Nothing but the version, the zone and the revision.",
+            "Nothing but the version, the zone, the revision and the three entries that every view has.",
             CloudViewSigned {
                 format: 1,
                 tenant_id: unhx(TENANT_HEX),
@@ -1006,6 +1065,7 @@ fn view_file() -> Value {
                 generation: 1,
                 seq: 1,
                 timezone: "UTC".into(),
+                entries: always(),
                 revision: 1,
                 ..Default::default()
             }
@@ -1094,6 +1154,162 @@ fn view_file() -> Value {
             "body_changed",
             "body_sha256 is not the body's.",
             enc(&|m| m.entries[0].body = b"{\"max_regexes\":2000}".to_vec()),
+            "malformed",
+        ),
+        (
+            "without_filter",
+            "Every view has the entry `filter`, also when all of it is at its defaults.",
+            enc(&|m| m.entries.retain(|e| e.kind != "filter")),
+            "malformed",
+        ),
+        (
+            "without_special",
+            "And the entry `special`.",
+            enc(&|m| m.entries.retain(|e| e.kind != "special")),
+            "malformed",
+        ),
+        (
+            "without_the_default_group",
+            "And the group `default`, also when no file and nobody made one.",
+            enc(&|m| m.entries.retain(|e| e.name != "default")),
+            "malformed",
+        ),
+        (
+            "body_field_missing",
+            "A body holds every field of its kind, also one at its default.",
+            enc(&|m| {
+                edit(m, "group", "default", |b| {
+                    b.as_object_mut().expect("object").remove("filter_aaaa");
+                });
+            }),
+            "malformed",
+        ),
+        (
+            "body_field_unknown",
+            "A field that revision 1 does not have: ignoring it would give another verdict than home's.",
+            enc(&|m| edit(m, "group", "kids", |b| b["later"] = json!(true))),
+            "unsupported",
+        ),
+        (
+            "body_value_unknown",
+            "A value that revision 1 does not have for a field that it has.",
+            enc(&|m| edit(m, "group", "kids", |b| b["block_mode"] = json!("later"))),
+            "malformed",
+        ),
+        (
+            "body_value_of_another_type",
+            "A number for a word.",
+            enc(&|m| edit(m, "rule", "homework", |b| b["action"] = json!(1))),
+            "malformed",
+        ),
+        (
+            "body_with_a_space",
+            "A body that is not in the form of RFC 8785: the same JSON with a space in it.",
+            enc(&|m| {
+                let e = &mut m.entries[0];
+                let spaced = String::from_utf8(e.body.clone())
+                    .expect("text")
+                    .replace(':', ": ");
+                rebody(e, spaced.into_bytes());
+            }),
+            "malformed",
+        ),
+        (
+            "body_members_not_sorted",
+            "The members of a body are sorted by name.",
+            enc(&|m| {
+                let e = m
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.kind == "special")
+                    .expect("special");
+                let b: Value = serde_json::from_slice(&e.body).expect("JSON");
+                let members: Vec<String> = b
+                    .as_object()
+                    .expect("object")
+                    .iter()
+                    .map(|(k, v)| format!("{}:{v}", json!(k)))
+                    .rev()
+                    .collect();
+                rebody(e, format!("{{{}}}", members.join(",")).into_bytes());
+            }),
+            "malformed",
+        ),
+        (
+            "body_is_no_json",
+            "A body that is not JSON.",
+            enc(&|m| rebody(&mut m.entries[0], b"{".to_vec())),
+            "malformed",
+        ),
+        (
+            "engine_not_in_the_table",
+            "A group uses a safe-search engine that the view's table does not hold: its names would stay as they are.",
+            enc(&|m| m.safe_search.clear()),
+            "malformed",
+        ),
+        (
+            "list_not_in_the_view",
+            "A group uses a category list that the view does not hold: it would not be protected by it.",
+            enc(&|m| m.lists.retain(|l| l.name != "cat-later")),
+            "malformed",
+        ),
+        (
+            "category_missing",
+            "`category` is never left out: a list that is no category's says `null`, as `cat-none` of the good view.",
+            enc(&|m| {
+                edit(m, "group", "kids", |b| {
+                    let c = b["category_lists"][1].as_object_mut().expect("object");
+                    c.remove("category");
+                });
+            }),
+            "malformed",
+        ),
+        (
+            "category_empty",
+            "An empty text is no category's name.",
+            enc(&|m| {
+                edit(m, "group", "kids", |b| {
+                    b["category_lists"][1]["category"] = json!("");
+                });
+            }),
+            "malformed",
+        ),
+        (
+            "schedule_without_a_list",
+            "`enable_lists` with no list left: the primary leaves such a schedule out whole.",
+            enc(&|m| {
+                edit(m, "schedule", "bedtime", |b| {
+                    b["action"] = json!("enable_lists");
+                });
+            }),
+            "malformed",
+        ),
+        (
+            "schedule_without_a_service",
+            "`block_services` with no service left: so too.",
+            enc(&|m| {
+                edit(m, "schedule", "bedtime", |b| {
+                    b["action"] = json!("block_services");
+                });
+            }),
+            "malformed",
+        ),
+        (
+            "list_match_unknown",
+            "`match` is `subtree` or `exact` (`auto` is a value of `format`).",
+            enc(&|m| m.lists[0].match_mode = "auto".into()),
+            "malformed",
+        ),
+        (
+            "list_format_unknown",
+            "`format` is `auto` or `rpz`.",
+            enc(&|m| m.lists[0].format = "later".into()),
+            "malformed",
+        ),
+        (
+            "list_mode_unknown",
+            "`mode` is `enforce` or `shadow`.",
+            enc(&|m| m.lists[0].mode = "later".into()),
             "malformed",
         ),
         (

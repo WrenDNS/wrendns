@@ -21,9 +21,9 @@ mod schedule;
 
 use std::net::IpAddr;
 
-pub use filter::{FilterState, client_name, workload_table};
+pub use filter::{FilterState, MissingList, client_name, workload_table};
 pub use order::{
-    Action, Block, Cause, Rules, Verdict, decide, dns64_reverse_target, identify, inspect,
+    Action, Answers, Block, Cause, Rules, Verdict, decide, dns64_reverse_target, identify, inspect,
     safe_search_target,
 };
 pub use safe_search::{SafeSearch, SafeSearchError};
