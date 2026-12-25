@@ -116,6 +116,57 @@ pub struct DhcpStatusResponse {
     /// Per-pool status cards in configuration order.
     #[serde(default)]
     pub pools: Vec<DhcpPoolStatusInfo>,
+    /// REQ: OPS-908 (T52.4) - the DHCPv6 listener; left out while `[dhcp.v6]` is not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v6: Option<DhcpV6Status>,
+}
+
+/// REQ: OPS-908 (T52.4) - DHCPv6 on this node. It only listens: nothing is answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpV6Status {
+    /// `[dhcp.v6] enabled`.
+    pub enabled: bool,
+    /// `off` (not enabled, or not on this node), `listen_only`, or `bind_failed`.
+    pub state: String,
+    /// How long the node has listened, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_only_secs: Option<u64>,
+    /// Why port 547 could not be opened. DNS and DHCPv4 are not affected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_error: Option<String>,
+    /// The LAN interfaces with IPv6.
+    pub links: Vec<DhcpV6Link>,
+    /// Messages heard since the start, by type (`unreadable` for those that do not parse,
+    /// `not_local` for those that do not come from a device on a LAN link, which are not read).
+    pub messages: std::collections::BTreeMap<String, u64>,
+    /// How many other DHCPv6 servers devices named in the last 24 hours.
+    pub servers_seen_count: usize,
+    /// Those servers; empty at privacy level 2 and above.
+    pub servers_seen: Vec<DhcpV6Server>,
+}
+
+/// One interface of the DHCPv6 listener.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpV6Link {
+    /// The interface's name.
+    pub name: String,
+    /// Whether the node hears DHCPv6 messages on it.
+    pub listening: bool,
+    /// Whether the router tells devices to ask for DHCPv6 settings: `set`, `not_set`, or `unknown`
+    /// (no advertisement was taken by this host).
+    pub router_flag: String,
+}
+
+/// Another DHCPv6 server, known by its identifier.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpV6Server {
+    /// The server's DHCP unique identifier, in hexadecimal.
+    pub identifier: String,
+    /// Seconds since a device last named it.
+    pub last_seen_secs_ago: u64,
 }
 
 /// One conflict observation (neighbour table, DNS client, or DECLINE).

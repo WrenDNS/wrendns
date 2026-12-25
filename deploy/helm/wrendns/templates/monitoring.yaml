@@ -216,6 +216,12 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "Another DHCPv4 server was seen on pool {{ "{{" }} $labels.pool {{ "}}" }}'s network from {{ "{{" }} $labels.instance {{ "}}" }}; check Conflicts and other servers on the DHCP page."
+        - alert: DHCPv6OtherServerSeen
+          expr: wrendns_dhcp6_other_server_seen{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 1m
+          labels: { severity: warning }
+          annotations:
+            summary: "Another DHCPv6 server was seen from {{ "{{" }} $labels.instance {{ "}}" }}; check DHCPv6 on the DHCP page."
         - alert: DHCPServingHeldBack
           expr: wrendns_dhcp_serving_held_back{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
           for: 5m

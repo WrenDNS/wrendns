@@ -2,4 +2,4 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
-doc-valid-idents = ["WrenDNS", "AdGuard", "AdBlock", "NextDNS", "Pi-hole", "DoH", "DoT", "DoQ", "DNSSEC", "EDNS", "OpenAPI", "OpenMetrics", "OpenTelemetry", "OIDC", "PKCE", "S3-FIFO", "YouTube", "DuckDuckGo", "TikTok", "DoH3", "DHCPv4", "DNSCrypt", "UniFi", "GeoIP", "OPNsense", ".."]
+doc-valid-idents = ["WrenDNS", "AdGuard", "AdBlock", "NextDNS", "Pi-hole", "DoH", "DoT", "DoQ", "DNSSEC", "EDNS", "OpenAPI", "OpenMetrics", "OpenTelemetry", "OIDC", "PKCE", "S3-FIFO", "YouTube", "DuckDuckGo", "TikTok", "DoH3", "DHCPv4", "DHCPv6", "DNSCrypt", "UniFi", "GeoIP", "OPNsense", ".."]

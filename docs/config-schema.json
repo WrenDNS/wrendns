@@ -2423,6 +2423,10 @@
           "items": {
             "$ref": "#/$defs/DhcpReservation"
           }
+        },
+        "v6": {
+          "description": "REQ: OPS-908 (T52.4, ADR-1210) — DHCPv6. Left out while it is at its defaults, so an older\nmember still reads the section.",
+          "$ref": "#/$defs/DhcpV6Config"
         }
       },
       "additionalProperties": false
@@ -2693,6 +2697,18 @@
       "required": [
         "code"
       ]
+    },
+    "DhcpV6Config": {
+      "description": "REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. In this version a node only\nlistens: it records other DHCPv6 servers and answers nothing. It gives no addresses.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of\n`[dhcp] enabled`.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "DhcpVendorEntry": {
       "description": "REQ: OPS-907 — what devices of one vendor class are told, as typed values: `controller` or\n`sub_options` (option 43), `tftp_name` (66) and `tftp_servers` (150); at least one of them.",

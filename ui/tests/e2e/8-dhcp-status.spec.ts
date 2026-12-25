@@ -199,6 +199,45 @@ function mockPoolsAndStatus(page: Page) {
 }
 
 test.describe('ops_008 DHCP status and observations UI', () => {
+  // REQ: OPS-908 (T52.4) — the DHCPv6 card: another server, the router's flag per link, listen-only.
+  test('ops_908 DHCPv6 card shows listen-only, other servers and the router flag', async ({ browser }) => {
+    const page = await signedIn(browser, 'dhcp', async (p) => {
+      await p.route('**/api/v1/dhcp/status', (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            enabled: false,
+            privacyLevel: 0,
+            pools: [],
+            v6: {
+              enabled: true,
+              state: 'listen_only',
+              listenOnlySecs: 90,
+              links: [
+                { name: 'eth0', listening: true, routerFlag: 'set' },
+                { name: 'eth1', listening: false, routerFlag: 'unknown' },
+              ],
+              messages: { request: 1 },
+              serversSeenCount: 1,
+              serversSeen: [{ identifier: '000409090909', lastSeenSecsAgo: 12 }],
+            },
+          }),
+        }),
+      );
+    });
+    try {
+      const card = page.getByTestId('dhcp-v6-card');
+      await expect(card.getByTestId('dhcp-v6-state')).toHaveText('listen-only');
+      await expect(card.getByTestId('dhcp-v6-servers')).toContainText('000409090909');
+      const links = card.getByTestId('dhcp-v6-link');
+      await expect(links.nth(0)).toContainText('the router tells devices to ask');
+      await expect(links.nth(1)).toContainText('not listening; what the router tells devices is not known');
+    } finally {
+      await page.context().close();
+    }
+  });
+
   test('ops_008 DHCP page pool card and clu_903 wait banner', async ({ browser }) => {
     const page = await signedIn(browser, 'dhcp', async (p) => {
       await mockPoolsAndStatus(p);

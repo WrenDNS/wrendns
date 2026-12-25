@@ -565,6 +565,7 @@ impl Runtime {
             serving_refused_reason,
             service_impact,
             pools,
+            v6: crate::dhcp6::global().status(&cfg.dhcp.v6, level),
         }
     }
 
