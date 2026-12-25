@@ -669,6 +669,13 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         "cf-home",
         &json!({"name": "cf-home", "kind": "cloudflare", "zone": "example.net", "credential_ref": "cf"}),
     );
+    // REQ: DSC-917 (T36.10f) - a published name.
+    put_row(
+        &a,
+        "public_name",
+        "nas.example.net",
+        &json!({"name": "nas.example.net", "provider": "cf-home", "device": "nas", "mac": "02:00:00:00:00:01"}),
+    );
     // REQ: DSC-915 (T36.10e) - a location's dynamic DNS.
     put_row(
         &a,

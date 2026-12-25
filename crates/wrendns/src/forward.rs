@@ -108,7 +108,7 @@ pub(crate) enum Write {
     /// is sent (an older primary refuses the unknown write).
     DnsProvider(DnsProviderOp),
     /// REQ: DSC-915 (T36.10e) - the state of dynamic DNS, an update now or a withdrawal: the primary's.
-    /// Gated by `Feature::DynamicDns` before it is sent.
+    /// Gated by `Feature::DynamicDns` (`Feature::PublicNames` for a published name) before it is sent.
     DynamicDns(wrendns_api::DynamicDnsOp),
     /// REQ: DSC-919 (T31.10a) - the companion's display hint (`cmdb_hint`), stored on the primary. Carried
     /// here, never read: an older primary refuses the unknown write (the replica says 503).
@@ -365,6 +365,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Location => "location",
                 ManagedKind::DnsProvider => "dns_provider",
                 ManagedKind::DynamicDns => "dynamic_dns",
+                ManagedKind::PublicName => "public_name",
                 ManagedKind::DhcpPool => "dhcp_pool",
                 ManagedKind::DhcpReservation => "dhcp_reservation",
                 ManagedKind::Rule => "rule",
@@ -915,6 +916,7 @@ fn settings_kinds_understood(
             | ManagedKind::Access
             | ManagedKind::DnsProvider
             | ManagedKind::DynamicDns
+            | ManagedKind::PublicName
     ) {
         return Ok(());
     }
@@ -929,6 +931,7 @@ fn settings_kinds_understood(
         // table (an older one fails on the unknown kind of the forwarded write).
         ManagedKind::DnsProvider => Some(wrendns_cluster::gate::Feature::DnsProviders),
         ManagedKind::DynamicDns => Some(wrendns_cluster::gate::Feature::DynamicDns),
+        ManagedKind::PublicName => Some(wrendns_cluster::gate::Feature::PublicNames),
         _ => None,
     };
     if let Some(feature) = gated {
@@ -1102,11 +1105,15 @@ pub(crate) async fn dynamic_dns_op(
     primary: Option<String>,
     op: wrendns_api::DynamicDnsOp,
 ) -> Result<serde_json::Value, Problem> {
-    crate::upgrade_gate::enforce(Some(&cluster), wrendns_cluster::gate::Feature::DynamicDns)
-        .map_err(|why| {
-            Problem::new(Code::UpgradeRequired, why)
-                .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
-        })?;
+    let feature = if op.action.is_public_name() {
+        wrendns_cluster::gate::Feature::PublicNames
+    } else {
+        wrendns_cluster::gate::Feature::DynamicDns
+    };
+    crate::upgrade_gate::enforce(Some(&cluster), feature).map_err(|why| {
+        Problem::new(Code::UpgradeRequired, why)
+            .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
+    })?;
     send(&cluster, primary, Write::DynamicDns(op)).await
 }
 

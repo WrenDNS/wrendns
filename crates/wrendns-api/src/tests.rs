@@ -3036,7 +3036,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 297 with DSC-918/DSC-004's /observations/live and /discovery/health (T38.11, ADR-1131).
     // 300 with CLD-923's /clients/{id}/keys, /keys/{key_id} and /keys/{key_id}/rotate (T36.8a).
     // 304 with DSC-915's /dynamic-dns, /dynamic-dns/{location}, and its /update and /withdraw (T36.10e).
-    assert_eq!(paths.len(), 304);
+    // 308 with DSC-917's /public-names, /public-names/{name}, and its /update and /withdraw (T36.10f).
+    assert_eq!(paths.len(), 308);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

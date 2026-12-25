@@ -12,7 +12,7 @@ use wrendns_api::auth;
 use wrendns_api::{DynamicDnsAction, DynamicDnsOp};
 
 use super::wan::{self, WanLink, WanRead, Wanted, wanted};
-use super::{Worker, routers_needed, writer};
+use super::{Entry, Kind, Worker, routers_needed, writer};
 use crate::credential_tests::{Harness, harness, harness_in};
 use crate::dns_provider::fake::{self, FakeProvider};
 use crate::dns_provider::{ProviderError, ProviderErrorKind, RecordSet, RecordType};
@@ -260,9 +260,16 @@ async fn dsc_915_the_write_itself_refuses_a_non_public_address() {
         (RecordType::Aaaa, "fe80::1"),
         (RecordType::Aaaa, "2001:db8::1"),
     ] {
-        let e = super::send(&r.h.src, &d, t, a.parse().unwrap(), &who, false)
-            .await
-            .unwrap_err();
+        let e = super::send(
+            &r.h.src,
+            &Entry::Wan(d.clone()),
+            t,
+            a.parse().unwrap(),
+            &who,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert!(e.to_string().contains("is not published"), "{a}: {e}");
     }
     assert_eq!(r.fake.calls().len(), 0);
@@ -299,7 +306,7 @@ async fn dsc_915_a_record_the_node_did_not_make_is_never_overwritten() {
     let s = r.status().await;
     assert_eq!(s["state"], "not_owned", "{s}");
     let cfg = r.h.src.config.load_full();
-    let reasons = crate::health::dynamic_dns_reasons(&r.w.failures(&cfg));
+    let reasons = crate::health::dynamic_dns_reasons(&r.w.failures(&cfg, Kind::Wan));
     assert_eq!(reasons.len(), 1);
     assert_eq!(reasons[0].level, "degraded");
     // Neither the admin's update nor a withdrawal gets round it.
@@ -417,7 +424,7 @@ async fn dsc_915_a_provider_failure_is_health_only_and_backs_off() {
     r.at(2000).await;
     assert_eq!(r.status().await["state"], "published");
     let cfg = r.h.src.config.load_full();
-    assert!(r.w.failures(&cfg).is_empty(), "health clears");
+    assert!(r.w.failures(&cfg, Kind::Wan).is_empty(), "health clears");
     r.wan(TWO);
     r.at(3000).await;
     r.fake.fail_next(fake::unauthorized_quoting(
@@ -539,7 +546,7 @@ async fn dsc_915_only_the_primary_writes() {
         t0: Instant::now(),
     };
     let cfg = r.h.src.config.load_full();
-    assert_eq!(writer(&r.h.src), Ok(()));
+    assert_eq!(writer(&r.h.src, Kind::Wan), Ok(()));
     assert!(routers_needed(&r.h.src, &cfg).contains("gw"));
     r.wan(ONE);
     r.at(0).await;
@@ -581,7 +588,7 @@ async fn dsc_915_a_primary_without_its_lease_never_writes() {
         fake: fake::for_entry("fake-ddns-lease", "example.net"),
         t0: Instant::now(),
     };
-    let why = writer(&r.h.src).unwrap_err();
+    let why = writer(&r.h.src, Kind::Wan).unwrap_err();
     assert!(why.contains("lost touch"), "{why}");
     let cfg = r.h.src.config.load_full();
     assert!(routers_needed(&r.h.src, &cfg).is_empty());
@@ -633,6 +640,7 @@ async fn dsc_915_a_new_primary_never_takes_over_what_its_ledger_does_not_vouch_f
 
     let without_digest = crate::dns_provider::ledger::Owned {
         wrote: None,
+        addresses: Vec::new(),
         ..row.clone()
     };
     for (inherits, follows) in [
@@ -712,25 +720,29 @@ async fn dsc_915_a_write_that_was_overtaken_is_not_a_failure() {
     let d = r.h.src.config.load().dynamic_dns[0].clone();
     let ip = ONE.parse().unwrap();
     r.wan(TWO);
-    let moved = r.w.write(&r.h.src, &d, RecordType::A, ip).await;
+    let moved =
+        r.w.write(&r.h.src, &Entry::Wan(d.clone()), RecordType::A, ip)
+            .await;
     assert!(matches!(moved, Err(NotWritten::Overtaken)), "{moved:?}");
     r.wan(ONE);
     let edited = wrendns_config::DynamicDnsConfig {
         ttl: 300,
         ..d.clone()
     };
-    let stale = r.w.write(&r.h.src, &edited, RecordType::A, ip).await;
+    let stale =
+        r.w.write(&r.h.src, &Entry::Wan(edited), RecordType::A, ip)
+            .await;
     assert!(matches!(stale, Err(NotWritten::Overtaken)), "{stale:?}");
     assert_eq!(r.fake.calls().len(), 0);
     // The record's track after it: waiting, no health reason, and free to write at once.
     r.at(0).await;
     super::lock(&r.w.tracks)
-        .get_mut(&("home".to_owned(), RecordType::A))
+        .get_mut(&(Kind::Wan, "home".to_owned(), RecordType::A))
         .unwrap()
         .overtaken();
     assert_eq!(r.status().await["state"], "waiting");
     let cfg = r.h.src.config.load_full();
-    assert_eq!(r.w.failures(&cfg).len(), 0);
+    assert_eq!(r.w.failures(&cfg, Kind::Wan).len(), 0);
     r.at(10).await;
     r.at(130).await;
     assert_eq!(r.zone(), Some(vec![ONE.to_owned()]));

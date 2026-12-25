@@ -840,6 +840,12 @@ export const api = {
   deleteDynamicDns: (location: string) => delCfg(`/dynamic-dns/${enc(location)}`),
   dynamicDnsAct: (location: string, op: 'update' | 'withdraw', dryRun: boolean) =>
     call<S['DynamicDnsResult']>('POST', `/dynamic-dns/${enc(location)}/${op}`, { query: { dryRun: dryRun || undefined } }),
+  // REQ: DSC-917 (T36.10f) — the local names an admin chose to publish, the same way.
+  publicNames: () => get<S['PublicNameList']>('/public-names'),
+  putPublicName: (name: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/public-names/${enc(name)}`, b, dryRun),
+  deletePublicName: (name: string) => delCfg(`/public-names/${enc(name)}`),
+  publicNameAct: (name: string, op: 'update' | 'withdraw', dryRun: boolean) =>
+    call<S['DynamicDnsResult']>('POST', `/public-names/${enc(name)}/${op}`, { query: { dryRun: dryRun || undefined } }),
   // REQ: DSC-914 (T36.10c) — the locations with the names each composes, and a location's create, replace and
   // delete (the writes with a dry run; a reason goes in the audit record).
   locations: () => get<S['LocationList']>('/locations'),

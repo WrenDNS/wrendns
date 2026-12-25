@@ -492,6 +492,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/dns-providers"
             // REQ: DSC-915 (T36.10e) - dynamic DNS status, without an address that was not published.
             | "/api/v1/dynamic-dns"
+            // REQ: DSC-917 (T36.10f) - and the published names, the same way.
+            | "/api/v1/public-names"
             // REQ: API-906 (T31.20, ADR-1121) - registered companion pages (no tokens). Every
             // write and discovery route is refused (`never_for_agents`).
             | "/api/v1/companions"
@@ -650,7 +652,10 @@ pub fn required(method: &Method, path: &str) -> Need {
         // REQ: CLD-904 (T36.10b, ADR-1084 point 4) - DNS providers are admin-only and have no agent
         // scope: no token writes one, and there is no plan tool for the table.
         // REQ: DSC-915 (T36.10e, ADR-1083 point 6) - nor a public address record.
-        if under("/api/v1/dns-providers") || under("/api/v1/dynamic-dns") {
+        if under("/api/v1/dns-providers")
+            || under("/api/v1/dynamic-dns")
+            || under("/api/v1/public-names")
+        {
             return Need::Forbidden;
         }
         // REQ: API-016 (T23.7, ADR-903 §5) — routers are admin-only and have no agent scope.
@@ -729,7 +734,10 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
         || p.starts_with("/api/v1/dns-providers/")
         // REQ: DSC-915 (T36.10e) - dynamic DNS entries and their actions.
         || p == "/api/v1/dynamic-dns"
-        || p.starts_with("/api/v1/dynamic-dns/");
+        || p.starts_with("/api/v1/dynamic-dns/")
+        // REQ: DSC-917 (T36.10f) - publishing a local name is never an agent's.
+        || p == "/api/v1/public-names"
+        || p.starts_with("/api/v1/public-names/");
     let write = *method == Method::PUT || *method == Method::DELETE || *method == Method::POST;
     // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings and token.
     let pihole = p == "/api/v1/pihole-api" || p == "/api/v1/pihole-api/token";

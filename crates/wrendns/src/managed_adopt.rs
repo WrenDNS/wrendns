@@ -265,6 +265,14 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
             }
             return;
         }
+        // REQ: DSC-917 (T36.10f) - a published name, as above.
+        managed::PUBLIC_NAME => {
+            cfg.public_name.retain(|d| d.name.as_str() != e.name);
+            if let Some(o) = own.public_name.iter().find(|d| d.name.as_str() == e.name) {
+                cfg.public_name.push(o.clone());
+            }
+            return;
+        }
         // REQ: DSC-915 (T36.10e) - a dynamic DNS entry by its location, as above.
         managed::DYNAMIC_DNS => {
             cfg.dynamic_dns.retain(|d| d.location.as_str() != e.name);
@@ -347,6 +355,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::LOCATION,
     managed::DNS_PROVIDER,
     managed::DYNAMIC_DNS,
+    managed::PUBLIC_NAME,
     managed::DHCP_POOL,
     managed::DHCP_RESERVATION,
     managed::SLO,
@@ -782,6 +791,15 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DNS_PROVIDER, p.name.as_str(), b);
         }
     }
+    // REQ: DSC-917 (T36.10f) - the published names; the files' win.
+    for d in &served.public_name {
+        if own.public_name.iter().any(|o| o.name == d.name) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(d) {
+            push(&mut out, managed::PUBLIC_NAME, d.name.as_str(), b);
+        }
+    }
     // REQ: DSC-915 (T36.10e) - dynamic DNS by location; the files' win.
     for d in &served.dynamic_dns {
         if own.dynamic_dns.iter().any(|o| o.location == d.location) {
@@ -965,6 +983,7 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             | managed::LOCATION
             | managed::DNS_PROVIDER
             | managed::DYNAMIC_DNS
+            | managed::PUBLIC_NAME
             | managed::DHCP_POOL
             | managed::DHCP_RESERVATION
             | managed::DNSSEC

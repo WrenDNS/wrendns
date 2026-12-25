@@ -708,6 +708,9 @@ fn device_words(hit: crate::device_dns::Hit<'_>) -> String {
         Hit::Flat(l) => format!(
             "answered from the flat device names kept for location {l} ([[location]] {l} flat_names)"
         ),
+        Hit::Published => {
+            "answered with the address last published for this name in the public zone ([[public_name]] or [[dynamic_dns]])".to_owned()
+        }
         Hit::NoSuchName(l) => format!(
             "no such name: location {l} owns this subtree and no device, node or record of it has the name ([[location]] {l})"
         ),

@@ -30,6 +30,7 @@ pub mod guarded;
 pub mod location;
 pub mod mute;
 pub mod name_match;
+pub mod public_name;
 pub mod publishable;
 pub mod safesearch;
 pub mod schedule;
@@ -68,6 +69,7 @@ pub use name_match::{
     MAX_PATTERN_CHARS, MAX_REGEX_RULES, MatchKind, NameSet, PATTERN_DFA_LIMIT, check_pattern,
     dotted, lower_name,
 };
+pub use public_name::PublicNameConfig;
 pub use schema::*;
 pub use types::{ByteSize, Cidr, SafeString, SourceSpec, parse_rfc3339, parse_source};
 pub use validate::{

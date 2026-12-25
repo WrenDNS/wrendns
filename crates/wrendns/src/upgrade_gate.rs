@@ -249,6 +249,24 @@ pub(crate) fn enforce_dynamic_dns(
     enforce(cluster, Feature::DynamicDns)
 }
 
+/// REQ: DSC-917, CLU-010 (T36.10f) - whether a configuration uses `[[public_name]]`, which an older replica
+/// refuses to read.
+pub(crate) fn uses_public_names(cfg: &wrendns_config::Config) -> bool {
+    !cfg.public_name.is_empty()
+}
+
+/// REQ: DSC-917, CLU-010 (T36.10f) - the gate for the first published name, as above.
+pub(crate) fn enforce_public_names(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    if !uses_public_names(after) || uses_public_names(before) {
+        return Ok(());
+    }
+    enforce(cluster, Feature::PublicNames)
+}
+
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {
@@ -415,13 +433,14 @@ pub(crate) fn enforce_network_alert_rules(
 /// The gated tables a start-up hold can keep out: locations (with the clients' pins), DNS
 /// providers, delegated providers, `[cloud]` LAN networks, and companions. A node holds the set of
 /// them its configuration uses.
-pub(crate) const HOLDABLE: [Feature; 6] = [
+pub(crate) const HOLDABLE: [Feature; 7] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::DnsProviderDelegation,
     Feature::Cloud,
     Feature::Companions,
     Feature::DynamicDns,
+    Feature::PublicNames,
 ];
 
 /// Whether `cfg` uses the gated table of `f` (only the [`HOLDABLE`] ones).
@@ -433,6 +452,7 @@ pub(crate) fn uses(cfg: &wrendns_config::Config, f: Feature) -> bool {
         Feature::Cloud => uses_cloud(cfg),
         Feature::Companions => uses_companions(cfg),
         Feature::DynamicDns => uses_dynamic_dns(cfg),
+        Feature::PublicNames => uses_public_names(cfg),
         _ => false,
     }
 }
@@ -445,16 +465,20 @@ pub(crate) fn features_used(cfg: &wrendns_config::Config) -> Vec<Feature> {
 /// Takes the entries of `f` out of `cfg`.
 pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
     match f {
-        // A dynamic DNS entry names a location and a provider: it goes when either table does.
+        // A dynamic DNS entry names a location and a provider: it goes when either table does. So does a
+        // published name (REQ: DSC-917): without the locations nobody knows which names are private.
         Feature::Locations => {
             strip_locations(cfg);
             cfg.dynamic_dns.clear();
+            cfg.public_name.clear();
         }
         Feature::DnsProviders => {
             cfg.dns_provider.clear();
             cfg.dynamic_dns.clear();
+            cfg.public_name.clear();
         }
         Feature::DynamicDns => cfg.dynamic_dns.clear(),
+        Feature::PublicNames => cfg.public_name.clear(),
         Feature::DnsProviderDelegation => cfg.dns_provider.retain(|p| !p.is_delegated()),
         Feature::Cloud => cfg.cloud.lan_networks.clear(),
         Feature::Companions => cfg.companion.clear(),
@@ -463,7 +487,7 @@ pub(crate) fn strip(cfg: &mut wrendns_config::Config, f: Feature) {
 }
 
 /// A [`HOLDABLE`] feature as a bit (locations 1, DNS providers 2, delegated providers 4, cloud 8,
-/// companions 16, dynamic DNS 32).
+/// companions 16, dynamic DNS 32, published names 64).
 const fn bit(f: Feature) -> u8 {
     match f {
         Feature::Locations => 1,
@@ -472,6 +496,7 @@ const fn bit(f: Feature) -> u8 {
         Feature::Cloud => 8,
         Feature::Companions => 16,
         Feature::DynamicDns => 32,
+        Feature::PublicNames => 64,
         _ => 0,
     }
 }
@@ -710,6 +735,10 @@ pub(crate) fn describe_held(cfg: Option<&wrendns_config::Config>) -> String {
     }
     if !companions.is_empty() {
         parts.push(format!("companions: {}", companions.join(", ")));
+    }
+    if !cfg.public_name.is_empty() {
+        let names: Vec<&str> = cfg.public_name.iter().map(|d| d.name.as_str()).collect();
+        parts.push(format!("published names: {}", names.join(", ")));
     }
     if !cfg.dynamic_dns.is_empty() {
         let names: Vec<&str> = cfg

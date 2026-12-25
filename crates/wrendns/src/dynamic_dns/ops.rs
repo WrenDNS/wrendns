@@ -9,10 +9,9 @@ use serde_json::Value;
 use wrendns_api::model::{DynamicDnsChange, DynamicDnsRecord, DynamicDnsResult};
 use wrendns_api::problem::{Code, Problem};
 use wrendns_api::{DynamicDnsAction, DynamicDnsOp};
-use wrendns_config::DynamicDnsConfig;
 
 use super::wan::Wanted;
-use super::{Done, Worker, families, send, unix_now, wanted_now, worker, writer};
+use super::{Done, Entry, Kind, Worker, send, unix_now, wanted_now, worker, writer};
 use crate::dns_provider::engine::{EngineError, Outcome, Who, engine};
 use crate::dns_provider::{RecordSet, RecordType};
 use crate::http::Sources;
@@ -41,36 +40,45 @@ pub(super) async fn run_on(
         DynamicDnsAction::Status => {
             let mut list = super::settings::list(src);
             for e in &mut list.items {
-                e.records = records(w, src, &e.location);
+                e.records = records(w, src, Kind::Wan, &e.location);
+            }
+            return serde_json::to_value(list).map_err(|e| Problem::internal(e.to_string()));
+        }
+        // REQ: DSC-917 (T36.10f) - the published names, the same way.
+        DynamicDnsAction::NameStatus => {
+            let mut list = super::settings::list_names(src);
+            for e in &mut list.items {
+                e.records = records(w, src, Kind::Name, &e.name);
             }
             return serde_json::to_value(list).map_err(|e| Problem::internal(e.to_string()));
         }
         DynamicDnsAction::Update { location, dry_run } => {
-            update(w, src, &who, &location, dry_run).await?
+            update(w, src, &who, (Kind::Wan, &location), dry_run).await?
+        }
+        DynamicDnsAction::NameUpdate { name, dry_run } => {
+            update(w, src, &who, (Kind::Name, &name), dry_run).await?
         }
         DynamicDnsAction::Withdraw { location, dry_run } => {
-            withdraw(w, src, &who, &location, dry_run).await?
+            withdraw(w, src, &who, (Kind::Wan, &location), dry_run).await?
+        }
+        DynamicDnsAction::NameWithdraw { name, dry_run } => {
+            withdraw(w, src, &who, (Kind::Name, &name), dry_run).await?
         }
     };
     serde_json::to_value(done).map_err(|e| Problem::internal(e.to_string()))
 }
 
-/// Where each record of the location stands.
-fn records(w: &Worker, src: &Sources, location: &str) -> Vec<DynamicDnsRecord> {
-    let cfg = src.config.load();
-    let Some(d) = cfg
-        .dynamic_dns
-        .iter()
-        .find(|d| d.location.as_str() == location)
-    else {
+/// Where each record of the entry stands.
+fn records(w: &Worker, src: &Sources, kind: Kind, id: &str) -> Vec<DynamicDnsRecord> {
+    let Ok(d) = find(src, (kind, id)) else {
         return Vec::new();
     };
     let g = w.tracks();
-    families(d)
+    d.families()
         .map(|rtype| {
-            let t = g.get(&(location.to_owned(), rtype));
+            let t = g.get(&d.key(rtype));
             let state = match t {
-                _ if !d.enabled => "off",
+                _ if !d.common().enabled => "off",
                 Some(t) => t.state,
                 None => "waiting",
             };
@@ -86,18 +94,19 @@ fn records(w: &Worker, src: &Sources, location: &str) -> Vec<DynamicDnsRecord> {
         .collect()
 }
 
-fn find(src: &Sources, location: &str) -> Result<DynamicDnsConfig, Problem> {
-    src.config
-        .load()
-        .dynamic_dns
-        .iter()
-        .find(|d| d.location.as_str() == location)
-        .cloned()
-        .ok_or_else(|| Problem::not_found(format!("location `{location}` has no dynamic DNS")))
+fn find(src: &Sources, (kind, id): (Kind, &str)) -> Result<Entry, Problem> {
+    Entry::all(&src.config.load())
+        .find(|d| d.kind() == kind && d.common().id == id)
+        .ok_or_else(|| {
+            Problem::not_found(match kind {
+                Kind::Wan => format!("location `{id}` has no dynamic DNS"),
+                Kind::Name => format!("`{id}` is not a published name"),
+            })
+        })
 }
 
-fn may_write(src: &Sources) -> Result<(), Problem> {
-    writer(src).map_err(|why| Problem::new(Code::Conflict, why))
+fn may_write(src: &Sources, kind: Kind) -> Result<(), Problem> {
+    writer(src, kind).map_err(|why| Problem::new(Code::Conflict, why))
 }
 
 fn values(s: Option<&RecordSet>) -> Vec<String> {
@@ -120,30 +129,28 @@ fn change(rtype: RecordType, o: &Outcome) -> DynamicDnsChange {
     }
 }
 
-/// Publishes the address the router reported last. The debounce is skipped; nothing else is.
+/// Publishes the address the entry stands for now. The debounce is skipped; nothing else is.
 async fn update(
     w: &Worker,
     src: &Arc<Sources>,
     who: &Who,
-    location: &str,
+    id: (Kind, &str),
     preview: bool,
 ) -> Result<DynamicDnsResult, Problem> {
     let _one = w.writing.lock().await;
-    let d = find(src, location)?;
-    if !d.enabled {
-        return Err(Problem::new(
-            Code::Conflict,
-            format!("dynamic DNS for `{location}` is off"),
-        )
-        .hint("Turn it on first."));
+    let d = find(src, id)?;
+    if !d.common().enabled {
+        return Err(
+            Problem::new(Code::Conflict, format!("{} is off", d.what())).hint("Turn it on first.")
+        );
     }
-    may_write(src)?;
+    may_write(src, d.kind())?;
     let cfg = src.config.load_full();
     let mut out = DynamicDnsResult {
         dry_run: preview,
         records: Vec::new(),
     };
-    for rtype in families(&d) {
+    for rtype in d.families() {
         let refused = |reason: String| DynamicDnsChange {
             record_type: rtype.as_str().to_owned(),
             action: "refused".to_owned(),
@@ -151,9 +158,9 @@ async fn update(
             new: Vec::new(),
             reason: Some(reason),
         };
-        let ip = match wanted_now(w, &cfg, &d, rtype, None) {
+        let ip = match wanted_now(w, src, &cfg, &d, rtype, None) {
             Wanted::Address(ip) => ip,
-            Wanted::Refused { why, .. } | Wanted::None(why) => {
+            Wanted::Refused { why, .. } | Wanted::None(why) | Wanted::Confirm(why) => {
                 out.records.push(refused(why));
                 continue;
             }
@@ -165,7 +172,7 @@ async fn update(
                 Outcome::DryRun(_) => Done::DryRun,
                 Outcome::Written { .. } => Done::Written,
             });
-            if let Some(t) = w.tracks().get_mut(&(location.to_owned(), rtype)) {
+            if let Some(t) = w.tracks().get_mut(&d.key(rtype)) {
                 t.wrote(ip, &done, Instant::now(), unix_now());
             }
         }
@@ -189,20 +196,20 @@ async fn withdraw(
     w: &Worker,
     src: &Arc<Sources>,
     who: &Who,
-    location: &str,
+    id: (Kind, &str),
     preview: bool,
 ) -> Result<DynamicDnsResult, Problem> {
     let _one = w.writing.lock().await;
-    let d = find(src, location)?;
-    if d.enabled {
+    let d = find(src, id)?;
+    if d.common().enabled {
         return Err(Problem::new(
             Code::Conflict,
-            format!("dynamic DNS for `{location}` is on, so it would publish the record again"),
+            format!("{} is on, so it would publish the record again", d.what()),
         )
         .hint("Turn it off first, then remove the record."));
     }
-    may_write(src)?;
-    let mut provider = crate::dns_provider_ops::find(src, d.provider.as_str())?;
+    may_write(src, d.kind())?;
+    let mut provider = crate::dns_provider_ops::find(src, d.common().provider)?;
     provider.dry_run |= preview;
     let h = crate::dns_provider_ops::handle(src, &provider)?;
     let auth = src
@@ -216,7 +223,7 @@ async fn withdraw(
     };
     for rtype in [RecordType::A, RecordType::Aaaa] {
         match engine()
-            .delete(&auth, &provider, &h, who, d.name.as_str(), rtype)
+            .delete(&auth, &provider, &h, who, d.common().name, rtype)
             .await
         {
             Ok(o) => out.records.push(change(rtype, &o)),

@@ -30,7 +30,7 @@ use serde_json::json;
 use wrendns_api::auth::{Actor, Auth};
 use wrendns_config::DnsProviderConfig;
 
-use super::ledger::{Ledger, Owned, Owner, digest};
+use super::ledger::{Ledger, Owned, Owner, addresses_of, digest};
 use super::registry::Handle;
 use super::{ProviderError, ProviderErrorKind, RecordSet, RecordType, Scope};
 
@@ -441,6 +441,7 @@ impl Engine {
         change_id: Option<String>,
     ) -> Result<(), EngineError> {
         row.wrote = Some(digest(values));
+        row.addresses = addresses_of(row.rtype, values);
         if change_id.is_some() {
             row.change_id = change_id;
         }
@@ -488,7 +489,9 @@ impl Engine {
         if current.as_ref() == Some(&want) {
             // A write whose answer or ledger row was lost: the record is as asked, so the row
             // follows it. A record set the node does not own stays unowned.
-            if let Some(o) = owned.filter(|o| !o.matches(&want)) {
+            // So does a row from before the addresses were kept.
+            let kept = addresses_of(want.rtype, &want.values);
+            if let Some(o) = owned.filter(|o| !o.matches(&want) || o.addresses != kept) {
                 Self::keep(ctx, o, &want.values, None).await?;
             }
             return Ok(Outcome::Unchanged);
@@ -560,6 +563,7 @@ impl Engine {
                     at: now_secs(),
                     change_id: None,
                     wrote: None,
+                    addresses: Vec::new(),
                 });
                 Self::keep(ctx, row, &want.values, change.id.clone()).await?;
                 Ok(Outcome::Written {
@@ -699,6 +703,7 @@ impl Engine {
             at: now_secs(),
             change_id: None,
             wrote: Some(digest(&current.values)),
+            addresses: addresses_of(rtype, &current.values),
         };
         let (auth, r) = (Arc::clone(ctx), row.clone());
         blocking(move || Ledger(auth.state()).put(&r))

@@ -309,6 +309,9 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-023 (T22.1) — the device names answered in DNS, built off the query path by
     /// `device_dns::run`; empty while `[local] device_domain` is unset.
     pub(crate) device_names: arc_swap::ArcSwap<crate::device_dns::DeviceNames>,
+    /// REQ: DSC-917 (T36.10f) - the public names of the configured entries with the addresses last written,
+    /// for `device_dns::run`; never read on the query path.
+    pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
     /// REQ: CLU-002 (ADR-125) — the names other nodes' routers and mDNS know (after this
     /// node's own).
     pub(crate) peer_names: arc_swap::ArcSwap<crate::devices::Names>,
@@ -444,6 +447,7 @@ impl Pipeline {
             mdns_names: Arc::default(),
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
+            published_names: arc_swap::ArcSwap::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),
             flights: Singleflight::new(),
@@ -969,7 +973,10 @@ impl Pipeline {
         }) {
             return Some(len);
         }
-        let exists = q.qname == z.apex || z.data.has_below(&q.qname);
+        // REQ: DSC-917 (T36.10f) - a published name exists, whatever the type asked for.
+        let exists = q.qname == z.apex
+            || z.data.has_below(&q.qname)
+            || devices.is_some_and(|(d, _)| d.published.holds(&q.qname, q.qtype).0);
         let rc = if exists {
             rcode::NOERROR
         } else {
