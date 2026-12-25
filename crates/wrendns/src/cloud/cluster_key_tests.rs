@@ -506,6 +506,17 @@ async fn cld_921_an_unlinking_cluster_sends_no_key() {
     p.stop.send(true).ok();
 }
 
+/// `m` stops, and `p` can no longer reach it.
+async fn leave(p: &NodeHarness, m: NodeHarness) {
+    let gone = m.id();
+    m.stop.send(true).ok();
+    drop(m);
+    wait_until("the member gone", Duration::from_secs(10), || {
+        !p.cluster.reachable_peers().contains(&gone)
+    })
+    .await;
+}
+
 // REQ: CLD-921 (spec/14 §4.6, ADR-1175 point 9) - a home of two nodes whose second one is still off: the
 // cloud sees no majority. The key goes again after 1 minute, then 2, and at once when the second
 // node is there. Any other refusal waits for the usual 10 minutes.
@@ -539,17 +550,21 @@ async fn cld_921_after_not_primary_the_key_is_sent_again_sooner() {
     clock.advance(60);
     k = next_key(&mut ctrl, now).await;
 
-    // Another refusal: 10 minutes, whoever comes or goes.
+    // It leaves: at once too. A witness comes: the same.
+    answer(&mut ctrl, &k, "key_refused not_primary", None).await;
+    leave(&p, m).await;
+    k = next_key(&mut ctrl, now).await;
+    answer(&mut ctrl, &k, "key_refused not_primary", None).await;
+    let w = join_member(&p, &url, "pi-w", true, false).await;
+    k = next_key(&mut ctrl, now).await;
+
+    // Another refusal: 10 minutes, whoever comes or goes. (A witness holds no cloud state, so
+    // storing the answer waits for nobody and the node's next look is not late.)
     answer(&mut ctrl, &k, "key_refused", None).await;
     assert!(!key_within(&mut ctrl, now, QUIET).await);
     assert_eq!(word(&p), "refused");
-    let gone = m.id();
-    m.stop.send(true).ok();
-    drop(m);
-    wait_until("the member gone", Duration::from_secs(10), || {
-        !p.cluster.reachable_peers().contains(&gone)
-    })
-    .await;
+    leave(&p, w).await;
+    assert!(!key_within(&mut ctrl, now, QUIET).await);
     clock.advance(599);
     assert!(!key_within(&mut ctrl, now, QUIET).await);
     clock.advance(1);
