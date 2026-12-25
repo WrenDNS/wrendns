@@ -8347,3 +8347,13 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 5. **Home is back** when the broker acknowledges the first ready heartbeat of a member it may route to. The cloud closes a held connection when it is idle, at the latest 110 s after that. The node counts its 120 s from the moment it receives that acknowledgement, on the broker's clock.
 
 **Consequences.** Devices return home in under 2 minutes, and a busy connection is cut once. The alert finds a routing fault, not a broker that also withholds the events; ADR-1064 point 8 is to be read with that limit. Rejected: 110 s from the node's own readiness (a false alert after each restart), and keeping 5 minutes with a longer grace (it would double the time in which a wrong route goes unseen).
+
+## ADR-1200 — The web UI's size budget is 600 KiB gzipped (Accepted 2026-12-25, owner decision; API-005; amends ADR-1151)
+
+**Context.** ADR-1151 set the budget at 560 KiB gzipped on 2026-12-18 and kept the rule that a further raise needs its own ADR. On 2026-12-25 `main` builds at 558.6 KiB, so 1.4 KiB is left. Several planned features need settings screens, and API-901 asks for a control, a help topic and a Playwright test for each setting. A lazy chunk saves nothing against this gate, because the gate counts every file in `ui/dist`.
+
+**Decision (owner, 2026-12-25).** The budget is **600 KiB gzipped** in total, counted as before by `ui/scripts/postbuild.mjs` over every file in `ui/dist`. The per-chunk caps, the rule that the main bundle carries no page-only code, the companion's own 256 KiB and the size delta recorded by every task are unchanged. A further raise needs its own ADR.
+
+**Alternatives rejected.** Keeping 560 KiB and trimming existing UI first: the savings measured in `docs/design/ui-bundle-audit.md` are a few KiB each and not certain, and the next feature would use them up. Settings without a screen: API-901 does not allow it.
+
+**Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 600. The raise adds no code, so the UI and the image are the same size as before. The image gate (25 MiB per architecture, ADR-916) is unaffected: if all 40 KiB is used, that is under 0.2 % of it.
