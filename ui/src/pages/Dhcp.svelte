@@ -191,7 +191,8 @@
   const vendorRows = $derived(Array.from({ length: Number(f.vendors ?? 0) }, (_, i) => i).filter((i) => !f[`v${i}-gone`]));
   function addVendor(cls = '') {
     const i = Number(f.vendors ?? 0);
-    f = { ...f, [`v${i}-class`]: cls, vendors: String(i + 1) };
+    f[`v${i}-class`] = cls;
+    f.vendors = String(i + 1);
   }
   const subText = (o: Sub) =>
     `${o.code} ${o.ipv4?.length ? `ipv4 ${o.ipv4.join(', ')}` : o.text != null ? `text ${o.text}` : o.u8 != null ? `u8 ${o.u8}` : o.u16 != null ? `u16 ${o.u16}` : `u32 ${o.u32}`}`;
@@ -782,7 +783,7 @@
             {@render pfield([`boot-${client}`, label, ph])}
           {/each}
         </details>
-        <details data-testid="dhcp-pool-vendor" open={!!editingPool?.pool.vendor?.length}>
+        <details data-testid="dhcp-pool-vendor" open={vendorRows.length > 0}>
           <summary>Vendor options (optional)</summary>
           <p class="muted small">For access points, phones and other devices that name their vendor class. No other device gets them.<HelpButton id="dhcp-vendor-options" /></p>
           {#each vendorRows as i (i)}
