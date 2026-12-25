@@ -71,7 +71,7 @@ impl AsRef<[u8]> for MappedFile {
         &self.0
     }
 }
-pub use tcp::{TcpConfig, TcpServer, TcpStats};
+pub use tcp::{IDLE_TIMEOUT, TcpConfig, TcpServer, TcpStats};
 pub use tls::{CertStore, HostedCert};
 pub use udp::{LocalAddr, UdpConfig, UdpListener, WorkerStats};
 

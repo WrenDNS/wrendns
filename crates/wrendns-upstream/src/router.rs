@@ -372,6 +372,8 @@ fn build_upstreams<'c>(
                 // REQ: DNS-902
                 allow_local_servers: u.recursive.allow_local_servers,
                 allow_private_servers: u.recursive.allow_private_servers,
+                // REQ: DNS-908
+                cookies: u.recursive.cookies,
                 stubs,
                 // REQ: DNS-909
                 root_copy: u

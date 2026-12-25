@@ -82,6 +82,9 @@ mod dnstap_plan;
 mod dnstap_settings_tests;
 mod drill;
 mod dynamic_dns;
+mod edns_answers;
+#[cfg(test)]
+mod edns_gate_tests;
 mod explain;
 mod federated;
 #[cfg(test)]
