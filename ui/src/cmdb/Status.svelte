@@ -40,6 +40,12 @@
           <span class="badge bad" data-testid="cmdb-quarantine-overflow">{status.quarantine_overflow} dropped (queue full)</span>
         {/if}
       </dd>
+      <dt>Conflicts</dt>
+      <dd data-testid="cmdb-conflicts-open">
+        <a href="#/conflicts">{status.conflicts_open} open</a>{#if status.conflicts_muted > 0} <span class="muted">({status.conflicts_muted} muted)</span>{/if}
+      </dd>
+      <dt>Silent sources (&gt; 24 h)</dt><dd data-testid="cmdb-silent-sources">{status.silent_sources}</dd>
+      <dt>Precedence rules</dt><dd data-testid="cmdb-precedence-rules">{status.precedence_rules}</dd>
     </dl>
   </div>
 

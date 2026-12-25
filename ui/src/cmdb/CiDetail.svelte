@@ -7,12 +7,15 @@
   import {
     ApiError,
     DEVICE_CLASSES,
+    ageLabel,
     getJson,
     newIdemKey,
     postJson,
+    putJson,
     when,
     whenSec,
     type CiDetailResponse,
+    type ResolvedAttr,
     type Status,
   } from './api';
   import { isEmbedded, openNodeDevice } from './handoff';
@@ -25,6 +28,7 @@
   }: { uid: string; status: Status; onchange: () => void } = $props();
 
   const canWrite = $derived(status.you.role === 'operator' || status.you.role === 'admin');
+  const isAdmin = $derived(status.you.role === 'admin');
   let detail = $state<CiDetailResponse | null>(null);
   let loading = $state(false);
   let err = $state('');
@@ -39,6 +43,13 @@
   let confirmName = $state('');
   let confirmClass = $state('unknown');
   let confirmWriteback = $state(true);
+
+  // Attributes, pins, manual values, override list (T31.14)
+  let manualDraft = $state<Record<string, string>>({});
+  let pinDraft = $state<Record<string, string>>({});
+  let protDraft = $state<Record<string, boolean>>({});
+  let overrideText = $state('');
+  let attrReason = $state('');
 
   // Merge / Link / Split forms
   let mergeFrom = $state('');
@@ -78,6 +89,18 @@
       detail = d;
       confirmName = d.ci.confirmed_name ?? d.ci.observed_name ?? '';
       confirmClass = d.ci.confirmed_class ?? d.ci.class ?? 'unknown';
+      const nextManual: Record<string, string> = {};
+      const nextPin: Record<string, string> = {};
+      const nextProt: Record<string, boolean> = {};
+      for (const a of d.attributes) {
+        nextManual[a.name] = a.manual_value ?? '';
+        nextPin[a.name] = a.pin_source ?? '';
+        nextProt[a.name] = a.attr_protected;
+      }
+      manualDraft = nextManual;
+      pinDraft = nextPin;
+      protDraft = nextProt;
+      overrideText = d.override_sources.join(', ');
       rawMap = {};
       splitSelected = {};
     } catch (e) {
@@ -95,6 +118,111 @@
     msg = '';
     load();
   });
+
+  function canEditAttr(a: ResolvedAttr): boolean {
+    if (!detail) return false;
+    return isAdmin || (canWrite && !detail.ci.protected && !a.attr_protected);
+  }
+
+  async function toggleCiProtected() {
+    if (!detail || !isAdmin) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    try {
+      await putJson(
+        `/api/v1/cis/${encodeURIComponent(detail.ci.uid)}/attributes/protected`,
+        { protected: !detail.ci.protected, reason: attrReason.trim() || 'toggled in UI' },
+        newIdemKey(),
+      );
+      msg = detail.ci.protected ? 'Cleared CI protection.' : 'Marked CI as protected (admin-only).';
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveManualAttr(a: ResolvedAttr, clear: boolean) {
+    if (!detail) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    const body: Record<string, unknown> = {
+      manual_value: clear ? null : (manualDraft[a.name] ?? '').trim(),
+      reason: attrReason.trim() || (clear ? 'cleared manual value in UI' : 'set manual value in UI'),
+    };
+    if (isAdmin && !clear) body.protected = !!protDraft[a.name];
+    try {
+      await putJson(
+        `/api/v1/cis/${encodeURIComponent(detail.ci.uid)}/attributes/${encodeURIComponent(a.name)}`,
+        body,
+        newIdemKey(),
+      );
+      msg = clear ? `Cleared manual value for ${a.name}.` : `Saved manual value for ${a.name}.`;
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function savePinAttr(a: ResolvedAttr, clear: boolean) {
+    if (!detail) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    const val = clear ? null : (pinDraft[a.name] ?? '').trim() || null;
+    try {
+      await putJson(
+        `/api/v1/cis/${encodeURIComponent(detail.ci.uid)}/attributes/${encodeURIComponent(a.name)}`,
+        { pin_source: val, reason: attrReason.trim() || (val ? 'pinned source in UI' : 'unpinned source in UI') },
+        newIdemKey(),
+      );
+      msg = val ? `Pinned ${a.name} to ${val}.` : `Unpinned ${a.name}.`;
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function saveOverride(clear: boolean) {
+    if (!detail) return;
+    busy = true;
+    msg = '';
+    msgBad = false;
+    const sources = clear
+      ? []
+      : overrideText
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+    try {
+      await putJson(
+        `/api/v1/cis/${encodeURIComponent(detail.ci.uid)}/override`,
+        { sources, reason: attrReason.trim() || (clear ? 'cleared override in UI' : 'updated override in UI') },
+        newIdemKey(),
+      );
+      msg = clear ? 'Cleared per-CI override order.' : 'Saved per-CI override order.';
+      await load();
+      onchange();
+    } catch (e) {
+      msgBad = true;
+      msg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
 
   async function toggleRaw(rid: number) {
     if (rid in rawMap) {
@@ -248,6 +376,9 @@
         <span class="badge">{detail.ci.category} / {detail.ci.class}</span>
         {#if detail.ci.location}<span class="badge accent">{detail.ci.location}</span>{/if}
         {#if detail.ci.randomised}<span class="badge">Randomised MAC</span>{/if}
+        {#if detail.ci.protected}<span class="badge warn" data-testid="cmdb-ci-protected-badge">Protected</span>{/if}
+        {#if detail.ci.conflict_count > 0}<span class="badge warn">Conflict ({detail.ci.conflict_count})</span>{/if}
+        {#if detail.ci.fallback_count > 0}<span class="badge">Fallback ({detail.ci.fallback_count})</span>{/if}
         {#if detail.ci.state !== 'active'}<span class="badge">{detail.ci.state}</span>{/if}
       </div>
 
@@ -315,6 +446,158 @@
         {detail.review.length} open review item(s) reference this CI. <a href="#/review">Open Review queue</a>
       </div>
     {/if}
+
+    <div class="card" data-testid="cmdb-ci-attributes">
+      <div class="title-row">
+        <h2>Merged attributes &amp; definitive sources</h2>
+        <HelpButton id="cmdb-companion-ci-attributes" />
+      </div>
+      {#if isAdmin}
+        <div class="actions">
+          <button
+            type="button"
+            class="small"
+            disabled={busy}
+            onclick={toggleCiProtected}
+            data-testid="cmdb-ci-protected-toggle"
+          >
+            {detail.ci.protected ? 'Remove CI protection' : 'Protect this CI (admin-only)'}
+          </button>
+          <span class="small muted">Manual: {detail.manual_count} / {detail.manual_cap}</span>
+        </div>
+      {/if}
+      {#if canWrite && (isAdmin || !detail.ci.protected)}
+        <div class="field" style="margin-bottom: var(--space-2);">
+          <label for="attr-reason">Reason for attribute / pin / override edits</label>
+          <input id="attr-reason" type="text" bind:value={attrReason} placeholder="Optional explanation" />
+        </div>
+      {/if}
+      <div class="ci-list">
+        {#each detail.attributes.filter((a) => a.name !== 'protected') as a (a.name)}
+          <div class="list-card" data-testid={`cmdb-attr-${a.name}`}>
+            <div class="list-head">
+              <div>
+                <strong>{a.name}</strong>:
+                <span data-testid={`cmdb-attr-val-${a.name}`}>{a.value ?? '-'}</span>
+              </div>
+              <div class="badges">
+                {#if a.deciding_source}
+                  <span class="badge accent" data-testid={`cmdb-attr-source-${a.name}`}>{a.deciding_source}</span>
+                {/if}
+                {#if a.step_label}<span class="badge">{a.step_label}</span>{/if}
+                {#if a.pin_source}<span class="badge ok">pinned: {a.pin_source}</span>{/if}
+                {#if a.fallback}
+                  <span class="badge warn" data-testid={`cmdb-attr-fallback-${a.name}`}>
+                    Fallback (definitive {a.fallback.definitive_source}: {a.fallback.definitive_value}, {ageLabel(a.fallback.age_secs)} ago)
+                  </span>
+                {/if}
+                {#if a.stale}<span class="badge warn" data-testid={`cmdb-attr-stale-${a.name}`}>Stale</span>{/if}
+                {#if a.attr_protected}<span class="badge bad">Protected</span>{/if}
+                {#if a.conflict && !a.conflict.muted}
+                  <a href="#/conflicts" class="badge warn">Conflict ({a.conflict.differing.length})</a>
+                {/if}
+              </div>
+            </div>
+            {#if canEditAttr(a) && (a.allow_manual || (a.cardinality === 'single' && !a.manual_only))}
+              <details style="margin-top: var(--space-1);">
+                <summary class="small muted">Edit {a.name}</summary>
+                {#if a.allow_manual}
+                  <div class="inline-form">
+                    <div class="field">
+                      <label for={`manual-${a.name}`}>Manual value</label>
+                      <input
+                        id={`manual-${a.name}`}
+                        type="text"
+                        value={manualDraft[a.name] ?? ''}
+                        oninput={(e) => (manualDraft = { ...manualDraft, [a.name]: (e.currentTarget as HTMLInputElement).value })}
+                        data-testid={`cmdb-attr-manual-input-${a.name}`}
+                      />
+                    </div>
+                    {#if isAdmin}
+                      <label class="field check small">
+                        <input
+                          type="checkbox"
+                          checked={protDraft[a.name] ?? false}
+                          onchange={(e) => (protDraft = { ...protDraft, [a.name]: (e.currentTarget as HTMLInputElement).checked })}
+                          data-testid={`cmdb-attr-protect-check-${a.name}`}
+                        />
+                        Protect attribute
+                      </label>
+                    {/if}
+                    <button
+                      type="button"
+                      class="small primary"
+                      disabled={busy || !(manualDraft[a.name] ?? '').trim()}
+                      onclick={() => saveManualAttr(a, false)}
+                      data-testid={`cmdb-attr-manual-save-${a.name}`}
+                    >Save manual</button>
+                    {#if a.manual_value !== null}
+                      <button type="button" class="small" disabled={busy} onclick={() => saveManualAttr(a, true)}>Clear</button>
+                    {/if}
+                  </div>
+                {/if}
+                {#if a.cardinality === 'single' && !a.manual_only}
+                  <div class="inline-form">
+                    <div class="field">
+                      <label for={`pin-${a.name}`}>Pin source (e.g. manual, snmp, unifi:u1)</label>
+                      <input
+                        id={`pin-${a.name}`}
+                        type="text"
+                        placeholder="source[:instance]"
+                        value={pinDraft[a.name] ?? ''}
+                        oninput={(e) => (pinDraft = { ...pinDraft, [a.name]: (e.currentTarget as HTMLInputElement).value })}
+                        data-testid={`cmdb-attr-pin-input-${a.name}`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      class="small"
+                      disabled={busy || !(pinDraft[a.name] ?? '').trim()}
+                      onclick={() => savePinAttr(a, false)}
+                      data-testid={`cmdb-attr-pin-save-${a.name}`}
+                    >Pin</button>
+                    {#if a.pin_source}
+                      <button type="button" class="small" disabled={busy} onclick={() => savePinAttr(a, true)}>Unpin</button>
+                    {/if}
+                  </div>
+                {/if}
+              </details>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <div class="card" data-testid="cmdb-ci-override">
+      <div class="title-row">
+        <h2>Per-CI override list</h2>
+        <HelpButton id="cmdb-companion-ci-override" />
+      </div>
+      <p class="small muted">
+        Applies to all non-manual-only attributes on this CI (Step 2, after per-attribute pins).
+        Pins + overrides: <strong>{detail.pin_override_count} / {detail.pin_override_cap}</strong>.
+      </p>
+      {#if isAdmin || (canWrite && !detail.ci.protected)}
+        <div class="inline-form">
+          <div class="field">
+            <label for="ci-override-input">Source order (comma-separated)</label>
+            <input
+              id="ci-override-input"
+              type="text"
+              bind:value={overrideText}
+              placeholder="snmp, unifi, home_assistant"
+              data-testid="cmdb-override-input"
+            />
+          </div>
+          <button type="button" class="primary" disabled={busy} onclick={() => saveOverride(false)} data-testid="cmdb-override-save">Save override</button>
+          {#if detail.override_sources.length}
+            <button type="button" disabled={busy} onclick={() => saveOverride(true)}>Clear</button>
+          {/if}
+        </div>
+      {:else}
+        <p class="muted small">{detail.override_sources.length ? detail.override_sources.join(' → ') : 'None configured.'}</p>
+      {/if}
+    </div>
 
     <div class="card" data-testid="cmdb-ci-sources">
       <div class="title-row">
