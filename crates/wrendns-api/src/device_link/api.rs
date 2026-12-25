@@ -1462,8 +1462,8 @@ pub fn join_addresses<'a>(all: impl IntoIterator<Item = &'a Addresses>) -> Addre
     out
 }
 
-fn full_or_null(v: Option<String>) -> Option<serde_json::Value> {
-    Some(v.map_or(serde_json::Value::Null, serde_json::Value::String))
+fn or_null(v: Option<String>) -> serde_json::Value {
+    v.map_or(serde_json::Value::Null, serde_json::Value::String)
 }
 
 /// This computer's own state (the app on the computer).
@@ -1526,13 +1526,13 @@ pub(crate) async fn read_self(
         }
         let shared = held.rows.devices.get(&device).is_none_or(|a| a.shared_use);
         out.device.id = Some(device);
-        out.group = full_or_null(f.group);
+        out.group = Some(or_null(f.group));
         out.attribution = Some(SelfAttribution {
             matched: f.matched,
             by: if managed.is_some() {
                 None
             } else {
-                full_or_null(f.by)
+                Some(or_null(f.by))
             },
         });
         out.usage = Some(SelfUsage {

@@ -47,7 +47,10 @@ fn rig() -> Rig {
 fn in_force(src: &Sources, cfg: wrendns_config::Config) {
     let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
     src.pipeline.reload(
-        Arc::new(wrendns_upstream::Router::from_config(&cfg).unwrap()),
+        // No test here resolves a name, and the harness's upstream holds a planted credential.
+        Arc::new(
+            wrendns_upstream::Router::from_config(&wrendns_config::Config::default()).unwrap(),
+        ),
         crate::pipeline::Policy::from_config(&cfg, local),
     );
     src.link_seen.reconfigure(&cfg);
