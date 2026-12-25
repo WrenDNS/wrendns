@@ -359,6 +359,14 @@ pub enum Code {
     /// REQ: AGT-902 (T59.4; ADR-1149 decision 3) — the configuration changed since the proposal was
     /// prepared, so it must be proposed again.
     Stale,
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — `cmdb:alert` cannot be granted through the token
+    /// API, OAuth, or MCP tools.
+    ScopeNotGrantable,
+    /// REQ: DSC-926 (T31.15, ADR-1131 point 11) — companion alert `kind` is not in the closed set.
+    UnknownKind,
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d)) — companion alert `summary` contains a link or
+    /// email marker (`://`, `www.`, or `@`).
+    SummaryNotAccepted,
 }
 
 impl Code {
@@ -504,6 +512,9 @@ impl Code {
             Self::NotYourProposal => "https://wrendns.com/problems/not_your_proposal",
             Self::ProposalChanged => "https://wrendns.com/problems/proposal_changed",
             Self::Stale => "https://wrendns.com/problems/stale",
+            Self::ScopeNotGrantable => "https://wrendns.com/problems/scope_not_grantable",
+            Self::UnknownKind => "https://wrendns.com/problems/unknown_kind",
+            Self::SummaryNotAccepted => "https://wrendns.com/problems/summary_not_accepted",
         }
     }
 
@@ -644,6 +655,9 @@ impl Code {
             }
             Self::ProposalChanged => "The proposal hash does not match",
             Self::Stale => "The proposal is out of date",
+            Self::ScopeNotGrantable => "Scope cannot be granted",
+            Self::UnknownKind => "Unknown companion alert kind",
+            Self::SummaryNotAccepted => "Summary not accepted",
         }
     }
 
@@ -777,7 +791,10 @@ impl Code {
             | Self::BudgetRefused
             | Self::AddressRefused
             | Self::BadManifest
-            | Self::SecretMissing => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::SecretMissing
+            | Self::ScopeNotGrantable
+            | Self::UnknownKind
+            | Self::SummaryNotAccepted => StatusCode::UNPROCESSABLE_ENTITY,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::SnapshotRequired | Self::CursorExpired => StatusCode::GONE,
         }

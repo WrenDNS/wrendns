@@ -1908,6 +1908,11 @@ pub enum AlertWhen {
     /// router range) is at or above `threshold` percent full (default 85, 1 to 100; CIDR only at
     /// privacy level 1 and above).
     DhcpPoolFull,
+    /// REQ: DSC-926 (T31.15, ADR-1118 note (d), ADR-1131 point 11) — alerts raised by the CMDB
+    /// companion (`companion:cmdb`) through `POST /api/v1/alerts/companion`. At privacy level 1,
+    /// `unconfirmed_change` is dropped and the remaining kinds carry fixed wording and count only;
+    /// refused with 409 `privacy_level` at level 2 and above.
+    CmdbCompanion,
 }
 
 impl AlertWhen {
