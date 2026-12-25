@@ -624,6 +624,7 @@ async fn clu_015_t24_40_derive_covers_every_adopted_kind() {
         ("slo", K::Slo),
         ("probe", K::Probe),
         ("upstream_check", K::UpstreamCheck),
+        ("edns", K::Edns),
     ] {
         let mut body = crate::settings_kinds::section_json(k, &d);
         if k == K::Slo {
