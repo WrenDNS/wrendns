@@ -94,6 +94,20 @@ boot = [
   </ul>
 </section>
 
+<section id="vendor-options">
+  <h2>Vendor options (access points, phones)</h2>
+  <p>Some devices look for their controller or provisioning server in DHCP. Name their vendor class and give them an address:</p>
+  <pre><code>vendor = [
+  { class = "ubnt", controller = "192.0.2.30" },
+  { class = "examplephone", tftp_name = "provision.example.com" },
+]</code></pre>
+  <ul>
+    <li><code>class</code> matches a device whose vendor class starts with it. The longest match wins, and every other device gets the same answer as before.</li>
+    <li>Option 43 takes typed sub-options (<code>sub_options</code>), and options 66 and 150 are <code>tftp_name</code> and <code>tftp_servers</code>.</li>
+    <li><b>Take care:</b> a device may take all its settings from the server named here.</li>
+  </ul>
+</section>
+
 <section id="cluster">
   <h2>Cluster failover: what your network sees</h2>
   <p>In a cluster, only the active node answers DHCP requests and every committed lease is replicated to the other serving nodes over mTLS before replying. A cluster requires <b>three voters</b> (three eligible nodes, or two serving nodes plus a witness) to serve DHCP; a <b>manual pair (two nodes, no witness) is refused</b> (ADR-1132 point 2).</p>
