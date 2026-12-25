@@ -629,6 +629,8 @@ A phone at home reaches the node under the names of its DNS site (ADR-1064 point
 
 **When the site changes.** The certificate and a waiting key belong to one site. When its slug moved to another cluster, or a new link names another site, the node deletes both and stops serving the certificate at once; it asks for the new site with a new key. After an unlink it serves the certificate until it ends, as ADR-1051 point 4 says, but deletes the waiting key, renews nothing and gives no health reason; a new link to the same slug takes the certificate up again. A key that was made for one site is never asked with for another.
 
+**At home** the node answers the site and every name below it itself, from its first certificate on (ADR-1180 point 8): A and AAAA with the home address and a TTL of 60 s, no data for every other type, before the block lists. Never for a relayed query (§6.1), and on a gated listener only for a client on the node's own networks and those of `[cloud] lan_networks`. After a slug moved it stops within 10 seconds.
+
 **Limits.** The authority limits how many certificates it issues for one set of names, and for the whole suffix. All members of a cluster and the cloud resolver use the same set, so the cloud counts for all of them:
 
 | Limit | Value |

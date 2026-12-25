@@ -19,6 +19,7 @@ pub(crate) mod cluster_ops;
 mod cluster_ops_tests;
 pub(crate) mod hosted_cert;
 pub(crate) mod hosted_loop;
+pub(crate) mod hosted_names;
 #[cfg(test)]
 mod hosted_tunnel_tests;
 #[allow(dead_code)]
