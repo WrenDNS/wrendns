@@ -386,6 +386,39 @@ pub(crate) fn move_rows(tx: &Tx<'_>, a: &str, b: &str) -> Result<()> {
         "UPDATE quarantine SET uid = ?1 WHERE uid = ?2",
         params![a, b],
     )?;
+    // REQ: DSC-904 (T31.14) - preserve protection and authored definitive-source state across merges.
+    tx.c.execute(
+        "UPDATE ci SET protected = CASE WHEN protected = 1 OR EXISTS (SELECT 1 FROM ci WHERE uid = ?2 AND protected = 1) THEN 1 ELSE 0 END WHERE uid = ?1",
+        params![a, b],
+    )?;
+    for tbl in [
+        "ci_attr_pin",
+        "ci_manual_attr",
+        "conflict_mute",
+        "conflict_macd_request",
+    ] {
+        tx.c.execute(
+            &format!("UPDATE OR IGNORE {tbl} SET uid = ?1 WHERE uid = ?2"),
+            params![a, b],
+        )?;
+        tx.c.execute(&format!("DELETE FROM {tbl} WHERE uid = ?1"), [b])?;
+    }
+    let has_override: bool =
+        tx.c.query_row(
+            "SELECT 1 FROM ci_override WHERE uid = ?1 LIMIT 1",
+            [a],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if has_override {
+        tx.c.execute("DELETE FROM ci_override WHERE uid = ?1", [b])?;
+    } else {
+        tx.c.execute(
+            "UPDATE ci_override SET uid = ?1 WHERE uid = ?2",
+            params![a, b],
+        )?;
+    }
     tx.c.execute("UPDATE ci SET state = 'retired' WHERE uid = ?1", [b])?;
     Ok(())
 }

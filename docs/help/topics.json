@@ -2956,6 +2956,42 @@
       "caution": "review_strength must stay strictly lower than link_strength. Settings apply to new observations and rebuilds and are stored in the companion database."
     },
     {
+      "id": "cmdb-companion-conflicts",
+      "title": "Resolve attribute conflicts and silent sources",
+      "term": "Conflicts",
+      "summary": "Lists single-valued attributes where fresh, non-wren_app sources disagree after normalisation, alongside polled source instances silent for more than 24 hours.",
+      "when": "Review conflicts when two trusted sources report different names, models, serials or ports for the same item. Set attributes such as addresses, member_of and tags never conflict.",
+      "example": "Use Accept to pin a differing source for that item and attribute, Keep (optionally with an expiry in hours) to mute the conflict temporarily, or Raise a MACD to request a fix at the source.",
+      "caution": "Conflict mutes are capped at 1,024 rows (409 past the cap unless evicting the oldest). Resolving conflicts on a protected item requires the admin role."
+    },
+    {
+      "id": "cmdb-companion-ci-attributes",
+      "title": "Inspect merged attributes and pin definitive sources",
+      "term": "Merged attributes",
+      "summary": "Shows each attribute's merged value, deciding source, resolution step (pin, override, scoped rule, type rule or built-in default), fallback badge when a definitive source goes silent, and stale hold state.",
+      "when": "Use this card to enter a manual value, pin one source for a single attribute, or (as Admin) mark an item or manual attribute as protected.",
+      "example": "If UniFi stops reporting a device name while SNMP is fresh, the value falls back to SNMP with a badge showing UniFi's last value and age.",
+      "caution": "At most 32 manual attributes are kept per item. Marking an item protected or editing a protected item or attribute requires the admin role."
+    },
+    {
+      "id": "cmdb-companion-ci-override",
+      "title": "Override the source order for one item",
+      "term": "Per-CI override list",
+      "summary": "Sets an ordered list of sources applied to every non-manual-only attribute on this configuration item (step 2, right after per-attribute pins and before scoped or global rules).",
+      "when": "Use an override list when one device should prefer a different source order from the rest of its type or location.",
+      "example": "Setting \"snmp, unifi\" on a lab switch prefers SNMP over UniFi for all its single-valued attributes unless an attribute is pinned individually.",
+      "caution": "Pins plus override entries are capped at 64 per item (409 past the cap). wren_app cannot be included."
+    },
+    {
+      "id": "cmdb-companion-precedence",
+      "title": "Configure definitive source precedence rules",
+      "term": "Precedence rules",
+      "summary": "Defines ordered source lists per CI type, single-valued attribute and optional scope (group:<id>, network:<id> or location:<slug>), plus silence handling (fallback to next fresh or hold for hold_days).",
+      "when": "Edit precedence rules as Admin when the built-in catalog defaults do not match which system owns an attribute on your network.",
+      "example": "A rule for device.location scoped to location:hq with sources \"manual, snmp, unifi\" and silent=hold (7 days) keeps the last SNMP location for a week if SNMP stops reporting.",
+      "caution": "At most 256 precedence rules are allowed. Set attributes and manual-only attributes cannot have precedence rules, and wren_app is always refused."
+    },
+    {
       "id": "cmdb-export",
       "title": "Export the CMDB for the companion",
       "term": "CMDB export",

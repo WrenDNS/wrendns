@@ -42,6 +42,8 @@ pub struct App {
     pub db: Arc<Db>,
     /// The development token (debug builds only), as an admin's sign-in.
     pub dev_token: Option<Arc<str>>,
+    /// The development operator token (debug + `dev-signin` builds only), as an operator's sign-in.
+    pub dev_operator_token: Option<Arc<str>>,
     pub max_disk_mib: u64,
     /// The sign-in through the node, when the companion is paired.
     pub signin: Option<Arc<Signin>>,
@@ -270,6 +272,19 @@ async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, P
                 sid: None,
             });
         }
+        if let Some(want) = &app.dev_operator_token
+            && ct_eq(want.as_bytes(), got.as_bytes())
+        {
+            return Ok(Principal {
+                role: Role::Operator,
+                name: "development-operator".into(),
+                source: "dev",
+                iss: None,
+                sub: None,
+                node: None,
+                sid: None,
+            });
+        }
         let Some(si) = &app.signin else {
             return Err(Problem::unauthorized());
         };
@@ -350,6 +365,18 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
     let r = blocking(move || {
         db.read(|tx| {
             let n = |sql: &str| -> rusqlite::Result<i64> { tx.c.query_row(sql, [], |r| r.get(0)) };
+            let now_ms = crate::now_ms();
+            let conf = crate::resolve::list_conflicts(
+                tx,
+                &crate::resolve::ConflictFilter::default(),
+                now_ms,
+            )?;
+            let conflicts_open = conf.get("total_open").and_then(Value::as_u64).unwrap_or(0);
+            let conflicts_muted = conf.get("total_muted").and_then(Value::as_u64).unwrap_or(0);
+            let silent_sources = conf
+                .get("silent_findings")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
             Ok(json!({
                 "schemas_read": [wrendns_observation::SCHEMA],
                 "source_records": n("SELECT COUNT(*) FROM source_record")?,
@@ -364,6 +391,10 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                 "review_overflow": tx.meta("review_overflow")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
                 "quarantine_open": n("SELECT COUNT(*) FROM quarantine WHERE state = 'open'")?,
                 "quarantine_overflow": tx.meta("quarantine_overflow")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
+                "conflicts_open": conflicts_open,
+                "conflicts_muted": conflicts_muted,
+                "silent_sources": silent_sources,
+                "precedence_rules": n("SELECT COUNT(*) FROM precedence")?,
                 "matching": crate::matching::MatchingSettings::load(tx)?,
                 "outbound_capped": tx.meta("outbound_capped")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),
                 "used_bytes": tx.used_bytes()?,

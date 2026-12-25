@@ -70,7 +70,15 @@ const AUTHORED: &[(&str, &str)] = &[
     ("xwalk", "WHERE method IN ('manual', 'review', 'migrated')"),
     ("site_xwalk", "WHERE method IN ('manual', 'crosswalk')"),
     ("source_config", ""),
+    ("precedence", ""),
+    ("ci_attr_pin", ""),
+    ("ci_manual_attr", ""),
+    ("ci_override", ""),
+    ("conflict_mute", ""),
+    ("conflict_macd_request", ""),
 ];
+/// The tables required even in older schema v1–v3 backups so they still restore cleanly.
+const CORE_AUTHORED: &[&str] = &["decision", "ci_alias", "xwalk", "site_xwalk"];
 /// The tables a backup carries with `--with-observations`, in the order restore loads them.
 const OBSERVATIONS: &[&str] = &[
     "source_record",
@@ -534,7 +542,7 @@ fn parse(plain: &[u8], with_observations: bool) -> Result<Vec<Table>, BackupErro
             _ => return Err(msg("a line in the backup is neither a table nor a row")),
         }
     }
-    for (t, _) in AUTHORED {
+    for t in CORE_AUTHORED {
         if !out.iter().any(|x| x.name == *t) {
             return Err(msg(format!("the backup has no `{t}` table")));
         }
@@ -557,6 +565,12 @@ fn is_empty(tx: &Tx<'_>) -> Result<bool, BackupError> {
 /// order is the reverse of the load).
 const WIPE: &[&str] = &[
     "idempotency",
+    "conflict_macd_request",
+    "conflict_mute",
+    "ci_override",
+    "ci_manual_attr",
+    "ci_attr_pin",
+    "precedence",
     "source_config",
     "shared_mac",
     "window_mac",

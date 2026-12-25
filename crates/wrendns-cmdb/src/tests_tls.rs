@@ -53,6 +53,7 @@ fn app(settings: Settings) -> crate::api::App {
     crate::api::App {
         db: Arc::new(db),
         dev_token: Some(DEV.into()),
+        dev_operator_token: None,
         max_disk_mib: 1024,
         signin: None,
         settings: Arc::new(settings),
