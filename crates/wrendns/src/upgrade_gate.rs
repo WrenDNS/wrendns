@@ -342,6 +342,24 @@ pub(crate) fn enforce_public_names(
     enforce(cluster, Feature::PublicNames)
 }
 
+/// REQ: DSC-917, CLU-010 (ADR-1231 point 12) - `Ok` unless `after` adds or changes a published name that
+/// stands for a location's WAN address while a member's build does not know those fields.
+pub(crate) fn enforce_public_wan_names(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let changed = after
+        .public_name
+        .iter()
+        .filter(|d| d.location.is_some())
+        .any(|d| !before.public_name.contains(d));
+    if !changed {
+        return Ok(());
+    }
+    enforce(cluster, Feature::PublicWanNames)
+}
+
 /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — whether a configuration uses `[cloud]`, which an
 /// older replica refuses to read (`deny_unknown_fields`).
 pub(crate) fn uses_cloud(cfg: &wrendns_config::Config) -> bool {

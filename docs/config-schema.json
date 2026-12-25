@@ -5230,7 +5230,7 @@
           "minimum": 0
         },
         "device": {
-          "description": "The `[[client]]` whose address is published, as the routers report it. Set this or `record`.",
+          "description": "The `[[client]]` whose address is published, as the routers report it. Set this, `record` or\n`location`.",
           "type": [
             "string",
             "null"
@@ -5251,6 +5251,14 @@
           "description": "Publish an IPv6 address as an AAAA record. On by default.",
           "type": "boolean",
           "default": true
+        },
+        "location": {
+          "description": "REQ: DSC-917 (ADR-1231 point 12) - the slug of the `[[location]]` whose router's WAN address is\npublished, for port forwarding: the home's own public address. It is followed as dynamic DNS\nfollows it. Through the API only an admin's signed-in session sets it, never a token.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "mac": {
           "description": "With `device`: the MAC address the admin confirmed. When the device no longer has it, nothing\nmore is published until an admin confirms the device again.",
@@ -5278,7 +5286,15 @@
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
         "record": {
-          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this or `device`.",
+          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this, `device` or\n`location`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "router": {
+          "description": "With `location`: the `[[router]]` (UniFi or OPNsense) whose WAN address is used. Needed when\nmore than one could answer.",
           "type": [
             "string",
             "null"
@@ -5291,6 +5307,14 @@
           "format": "uint32",
           "default": 60,
           "minimum": 0
+        },
+        "wan": {
+          "description": "With `location`: the router's WAN interface, as in `[[dynamic_dns]]`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         }
       },
       "additionalProperties": false,

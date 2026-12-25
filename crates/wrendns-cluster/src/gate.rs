@@ -186,11 +186,14 @@ pub enum Feature {
     /// REQ: DSC-917, CLU-010 (T36.10f, ADR-1231) - the `[[public_name]]` table and its forwarded actions, as
     /// above.
     PublicNames,
+    /// REQ: DSC-917, CLU-010 (ADR-1231 point 12) - `location`, `router` and `wan` in `[[public_name]]`: older
+    /// members refuse the unknown fields.
+    PublicWanNames,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 46] = [
+    pub const ALL: [Feature; 47] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -237,6 +240,7 @@ impl Feature {
         Self::SharedCookieSecret,
         Self::CmdbCompanion,
         Self::PublicNames,
+        Self::PublicWanNames,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -288,6 +292,7 @@ impl Feature {
             Self::SharedCookieSecret => "shared_cookie_secret",
             Self::CmdbCompanion => "cmdb_companion",
             Self::PublicNames => "public_names",
+            Self::PublicWanNames => "public_wan_names",
         }
     }
 
@@ -350,6 +355,7 @@ impl Feature {
             Self::SharedCookieSecret => "the cluster's shared DNS cookie secret",
             Self::CmdbCompanion => "the cmdb_companion alert rule condition",
             Self::PublicNames => "published names",
+            Self::PublicWanNames => "published names for the home's internet address",
         }
     }
 }
@@ -364,7 +370,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 46] = [
+const ANNOUNCED: [Feature; 47] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -411,6 +417,7 @@ const ANNOUNCED: [Feature; 46] = [
     Feature::SharedCookieSecret,
     Feature::CmdbCompanion,
     Feature::PublicNames,
+    Feature::PublicWanNames,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -583,7 +590,8 @@ mod tests {
                 "edns_options".to_owned(),
                 "shared_cookie_secret".to_owned(),
                 "cmdb_companion".to_owned(),
-                "public_names".to_owned()
+                "public_names".to_owned(),
+                "public_wan_names".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
