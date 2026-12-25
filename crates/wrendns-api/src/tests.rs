@@ -3040,7 +3040,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // 315 with API-903's /import/unbound, /import/unbound/plans/{id}/apply and
     // /import/unbound/plans/{id} (T40.10).
     // 316 with DNS-908's /edns-settings/default (T40.7).
-    assert_eq!(paths.len(), 316);
+    // 318 with CLD-922's /cloud/sync and /cloud/sync/preview (T36.16b).
+    assert_eq!(paths.len(), 318);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

@@ -438,9 +438,12 @@ async fn cld_902_api_mcp_cloud_status_requires_cloud_read_and_has_no_write_tools
         .collect();
     assert_eq!(
         cloud_tools.len(),
-        1,
-        "only cloud_status should exist in MCP catalog: {cloud_tools:?}"
+        2,
+        "only two that read exist in the MCP catalog: {cloud_tools:?}"
     );
+    // REQ: CLD-922 (T36.16b)
+    assert_eq!(cloud_tools[1]["name"], "cloud_sync_status");
+    assert_eq!(cloud_tools[1]["annotations"]["readOnlyHint"], true);
     assert_eq!(cloud_tools[0]["name"], "cloud_status");
     assert_eq!(cloud_tools[0]["annotations"]["readOnlyHint"], true);
 
@@ -594,4 +597,71 @@ async fn cld_902_api_admin_cloud_actions_and_settings_roundtrip() {
     assert!(calls.contains(&"key.new".to_owned()));
     assert!(calls.contains(&"move_slug:confirm".to_owned()));
     assert!(calls.contains(&"settings".to_owned()));
+}
+
+// REQ: CLD-922 (T36.16b AC 1; `spec/14` §6.4) — who may see and change the policy sync: an agent only
+// reads the status; the change is an admin's own, on the LAN, never through the remote connection
+// whatever the opt-ins say; more leaving the house needs a sign-in of the last 10 minutes, less does
+// not.
+#[tokio::test]
+async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
+    let (app, fake) = app();
+    let mut st = sample_linked_status();
+    st.allow_remote_guarded = true;
+    st.allow_remote_admin = true;
+    *fake.cloud_state.lock().unwrap() = Some(st);
+    let (sync, preview) = ("/api/v1/cloud/sync", "/api/v1/cloud/sync/preview");
+    let on = json!({"enabled": true, "preview": "00"});
+
+    let tok = mint_agent_token(&app, "reader", &["cloud:read", "config:read"]).await;
+    let agent = |method: &str, uri: &str, body: &Value| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("authorization", format!("Bearer {tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let (s, _, v) = send(&app, agent("GET", sync, &Value::Null)).await;
+    assert_eq!((s, &v["enabled"]), (StatusCode::OK, &json!(false)), "{v}");
+    for (method, uri, body) in [("PUT", sync, &on), ("POST", preview, &json!({}))] {
+        let (s, _, v) = send(&app, agent(method, uri, body)).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("agent_not_allowed")),
+            "{method} {uri}: {v}"
+        );
+    }
+
+    let (rcookie, rcsrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
+    let mut req = with_session(&rcookie, &rcsrf, "PUT", sync, on.clone());
+    req.extensions_mut().insert(relay_ctx());
+    let (s, _, v) = send(&app, req).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("remote_not_allowed")),
+        "{v}"
+    );
+
+    // An admin's session of 11 minutes ago, on the LAN.
+    let user = app.auth.state().user_by_name("root").unwrap().unwrap();
+    let then = super::auth_now() - 660;
+    let old = app
+        .auth
+        .start_session(&user, "127.0.0.1".parse().unwrap(), then)
+        .unwrap();
+    let cookie = format!("{}={}", crate::auth::routes::COOKIE, old.cookie);
+    let ask = |body: Value| with_session(&cookie, &old.csrf, "PUT", sync, body);
+    let (s, _, v) = send(&app, ask(on.clone())).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("reauth_required")),
+        "{v}"
+    );
+    // The backend of these tests answers 503: the call has passed every guard.
+    let (s, _, v) = send(&app, ask(json!({"enabled": false, "lists": []}))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    let (s, _, v) = send(&app, app.signed_in("PUT", sync, on)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
 }

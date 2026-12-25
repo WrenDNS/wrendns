@@ -198,13 +198,24 @@ struct Builder<'a> {
     known: BTreeMap<String, FilterList>,
     /// The lists that some entry uses and that go into the view.
     used: BTreeSet<String>,
+    /// The lists that some entry uses and that stay home, with the code. Names, so for this node's own
+    /// page only.
+    kept: BTreeMap<String, &'static str>,
     /// Why the last list that was left out was.
     list_code: Option<&'static str>,
     entries: Vec<ViewEntry>,
 }
 
+/// A view, and what the admin's page says about it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Built {
+    pub(crate) view: CloudViewSigned,
+    /// The lists that the policy uses and that stay home, by name, with the code.
+    pub(crate) kept: BTreeMap<String, &'static str>,
+}
+
 /// The view of `cfg`, ready to be signed, with everything that it leaves out counted.
-pub(crate) fn build(cfg: &Config, inp: &Inputs<'_>) -> CloudViewSigned {
+pub(crate) fn build(cfg: &Config, inp: &Inputs<'_>) -> Built {
     let known = categories::expand_lists(cfg)
         .list
         .into_iter()
@@ -218,6 +229,7 @@ pub(crate) fn build(cfg: &Config, inp: &Inputs<'_>) -> CloudViewSigned {
         left: Left::default(),
         known,
         used: BTreeSet::new(),
+        kept: BTreeMap::new(),
         list_code: None,
         entries: Vec::new(),
     };
@@ -274,6 +286,7 @@ impl Builder<'_> {
         };
         self.left.add("list", why, groups);
         self.list_code = Some(why);
+        self.kept.insert(list.to_owned(), why);
         false
     }
 
@@ -659,7 +672,7 @@ impl Builder<'_> {
         out
     }
 
-    fn finish(mut self, devices: Vec<ViewDevice>, groups: &[&GroupConfig]) -> CloudViewSigned {
+    fn finish(mut self, devices: Vec<ViewDevice>, groups: &[&GroupConfig]) -> Built {
         self.entries.sort_by(|a, b| {
             (a.kind.as_bytes(), a.name.as_bytes()).cmp(&(b.kind.as_bytes(), b.name.as_bytes()))
         });
@@ -694,7 +707,7 @@ impl Builder<'_> {
             });
         }
         let (generation, epoch, seq) = self.inp.order;
-        CloudViewSigned {
+        let view = CloudViewSigned {
             format: VIEW_FORMAT,
             tenant_id: self.inp.owner.tenant_id.clone(),
             cluster_id: self.inp.owner.cluster_id.clone(),
@@ -723,6 +736,10 @@ impl Builder<'_> {
             events_key: None,
             safe_search: Self::engines(groups),
             revision: VIEW_REVISION,
+        };
+        Built {
+            view,
+            kept: self.kept,
         }
     }
 }

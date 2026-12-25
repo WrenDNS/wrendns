@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// REQ: CLD-922 (T36.16b, spec/14 §6.4) — Settings → WrenDNS Cloud → Policy sync: what leaves the house in words, the exact
+// copy, and that nobody turns it on without having seen the copy that is sent.
+import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { E2E_ROOT } from './ports';
+import { signInSent } from './signin';
+
+test.describe.configure({ mode: 'serial' });
+
+const ADMIN = { user: 'admin', pass: 'correct horse battery' };
+let ctx: BrowserContext;
+let page: Page;
+const problems: string[] = [];
+
+test.beforeAll(async ({ browser }) => {
+  ctx = await browser.newContext();
+  page = await ctx.newPage();
+  page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() === 'error' && !/status of (40[0134]|409|422|429|503) \(/.test(m.text())) {
+      problems.push(`console: ${m.text()} ${m.location().url}`);
+    }
+  });
+  await page.goto('/');
+  const welcome = page.getByRole('heading', { name: 'Welcome to WrenDNS' });
+  const signInHeading = page.getByRole('heading', { name: 'Sign in' });
+  await expect(welcome.or(signInHeading)).toBeVisible({ timeout: 30_000 });
+  if (await welcome.isVisible()) {
+    const token = readFileSync(resolve(E2E_ROOT, 'data/setup-token'), 'utf8').trim();
+    await page.getByLabel('Setup token').fill(token);
+    await page.getByLabel('Admin username').fill(ADMIN.user);
+    await page.getByLabel('Password (at least 10 characters)').fill(ADMIN.pass);
+    await page.getByLabel('Repeat password').fill(ADMIN.pass);
+    await page.getByRole('button', { name: 'Create admin and sign in' }).click();
+  } else {
+    await signInSent(page, ADMIN.user, ADMIN.pass);
+  }
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible({ timeout: 30_000 });
+});
+
+test.afterEach(() => {
+  expect(problems, 'no page errors or CSP violations').toEqual([]);
+});
+
+test.afterAll(async () => {
+  await ctx.close();
+});
+
+const card = () => page.getByTestId('cloud-sync');
+
+test('cld_922 the sync is off, says what leaves the house, and shows the exact copy', async () => {
+  await page.goto('/#/settings?tab=cloud');
+  await expect(card().getByTestId('cloud-sync-badge')).toHaveText('Off');
+  await expect(card().getByTestId('cloud-sync-sent')).toContainText('The whole text of each filter list');
+  await expect(card().getByTestId('cloud-sync-sent')).toContainText('sees the names they ask for');
+  await expect(card().getByTestId('cloud-sync-kept')).toContainText('Names and addresses of your devices');
+  await expect(card().getByTestId('cloud-sync-off-text')).toContainText('only its public signing key');
+  // This node is not linked: the switch waits for that, the copy can be looked at.
+  await expect(card().getByTestId('cloud-sync-on')).toBeDisabled();
+
+  await card().getByTestId('cloud-sync-look').click();
+  const preview = card().getByTestId('cloud-sync-preview');
+  await preview.getByText('group: default').click();
+  await expect(preview.locator('pre').filter({ hasText: '"block_mode"' }).first()).toBeVisible();
+  await expect(preview.getByTestId('cloud-sync-agree')).toHaveCount(0);
+  await preview.getByRole('button', { name: 'Close' }).click();
+  await expect(preview).toHaveCount(0);
+});
+
+test('cld_922 the sync goes on only after the copy was shown, and off without a question', async () => {
+  const sent: { enabled?: boolean; lists?: string[]; preview?: string }[] = [];
+  const now = { linked: true, enabled: false, enabledByFile: false, listsByFile: false, ticked: [] as string[], lists: [{ name: 'mine', state: 'private' }], omitted: [{ kind: 'list', code: 'list_not_shared', count: 1, groups: ['kids'] }] };
+  let stale = true;
+  const path = /\/api\/v1\/cloud\/sync$/;
+  await page.route(path, async (route) => {
+    if (route.request().method() !== 'PUT') return route.fulfill({ json: now });
+    const b = route.request().postDataJSON();
+    sent.push(b);
+    if (stale && b.preview) {
+      stale = false;
+      return route.fulfill({ status: 409, json: { type: 'about:blank', title: 'Conflict', status: 409, code: 'preview_stale', detail: 'changed' } });
+    }
+    if (b.enabled !== undefined) now.enabled = b.enabled;
+    if (b.lists) now.ticked = b.lists;
+    return route.fulfill({ json: now });
+  });
+  await page.reload();
+  await expect(card().getByTestId('cloud-sync-omitted')).toContainText('1 × list that stays home because it is not public (groups: kids)');
+
+  // The policy changed after the copy was shown: the copy goes away, and nothing is on.
+  await card().getByTestId('cloud-sync-on').click();
+  const agree = card().getByTestId('cloud-sync-agree');
+  await expect(agree).toBeDisabled();
+  await card().getByTestId('cloud-sync-read').check();
+  await agree.click();
+  await expect(card().getByRole('alert')).toContainText('changed since you reviewed it');
+  await expect(card().getByTestId('cloud-sync-preview')).toHaveCount(0);
+  await expect(card().getByTestId('cloud-sync-badge')).toHaveText('Off');
+
+  await card().getByTestId('cloud-sync-on').click();
+  await expect(agree).toBeDisabled();
+  await card().getByTestId('cloud-sync-read').check();
+  await agree.click();
+  await expect(card().getByTestId('cloud-sync-badge')).toHaveText('On');
+  expect(sent[1]).toEqual({ enabled: true, preview: expect.stringMatching(/^[0-9a-f]{64}$/) });
+
+  // A private list goes the same way; back home, and the sync off, at once.
+  await card().getByRole('button', { name: 'Allow mine' }).click();
+  await expect(card().getByTestId('cloud-sync-preview')).toContainText('word for word');
+  await card().getByTestId('cloud-sync-read').check();
+  await agree.click();
+  await card().getByRole('button', { name: 'Keep mine home' }).click();
+  await expect(card().getByTestId('cloud-sync-notice')).toContainText('mine stays home');
+  await card().getByTestId('cloud-sync-off').click();
+  await expect(card().getByTestId('cloud-sync-badge')).toHaveText('Off');
+  expect(sent.slice(3)).toEqual([{ lists: [] }, { enabled: false }]);
+  await page.unroute(path);
+});

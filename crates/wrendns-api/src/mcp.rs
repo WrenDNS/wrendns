@@ -1106,6 +1106,13 @@ pub fn tools() -> Vec<Tool> {
             input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
             calls: |_| Ok(vec![("cloud".into(), "/api/v1/cloud/status".into())]),
         },
+        // REQ: CLD-922, AGT-001 (T36.16b; `spec/14` §6.4)
+        Tool {
+            name: "cloud_sync_status",
+            description: "Read-only. What WrenDNS Cloud is told about the filtering policy: whether the policy sync is on, which of the policy's lists go to the cloud and which stay home, and what is left out, counted by kind and code with the groups it touches. Never returns a device's name, an address, a key or a list's text. Turning the sync on or off, ticking a list and the full preview have no MCP tool and are refused for agents. Needs cloud:read.",
+            input_schema: || json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            calls: |_| Ok(vec![("sync".into(), "/api/v1/cloud/sync".into())]),
+        },
         // REQ: API-004 (T36.3; ADR-1049 points 5, 8)
         Tool {
             name: "list_roles",

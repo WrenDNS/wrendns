@@ -32,6 +32,9 @@ use utoipa::ToSchema;
 
 use crate::auth::routes::{principal, reason, remote};
 use crate::auth::{Actor, Auth, is_relayed};
+use crate::cloud_sync_api::{
+    CloudSyncPreview, CloudSyncPreviewRequest, CloudSyncRequest, CloudSyncStatus,
+};
 use crate::guarded_api::require_admin_session;
 use crate::problem::{Code, Problem};
 use crate::{Backend, BoxFuture};
@@ -654,6 +657,32 @@ pub trait CloudBackend: Send + Sync + 'static {
             "WrenDNS Cloud settings aren't available on this node",
         ))))
     }
+
+    /// REQ: CLD-922 — `[cloud.sync]` and what it means for the policy in force.
+    fn cloud_sync_status(&self) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Ok(CloudSyncStatus::default())))
+    }
+
+    /// The view that would be sent. Changes nothing.
+    fn cloud_sync_preview(
+        &self,
+        _req: CloudSyncPreviewRequest,
+    ) -> BoxFuture<Result<CloudSyncPreview, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
+
+    /// Updates `[cloud.sync]`. The caller's session and its age are checked already.
+    fn cloud_sync_update(
+        &self,
+        _caller: CloudCaller,
+        _req: CloudSyncRequest,
+    ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
 }
 
 /// Read route (`GET /api/v1/cloud/status`): viewers and agents with `cloud:read`.
@@ -690,7 +719,7 @@ fn parse_optional_body<T: Default>(body: Result<Json<T>, JsonRejection>) -> Resu
     }
 }
 
-fn json_err(e: &JsonRejection) -> Problem {
+pub(crate) fn json_err(e: &JsonRejection) -> Problem {
     let what = match e {
         JsonRejection::JsonSyntaxError(_) => "isn't valid JSON",
         JsonRejection::JsonDataError(_) => "has an unknown, missing or wrongly typed field",
@@ -700,13 +729,15 @@ fn json_err(e: &JsonRejection) -> Problem {
     Problem::invalid(format!("the request body {what}"))
 }
 
-fn require_cloud_backend(backend: &Arc<dyn Backend>) -> Result<&dyn CloudBackend, Problem> {
+pub(crate) fn require_cloud_backend(
+    backend: &Arc<dyn Backend>,
+) -> Result<&dyn CloudBackend, Problem> {
     backend
         .cloud_backend()
         .ok_or_else(|| Problem::unavailable("WrenDNS Cloud isn't available on this node"))
 }
 
-fn check_guarded_cloud_caller(
+pub(crate) fn check_guarded_cloud_caller(
     cloud: &dyn CloudBackend,
     auth: &Arc<Auth>,
     headers: &HeaderMap,

@@ -84,7 +84,8 @@ impl Case {
                 shared: &self.shared,
                 from_api: &self.from_api,
             },
-        );
+        )
+        .view;
         check_view(&v).unwrap();
         assert_eq!(judge(&v), "accept");
         v

@@ -36,10 +36,10 @@ pub(crate) mod requests;
 #[allow(dead_code)]
 pub(crate) mod runtime;
 pub(crate) mod sync;
-// REQ: CLD-922 — made here; the preview and the sending of T36.16b use it.
-#[allow(dead_code)]
+pub(crate) mod sync_ops;
+#[cfg(test)]
+mod sync_ops_tests;
 pub(crate) mod view;
-#[allow(dead_code)]
 pub(crate) mod view_source;
 #[cfg(test)]
 mod view_tests;

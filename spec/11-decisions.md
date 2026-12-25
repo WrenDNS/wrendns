@@ -8471,6 +8471,8 @@ The other half is there: `raise_ct_alert` blocks relayed sign-in and ends relaye
 5. **A network in `block_answer_ips`** is sent without its host bits, and only when some of it is public.
 6. **A list that is switched off** is named nowhere and not counted, because it does nothing at home either.
 7. **A device key that has ended** is not in the view.
+8. **An admin agrees to what was shown.** The preview is the whole view without its order and time, and has a fingerprint. Turning the sync on, or allowing another list, names that fingerprint; the node makes the view again under the lock that writes the setting, and refuses with `preview_stale` when it is another one. These two changes also need a sign-in of the last 10 minutes. Turning the sync off, or taking a list back, needs neither. The change is refused through the remote connection whatever the node's opt-ins say.
+9. **The page also names what goes with the sync off:** the public signing key, and since ADR-1179 the ID and DoT label of each device key.
 
 **Consequences.** The view is one pure function of the configuration in force, so two members make the same bytes. Rejected: a list of forbidden fields, which a new field would pass unseen.
 

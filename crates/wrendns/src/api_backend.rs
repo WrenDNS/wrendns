@@ -7454,6 +7454,31 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::cloud::api::update_settings(src, caller, req).await })
     }
+
+    fn cloud_sync_status(
+        &self,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::status(src).await })
+    }
+
+    fn cloud_sync_preview(
+        &self,
+        req: wrendns_api::cloud_sync_api::CloudSyncPreviewRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncPreview, Problem>>
+    {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::preview(src, req).await })
+    }
+
+    fn cloud_sync_update(
+        &self,
+        caller: wrendns_api::cloud_api::CloudCaller,
+        req: wrendns_api::cloud_sync_api::CloudSyncRequest,
+    ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::cloud::sync_ops::update(src, caller, req).await })
+    }
 }
 
 /// The `state.db` kind for an API kind.

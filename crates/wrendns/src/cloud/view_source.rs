@@ -9,9 +9,9 @@ use std::sync::{Mutex, PoisonError};
 
 use wrendns_config::{Config, categories};
 use wrendns_filter::fetch::Store;
-use wrendns_tunnel::cloud::{CloudViewSigned, Owner};
+use wrendns_tunnel::cloud::Owner;
 
-use super::view::{Inputs, Source, build};
+use super::view::{Built, Inputs, Source, build};
 
 /// By the store's directory and the list: the content hash that the [`Source`] was made from. A text
 /// is read again only when it changed.
@@ -131,7 +131,7 @@ pub(crate) fn view_of(
     owner: &Owner,
     order: (u64, u64, u64),
     now: u64,
-) -> Result<CloudViewSigned, String> {
+) -> Result<Built, String> {
     let timezone = wrendns_config::schedule::own_zone_name()?;
     let shared = cfg.cloud.sync.lists.iter().map(ToString::to_string);
     Ok(build(
@@ -185,11 +185,11 @@ mod tests {
             tenant_id: vec![1; 16],
             cluster_id: vec![2; 8],
         };
-        let view = || view_of(&cfg, &file, &owner, (9, 1, 1), 9).unwrap();
+        let view = || view_of(&cfg, &file, &owner, (9, 1, 1), 9).unwrap().view;
         let v = view();
         assert_eq!(v.lists.len(), 1);
         let sum = |t: &str| ring::digest::digest(&ring::digest::SHA256, t.as_bytes());
-        assert_eq!(v.lists[0].size, 26);
+        assert_eq!(v.lists[0].size, 25);
         assert_eq!(
             v.lists[0].source_sha256,
             sum("||a.example^\n! $client=x\n").as_ref()
