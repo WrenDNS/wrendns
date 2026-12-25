@@ -9,6 +9,8 @@
 //! - `PUT /api/v1/cloud/sync` — admin, guarded, LAN-only, never for agents. A change that lets more
 //!   leave the house needs a sign-in of the last minutes and the fingerprint of the preview that
 //!   the admin saw, so nobody agrees to something else than what was shown.
+//! - `POST /api/v1/cloud/sync/send` — the same guards: offers a refused copy again, or starts again from
+//!   this cluster's policy after a restore.
 
 use std::sync::Arc;
 
@@ -24,7 +26,7 @@ use utoipa::ToSchema;
 use crate::Backend;
 use crate::auth::Auth;
 use crate::auth::routes::{now, principal};
-use crate::cloud_api::{check_guarded_cloud_caller, json_err, require_cloud_backend};
+use crate::cloud_api::{CloudCaller, check_guarded_cloud_caller, json_err, require_cloud_backend};
 use crate::guarded_api::require_admin_session;
 use crate::problem::{Code, Problem};
 
@@ -56,6 +58,64 @@ pub struct CloudSyncOmitted {
     pub groups: Vec<String>,
 }
 
+/// A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncVersion {
+    pub generation: u64,
+    /// The epoch and number of the cluster's version that it is of.
+    pub epoch: u64,
+    pub seq: u64,
+    /// Absent for a copy that this cluster does not know (after a restore).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<u64>,
+}
+
+/// REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncProgress {
+    /// `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
+    /// `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+    /// restore), `unsupported` (the cloud does not know something in it) or `refused`.
+    pub state: String,
+    /// The newest copy that this cluster made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<CloudSyncVersion>,
+    /// When the cloud last said something new about it (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<u64>,
+    /// The copy that roaming devices are filtered by. Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served: Option<CloudSyncVersion>,
+    /// Why it was refused, as the cloud's code. A code that this build does not know is still a refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The entry and field, or the list, that the reason is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// With `view_limit`: which limit, its value, and the copy's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_value: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_value: Option<u64>,
+    /// The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged_after: Option<u64>,
+    /// The same, more than 24 hours ahead: only that it is later.
+    #[serde(default)]
+    pub judged_later: bool,
+    /// The nodes that have not the version of the newest copy yet, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_for: Vec<String>,
+    /// The cloud holds something later than this cluster, the copy or the device keys: an admin can
+    /// start again from this cluster's policy.
+    #[serde(default)]
+    pub can_start_again: bool,
+}
+
 /// `[cloud.sync]` and what it means for the policy in force.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +134,9 @@ pub struct CloudSyncStatus {
     /// The lists that the policy uses.
     pub lists: Vec<CloudSyncList>,
     pub omitted: Vec<CloudSyncOmitted>,
+    /// Where the newest copy is. Absent while the cluster is not linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<CloudSyncProgress>,
     /// Why no view can be made on this node, in words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -183,6 +246,19 @@ pub struct CloudSyncRequest {
     pub preview: Option<String>,
 }
 
+/// Sending the newest copy again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudSyncSendRequest {
+    /// Start again from this cluster's policy and device keys: they replace whatever the cloud
+    /// holds, also when that is later. Without it, only a refused copy is offered again.
+    #[serde(default)]
+    pub start_again: bool,
+    /// With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw.
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
 impl CloudSyncRequest {
     /// Whether more leaves the house with this than with `now`.
     #[must_use]
@@ -202,6 +278,7 @@ pub(crate) fn admin_routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router
     Router::new()
         .route("/api/v1/cloud/sync", axum::routing::put(cloud_sync_update))
         .route("/api/v1/cloud/sync/preview", post(cloud_sync_preview))
+        .route("/api/v1/cloud/sync/send", post(cloud_sync_send))
         .with_state((backend, auth))
 }
 
@@ -287,25 +364,15 @@ pub async fn cloud_sync_update(
         let Json(req) = body.map_err(|e| json_err(&e))?;
         let cloud = require_cloud_backend(&backend)?;
         let caller = check_guarded_cloud_caller(cloud, &auth, &headers, &ext, false)?;
-        // Never through the remote connection, whatever this node's opt-ins say.
-        if caller.relayed {
-            return Err(Problem::new(
-                Code::RemoteNotAllowed,
-                "the policy sync can't be changed through the remote connection",
-            )
-            .hint("Sign in to the node's own web UI on your local network."));
-        }
+        lan_only(&caller)?;
         // A preview is named exactly when more leaves the house. Decided here once, and the backend
         // refuses a change that widens without it: the status can be another one by then.
-        let recent = req.preview.is_some();
-        if recent {
-            let (a, p) = (Arc::clone(&auth), principal(&ext)?);
-            tokio::task::spawn_blocking(move || a.recent_sign_in(&p, now()))
-                .await
-                .map_err(|e| Problem::internal(e.to_string()))??;
+        let is_recent = req.preview.is_some();
+        if is_recent {
+            recent(&auth, &ext).await?;
         }
         let actor = caller.actor.clone();
-        let done = cloud.cloud_sync_update(caller, req, recent).await;
+        let done = cloud.cloud_sync_update(caller, req, is_recent).await;
         let detail = match &done {
             Ok(s) => serde_json::json!({"enabled": s.enabled, "lists": s.ticked}),
             Err(e) => serde_json::json!({"error": e.detail}),
@@ -317,4 +384,72 @@ pub async fn cloud_sync_update(
         Ok(s) => Json(s).into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+/// Send the policy copy again, or start again from this cluster's policy.
+///
+/// Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this
+/// cluster's policy and device keys replace whatever the cloud holds, also something later: for a
+/// cluster that was restored from a backup. That is never automatic, needs a sign-in within the last
+/// minutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.
+/// Admin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over
+/// the cloud relay (`403 remote_not_allowed`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/cloud/sync/send",
+    tag = "cloud",
+    request_body = CloudSyncSendRequest,
+    responses(
+        (status = 200, body = CloudSyncStatus, description = "The policy sync; the copy goes in the background."),
+        (status = 400, body = Problem, description = "The preview is missing."),
+        (status = 403, body = Problem, description = "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`)."),
+        (status = 409, body = Problem, description = "The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary."),
+    )
+)]
+pub async fn cloud_sync_send(
+    State((backend, auth)): State<(Arc<dyn Backend>, Arc<Auth>)>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    body: Result<Json<CloudSyncSendRequest>, JsonRejection>,
+) -> Response {
+    let run = async {
+        let Json(req) = body.map_err(|e| json_err(&e))?;
+        let cloud = require_cloud_backend(&backend)?;
+        let caller = check_guarded_cloud_caller(cloud, &auth, &headers, &ext, false)?;
+        lan_only(&caller)?;
+        if req.start_again {
+            recent(&auth, &ext).await?;
+        }
+        let (actor, again) = (caller.actor.clone(), req.start_again);
+        let done = cloud.cloud_sync_send(caller, req).await;
+        let detail = match &done {
+            Ok(_) => serde_json::json!({ "startAgain": again }),
+            Err(e) => serde_json::json!({ "startAgain": again, "error": e.detail }),
+        };
+        auth.record(&actor, "cloud.sync.send", "cloud", &detail);
+        done
+    };
+    match run.await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Never through the remote connection, whatever this node's opt-ins say.
+fn lan_only(caller: &CloudCaller) -> Result<(), Problem> {
+    if caller.relayed {
+        return Err(Problem::new(
+            Code::RemoteNotAllowed,
+            "the policy sync can't be changed through the remote connection",
+        )
+        .hint("Sign in to the node's own web UI on your local network."));
+    }
+    Ok(())
+}
+
+async fn recent(auth: &Arc<Auth>, ext: &axum::http::Extensions) -> Result<(), Problem> {
+    let (a, p) = (Arc::clone(auth), principal(ext)?);
+    tokio::task::spawn_blocking(move || a.recent_sign_in(&p, now()))
+        .await
+        .map_err(|e| Problem::internal(e.to_string()))?
 }

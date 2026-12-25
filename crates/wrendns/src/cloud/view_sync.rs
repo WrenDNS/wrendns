@@ -18,6 +18,8 @@ pub(crate) const NONE: &str = "view_none";
 pub(crate) const REFUSED: &str = "view_refused";
 /// `CloudViewStatus.reason`: the view needs a newer cloud.
 pub(crate) const UNSUPPORTED: &str = "view_unsupported";
+/// `CloudViewStatus.reason`: the generation is more than a day ahead of the cloud's clock.
+pub(crate) const AHEAD: &str = "generation_ahead";
 pub(crate) const OFF_RECORDED: &str = "sync_off_recorded";
 pub(crate) const OFF_STALE: &str = "sync_off_stale";
 
@@ -32,6 +34,15 @@ pub(crate) const HEAR_SECS: u64 = 30;
 /// A generation that is further ahead of this node's clock is not followed (§6.4 "Order").
 const DAY_SECS: u64 = 86_400;
 
+/// The digest of a content that this cluster does not know.
+pub(crate) const UNKNOWN: &str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+/// The seconds since `at`. A time that is still to come is from a clock that was wrong: it holds
+/// nothing back.
+pub(crate) fn since(at: u64, now: u64) -> u64 {
+    now.checked_sub(at).unwrap_or(u64::MAX)
+}
+
 /// The refusals after which the same view may go again by itself. After every other one, and after a
 /// reason that this build does not know, it takes another policy or an admin.
 fn passes(reason: Option<&str>) -> bool {
@@ -44,8 +55,16 @@ fn passes(reason: Option<&str>) -> bool {
 /// The generation for turning sync on and for "Start again": above everything seen, but never
 /// following a mark of the cloud that is more than a day ahead of this clock.
 pub(crate) fn new_generation(cur: Option<&ViewState>, now: u64) -> u64 {
-    let own = cur.map_or(0, |v| v.generation.saturating_add(1));
-    let held = cur.map_or(0, |v| v.held_generation);
+    generation_after(
+        cur.map_or(0, |v| v.generation),
+        cur.map_or(0, |v| v.held_generation),
+        now,
+    )
+}
+
+/// The same for the device keys' generation, which "Start again" makes anew too.
+pub(crate) fn generation_after(own: u64, held: u64, now: u64) -> u64 {
+    let own = own.saturating_add(1);
     let own = if own > now.saturating_add(DAY_SECS) {
         0
     } else {
@@ -157,14 +176,14 @@ impl Told {
 
 /// Whether the newest view is to be offered now.
 pub(crate) fn offer(v: &ViewState, told: &Told, now: u64) -> bool {
-    let (Some(m), Some((tunnel, since))) = (&v.newest, told.tunnel) else {
+    let (Some(m), Some((tunnel, up_since))) = (&v.newest, told.tunnel) else {
         return false;
     };
     if v.off.is_some() {
         return false;
     }
     let last = told.offered.as_ref();
-    let waited = last.map_or(u64::MAX, |(_, at)| now.saturating_sub(*at));
+    let waited = last.map_or(u64::MAX, |(_, at)| since(*at, now));
     if waited < MIN_GAP_SECS {
         return false;
     }
@@ -182,7 +201,7 @@ pub(crate) fn offer(v: &ViewState, told: &Told, now: u64) -> bool {
             told.offered_on != Some(tunnel)
                 && match &told.heard {
                     Some(sha) => *sha != m.sha256,
-                    None => now.saturating_sub(since) >= HEAR_SECS,
+                    None => since(up_since, now) >= HEAR_SECS,
                 }
         }
         None => new || told.offered_on != Some(tunnel) || waited >= AGAIN_SECS,
@@ -200,7 +219,7 @@ pub(crate) fn accept(v: &ViewState, told: &Told, all_have: bool, now: u64) -> bo
         && all_have
         && a.result == HELD
         && last.is_none_or(|(sha, at, on)| {
-            *sha != m.sha256 || *on != tunnel || now.saturating_sub(*at) >= AGAIN_SECS
+            *sha != m.sha256 || *on != tunnel || since(*at, now) >= AGAIN_SECS
         })
 }
 
@@ -229,7 +248,7 @@ pub(crate) fn heard(v: &ViewState, s: &Said) -> Option<ViewState> {
                     epoch: s.order.1,
                     seq: s.order.2,
                     created: 0,
-                    digest: "0".repeat(64),
+                    digest: UNKNOWN.to_owned(),
                     sha256: s.sha256.clone(),
                 };
                 let known = v.served.as_ref().filter(|m| m.sha256 == s.sha256);
@@ -265,6 +284,40 @@ pub(crate) fn off_answered(v: &ViewState, id: &str, result: &str) -> Option<View
         }),
         ..v.clone()
     })
+}
+
+/// The state with a new generation after `generation_ahead`, once this node's clock is right again;
+/// `None` while a new one would be no lower.
+pub(crate) fn clock_corrected(v: &ViewState, now: u64) -> Option<ViewState> {
+    let ahead = (v.answer.as_ref()).is_some_and(|a| a.reason.as_deref() == Some(AHEAD));
+    (ahead && v.off.is_none() && new_generation(Some(v), now) < v.generation)
+        .then(|| started_again(v, now))
+}
+
+/// "Try again": the same view is offered as if the cloud had not answered. `None` when it was not
+/// refused.
+pub(crate) fn tried_again(v: &ViewState) -> Option<ViewState> {
+    let refused = v.answer.as_ref().is_some_and(|a| a.result == REFUSED);
+    (refused && v.off.is_none()).then(|| ViewState {
+        answer: None,
+        ..v.clone()
+    })
+}
+
+/// Until when the cloud waits before it looks at a view: a time that is still to come, and whether it is
+/// only "later", because it is more than a day ahead. For the page alone.
+pub(crate) fn judged(after: u64, now: u64) -> (Option<u64>, bool) {
+    let far = after > now.saturating_add(DAY_SECS);
+    ((after > now && !far).then_some(after), far)
+}
+
+/// The health reason of a [`state_word`].
+pub(crate) fn health_code(word: &str) -> Option<&'static str> {
+    match word {
+        "stale" => Some("cloud_view_stale"),
+        "unsupported" => Some("cloud_view_unsupported"),
+        _ => None,
+    }
 }
 
 /// "Start again from this cluster's policy": a new generation, and a view of it.

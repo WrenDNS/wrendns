@@ -288,3 +288,37 @@ fn cld_922_starting_again_is_above_the_clouds_mark() {
     assert_eq!(v.generation, NOW + 41);
     assert!(v.newest.is_none() && v.answer.is_none());
 }
+
+// "judged_after" is for the page only: a time to come, "later" when it is more than a day ahead, and
+// nothing for one that is past.
+#[test]
+fn cld_922_a_time_that_is_far_ahead_is_only_later() {
+    assert_eq!(judged(NOW + 60, NOW), (Some(NOW + 60), false));
+    assert_eq!(judged(NOW + 86_401, NOW), (None, true));
+    assert_eq!(judged(NOW, NOW), (None, false));
+    assert_eq!(judged(0, NOW), (None, false));
+    // The Accepted statement does not wait for it.
+    let mut v = after(1, HELD, "");
+    v.answer.as_mut().unwrap().judged_after = NOW + 31_536_000;
+    assert!(accept(&v, &told(1), true, NOW));
+}
+
+// After a clock that was a year ahead is right again, no wait counts from the time it said.
+#[test]
+fn cld_922_a_time_of_a_wrong_clock_holds_nothing_back() {
+    let mut t = told(1);
+    t.offered = Some((sha(9), NOW + 31_536_000));
+    assert!(offer(&on(1), &t, NOW));
+    t.accepted = Some((sha(101), NOW + 31_536_000, 1));
+    assert!(accept(&after(1, HELD, ""), &t, true, NOW));
+}
+
+// After a restore the cloud serves a view that this cluster never made: it is stored, and shown as
+// unknown.
+#[test]
+fn cld_922_a_served_view_of_another_history_can_be_stored() {
+    let v = heard(&on(1), &said(50, ACCEPTED, "")).unwrap();
+    let s = v.served.as_ref().unwrap();
+    assert_eq!((s.created, s.sha256.as_str()), (0, sha(150).as_str()));
+    assert!(super::binding::hex_id(&s.digest, 64));
+}

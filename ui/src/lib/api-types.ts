@@ -2705,6 +2705,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cloud/sync/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send the policy copy again, or start again from this cluster's policy.
+         * @description Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this
+         *     cluster's policy and device keys replace whatever the cloud holds, also something later: for a
+         *     cluster that was restored from a backup. That is never automatic, needs a sign-in within the last
+         *     minutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.
+         *     Admin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over
+         *     the cloud relay (`403 remote_not_allowed`).
+         */
+        post: operations["cloud_sync_send"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cloud/unlink": {
         parameters: {
             query?: never;
@@ -10323,6 +10348,46 @@ export interface components {
             /** @description The lists to tick. Omit for the ones that are ticked now. */
             lists?: string[] | null;
         };
+        /** @description REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves. */
+        CloudSyncProgress: {
+            /** Format: int64 */
+            actualValue?: number | null;
+            /**
+             * Format: int64
+             * @description When the cloud last said something new about it (Unix seconds).
+             */
+            answered?: number | null;
+            /**
+             * @description The cloud holds something later than this cluster, the copy or the device keys: an admin can
+             *     start again from this cluster's policy.
+             */
+            canStartAgain?: boolean;
+            /** @description The entry and field, or the list, that the reason is about. */
+            detail?: string | null;
+            /**
+             * Format: int64
+             * @description The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.
+             */
+            judgedAfter?: number | null;
+            /** @description The same, more than 24 hours ahead: only that it is later. */
+            judgedLater?: boolean;
+            /** @description With `view_limit`: which limit, its value, and the copy's. */
+            limit?: string | null;
+            /** Format: int64 */
+            limitValue?: number | null;
+            newest?: components["schemas"]["CloudSyncVersion"] | null;
+            /** @description Why it was refused, as the cloud's code. A code that this build does not know is still a refusal. */
+            reason?: string | null;
+            served?: components["schemas"]["CloudSyncVersion"] | null;
+            /**
+             * @description `off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),
+             *     `checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a
+             *     restore), `unsupported` (the cloud does not know something in it) or `refused`.
+             */
+            state: string;
+            /** @description The nodes that have not the version of the newest copy yet, by name. */
+            waitingFor?: string[];
+        };
         /** @description Request body for `PUT /api/v1/cloud/sync`. */
         CloudSyncRequest: {
             /** @description Whether the policy is sent. Omit to leave unchanged. */
@@ -10337,6 +10402,16 @@ export interface components {
              *     house: turning it on, or ticking another list.
              */
             preview?: string | null;
+        };
+        /** @description Sending the newest copy again. */
+        CloudSyncSendRequest: {
+            /** @description With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw. */
+            preview?: string | null;
+            /**
+             * @description Start again from this cluster's policy and device keys: they replace whatever the cloud
+             *     holds, also when that is later. Without it, only a refused copy is offered again.
+             */
+            startAgain?: boolean;
         };
         /** @description `[cloud.sync]` and what it means for the policy in force. */
         CloudSyncStatus: {
@@ -10353,8 +10428,26 @@ export interface components {
             omitted: components["schemas"]["CloudSyncOmitted"][];
             /** @description Why no view can be made on this node, in words. */
             problem?: string | null;
+            progress?: components["schemas"]["CloudSyncProgress"] | null;
             /** @description The lists that an admin allowed and that still have the source they were allowed for. */
             ticked: string[];
+        };
+        /** @description A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds). */
+        CloudSyncVersion: {
+            /**
+             * Format: int64
+             * @description The epoch and number of the cluster's version that it is of.
+             */
+            epoch: number;
+            /** Format: int64 */
+            generation: number;
+            /**
+             * Format: int64
+             * @description Absent for a copy that this cluster does not know (after a restore).
+             */
+            made?: number | null;
+            /** Format: int64 */
+            seq: number;
         };
         /** @description Response body for `POST /api/v1/cloud/unlink`. */
         CloudUnlinkResponse: {
@@ -27262,6 +27355,57 @@ export interface operations {
                 };
             };
             /** @description This node cannot make a view, for example because its time zone has no name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    cloud_sync_send: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloudSyncSendRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy sync; the copy goes in the background. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudSyncStatus"];
+                };
+            };
+            /** @description The preview is missing. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary. */
             409: {
                 headers: {
                     [name: string]: unknown;

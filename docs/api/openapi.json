@@ -7480,6 +7480,68 @@
         }
       }
     },
+    "/api/v1/cloud/sync/send": {
+      "post": {
+        "tags": [
+          "cloud"
+        ],
+        "summary": "Send the policy copy again, or start again from this cluster's policy.",
+        "description": "Without `startAgain` the newest copy, which the cloud refused, is offered once more. With it, this\ncluster's policy and device keys replace whatever the cloud holds, also something later: for a\ncluster that was restored from a backup. That is never automatic, needs a sign-in within the last\nminutes and, while the sync is on, the `fingerprint` of a preview that is still what would be sent.\nAdmin interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over\nthe cloud relay (`403 remote_not_allowed`).",
+        "operationId": "cloud_sync_send",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudSyncSendRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The policy sync; the copy goes in the background.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudSyncStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The preview is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The policy changed since the preview (`preview_stale`), nothing was refused, the cluster is not linked, or this node is not the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cloud/unlink": {
       "post": {
         "tags": [
@@ -30795,6 +30857,111 @@
         },
         "additionalProperties": false
       },
+      "CloudSyncProgress": {
+        "type": "object",
+        "description": "REQ: CLD-922 (`spec/14` §6.4) — where the newest copy is, and which one the cloud serves.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "actualValue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "answered": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the cloud last said something new about it (Unix seconds).",
+            "minimum": 0
+          },
+          "canStartAgain": {
+            "type": "boolean",
+            "description": "The cloud holds something later than this cluster, the copy or the device keys: an admin can\nstart again from this cluster's policy."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The entry and field, or the list, that the reason is about."
+          },
+          "judgedAfter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cloud looks at the copy not before then (Unix seconds). Shown only; nothing here waits for it.",
+            "minimum": 0
+          },
+          "judgedLater": {
+            "type": "boolean",
+            "description": "The same, more than 24 hours ahead: only that it is later."
+          },
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `view_limit`: which limit, its value, and the copy's."
+          },
+          "limitValue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "newest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncVersion",
+                "description": "The newest copy that this cluster made."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was refused, as the cloud's code. A code that this build does not know is still a refusal."
+          },
+          "served": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncVersion",
+                "description": "The copy that roaming devices are filtered by. Absent: none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "`off`, `deleting` (off, and the cloud has not confirmed yet), `waiting` (no answer yet),\n`checking`, `waiting_members`, `in_use`, `stale` (the cloud holds a later copy, as after a\nrestore), `unsupported` (the cloud does not know something in it) or `refused`."
+          },
+          "waitingFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The nodes that have not the version of the newest copy yet, by name."
+          }
+        }
+      },
       "CloudSyncRequest": {
         "type": "object",
         "description": "Request body for `PUT /api/v1/cloud/sync`.",
@@ -30822,6 +30989,24 @@
               "null"
             ],
             "description": "The `fingerprint` of the preview that the admin saw, for a change that lets more leave the\nhouse: turning it on, or ticking another list."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CloudSyncSendRequest": {
+        "type": "object",
+        "description": "Sending the newest copy again.",
+        "properties": {
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `startAgain` while the sync is on: the `fingerprint` of the preview that the admin saw."
+          },
+          "startAgain": {
+            "type": "boolean",
+            "description": "Start again from this cluster's policy and device keys: they replace whatever the cloud\nholds, also when that is later. Without it, only a refused copy is offered again."
           }
         },
         "additionalProperties": false
@@ -30875,12 +31060,59 @@
             ],
             "description": "Why no view can be made on this node, in words."
           },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CloudSyncProgress",
+                "description": "Where the newest copy is. Absent while the cluster is not linked."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "ticked": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "The lists that an admin allowed and that still have the source they were allowed for."
+          }
+        }
+      },
+      "CloudSyncVersion": {
+        "type": "object",
+        "description": "A copy of the policy: its place in the order of all copies, and when it was made (Unix seconds).",
+        "required": [
+          "generation",
+          "epoch",
+          "seq"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The epoch and number of the cluster's version that it is of.",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "made": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Absent for a copy that this cluster does not know (after a restore).",
+            "minimum": 0
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

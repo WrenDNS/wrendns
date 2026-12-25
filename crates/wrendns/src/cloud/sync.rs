@@ -826,7 +826,7 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
     tokio::spawn(async move {
         let mut st = Progress::default();
         loop {
-            run_once(&src, &cluster, &mut st).await;
+            Box::pin(run_once(&src, &cluster, &mut st)).await;
             tokio::select! {
                 _ = stop.changed() => return,
                 () = tokio::time::sleep(TICK) => {}

@@ -8,13 +8,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use wrendns_api::auth::{self, Auth};
+use wrendns_api::auth::{self, Actor, Auth};
+use wrendns_api::cloud_api::CloudCaller;
+use wrendns_api::cloud_sync_api::{CloudSyncPreviewRequest, CloudSyncSendRequest, CloudSyncStatus};
+use wrendns_api::problem::{Code, Problem};
 use wrendns_cluster::sync::{ClusterManifest, Signed, blob_ref};
 use wrendns_config::Config;
 use wrendns_store::state::State;
 use wrendns_tunnel::cloud::{
     AcceptedStatement, CLOUD_VIEW_V1, CloudSyncOff, CloudSyncOffResult, CloudView, CloudViewSigned,
-    CloudViewStatus, DEVICE_KEYS_V1, Owner, VIEW_KIND, open_accepted, open_sync_off, open_view,
+    CloudViewStatus, DEVICE_KEYS_V1, DeviceKeyResult, Owner, VIEW_KIND, open_accepted,
+    open_sync_off, open_view,
 };
 use wrendns_tunnel::fake_broker::server::{BrokerConn, Control, FakeBroker};
 use wrendns_tunnel::fake_broker::wire::contains;
@@ -27,8 +31,10 @@ use super::cluster_key_tests::{accept, stored, tunnel_with};
 use super::cluster_ops_tests::{
     NodeHarness, join_member, recv_matching, start_primary, wait_until,
 };
+use super::device_key_sync;
 use super::renewal_tests::ManualClock;
 use super::runtime::hex_bytes;
+use super::sync_ops::{health_reasons, preview, send, status};
 use super::view_sync::{self, state_word};
 use crate::device_keys::{self, Transport};
 
@@ -371,6 +377,167 @@ async fn cld_922_a_cloud_that_lost_the_view_gets_the_same_one_and_a_stale_one_st
     h.until("stale").await;
     h.clock.advance(view_sync::AGAIN_SECS);
     assert!(quiet(&mut ctrl, h.now).await, "it takes the admin's action");
+
+    // The admin's action, with a preview of the policy in force and of no other.
+    let codes =
+        |h: &Home| -> Vec<_> { health_reasons(&h.p.src).into_iter().map(|r| r.0).collect() };
+    assert_eq!(codes(&h), ["cloud_view_stale"]);
+    let st = status(Arc::clone(&h.p.src))
+        .await
+        .unwrap()
+        .progress
+        .unwrap();
+    assert!(st.state == "stale" && st.can_start_again, "{st:?}");
+    let e = send_again(&h, true, None).await.unwrap_err();
+    assert!(e.detail.contains("`preview`"), "{}", e.detail);
+    let e = send_again(&h, true, Some("00".into())).await.unwrap_err();
+    assert_eq!(e.code, Code::PreviewStale);
+    assert!(quiet(&mut ctrl, h.now).await);
+    let seen = preview(Arc::clone(&h.p.src), CloudSyncPreviewRequest::default());
+    let seen = seen.await.unwrap().fingerprint;
+    send_again(&h, true, Some(seen)).await.unwrap();
+    let new = h.view(&mut conn, &mut ctrl).await;
+    assert!(new.view.generation > g.view.generation && new.view.seq == g.view.seq);
+    say(&mut ctrl, &new, view_sync::ACCEPTED, "").await;
+    h.until("in_use").await;
+    assert!(codes(&h).is_empty());
+    h.end().await;
+}
+
+async fn send_again(
+    h: &Home,
+    start_again: bool,
+    preview: Option<String>,
+) -> Result<CloudSyncStatus, Problem> {
+    let caller = CloudCaller {
+        actor: Actor::system("admin"),
+        remote: None,
+        relayed: false,
+    };
+    let req = CloudSyncSendRequest {
+        start_again,
+        preview,
+    };
+    send(Arc::clone(&h.p.src), caller, req).await
+}
+
+// AC 9, and "a reason that this build does not know": refused, with the code, the limit and the value;
+// nothing goes until an admin tries again, and then the same bytes do.
+#[tokio::test]
+async fn cld_922_a_refused_view_is_shown_with_its_reason_and_goes_again_when_asked() {
+    let mut h = Home::new().await;
+    set(&h.p, HOME);
+    publish(&h.p, 1);
+    let (mut conn, mut ctrl) = h.up().await;
+    look(&h.p);
+    let g = h.view(&mut conn, &mut ctrl).await;
+    assert!(
+        send_again(&h, false, None).await.is_err(),
+        "nothing was refused"
+    );
+    for (reason, limit) in [("moon_phase", ""), ("view_limit", "lists")] {
+        ctrl.send(&frame(Body::CloudViewStatus(CloudViewStatus {
+            generation: g.view.generation,
+            epoch: g.view.epoch,
+            seq: g.view.seq,
+            view_sha256: g.sha.clone(),
+            result: view_sync::REFUSED.into(),
+            reason: reason.into(),
+            limit: limit.into(),
+            limit_value: 64,
+            actual_value: 80,
+            ..CloudViewStatus::default()
+        })))
+        .await;
+        wait_until(reason, Duration::from_secs(5), || {
+            let a = h.state().answer;
+            a.is_some_and(|a| a.reason.as_deref() == Some(reason))
+        })
+        .await;
+        let p = status(Arc::clone(&h.p.src))
+            .await
+            .unwrap()
+            .progress
+            .unwrap();
+        assert_eq!(
+            (p.state.as_str(), p.reason.as_deref()),
+            ("refused", Some(reason))
+        );
+        let both = (p.limit_value, p.actual_value);
+        let want = (Some(64), Some(80));
+        assert_eq!(both, if limit.is_empty() { (None, None) } else { want });
+        assert_eq!(p.newest.unwrap().seq, 1);
+        assert!(p.served.is_none() && !p.can_start_again);
+    }
+    h.clock.advance(view_sync::AGAIN_SECS);
+    assert!(quiet(&mut ctrl, h.now).await);
+    send_again(&h, false, None).await.unwrap();
+    assert_eq!(h.view(&mut conn, &mut ctrl).await.sha, g.sha);
+    h.end().await;
+}
+
+// AC 12: the node's clock is a year ahead, and the cloud refuses the generation; after the clock is
+// right again the next view has a generation of now.
+#[tokio::test]
+async fn cld_922_a_generation_from_a_wrong_clock_is_made_anew() {
+    let mut h = Home::new().await;
+    let year = 31_536_000;
+    h.clock.advance(year);
+    set(&h.p, HOME);
+    publish(&h.p, 1);
+    let (mut conn, mut ctrl) = h.up().await;
+    look(&h.p);
+    let g = h.view(&mut conn, &mut ctrl).await;
+    assert!(g.view.generation >= h.now + year);
+    say(&mut ctrl, &g, view_sync::REFUSED, view_sync::AHEAD).await;
+    h.until("refused").await;
+    assert!(quiet(&mut ctrl, h.now).await, "not while it is still wrong");
+    h.clock.set(h.now + 60);
+    let n = h.view(&mut conn, &mut ctrl).await;
+    assert_eq!(n.view.generation, h.now + 60);
+    h.end().await;
+}
+
+// T36.8a AC 8: device keys that the cloud calls stale go again only after "Start again", also with the
+// sync off, whole and above what the cloud holds.
+#[tokio::test]
+async fn cld_923_after_a_restore_the_keys_go_again_only_when_an_admin_says_so() {
+    let mut h = Home::new().await;
+    set(&h.p, &HOME.replace("enabled = true", "enabled = false"));
+    let s = Arc::clone(h.p.src.auth.get().unwrap().state());
+    let cfg = h.p.src.config.load_full();
+    device_keys::create(&s, &cfg, PHONE, Transport::Dot, 5, "admin").unwrap();
+    let (_conn, mut ctrl) = h.up().await;
+    let keys = |b: Body| match b {
+        Body::DeviceKeyRegistered(m) => Some(m),
+        _ => None,
+    };
+    look(&h.p);
+    let first = recv_matching(&mut ctrl, h.now, "ok", keys).await;
+    let held = h.now + 500;
+    ctrl.send(&frame(Body::DeviceKeyResult(DeviceKeyResult {
+        request_id: first.request_id.clone(),
+        result: "keys_stale".into(),
+        held_generation: held,
+        held_seq: 1,
+        ..DeviceKeyResult::default()
+    })))
+    .await;
+    wait_until("stale keys", Duration::from_secs(5), || {
+        device_key_sync::state_word(&stored(&h.p)) == Some("stale")
+    })
+    .await;
+    let p = status(Arc::clone(&h.p.src))
+        .await
+        .unwrap()
+        .progress
+        .unwrap();
+    assert!(p.can_start_again && p.state == "off", "{p:?}");
+    send_again(&h, true, None).await.unwrap();
+    let second = recv_matching(&mut ctrl, h.now, "ok", keys).await;
+    assert!(second.generation > held && second.replace_all);
+    assert_eq!(second.entries, first.entries);
+    assert!(stored(&h.p).view.is_none(), "the sync is still off");
     h.end().await;
 }
 

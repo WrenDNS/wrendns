@@ -33,7 +33,8 @@ use utoipa::ToSchema;
 use crate::auth::routes::{principal, reason, remote};
 use crate::auth::{Actor, Auth, is_relayed};
 use crate::cloud_sync_api::{
-    CloudSyncPreview, CloudSyncPreviewRequest, CloudSyncRequest, CloudSyncStatus,
+    CloudSyncPreview, CloudSyncPreviewRequest, CloudSyncRequest, CloudSyncSendRequest,
+    CloudSyncStatus,
 };
 use crate::guarded_api::require_admin_session;
 use crate::problem::{Code, Problem};
@@ -680,6 +681,18 @@ pub trait CloudBackend: Send + Sync + 'static {
         _caller: CloudCaller,
         _req: CloudSyncRequest,
         _recent: bool,
+    ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "the WrenDNS Cloud policy sync isn't available on this node",
+        ))))
+    }
+
+    /// Offers the newest view again, or starts again from this cluster's policy. The caller's session is
+    /// checked already, with `start_again` also that it is of the last minutes.
+    fn cloud_sync_send(
+        &self,
+        _caller: CloudCaller,
+        _req: CloudSyncSendRequest,
     ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
         Box::pin(std::future::ready(Err(Problem::unavailable(
             "the WrenDNS Cloud policy sync isn't available on this node",

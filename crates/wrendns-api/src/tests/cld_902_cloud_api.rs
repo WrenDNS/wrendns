@@ -612,6 +612,7 @@ async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
     *fake.cloud_state.lock().unwrap() = Some(st);
     let (sync, preview) = ("/api/v1/cloud/sync", "/api/v1/cloud/sync/preview");
     let on = json!({"enabled": true, "preview": "00"});
+    let (again, start) = ("/api/v1/cloud/sync/send", json!({"startAgain": true}));
 
     let tok = mint_agent_token(&app, "reader", &["cloud:read", "config:read"]).await;
     let agent = |method: &str, uri: &str, body: &Value| {
@@ -625,7 +626,12 @@ async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
     };
     let (s, _, v) = send(&app, agent("GET", sync, &Value::Null)).await;
     assert_eq!((s, &v["enabled"]), (StatusCode::OK, &json!(false)), "{v}");
-    for (method, uri, body) in [("PUT", sync, &on), ("POST", preview, &json!({}))] {
+    for (method, uri, body) in [
+        ("PUT", sync, &on),
+        ("POST", preview, &json!({})),
+        ("POST", again, &json!({})),
+        ("POST", again, &start),
+    ] {
         let (s, _, v) = send(&app, agent(method, uri, body)).await;
         assert_eq!(
             (s, v["code"].as_str()),
@@ -635,14 +641,16 @@ async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
     }
 
     let (rcookie, rcsrf) = app.relayed_hosted_session(crate::auth::Role::Admin);
-    let mut req = with_session(&rcookie, &rcsrf, "PUT", sync, on.clone());
-    req.extensions_mut().insert(relay_ctx());
-    let (s, _, v) = send(&app, req).await;
-    assert_eq!(
-        (s, v["code"].as_str()),
-        (StatusCode::FORBIDDEN, Some("remote_not_allowed")),
-        "{v}"
-    );
+    for (method, uri, body) in [("PUT", sync, &on), ("POST", again, &json!({}))] {
+        let mut req = with_session(&rcookie, &rcsrf, method, uri, body.clone());
+        req.extensions_mut().insert(relay_ctx());
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::FORBIDDEN, Some("remote_not_allowed")),
+            "{method} {uri}: {v}"
+        );
+    }
 
     // An operator on the LAN, who may write lists.
     let op = (app.auth.state())
@@ -651,7 +659,11 @@ async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
     let lan = "127.0.0.1".parse().unwrap();
     let op = app.auth.start_session(&op, lan, super::auth_now()).unwrap();
     let cookie = format!("{}={}", crate::auth::routes::COOKIE, op.cookie);
-    for (method, uri, body) in [("PUT", sync, on.clone()), ("POST", preview, json!({}))] {
+    for (method, uri, body) in [
+        ("PUT", sync, on.clone()),
+        ("POST", preview, json!({})),
+        ("POST", again, json!({})),
+    ] {
         let req = with_session(&cookie, &op.csrf, method, uri, body);
         let (s, _, v) = send(&app, req).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {v}");
@@ -672,9 +684,19 @@ async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
         (StatusCode::FORBIDDEN, Some("reauth_required")),
         "{v}"
     );
+    let ask_again = |body: Value| with_session(&cookie, &old.csrf, "POST", again, body);
+    let (s, _, v) = send(&app, ask_again(start)).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::FORBIDDEN, Some("reauth_required")),
+        "{v}"
+    );
     // The backend of these tests answers 503: the call has passed every guard.
     let (s, _, v) = send(&app, ask(json!({"enabled": false, "lists": []}))).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
     let (s, _, v) = send(&app, app.signed_in("PUT", sync, on)).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+    // Offering a refused copy once more lets nothing new out: no new sign-in.
+    let (s, _, v) = send(&app, ask_again(json!({}))).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
 }

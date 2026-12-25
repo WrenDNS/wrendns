@@ -5,21 +5,22 @@
   // goes through the preview first, and the agreement names its fingerprint; less leaving asks nothing.
   import { api, ApiError, type S } from '../api';
   import { can, session, signedIn } from '../session.svelte';
-  import { bytes } from '../format';
+  import { ago, bytes } from '../format';
   import { poll } from '../poll';
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
   const admin = $derived(can('admin'));
+  type Change = { enabled?: boolean; lists?: string[]; startAgain?: boolean };
   let status = $state<S['CloudSyncStatus'] | null>(null);
   let error = $state<unknown>(null);
   let notice = $state('');
   let busy = $state(false);
   /** The preview on the page, and the change that it is for (`null`: only looked at). */
-  let shown = $state<{ view: S['CloudSyncPreview']; change: { enabled?: boolean; lists?: string[] } | null } | null>(null);
+  let shown = $state<{ view: S['CloudSyncPreview']; change: Change | null } | null>(null);
   let read = $state(false);
   /** The change that waits for a new sign-in. */
-  let waiting = $state<{ b: S['CloudSyncRequest']; said: string } | null>(null);
+  let waiting = $state<{ b: Change & { preview?: string }; said: string } | null>(null);
   let password = $state('');
   let totp = $state('');
   let needTotp = $state(false);
@@ -47,6 +48,44 @@
   const left = (o: S['CloudSyncOmitted']) =>
     `${o.count} × ${KIND[o.kind] ?? o.kind} that ${(o.kind === 'list' && OF_LIST[o.code]) || (LEFT[o.code] ?? o.code)}${o.groups.length ? ` (groups: ${o.groups.join(', ')})` : ''}`;
 
+  const STATE: Record<string, [string, string]> = {
+    deleting: ['The sync is off. The cloud has not confirmed yet that its copy is deleted. The node asks again until it does.', 'warn'],
+    waiting: ['The newest copy is on its way. The cloud has not answered yet.', 'info'],
+    checking: ['The cloud is checking the newest copy.', 'info'],
+    waiting_members: ['The cloud holds the newest copy. It is used as soon as every node of the cluster has the same version.', 'info'],
+    in_use: ['The cloud uses the newest copy.', 'ok'],
+    stale: ['The cloud holds a later copy than this cluster. That happens after a restore from a backup.', 'warn'],
+    unsupported: ['The cloud does not know something in the newest copy yet.', 'warn'],
+    refused: ['The cloud refused the newest copy.', 'warn'],
+  };
+  const WHY: Record<string, string> = {
+    view_limit: 'It is larger than the cloud takes',
+    generation_ahead: 'The clock of this node is more than a day ahead',
+    bad_signature: 'Its signature does not fit',
+    key_not_pinned: "The cloud does not know this cluster's signing key yet",
+    view_conflict: 'The cloud holds another copy of the same version',
+    view_malformed: 'The cloud cannot read it',
+    list_invalid: 'A list in it cannot be read',
+    compile_failed: 'A list in it cannot be used',
+    policy_failed: 'The policy in it cannot be used',
+    not_entitled: 'Your plan does not include it',
+    suspended: 'Your cloud account is suspended',
+  };
+  const why = (p: S['CloudSyncProgress']) =>
+    [
+      WHY[p.reason!] ?? `The reason is not known to this version: ${p.reason}`,
+      p.limit ? `${p.limit}: ${p.actualValue}, at most ${p.limitValue}` : '',
+      p.detail ?? '',
+    ].filter(Boolean).join(' · ');
+  const retry = () => run(async () => {
+    status = await api.cloudSyncSend({ startAgain: false });
+    notice = 'The copy goes again.';
+  });
+  const startAgain = () => {
+    if (status?.enabled) return look({ startAgain: true });
+    return put({ startAgain: true }, 'Your device keys go to the cloud again.');
+  };
+  const at = (v: S['CloudSyncVersion']) => `version ${v.epoch}.${v.seq}${v.made ? `, made ${ago(v.made)}` : ', which this cluster does not know'}`;
   const load = () => api.cloudSync().then((s) => (status = s), (e) => (error = e));
   $effect(() => poll(load, 15_000));
 
@@ -64,15 +103,15 @@
       busy = false;
     }
   }
-  const look = (change: { enabled?: boolean; lists?: string[] } | null) =>
+  const look = (change: Change | null) =>
     run(async () => {
       shown = { view: await api.cloudSyncPreview({ lists: change?.lists ?? null }), change };
       read = false;
     });
-  const put = (b: S['CloudSyncRequest'], said: string) =>
+  const put = (b: Change & { preview?: string }, said: string) =>
     run(async () => {
       try {
-        status = await api.cloudSyncUpdate(b);
+        status = b.startAgain ? await api.cloudSyncSend({ startAgain: true, preview: b.preview }) : await api.cloudSyncUpdate(b);
       } catch (e) {
         if (!(e instanceof ApiError) || e.code !== 'reauth_required') throw e;
         waiting = { b, said };
@@ -146,6 +185,21 @@
   </div>
 
   {#if status}
+    {#if status.progress && (STATE[status.progress.state] || status.progress.canStartAgain)}
+      {@const p = status.progress}
+      <div class="notice {STATE[p.state]?.[1] ?? 'warn'} small" data-testid="cloud-sync-progress">
+        <p data-testid="cloud-sync-state">{STATE[p.state]?.[0] ?? 'The cloud holds later device keys than this cluster. That happens after a restore from a backup.'}</p>
+        {#if p.newest}<p data-testid="cloud-sync-newest">Newest copy: {at(p.newest)}.{#if p.answered} The cloud answered {ago(p.answered)}.{/if}</p>{/if}
+        {#if p.reason && p.state !== 'stale'}<p data-testid="cloud-sync-reason">{why(p)}.</p>{/if}
+        {#if p.judgedAfter}<p data-testid="cloud-sync-judged">The cloud looks at it {ago(p.judgedAfter)}.</p>{:else if p.judgedLater}<p data-testid="cloud-sync-judged">The cloud looks at it later.</p>{/if}
+        {#if p.waitingFor?.length}<p data-testid="cloud-sync-members">Waiting for: {p.waitingFor.join(', ')}.</p>{/if}
+        {#if status.enabled}<p data-testid="cloud-sync-served">Devices away from home are filtered by: {p.served ? at(p.served) : 'no copy yet'}.</p>{/if}
+        {#if admin}
+          {#if p.canStartAgain}<button type="button" disabled={busy} onclick={startAgain} data-testid="cloud-sync-start-again">Start again from this cluster's policy…</button>
+          {:else if p.state === 'refused' || p.state === 'unsupported'}<button type="button" disabled={busy} onclick={retry} data-testid="cloud-sync-retry">Try again</button>{/if}
+        {/if}
+      </div>
+    {/if}
     {#if status.problem}<p class="notice warn" data-testid="cloud-sync-problem">No copy can be made: {status.problem}.</p>{/if}
     {#if status.lists.length}
       <h3>Lists that your policy uses</h3>
@@ -210,9 +264,9 @@
       {/each}
       {#if shown.change}
         {@const c = shown.change}
-        <label class="switch small my2"><input type="checkbox" bind:checked={read} data-testid="cloud-sync-read" />{c.enabled ? 'I have read this. Send it to WrenDNS Cloud, now and after each change of the policy.' : 'I have read this. The text of the list may leave the house, word for word.'}</label>
+        <label class="switch small my2"><input type="checkbox" bind:checked={read} data-testid="cloud-sync-read" />{c.startAgain ? 'I have read this. It replaces what the cloud holds, also a later copy.' : c.enabled ? 'I have read this. Send it to WrenDNS Cloud, now and after each change of the policy.' : 'I have read this. The text of the list may leave the house, word for word.'}</label>
         <div class="row">
-          <button type="button" class="primary" disabled={busy || !read} onclick={() => put({ ...c, preview: v.fingerprint }, c.enabled ? 'The policy sync is on.' : 'The list is allowed.')} data-testid="cloud-sync-agree">{c.enabled ? 'Turn the sync on' : 'Allow the list'}</button>
+          <button type="button" class="primary" disabled={busy || !read} onclick={() => put({ ...c, preview: v.fingerprint }, c.startAgain ? 'The cloud starts again from this policy.' : c.enabled ? 'The policy sync is on.' : 'The list is allowed.')} data-testid="cloud-sync-agree">{c.startAgain ? 'Start again from this policy' : c.enabled ? 'Turn the sync on' : 'Allow the list'}</button>
           <button type="button" disabled={busy} onclick={() => (shown = waiting = null)}>Cancel</button>
         </div>
         {#if waiting}

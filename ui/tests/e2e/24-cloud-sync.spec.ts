@@ -127,3 +127,51 @@ test('cld_922 the sync goes on only after the copy was shown, and off without a 
   await page.unroute(path);
   await page.request.delete('/api/v1/lists/mine', { headers });
 });
+
+test('cld_922 the page says where the copy is, and a restored cluster starts again only after the preview', async () => {
+  const at = Math.floor(Date.now() / 1000);
+  const sent: { startAgain?: boolean; preview?: string }[] = [];
+  const base = { linked: true, enabled: true, enabledByFile: false, listsByFile: false, ticked: [], lists: [], omitted: [] };
+  const newest = { generation: at, epoch: 3, seq: 9, made: at - 120 };
+  const served = { generation: at, epoch: 3, seq: 8, made: at - 7200 };
+  let progress: Record<string, unknown> = {};
+  await page.route(/\/api\/v1\/cloud\/sync$/, (route) => route.fulfill({ json: { ...base, progress } }));
+  await page.route(/\/api\/v1\/cloud\/sync\/send$/, (route) => {
+    sent.push(route.request().postDataJSON());
+    progress = { state: 'waiting', newest, served, judgedLater: false, canStartAgain: false };
+    return route.fulfill({ json: { ...base, progress } });
+  });
+  const show = async (p: Record<string, unknown>) => {
+    progress = { newest, served, answered: at - 60, judgedLater: false, canStartAgain: false, ...p };
+    await page.reload();
+  };
+  const id = (t: string) => card().getByTestId(t);
+
+  await show({ state: 'waiting_members', waitingFor: ['pi-b'] });
+  await expect(id('cloud-sync-members')).toHaveText('Waiting for: pi-b.');
+  await expect(id('cloud-sync-newest')).toContainText('version 3.9, made 2m');
+  await expect(id('cloud-sync-served')).toContainText('version 3.8');
+  await show({ state: 'checking', judgedLater: true });
+  await expect(id('cloud-sync-judged')).toHaveText('The cloud looks at it later.');
+
+  // A limit with both numbers, and a reason of a later cloud with its code: refused all the same.
+  await show({ state: 'refused', reason: 'view_limit', limit: 'lists', limitValue: 64, actualValue: 80 });
+  await expect(id('cloud-sync-reason')).toContainText('lists: 80, at most 64');
+  await show({ state: 'refused', reason: 'moon_phase' });
+  await expect(id('cloud-sync-state')).toHaveText('The cloud refused the newest copy.');
+  await expect(id('cloud-sync-reason')).toContainText('not known to this version: moon_phase');
+  await id('cloud-sync-retry').click();
+  await expect(id('cloud-sync-notice')).toHaveText('The copy goes again.');
+  expect(sent).toEqual([{ startAgain: false }]);
+
+  await show({ state: 'stale', reason: 'view_stale', canStartAgain: true });
+  await id('cloud-sync-start-again').click();
+  await expect(id('cloud-sync-preview')).toContainText('It replaces what the cloud holds');
+  await expect(id('cloud-sync-agree')).toBeDisabled();
+  expect(sent).toHaveLength(1);
+  await id('cloud-sync-read').check();
+  await id('cloud-sync-agree').click();
+  await expect(id('cloud-sync-notice')).toHaveText('The cloud starts again from this policy.');
+  expect(sent[1]).toEqual({ startAgain: true, preview: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  await page.unrouteAll();
+});

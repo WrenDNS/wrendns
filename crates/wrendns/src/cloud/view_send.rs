@@ -69,6 +69,11 @@ fn published(cluster: &Cluster, cfg: &wrendns_config::Config) -> Option<(u64, u6
 /// Whether every member that serves DNS has the version `(epoch, seq)`: the registry's, so that one
 /// that is switched off counts too. Resolver pods come and go, and a witness has no policy.
 fn all_have(cluster: &Cluster, version: (u64, u64)) -> bool {
+    missing(cluster, version).is_empty()
+}
+
+/// The members that have not the version `(epoch, seq)`, by name.
+pub(crate) fn missing(cluster: &Cluster, version: (u64, u64)) -> Vec<String> {
     let own = cluster.identity.meta.node_id.as_str();
     let heard = cluster.members();
     cluster
@@ -77,12 +82,14 @@ fn all_have(cluster: &Cluster, version: (u64, u64)) -> bool {
         .iter()
         .filter(|n| n.node_id != own && !n.witness && !n.ephemeral)
         .filter(|n| !cluster.is_removed(&n.node_id))
-        .all(|n| {
-            heard.iter().any(|m| {
+        .filter(|n| {
+            !heard.iter().any(|m| {
                 m.node_id == n.node_id
                     && (m.applied_epoch, m.applied_seq) >= (Some(version.0), version.1)
             })
         })
+        .map(|n| n.site.clone())
+        .collect()
 }
 
 fn load(src: &Sources, cluster: &Cluster) -> Result<Option<CloudState>, String> {
@@ -132,6 +139,15 @@ pub(crate) fn prepare(
         let m = meta("cloud.sync_switched", serde_json::json!({ "on": on }));
         view = store(src, cluster, &m, |cur| {
             view_sync::switched(cur, on, now, request_id)
+        })?;
+    }
+    if view
+        .as_ref()
+        .is_some_and(|v| view_sync::clock_corrected(v, now).is_some())
+    {
+        let m = meta("cloud.sync_clock", serde_json::json!({}));
+        view = store(src, cluster, &m, |cur| {
+            view_sync::clock_corrected(cur?, now)
         })?;
     }
     let Some(mut v) = view else {

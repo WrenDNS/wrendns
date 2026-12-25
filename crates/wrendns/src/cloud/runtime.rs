@@ -926,6 +926,16 @@ impl CloudRuntime {
         active.changed.notify_one();
     }
 
+    /// REQ: CLD-922 — an admin asked for it: the cloud view goes with the next look, now, without the waits.
+    pub(crate) fn view_again(&self) {
+        if let Some(active) = self.active() {
+            let mut h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);
+            (h.view_told.offered, h.view_told.retry) = (None, None);
+            drop(h);
+            active.changed.notify_one();
+        }
+    }
+
     /// Stops the outbound tunnel and its background hook task cleanly (no-op when unlinked).
     pub(crate) async fn stop(&self) {
         let active = self
@@ -2506,12 +2516,11 @@ async fn sync_view(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
     };
     let ready = match work {
         Ok(Ok(Some(n))) => n,
-        Ok(Ok(None)) => return,
         Ok(Err(why)) => {
             debug!("cloud: no cloud view: {why}");
             return;
         }
-        Err(_) => return,
+        Ok(Ok(None)) | Err(_) => return,
     };
     if !up {
         return;
@@ -2718,7 +2727,7 @@ async fn send_device_keys(
         told.retry = None;
     }
     let first = told.at == 0;
-    let waited = now.saturating_sub(told.at) >= told.retry.unwrap_or(KEY_RESEND_SECS);
+    let waited = view_sync::since(told.at, now) >= told.retry.unwrap_or(KEY_RESEND_SECS);
     let open = told.set_open || told.revoked_open;
     if open && (first || new_tunnel || joined || waited || became_ok) {
         let mut out = Vec::new();

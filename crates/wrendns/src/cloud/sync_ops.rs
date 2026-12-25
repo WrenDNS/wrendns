@@ -5,21 +5,23 @@
 //! another one by now.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wrendns_api::cloud_api::CloudCaller;
 use wrendns_api::cloud_sync_api::{
     CloudSyncDevice, CloudSyncEntry, CloudSyncList, CloudSyncLocal, CloudSyncOmitted,
-    CloudSyncPreview, CloudSyncPreviewList, CloudSyncPreviewRequest, CloudSyncRequest,
-    CloudSyncStatus,
+    CloudSyncPreview, CloudSyncPreviewList, CloudSyncPreviewRequest, CloudSyncProgress,
+    CloudSyncRequest, CloudSyncSendRequest, CloudSyncStatus, CloudSyncVersion,
 };
 use wrendns_api::problem::{Code, Problem};
 use wrendns_config::{CloudSyncTick, Config, SafeString};
 use wrendns_tunnel::cloud::{CloudViewSigned, Owner, privacy_level, view_bytes};
 
+use super::binding::{CloudState, ViewMark};
 use super::identity::Fingerprint;
 use super::runtime::hex_bytes;
 use super::view::{Built, Internal, code, shared_by_itself, source_digest, ticked};
-use super::{sync, view_source};
+use super::{device_key_sync, sync, view_send, view_source, view_sync};
 use crate::http::Sources;
 use crate::managed::{CLOUD_SETTINGS, cloud_file_sets, stored_cloud};
 
@@ -162,21 +164,93 @@ fn shown(cfg: &Config, v: &CloudViewSigned) -> CloudSyncPreview {
     }
 }
 
-/// Reads files: call on a blocking thread.
-fn linked(src: &Sources) -> bool {
-    let Some(c) = src.cluster.as_ref() else {
-        return false;
-    };
-    let id = sync::identity_of(src, c).ok();
+/// The cluster's cloud state while it is linked. Reads files: call on a blocking thread.
+fn cloud_state(src: &Sources) -> Option<CloudState> {
+    let id = sync::identity_of(src, src.cluster.as_ref()?).ok();
     id.filter(super::identity::Identity::has_binding)
         .and_then(|i| i.load_binding().ok().flatten())
-        .is_some_and(|f| f.state.unlink.is_none())
+        .map(|f| f.state)
+        .filter(|s| s.unlink.is_none())
+}
+
+fn linked(src: &Sources) -> bool {
+    cloud_state(src).is_some()
+}
+
+fn version(m: &ViewMark) -> CloudSyncVersion {
+    CloudSyncVersion {
+        generation: m.generation,
+        epoch: m.epoch,
+        seq: m.seq,
+        made: (m.created > 0).then_some(m.created),
+    }
+}
+
+/// Where the newest copy is, for the page.
+fn progress(src: &Sources, s: &CloudState, enabled: bool, now: u64) -> CloudSyncProgress {
+    let state = view_sync::state_word(s.view.as_ref(), enabled);
+    let keys_stale = device_key_sync::state_word(s) == Some("stale");
+    let mut out = CloudSyncProgress {
+        state: state.to_owned(),
+        can_start_again: state == "stale" || keys_stale,
+        ..CloudSyncProgress::default()
+    };
+    let Some(v) = &s.view else {
+        return out;
+    };
+    out.newest = v.newest.as_ref().map(version);
+    out.served = v.served.as_ref().map(version);
+    if let Some(a) = &v.answer {
+        out.answered = Some(a.at);
+        out.reason.clone_from(&a.reason);
+        out.detail.clone_from(&a.detail);
+        if a.limit.is_some() {
+            out.limit.clone_from(&a.limit);
+            (out.limit_value, out.actual_value) = (Some(a.limit_value), Some(a.actual_value));
+        }
+        if a.result == view_sync::RECEIVED {
+            (out.judged_after, out.judged_later) = view_sync::judged(a.judged_after, now);
+        }
+    }
+    // Only the primary hears every member.
+    if state == "waiting_members"
+        && let (Some(m), Some(c)) = (&v.newest, src.cluster.as_deref())
+        && c.is_primary()
+    {
+        out.waiting_for = view_send::missing(c, (m.epoch, m.seq));
+    }
+    out
+}
+
+/// REQ: CLD-922 (§6.4) — `cloud_view_stale` and `cloud_view_unsupported`: degraded, and DNS at home is not
+/// touched by either.
+pub(crate) fn health_reasons(src: &Sources) -> Vec<(&'static str, String)> {
+    if !src.config.load().cloud.sync.enabled {
+        return Vec::new();
+    }
+    let Some(v) = cloud_state(src).and_then(|s| s.view) else {
+        return Vec::new();
+    };
+    let Some(code) = view_sync::health_code(view_sync::state_word(Some(&v), true)) else {
+        return Vec::new();
+    };
+    let text = if code == "cloud_view_stale" {
+        "WrenDNS Cloud holds a later policy than this cluster, as after a restore from a backup. Roaming devices keep that one until an admin starts again from this cluster's policy.".to_owned()
+    } else {
+        let what = v.answer.and_then(|a| a.detail);
+        let what = what.map_or_else(|| "a part of this policy".to_owned(), |d| format!("`{d}`"));
+        format!(
+            "WrenDNS Cloud does not know {what} yet. Roaming devices keep the last policy that it accepted."
+        )
+    };
+    vec![(code, text)]
 }
 
 fn status_now(src: &Sources) -> CloudSyncStatus {
     let (cfg, file) = (src.config.load_full(), src.file_config.load_full());
+    let state = cloud_state(src);
     let mut out = CloudSyncStatus {
-        linked: linked(src),
+        linked: state.is_some(),
         enabled: cfg.cloud.sync.enabled,
         enabled_by_file: cloud_file_sets(&file, "cloud.sync.enabled"),
         lists_by_file: cloud_file_sets(&file, "cloud.sync.lists"),
@@ -186,7 +260,9 @@ fn status_now(src: &Sources) -> CloudSyncStatus {
             .collect(),
         ..CloudSyncStatus::default()
     };
-    match plain_view(&cfg, &file, crate::pipeline::unix_now()) {
+    let now = crate::pipeline::unix_now();
+    out.progress = state.map(|s| progress(src, &s, out.enabled, now));
+    match plain_view(&cfg, &file, now) {
         Ok(b) => {
             out.lists = lists(&cfg, &b);
             out.omitted = omitted(&b.view);
@@ -263,6 +339,98 @@ pub(crate) async fn preview(
     .await
 }
 
+fn stale_preview() -> Problem {
+    Problem::new(
+        Code::PreviewStale,
+        "the policy is not the one of the preview any more; nothing was changed",
+    )
+    .hint("Look at the new preview, then agree again.")
+}
+
+/// REQ: CLD-922, CLD-923 (§6.4 "Order", §6.6; T36.8a AC 8) — offers a refused view again, or starts again
+/// from this cluster's policy: a new generation for the view and for the device keys. Never by
+/// itself, because a node that wrongly believes it is current must not overrule the others.
+pub(crate) async fn send(
+    src: Arc<Sources>,
+    caller: CloudCaller,
+    req: CloudSyncSendRequest,
+) -> Result<CloudSyncStatus, Problem> {
+    let cluster = src.cluster.clone().filter(|c| c.is_primary());
+    let cluster = cluster.ok_or_else(|| {
+        Problem::new(
+            Code::NotPrimary,
+            "only the cluster primary can send the policy",
+        )
+    })?;
+    // No change of the policy between the check of the preview and the new generation.
+    let lock = src.config_writes.lock().await;
+    let on = src.config.load().cloud.sync.enabled;
+    if req.start_again && on {
+        let Some(seen) = req.preview.clone() else {
+            return Err(Problem::invalid(
+                "`preview`: send the fingerprint of the preview that you looked at",
+            ));
+        };
+        let s = Arc::clone(&src);
+        blocking(move || {
+            let (cfg, file) = (s.config.load_full(), s.file_config.load_full());
+            let b = plain_view(&cfg, &file, crate::pipeline::unix_now())
+                .map_err(|why| Problem::new(Code::Conflict, why))?;
+            if fingerprint(&cfg, &b.view) == seen {
+                Ok(())
+            } else {
+                Err(stale_preview())
+            }
+        })
+        .await?;
+    }
+    let meta = sync::CommitMeta {
+        actor: caller.actor,
+        action: if req.start_again {
+            "cloud.sync_start_again"
+        } else {
+            "cloud.sync_try_again"
+        },
+        detail: serde_json::json!({}),
+        allow_emergency: false,
+    };
+    let (now, again) = (crate::pipeline::unix_now(), req.start_again);
+    let changed = Arc::new(AtomicBool::new(false));
+    let told = Arc::clone(&changed);
+    let done = sync::commit_binding(&src, &cluster, meta, move |cur| {
+        let Some(cur) = cur.filter(|c| c.unlink.is_none()) else {
+            return Ok(None);
+        };
+        let mut next = cur.clone();
+        if again {
+            if on {
+                next.view = cur.view.as_ref().map(|v| view_sync::started_again(v, now));
+            }
+            let keys = cur.device_keys.as_ref();
+            next.device_keys = keys.map(|k| device_key_sync::started_again(k, now));
+        } else if on {
+            let tried = cur.view.as_ref().and_then(view_sync::tried_again);
+            next.view = tried.or_else(|| cur.view.clone());
+        }
+        let is = next != *cur;
+        told.store(is, Ordering::Relaxed);
+        Ok(is.then_some(next))
+    })
+    .await;
+    drop(lock);
+    done.map_err(|why| Problem::new(Code::Conflict, why))?;
+    if !changed.load(Ordering::Relaxed) {
+        let why = if again {
+            "nothing was sent from this cluster yet, so there is nothing to start again"
+        } else {
+            "the cloud did not refuse the newest copy"
+        };
+        return Err(Problem::new(Code::Conflict, why));
+    }
+    src.cloud.view_again();
+    status(src).await
+}
+
 pub(crate) async fn update(
     src: Arc<Sources>,
     caller: CloudCaller,
@@ -337,11 +505,7 @@ pub(crate) async fn update(
                 let now = plain_view(&after, &file, crate::pipeline::unix_now())
                     .map_err(|why| Problem::new(Code::Conflict, why))?;
                 if fingerprint(&after, &now.view) != *seen {
-                    return Err(Problem::new(
-                        Code::PreviewStale,
-                        "the policy is not the one of the preview any more; nothing was changed",
-                    )
-                    .hint("Look at the new preview, then agree again."));
+                    return Err(stale_preview());
                 }
             }
             crate::upgrade_gate::enforce_cloud(s.cluster.as_deref(), &before, &after)

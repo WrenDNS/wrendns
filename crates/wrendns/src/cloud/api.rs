@@ -501,6 +501,8 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         .map_err(|e| Problem::internal(format!("cloud status worker failed: {e}")))?
     };
     health_reasons.extend(hosted.1.map(|r| r.code));
+    let view = super::view_sync::state_word(state.view.as_ref(), cfg.cloud.sync.enabled);
+    health_reasons.extend(super::view_sync::health_code(view).map(str::to_owned));
 
     Ok(CloudStatus {
         linked: true,
