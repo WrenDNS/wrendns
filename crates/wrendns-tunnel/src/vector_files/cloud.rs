@@ -1512,6 +1512,8 @@ fn view_file() -> Value {
             with(with(with(refused.clone(), "limit", json!("lists")), "limit_value", json!(64)), "actual_value", json!(80)), "accept"),
         row("compile_failed", "The list is named in detail.",
             with(with(refused.clone(), "reason", json!("compile_failed")), "detail", json!("ads")), "accept"),
+        row("policy_failed", "The policy of the whole view ended without a result: no list, no limit.",
+            with(refused.clone(), "reason", json!("policy_failed")), "accept"),
         row("detail_257_bytes", "detail is at most 256 bytes.", 
             with(with(refused.clone(), "reason", json!("view_unsupported")), "detail", json!("a".repeat(257))), FAULT),
         row("limit_without_view_limit", "limit comes only with view_limit.",

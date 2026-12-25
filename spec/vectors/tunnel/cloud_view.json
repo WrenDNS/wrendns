@@ -958,6 +958,25 @@
     },
     {
       "adr": "ADR-1176",
+      "description": "The policy of the whole view ended without a result: no list, no limit.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "reason": "policy_failed",
+        "result": "view_refused",
+        "seq": 41,
+        "view_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "frame": "CloudViewStatus",
+      "framed_hex": "0000004cd204490880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a0c766965775f72656675736564320d706f6c6963795f6661696c6564",
+      "id": "cloud_view/cloud_view_status_policy_failed",
+      "payload_hex": "d204490880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a0c766965775f72656675736564320d706f6c6963795f6661696c6564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
       "description": "detail is at most 256 bytes.",
       "direction": "down",
       "expect": "close:protocol_error",
