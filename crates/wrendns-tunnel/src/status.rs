@@ -146,6 +146,10 @@ pub struct Snapshot {
     pub renew_only: bool,
     pub disconnect_pending: bool,
     pub identity_queue_len: usize,
+    /// The feature groups the broker serves on this tunnel (§3), none while it is not up.
+    pub broker_features: Vec<String>,
+    /// The cloud view revision it can serve (§6.4); 0 without `cloud-view-v1`.
+    pub view_revision: u32,
     pub frames_ignored: u64,
     pub reasons: Vec<&'static str>,
     pub attempts: u32,
@@ -169,6 +173,8 @@ struct Inner {
     renew_only: bool,
     disconnect_pending: bool,
     identity_queue_len: usize,
+    broker_features: Vec<String>,
+    view_revision: u32,
     reasons: Vec<&'static str>,
     attempts: u32,
 }
@@ -207,6 +213,8 @@ impl Status {
                 renew_only: false,
                 disconnect_pending: false,
                 identity_queue_len: 0,
+                broker_features: vec![],
+                view_revision: 0,
                 reasons: vec![],
                 attempts: 0,
             }),
@@ -236,13 +244,28 @@ impl Status {
     }
 
     pub fn set_state(&self, s: State) {
-        self.with(|i| i.state = s);
+        self.with(|i| {
+            i.state = s;
+            if s != State::Up {
+                i.broker_features.clear();
+                i.view_revision = 0;
+            }
+        });
         self.metrics.up.store(s == State::Up, Ordering::Relaxed);
     }
 
     pub fn set_error(&self, e: impl Into<String>) {
         let e = e.into();
         self.with(|i| i.last_error = e);
+    }
+
+    /// REQ: CLD-921 (§3 "The broker's features") — what this tunnel's broker serves; gone again when
+    /// the tunnel is not up.
+    pub fn set_broker(&self, features: Vec<String>, view_revision: u32) {
+        self.with(|i| {
+            i.broker_features = features;
+            i.view_revision = view_revision;
+        });
     }
 
     pub fn set_suite(&self, s: String) {
@@ -322,6 +345,8 @@ impl Status {
                 i.renew_only,
                 i.disconnect_pending,
                 i.identity_queue_len,
+                i.broker_features.clone(),
+                i.view_revision,
                 i.reasons.clone(),
                 i.attempts,
             )
@@ -336,6 +361,8 @@ impl Status {
             renew_only,
             disconnect_pending,
             identity_queue_len,
+            broker_features,
+            view_revision,
             reasons,
             attempts,
         ) = i.unwrap_or((
@@ -350,6 +377,8 @@ impl Status {
             0,
             vec![],
             0,
+            vec![],
+            0,
         ));
         Snapshot {
             state,
@@ -361,6 +390,8 @@ impl Status {
             renew_only,
             disconnect_pending,
             identity_queue_len,
+            broker_features,
+            view_revision,
             frames_ignored: Metrics::get(&m.frames_ignored),
             reasons,
             attempts,

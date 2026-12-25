@@ -1077,14 +1077,16 @@ impl Ctl {
                 Flow::Go
             }
             proto::Body::NodeHello(_) | proto::Body::Heartbeat(_) => Flow::Go,
-            // T36.5's frames (`identity-v1`, §4.5).
+            // T36.5's frames (`identity-v1`, §4.5), and those of `device-keys-v1` and `cloud-view-v1`.
             other => {
                 // The broker's first frame is its hello or a Close (§3.1).
                 if !self.got_hello {
                     conn.protocol_error("a frame before the hello").await;
                     return Flow::Stop;
                 }
-                if let Err(Fault::Protocol(w)) = proto::check_identity_frame(&other) {
+                let ok = proto::check_identity_frame(&other)
+                    .and_then(|()| crate::cloud::check_cloud_frame(&other));
+                if let Err(Fault::Protocol(w)) = ok {
                     conn.protocol_error(w).await;
                     return Flow::Stop;
                 }
@@ -1259,6 +1261,8 @@ impl Ctl {
         sh.status.clear_all();
         sh.status.set_error("");
         sh.status.set_state(State::Up);
+        sh.status
+            .set_broker(h.features.clone(), h.served_view_revision());
         sh.status.metrics.up.store(true, Ordering::Relaxed);
         let now = Instant::now();
         self.last_ack = now;

@@ -212,6 +212,7 @@ async fn complete_full_handshake(
             slug: SLUG.into(),
             ca_rollover: None,
             renew_only: false,
+            ..Default::default()
         })),
     })
     .await;
@@ -275,6 +276,7 @@ async fn complete_full_handshake_for(
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: false,
+                ..Default::default()
             })),
         })
         .await;
@@ -807,6 +809,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -866,6 +869,7 @@ async fn cld_902_expired_within_180d_grace_self_bootstrap_and_renew_pending() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -1004,6 +1008,7 @@ async fn cld_902_renew_only_disagreement_arms_self_bootstrap() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -1029,6 +1034,7 @@ async fn cld_902_renew_only_disagreement_arms_self_bootstrap() {
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;
@@ -1358,6 +1364,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     slug: SLUG.into(),
                     ca_rollover: None,
                     renew_only: false,
+                    ..Default::default()
                 })),
             })
             .await;
@@ -1383,6 +1390,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                     slug: SLUG.into(),
                     ca_rollover: None,
                     renew_only: true,
+                    ..Default::default()
                 })),
             })
             .await;
@@ -1461,6 +1469,7 @@ async fn cld_902_expired_within_grace_member_renews_via_primary_and_falls_back_t
                 slug: SLUG.into(),
                 ca_rollover: None,
                 renew_only: true,
+                ..Default::default()
             })),
         })
         .await;

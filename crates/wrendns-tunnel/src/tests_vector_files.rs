@@ -97,6 +97,10 @@ fn cld_901_vector_files_read_back() {
                     );
                     assert_eq!(got, str_of(v, "expect"), "{id}");
                 }
+                "(object)" => {
+                    let got = crate::vector_files::cloud::judge_object(v);
+                    assert_eq!(got, str_of(v, "expect"), "{id}");
+                }
                 _ => check_frame(v),
             }
         }
@@ -218,6 +222,17 @@ fn cld_901_vector_files_cover_every_frame_type() {
         "Close",
         "BlobOffer",
         "BlobDone",
+        "DeviceKeyRegistered",
+        "DeviceKeyRevoked",
+        "DeviceKeyResult",
+        "ListBlobRequest",
+        "ListBlobResult",
+        "ClusterKey",
+        "ClusterKeyResult",
+        "CloudViewStatus",
+        "AcceptedStatement",
+        "CloudSyncOff",
+        "CloudSyncOffResult",
     ] {
         let vs = &by_frame[frame];
         let unknown = vs
