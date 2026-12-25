@@ -3,7 +3,7 @@
 
 use std::net::Ipv4Addr;
 
-use super::{MAGIC, MIN_REPLY_LEN, MessageType, Packet, Reply};
+use super::{BootReply, MAGIC, MAX_BOOT_FILE_LEN, MIN_REPLY_LEN, MessageType, Packet, Reply};
 
 /// The DHCP message size a client without option 57 is offered (576 less 28 of IP and UDP headers).
 const DEFAULT_MAX_MESSAGE: usize = 548;
@@ -13,6 +13,7 @@ const CEILING_MESSAGE: usize = 1472;
 /// What the size fit keeps of the optional options.
 #[derive(Clone, Copy)]
 struct Keep {
+    boot: bool,
     search: bool,
     ntp: bool,
     domain: bool,
@@ -50,6 +51,8 @@ pub struct ReplyConfig {
     pub search: Vec<String>,
     /// The lease time in seconds this reply grants (options 51, 58 and 59).
     pub lease_secs: u32,
+    /// REQ: OPS-906 - what this boot client is told; `None` for every other client.
+    pub boot: Option<BootReply>,
 }
 
 /// A domain search list (option 119, RFC 3397): DNS names in wire format, uncompressed. A name
@@ -98,62 +101,104 @@ fn put(b: &mut [u8], at: usize, v: &[u8]) {
     }
 }
 
+/// A reply packet, and whether its boot fields had to be left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Built {
+    /// The packet.
+    pub bytes: Vec<u8>,
+    /// The boot fields did not fit the client's size, so none of them was sent.
+    pub boot_left_out: bool,
+}
+
+/// The packet of [`build_reply`].
+pub fn build(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Vec<u8> {
+    build_reply(c, p, reply).bytes
+}
+
 /// The BOOTREPLY for `reply` to `p`. A NAK carries only the type and the server identifier; the ACK
-/// of an INFORM carries no lease times.
+/// of an INFORM carries no lease times and no boot fields.
 ///
 /// The reply fits the client's option 57 (576 when it sends none, at most 1500 with headers): the
-/// search list goes first, then the NTP servers, then the domain, then DNS addresses.
-pub fn build(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Vec<u8> {
+/// search list goes first, then the NTP servers, then the domain, then DNS addresses, and last the
+/// boot fields, all together (half a boot answer is worse than none).
+pub fn build_reply(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Built {
+    let boots = c.boot.is_some()
+        && matches!(reply.msg_type, MessageType::Offer | MessageType::Ack)
+        && matches!(p.msg_type, MessageType::Discover | MessageType::Request);
+    if boots {
+        let (bytes, fits) = fit(c, p, *reply, true);
+        if fits {
+            return Built {
+                bytes,
+                boot_left_out: false,
+            };
+        }
+    }
+    Built {
+        bytes: fit(c, p, *reply, false).0,
+        boot_left_out: boots,
+    }
+}
+
+/// The largest reply that fits, and whether it does.
+fn fit(c: &ReplyConfig, p: &Packet, reply: Reply, boot: bool) -> (Vec<u8>, bool) {
     let max = budget(p);
-    let steps = [
-        Keep {
-            search: true,
-            ntp: true,
-            domain: true,
-            dns: MAX_ADDRS,
-        },
-        Keep {
-            search: false,
-            ntp: true,
-            domain: true,
-            dns: MAX_ADDRS,
-        },
-        Keep {
-            search: false,
-            ntp: false,
-            domain: true,
-            dns: MAX_ADDRS,
-        },
-        Keep {
-            search: false,
-            ntp: false,
-            domain: false,
-            dns: MAX_ADDRS,
-        },
-    ];
-    for k in steps {
-        let b = build_with(c, p, *reply, k);
+    let with = |search, ntp, domain, dns| {
+        build_with(
+            c,
+            p,
+            reply,
+            Keep {
+                boot,
+                search,
+                ntp,
+                domain,
+                dns,
+            },
+        )
+    };
+    for (search, ntp, domain) in [
+        (true, true, true),
+        (false, true, true),
+        (false, false, true),
+        (false, false, false),
+    ] {
+        let b = with(search, ntp, domain, MAX_ADDRS);
         if b.len() <= max {
-            return b;
+            return (b, true);
         }
     }
     let mut dns = MAX_ADDRS;
     loop {
-        let b = build_with(
-            c,
-            p,
-            *reply,
-            Keep {
-                search: false,
-                ntp: false,
-                domain: false,
-                dns,
-            },
-        );
-        if b.len() <= max || dns <= 1 {
-            return b;
+        let b = with(false, false, false, dns);
+        let fits = b.len() <= max;
+        if fits || dns <= 1 {
+            return (b, fits);
         }
         dns -= 1;
+    }
+}
+
+/// Puts the boot fields into the header `b` and the options.
+fn put_boot(b: &mut Vec<u8>, boot: &BootReply, p: &Packet) {
+    match boot {
+        BootReply::File { server, file } => {
+            let name = file.as_bytes();
+            let name = name.get(..MAX_BOOT_FILE_LEN).unwrap_or(name);
+            put(b, 20, &server.octets()); // siaddr
+            put(b, 108, name); // file, zero-terminated by the empty header
+            opt(b, 66, server.to_string().as_bytes());
+            opt(b, 67, name);
+        }
+        BootReply::Url { url, http_client } => {
+            if *http_client {
+                opt(b, 60, b"HTTPClient");
+            }
+            opt(b, 67, url.as_bytes());
+        }
+    }
+    if let Some(id) = &p.machine_id {
+        opt(b, 97, id);
     }
 }
 
@@ -207,6 +252,9 @@ fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep) -> Vec<u8> 
         }
         let bcast = u32::from(c.server_ip) | !u32::from(c.mask);
         opt(&mut b, 28, &Ipv4Addr::from(bcast).octets());
+        if let Some(boot) = c.boot.as_ref().filter(|_| keep.boot) {
+            put_boot(&mut b, boot, p);
+        }
     }
     b.push(255);
     if b.len() < MIN_REPLY_LEN {

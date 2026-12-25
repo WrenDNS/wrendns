@@ -92,6 +92,9 @@ pub enum Feature {
     /// on `[[dhcp.pool]]`: `DhcpPoolConfig` has `deny_unknown_fields`, so an older replica refuses
     /// the whole pool entry if `relay_agents` is non-empty.
     DhcpRelay,
+    /// REQ: OPS-906, CLU-010 (T52.2; ADR-1210) — `boot` on `[[dhcp.pool]]`: an older replica refuses
+    /// the whole pool entry if it holds a boot entry.
+    DhcpBoot,
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
     /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
     /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
@@ -176,6 +179,7 @@ impl Feature {
         Self::ClientOwners,
         Self::DhcpReplication,
         Self::DhcpRelay,
+        Self::DhcpBoot,
         Self::Cloud,
         Self::Companions,
         Self::CustomRoles,
@@ -215,6 +219,7 @@ impl Feature {
             Self::ClientOwners => "client_owners",
             Self::DhcpReplication => "dhcp_replication",
             Self::DhcpRelay => "dhcp_relay",
+            Self::DhcpBoot => "dhcp_boot",
             Self::Cloud => "cloud",
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
@@ -257,6 +262,7 @@ impl Feature {
             Self::ClientOwners => "the owners of configured devices",
             Self::DhcpReplication => "DHCP lease replication",
             Self::DhcpRelay => "relayed DHCP pools",
+            Self::DhcpBoot => "DHCP boot options",
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
             Self::CustomRoles => "custom roles",
@@ -314,6 +320,7 @@ const ANNOUNCED: [Feature; 34] = [
     Feature::ClientOwners,
     Feature::DhcpReplication,
     Feature::DhcpRelay,
+    Feature::DhcpBoot,
     Feature::Cloud,
     Feature::Companions,
     Feature::CustomRoles,
@@ -475,6 +482,7 @@ mod tests {
                 "client_owners".to_owned(),
                 "dhcp_replication".to_owned(),
                 "dhcp_relay".to_owned(),
+                "dhcp_boot".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),

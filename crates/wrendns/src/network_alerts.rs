@@ -636,6 +636,7 @@ mod tests {
             total: 20,
             router_dhcp_overlap: false,
             relay_agents: Vec::new(),
+            boot: Vec::new(),
         });
         assert_eq!(
             observe_dhcp_pool_full(&[wren_pool.clone()], 0, None).len(),
@@ -876,6 +877,7 @@ mod tests {
             total: 10,
             router_dhcp_overlap: false,
             relay_agents: Vec::new(),
+            boot: Vec::new(),
         });
         let p0 = observe_dhcp_pool_full(std::slice::from_ref(&pool), 0, None);
         assert!(p0[0].1.contains("secret-pool-name"));

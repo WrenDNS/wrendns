@@ -9,7 +9,7 @@
 
 use std::net::Ipv4Addr;
 
-use wrendns_config::{DhcpConfig, DhcpPoolConfig};
+use wrendns_config::{DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig};
 use wrendns_dhcp::rules::guard::{
     GatewayReadStatus, PoolRange, RouterDhcpRange, SwitchOnInput, SwitchOnOutcome, SwitchOnRefusal,
     UnreadablePolicy, switch_on_check,
@@ -22,7 +22,9 @@ use wrendns_dhcp::rules::node::NodeState;
 use wrendns_dhcp::rules::pick::PoolDef;
 use wrendns_dhcp::status::HeldBack;
 use wrendns_dhcp::types::{BootMs, DurMs, LeaseRow};
-use wrendns_dhcp::wire::{MessageType, Packet, Reply, ReplyConfig, build, destination};
+use wrendns_dhcp::wire::{
+    BootClient, BootReply, MessageType, Packet, Reply, ReplyConfig, build_reply, destination,
+};
 use wrendns_net::Ipv4Interface;
 
 use super::observe::{ObserveState, WouldHaveDone};
@@ -234,8 +236,37 @@ pub(crate) fn select_pool<'a>(
     None
 }
 
-/// Builds the wire [`ReplyConfig`] for `pool_cfg` and `server_ip`.
+/// REQ: OPS-906 (T52.2, ADR-1210) - what the pool tells the boot client that sent `pkt`; `None` for
+/// a device that does not say it is one, or whose type has no entry.
+fn boot_for(entries: &[DhcpBootEntry], pkt: &Packet) -> Option<BootReply> {
+    if entries.is_empty() {
+        return None;
+    }
+    let client = match pkt.boot_client()? {
+        BootClient::Bios => DhcpBootClient::Bios,
+        BootClient::UefiX86 => DhcpBootClient::UefiX86,
+        BootClient::UefiX64 => DhcpBootClient::UefiX64,
+        BootClient::UefiArm64 => DhcpBootClient::UefiArm64,
+        BootClient::HttpX64 => DhcpBootClient::HttpX64,
+        BootClient::HttpArm64 => DhcpBootClient::HttpArm64,
+        BootClient::Ipxe => DhcpBootClient::Ipxe,
+    };
+    let e = entries.iter().find(|e| e.client == client)?;
+    if let Some(url) = &e.url {
+        return Some(BootReply::Url {
+            url: url.as_str().to_owned(),
+            http_client: client != DhcpBootClient::Ipxe,
+        });
+    }
+    Some(BootReply::File {
+        server: e.server?,
+        file: e.file.as_ref()?.as_str().to_owned(),
+    })
+}
+
+/// Builds the wire [`ReplyConfig`] for `pool_cfg` and `server_ip`, as the client of `pkt` gets it.
 pub(crate) fn reply_config_for(
+    pkt: &Packet,
     pool_cfg: &DhcpPoolConfig,
     pool_def: &PoolDef,
     server_ip: Ipv4Addr,
@@ -259,6 +290,7 @@ pub(crate) fn reply_config_for(
             .map(|s| s.as_str().to_owned())
             .collect(),
         lease_secs,
+        boot: boot_for(&pool_cfg.boot, pkt),
     }
 }
 
@@ -513,8 +545,12 @@ where
     let (reply_opt, lease_secs, renewed_in_wait, unanswered) = decision_to_reply(&decision, is_ask);
 
     let built = reply_opt.map(|reply| {
-        let rc = reply_config_for(pool_cfg, pool, server_ip, lease_secs);
-        let payload = build(&rc, pkt, &reply);
+        let rc = reply_config_for(pkt, pool_cfg, pool, server_ip, lease_secs);
+        let built = build_reply(&rc, pkt, &reply);
+        if built.boot_left_out {
+            super::metrics::record_boot_left_out();
+        }
+        let payload = built.bytes;
         let dest = destination(pkt, &reply, client_port, server_port);
         QueuedReply {
             payload,
@@ -701,6 +737,7 @@ mod tests {
             exclusions: Vec::new(),
             listen_only_min_secs: 600,
             relay_agents: Vec::new(),
+            boot: Vec::new(),
         }
     }
 
@@ -758,6 +795,10 @@ mod tests {
             hostname: Some("workstation-1".to_owned()),
             param_list: vec![1, 3, 6],
             max_size: None,
+            vendor_class: Vec::new(),
+            user_class: Vec::new(),
+            arch: None,
+            machine_id: None,
         }
     }
 
@@ -927,6 +968,153 @@ mod tests {
             |_| None,
             at,
         )
+    }
+
+    fn boot_entries() -> Vec<DhcpBootEntry> {
+        let file = |client, file: &str| DhcpBootEntry {
+            client,
+            server: Some(Ipv4Addr::new(192, 0, 2, 20)),
+            file: Some(SafeString::new(file).unwrap()),
+            url: None,
+        };
+        let url = |client, url: &str| DhcpBootEntry {
+            client,
+            server: None,
+            file: None,
+            url: Some(SafeString::new(url).unwrap()),
+        };
+        vec![
+            file(DhcpBootClient::Bios, "bios.kpxe"),
+            file(DhcpBootClient::UefiX64, "x64.efi"),
+            url(DhcpBootClient::HttpX64, "http://192.0.2.20/x64.efi"),
+            url(DhcpBootClient::Ipxe, "http://192.0.2.20/menu.ipxe"),
+        ]
+    }
+
+    /// The OFFER and the ACK that a fresh node gives to the client of `disc`.
+    fn offer_and_ack(boot: Vec<DhcpBootEntry>, disc: &Packet) -> [Vec<u8>; 2] {
+        let mut cfg = sample_dhcp_cfg();
+        cfg.pool[0].boot = boot;
+        let pools = pool_defs(&cfg);
+        let server_ip = Ipv4Addr::new(192, 0, 2, 2);
+        let now = BootMs::new(1_000_000);
+        let mut node = fresh_node(now);
+        let mut book = LeaseBook::default();
+        let mut gate = WriteGate::default();
+        let mut ask = |frame: &Packet| {
+            let (pool, pool_cfg) = (&pools[0], &cfg.pool[0]);
+            let out = serve_at(
+                &mut node, &mut book, &mut gate, pool, pool_cfg, server_ip, frame, now,
+            );
+            out.immediate_reply.or(out.queued_reply).unwrap().payload
+        };
+        let offer = ask(disc);
+        let ack = ask(&Packet {
+            msg_type: MessageType::Request,
+            requested: Some(Ipv4Addr::new(offer[16], offer[17], offer[18], offer[19])),
+            server_id: Some(server_ip),
+            ..disc.clone()
+        });
+        [offer, ack]
+    }
+
+    fn boot_pkt(vendor: &[u8], arch: Option<u16>, user: &[u8]) -> Packet {
+        let none = Ipv4Addr::UNSPECIFIED;
+        Packet {
+            vendor_class: vendor.to_vec(),
+            arch,
+            user_class: user.to_vec(),
+            ..pkt(
+                MessageType::Discover,
+                [2, 0, 0, 0, 0, 0x41],
+                none,
+                None,
+                None,
+            )
+        }
+    }
+
+    /// REQ: OPS-906 (T52.2 AC1) - each client type gets its own entry in the OFFER and the ACK, and
+    /// iPXE wins over `PXEClient`.
+    #[test]
+    fn ops_906_each_boot_client_gets_its_entry() {
+        let has = |b: &[u8], text: &str| b.windows(text.len()).any(|w| w == text.as_bytes());
+        for (vendor, arch, user, want) in [
+            (&b"PXEClient:Arch:00000"[..], 0, &b""[..], "bios.kpxe"),
+            (b"PXEClient:Arch:00007", 7, b"", "x64.efi"),
+            (
+                b"HTTPClient:Arch:00016",
+                16,
+                b"",
+                "http://192.0.2.20/x64.efi",
+            ),
+            (
+                b"PXEClient:Arch:00000",
+                0,
+                b"iPXE",
+                "http://192.0.2.20/menu.ipxe",
+            ),
+        ] {
+            let p = boot_pkt(vendor, Some(arch), user);
+            for reply in offer_and_ack(boot_entries(), &p) {
+                assert!(has(&reply, want), "{want}");
+                for other in ["bios.kpxe", "PXEClient", "menu.ipxe"] {
+                    assert_eq!(has(&reply, other), want.ends_with(other), "{want}: {other}");
+                }
+                assert_eq!(has(&reply, "HTTPClient"), vendor.starts_with(b"HTTP"));
+            }
+        }
+    }
+
+    /// REQ: OPS-906 (T52.2 AC2) - a client that matches no entry gets the same bytes with and
+    /// without entries, over generated clients.
+    #[test]
+    fn ops_906_a_client_without_an_entry_gets_the_same_bytes() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        let vendors: [&[u8]; 6] = [
+            b"",
+            b"MSFT 5.0",
+            b"android-dhcp-16",
+            b"PXEClient",
+            b"HTTPClient",
+            b"ubnt",
+        ];
+        let users: [&[u8]; 4] = [b"", b"ipxe", b"iPXE2", b"\x05iPXE"];
+        let archs = [
+            None,
+            Some(2),
+            Some(6),
+            Some(11),
+            Some(19),
+            Some(7),
+            Some(16),
+            Some(0),
+        ];
+        let mut compared = 0;
+        for _ in 0..2_000 {
+            let vendor = vendors[usize::try_from(next(6)).unwrap()];
+            let user = users[usize::try_from(next(4)).unwrap()];
+            let arch = archs[usize::try_from(next(8)).unwrap()];
+            let mut p = boot_pkt(vendor, arch, user);
+            p.xid = u32::try_from(next(1 << 32)).unwrap();
+            p.max_size = (next(2) == 0).then(|| u16::try_from(next(1600)).unwrap());
+            p.machine_id = (next(2) == 0).then_some([9; 17]);
+            if boot_for(&boot_entries(), &p).is_some() {
+                continue;
+            }
+            compared += 1;
+            assert_eq!(
+                offer_and_ack(boot_entries(), &p),
+                offer_and_ack(Vec::new(), &p)
+            );
+        }
+        assert!(compared > 1_000, "{compared}");
     }
 
     /// non-holder is ignored (rule 9).

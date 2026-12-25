@@ -16,6 +16,7 @@ fn cfg() -> ReplyConfig {
         domain: Some("lan".into()),
         search: vec!["lan".into(), "home.arpa".into()],
         lease_secs: 3600,
+        boot: None,
     }
 }
 
@@ -37,6 +38,10 @@ fn msg(t: MessageType, mac_last: u8, ciaddr: Ipv4Addr) -> Packet {
         hostname: None,
         param_list: Vec::new(),
         max_size: None,
+        vendor_class: Vec::new(),
+        user_class: Vec::new(),
+        arch: None,
+        machine_id: None,
     }
 }
 
@@ -375,4 +380,167 @@ fn ops_008_reply_htype_and_nak_flags() {
     assert_eq!(&b[10..12], &[0x80, 0x00]);
     p.giaddr = Ipv4Addr::UNSPECIFIED;
     assert_eq!(&build(&cfg(), &p, &nak)[10..12], &[0, 0]);
+}
+
+/// A DISCOVER as bytes, with `extra` options after the message type.
+fn discover_with(extra: &[(u8, &[u8])]) -> Vec<u8> {
+    let mut b = vec![0u8; 240];
+    b[0] = 1;
+    b[1] = 1;
+    b[2] = 6;
+    b[28..34].copy_from_slice(&[0x02, 0, 0, 0, 0, 0x55]);
+    b[236..240].copy_from_slice(&MAGIC);
+    b.extend_from_slice(&[53, 1, 1]);
+    for (code, v) in extra {
+        b.push(*code);
+        b.push(u8::try_from(v.len()).unwrap());
+        b.extend_from_slice(v);
+    }
+    b.push(255);
+    b
+}
+
+const OFFER: Reply = Reply {
+    msg_type: MessageType::Offer,
+    yiaddr: Ipv4Addr::new(192, 0, 2, 100),
+};
+
+fn file_boot() -> BootReply {
+    BootReply::File {
+        server: Ipv4Addr::new(192, 0, 2, 20),
+        file: "ipxe.efi".into(),
+    }
+}
+
+#[test]
+fn ops_906_boot_clients_are_recognised_by_what_they_say() {
+    let pxe: &[u8] = b"PXEClient:Arch:00000:UNDI:002001";
+    let http: &[u8] = b"HTTPClient:Arch:00016:UNDI:003001";
+    for (vendor, arch, want) in [
+        (pxe, 0u16, Some(BootClient::Bios)),
+        (pxe, 6, Some(BootClient::UefiX86)),
+        (pxe, 7, Some(BootClient::UefiX64)),
+        (pxe, 9, Some(BootClient::UefiX64)),
+        (pxe, 11, Some(BootClient::UefiArm64)),
+        (pxe, 16, None),
+        (pxe, 2, None),
+        (http, 16, Some(BootClient::HttpX64)),
+        (http, 19, Some(BootClient::HttpArm64)),
+        (http, 7, None),
+        (b"MSFT 5.0", 0, None),
+        (b"", 7, None),
+    ] {
+        let p = parse(&discover_with(&[(60, vendor), (93, &arch.to_be_bytes())])).unwrap();
+        assert_eq!(p.boot_client(), want, "{vendor:?} {arch}");
+        // iPXE also says PXEClient, and wins.
+        for class in [&b"iPXE"[..], b"\x04iPXE"] {
+            let o: [(u8, &[u8]); 3] = [(60, vendor), (93, &arch.to_be_bytes()), (77, class)];
+            let p = parse(&discover_with(&o)).unwrap();
+            assert_eq!(p.boot_client(), Some(BootClient::Ipxe));
+        }
+    }
+    // No architecture, or one that is cut short: an ordinary device, not an error.
+    let p = parse(&discover_with(&[(60, pxe)])).unwrap();
+    assert_eq!(p.boot_client(), None);
+    let p = parse(&discover_with(&[(60, pxe), (93, &[7]), (97, &[0; 5])])).unwrap();
+    assert_eq!((p.boot_client(), p.machine_id), (None, None));
+}
+
+#[test]
+fn ops_906_a_file_entry_fills_the_header_and_the_options() {
+    let id = [7u8; MACHINE_ID_LEN];
+    let p = parse(&discover_with(&[
+        (60, b"PXEClient"),
+        (93, &[0, 7]),
+        (97, &id),
+    ]))
+    .unwrap();
+    let c = ReplyConfig {
+        boot: Some(file_boot()),
+        ..cfg()
+    };
+    let r = build_reply(&c, &p, &OFFER);
+    assert!(!r.boot_left_out);
+    let b = r.bytes;
+    assert_eq!(b[20..24], [192, 0, 2, 20]);
+    assert_eq!(b[108..117], *b"ipxe.efi\0");
+    let o = options(&b);
+    assert_eq!(o[&66], b"192.0.2.20".to_vec());
+    assert_eq!(o[&67], b"ipxe.efi".to_vec());
+    assert_eq!(o[&97], id.to_vec());
+    // Option 60 would send the ROM looking for a PXE boot server.
+    assert!(!o.contains_key(&60));
+}
+
+#[test]
+fn ops_906_a_url_entry_uses_option_67_and_names_http_boot() {
+    let p = parse(&discover_with(&[(60, b"HTTPClient"), (93, &[0, 16])])).unwrap();
+    for http_client in [true, false] {
+        let c = ReplyConfig {
+            boot: Some(BootReply::Url {
+                url: "http://192.0.2.20/ipxe.efi".into(),
+                http_client,
+            }),
+            ..cfg()
+        };
+        let b = build(&c, &p, &OFFER);
+        let o = options(&b);
+        assert_eq!(o[&67], b"http://192.0.2.20/ipxe.efi".to_vec());
+        assert_eq!(
+            o.get(&60).map(Vec::as_slice),
+            http_client.then_some(&b"HTTPClient"[..])
+        );
+        assert!(b[20..24].iter().chain(&b[108..236]).all(|x| *x == 0));
+    }
+}
+
+#[test]
+fn ops_906_no_boot_fields_in_a_nak_or_an_inform_ack() {
+    let plain = cfg();
+    let c = ReplyConfig {
+        boot: Some(file_boot()),
+        ..cfg()
+    };
+    let p = msg(MessageType::Request, 2, Ipv4Addr::UNSPECIFIED);
+    let nak = Reply {
+        msg_type: MessageType::Nak,
+        yiaddr: Ipv4Addr::UNSPECIFIED,
+    };
+    assert_eq!(build(&c, &p, &nak), build(&plain, &p, &nak));
+    let p = msg(MessageType::Inform, 2, Ipv4Addr::new(192, 0, 2, 9));
+    let ack = Reply {
+        msg_type: MessageType::Ack,
+        yiaddr: Ipv4Addr::UNSPECIFIED,
+    };
+    assert_eq!(build(&c, &p, &ack), build(&plain, &p, &ack));
+}
+
+#[test]
+fn ops_906_boot_fields_that_do_not_fit_go_together() {
+    let long = "x".repeat(MAX_BOOT_URL_LEN);
+    let c = ReplyConfig {
+        dns: vec![Ipv4Addr::new(192, 0, 2, 2); 8],
+        boot: Some(BootReply::Url {
+            url: long,
+            http_client: true,
+        }),
+        ..cfg()
+    };
+    let mut p = msg(MessageType::Discover, 2, Ipv4Addr::UNSPECIFIED);
+    p.machine_id = Some([1; MACHINE_ID_LEN]);
+    let small = build_reply(&c, &p, &OFFER);
+    assert!(small.boot_left_out);
+    let plain = ReplyConfig {
+        boot: None,
+        ..c.clone()
+    };
+    assert_eq!(
+        small.bytes,
+        build(&plain, &p, &OFFER),
+        "as if there were no entry"
+    );
+    p.max_size = Some(1500);
+    let large = build_reply(&c, &p, &OFFER);
+    assert!(!large.boot_left_out);
+    assert_eq!(options(&large.bytes)[&67].len(), MAX_BOOT_URL_LEN);
 }

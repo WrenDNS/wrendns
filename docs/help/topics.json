@@ -3226,6 +3226,16 @@
       "docs": "running"
     },
     {
+      "id": "dhcp-network-boot",
+      "title": "Network boot (PXE, UEFI HTTP boot, iPXE)",
+      "term": "boot",
+      "summary": "Tells devices that boot from the network which file to load. Each client type (BIOS, UEFI, UEFI HTTP boot, iPXE) has its own entry: a TFTP server and a file name, or a URL. Every other device gets the same answer as before.",
+      "when": "Installing or starting machines over the network while WrenDNS serves DHCP for them.",
+      "example": "Set UEFI PXE, x64 to `192.0.2.20 ipxe.efi` and iPXE to `http://192.0.2.20/menu.ipxe`: the firmware loads iPXE, and iPXE then loads the menu.",
+      "caution": "A device that boots this way runs the file with full control, and network boot has no proof of who answers. WrenDNS serves no boot files: run a TFTP or web server for them. In a cluster every member must run a build that knows boot options first.",
+      "docs": "running"
+    },
+    {
       "id": "dhcp-relayed-pools",
       "title": "Relayed DHCP pools",
       "term": "relay_agents",

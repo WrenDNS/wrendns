@@ -52,6 +52,14 @@ fn held_back_slot() -> &'static ArcSwap<BTreeSet<String>> {
     SLOT.get_or_init(|| ArcSwap::from_pointee(BTreeSet::new()))
 }
 
+/// REQ: OPS-906 (T52.2) - replies whose boot fields did not fit the client's message size.
+static BOOT_LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// Increments `wrendns_dhcp_boot_left_out_total` by 1.
+pub(crate) fn record_boot_left_out() {
+    BOOT_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Increments `wrendns_dhcp_discover_dropped_total` by 1.
 pub(crate) fn record_discover_dropped() {
     DISCOVER_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -79,6 +87,17 @@ pub(crate) fn render(w: &mut PromWriter) {
     if status.pools.is_empty() {
         return;
     }
+
+    w.family(
+        "wrendns_dhcp_boot_left_out_total",
+        "counter",
+        "Replies to network boot clients sent without boot fields, because they did not fit.",
+    );
+    w.sample(
+        "wrendns_dhcp_boot_left_out_total",
+        &[],
+        BOOT_LEFT_OUT.load(Ordering::Relaxed),
+    );
 
     w.family(
         "wrendns_dhcp_other_server_seen",

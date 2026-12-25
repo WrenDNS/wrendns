@@ -49,7 +49,9 @@ pub use companion::{
     CompanionConfig, CompanionPage, CompanionRecord, CompanionRole, CompanionSection,
     ParsedUpstream, companion_widened,
 };
-pub use dhcp::{DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac};
+pub use dhcp::{
+    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac,
+};
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,
     SnmpVersion, UnifiReads,
