@@ -1527,6 +1527,7 @@ fn build_cloud_state(
         key_statements: Vec::new(),
         cluster_key: success.signing_key_pinned.map(|f| ClusterKeyState {
             result: super::cluster_key::KEY_PINNED.to_owned(),
+            reason: None,
             pinned: Some(f.to_hex()),
         }),
     }

@@ -36,6 +36,15 @@ pub(crate) enum UpKind {
     /// REQ: CLD-921 (§4.6) — so does this one, and it goes only to a broker that lists
     /// `cloud-view-v1` (§3 "The broker's features").
     ClusterKey,
+    /// REQ: CLD-926 (§4.7) — as [`UpKind::ClusterKey`], for the group `hosted-certs-v1`.
+    HostedCert,
+}
+
+/// Which feature groups of a request's own the broker of a new tunnel lists (§3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BrokerLists {
+    pub(crate) cloud_view: bool,
+    pub(crate) hosted_certs: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +76,7 @@ pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], UpKind)> {
         Body::MoveSlugConfirm(m) => (m.request_id.as_slice(), UpKind::Plain),
         Body::NodeNames(m) => (m.request_id.as_slice(), UpKind::NodeNames),
         Body::ClusterKey(m) => (m.request_id.as_slice(), UpKind::ClusterKey),
+        Body::CertRequest(m) => (m.request_id.as_slice(), UpKind::HostedCert),
         _ => return None,
     };
     let arr: [u8; 16] = raw.try_into().ok()?;
@@ -141,12 +151,14 @@ impl UpQueue {
     }
 
     /// Marks every standing request (and any pending `Disconnect`) as due for immediate send on a
-    /// newly established full tunnel (§4.5). A request of `cloud-view-v1` is dropped when this
-    /// tunnel's broker does not list the group (`cloud_view`).
-    pub(crate) fn on_new_full_tunnel(&mut self, cloud_view: bool) {
-        if !cloud_view {
-            self.entries.retain(|e| e.kind != UpKind::ClusterKey);
-        }
+    /// newly established full tunnel (§4.5). A request of a group that this tunnel's broker
+    /// does not list is dropped.
+    pub(crate) fn on_new_full_tunnel(&mut self, lists: BrokerLists) {
+        self.entries.retain(|e| match e.kind {
+            UpKind::ClusterKey => lists.cloud_view,
+            UpKind::HostedCert => lists.hosted_certs,
+            UpKind::Plain | UpKind::NodeNames => true,
+        });
         for e in &mut self.entries {
             e.last_sent = None;
         }

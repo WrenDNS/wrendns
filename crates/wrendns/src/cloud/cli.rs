@@ -330,9 +330,18 @@ struct CloudStatusJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     cert_not_after: Option<u64>,
     renewal: &'static str,
+    /// REQ: CLD-926 — the certificate of the DNS site, as the files say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hosted_certificate: Option<wrendns_api::cloud_api::CloudHostedCertificate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unlink_reason: Option<String>,
     disconnect_pending: bool,
+}
+
+/// The day of `at` (Unix seconds) in UTC, `2027-03-25`.
+fn utc_day(at: u64) -> String {
+    let whole = crate::companions::format_rfc3339_unix(i64::try_from(at).unwrap_or(0));
+    whole.chars().take(10).collect()
 }
 
 /// Core implementation of `wrendns cloud status` (never creates `<data_dir>/cloud/`).
@@ -368,6 +377,7 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
                 cert_not_before: None,
                 cert_not_after: None,
                 renewal: "no_certificate",
+                hosted_certificate: None,
                 unlink_reason: None,
                 disconnect_pending: false,
             };
@@ -405,6 +415,10 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
         .map(|s| Fingerprint::of_spki(&s));
     let signing_state = signer.map(|k| super::cluster_key::state_word(&file.state, k));
 
+    let bound = &file.state.binding;
+    let site = super::hosted_cert::site_of(&bound.slug, &bound.suffix);
+    let hosted = super::hosted_loop::report_from_disk(data_dir, &site);
+
     if json {
         let s = CloudStatusJson {
             linked: true,
@@ -422,6 +436,7 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
             cert_not_before: validity.as_ref().map(|v| v.not_before),
             cert_not_after: validity.as_ref().map(|v| v.not_after),
             renewal,
+            hosted_certificate: Some(hosted),
             unlink_reason,
             disconnect_pending,
         };
@@ -451,6 +466,11 @@ pub(crate) fn run_status(cfg: &Config, json: bool, out: &mut dyn Write) -> Resul
                 .map_err(|e| e.to_string())?;
         }
         writeln!(out, "Certificate: {renewal}").map_err(|e| e.to_string())?;
+        let until = hosted.not_after.map(utc_day);
+        let until = until.map_or("no certificate yet".to_owned(), |d| {
+            format!("certificate until {d}")
+        });
+        writeln!(out, "DNS site:    {} ({until})", hosted.site).map_err(|e| e.to_string())?;
         if let Some(u) = unlink_reason {
             writeln!(out, "Unlink:      {u}").map_err(|e| e.to_string())?;
         }
