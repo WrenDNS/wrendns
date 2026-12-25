@@ -293,6 +293,79 @@ pub(crate) struct KeySetState {
     pub revoked_in_cloud: Vec<String>,
 }
 
+/// REQ: CLD-922 (spec/14 §6.4) — one cloud view as it was made: its place in the order and what it is
+/// of. A version of the cluster is told with one content only, so a view that goes again has the
+/// same bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ViewMark {
+    pub generation: u64,
+    pub epoch: u64,
+    pub seq: u64,
+    /// The time in the view, Unix seconds.
+    pub created: u64,
+    /// SHA-256 of the view without its order, time and owner, to see a change.
+    pub digest: String,
+    /// `view_sha256`: SHA-256 of the signed bytes.
+    pub sha256: String,
+}
+
+/// REQ: CLD-922 (spec/14 §6.4) — the cloud's latest word on the newest view.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ViewAnswer {
+    /// `CloudViewStatus.result` and `reason` as they came; codes that this build does not know are
+    /// kept.
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    #[serde(default)]
+    pub limit_value: u64,
+    #[serde(default)]
+    pub actual_value: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// For the panel only: nothing on the node waits for it.
+    #[serde(default)]
+    pub judged_after: u64,
+    /// When it came, Unix seconds.
+    pub at: u64,
+}
+
+/// REQ: CLD-922 (spec/14 §6.4) — "sync is off", until the cloud says that its copy is deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ViewOff {
+    pub issued: u64,
+    /// The request's ID in hexadecimal: the same for each time it goes.
+    pub request_id: String,
+    /// The cloud's answer that ends it: `sync_off_recorded` or `sync_off_stale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+/// REQ: CLD-922 (spec/14 §6.4) — the cloud view of the cluster. It goes with the cloud state to every
+/// member, so a new primary goes on from it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ViewState {
+    /// Made when sync is turned on, and by "Start again".
+    pub generation: u64,
+    /// The highest generation that the cloud said it holds.
+    #[serde(default)]
+    pub held_generation: u64,
+    /// The newest view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newest: Option<ViewMark>,
+    /// The cloud's word on [`Self::newest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<ViewAnswer>,
+    /// The view that roaming devices are answered from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served: Option<ViewMark>,
+    /// Sync is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<ViewOff>,
+}
+
 /// Why the Unlink marker is set (ADR-1120 point 5: "an Unlink marker with its reason, `unlink` or
 /// "slug moved"").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +424,9 @@ pub(crate) struct CloudState {
     /// REQ: CLD-923 — what the broker was told about the device keys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_keys: Option<KeySetState>,
+    /// REQ: CLD-922 — the cloud view, once sync was on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewState>,
 }
 
 impl CloudState {
@@ -407,6 +483,23 @@ impl CloudState {
                 || !ids.iter().all(|i| hex_id(i, 32))
             {
                 return Err("malformed device_keys");
+            }
+        }
+        if let Some(v) = &self.view {
+            let mark = |m: &Option<ViewMark>| {
+                (m.as_ref()).is_none_or(|m| hex_id(&m.digest, 64) && hex_id(&m.sha256, 64))
+            };
+            let short = |c: &Option<String>, max| c.as_ref().is_none_or(|c| c.len() <= max);
+            let answer = v.answer.as_ref().is_none_or(|a| {
+                (1..=64).contains(&a.result.len())
+                    && short(&a.reason, 64)
+                    && short(&a.limit, 64)
+                    && short(&a.detail, 256)
+            });
+            let off =
+                (v.off.as_ref()).is_none_or(|o| hex_id(&o.request_id, 32) && short(&o.result, 64));
+            if v.generation == 0 || !mark(&v.newest) || !mark(&v.served) || !answer || !off {
+                return Err("malformed view");
             }
         }
         Ok(())

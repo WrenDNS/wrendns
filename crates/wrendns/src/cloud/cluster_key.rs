@@ -89,6 +89,13 @@ pub(crate) fn statement(
     })
 }
 
+/// REQ: CLD-922 — a signature of `input` by the cluster signing key `pem`, and the SHA-256 of its public
+/// half.
+pub(crate) fn sign(pem: &str, input: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let spki = signing::public_of(pem).map(|p| ed25519_spki(&p))?;
+    Ok((signing::sign_bytes(input, pem)?, sha256(&spki)))
+}
+
 fn sha256(b: &[u8]) -> Vec<u8> {
     ring::digest::digest(&ring::digest::SHA256, b)
         .as_ref()

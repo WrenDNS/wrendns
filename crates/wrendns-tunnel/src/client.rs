@@ -1337,6 +1337,8 @@ impl Ctl {
         sh.status.set_renew_only(false);
         sh.status.clear_all();
         sh.status.set_error("");
+        // Before the state: whoever sees it up sees its number.
+        Metrics::bump(&sh.status.metrics.tunnels);
         sh.status.set_state(State::Up);
         sh.status
             .set_broker(h.features.clone(), h.served_view_revision());

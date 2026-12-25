@@ -543,6 +543,14 @@ pub fn open_key_statement(
     Ok(s)
 }
 
+impl CloudView {
+    /// The blob `cloud_view` as received; [`open_view`] checks it.
+    #[must_use]
+    pub fn from_blob(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes).ok()
+    }
+}
+
 impl ClusterKeySigned {
     /// The bytes to sign and to send.
     #[must_use]
@@ -577,6 +585,12 @@ pub const fn privacy_level(field: u32) -> u8 {
 #[must_use]
 pub fn view_bytes(v: &CloudViewSigned) -> Vec<u8> {
     v.encode_to_vec()
+}
+
+/// REQ: CLD-922 (§6.4) — the bytes of one of this module's messages: a signed object's, or a blob's.
+#[must_use]
+pub fn object_bytes<T: Message>(m: &T) -> Vec<u8> {
+    m.encode_to_vec()
 }
 
 /// REQ: CLD-922 (§6.4 "Canonical bytes") — RFC 8785: no spaces, members sorted by name. The bodies hold strings, whole numbers, booleans and

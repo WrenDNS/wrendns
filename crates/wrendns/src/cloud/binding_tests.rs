@@ -40,6 +40,7 @@ fn state() -> CloudState {
         key_statements: Vec::new(),
         cluster_key: None,
         device_keys: None,
+        view: None,
     }
 }
 

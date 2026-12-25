@@ -338,6 +338,7 @@ fn cld_926_another_site_gets_neither_the_certificate_nor_the_waiting_key() {
             key_statements: Vec::new(),
             cluster_key: None,
             device_keys: None,
+            view: None,
         };
         Some(BindingFile::new(1, 1, state))
     };
