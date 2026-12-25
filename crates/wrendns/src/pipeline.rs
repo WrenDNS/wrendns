@@ -1278,6 +1278,24 @@ impl Pipeline {
         wrendns_verdict::identify(clients, &who, &self.neighbors, &self.workloads)
     }
 
+    /// REQ: CLD-903 (T36.7) — the `[[client]]` entry, by its index, that a query with these facts would
+    /// be logged for. Not on the query path.
+    pub(crate) fn client_of(
+        &self,
+        meta: &wrendns_net::RequestMeta,
+        relayed: bool,
+    ) -> Option<usize> {
+        let st = self.current();
+        let who = Who {
+            peer: meta.peer.ip(),
+            relayed,
+            mac: None,
+            client_id: crate::key_gate::presented(meta, &st.policy.clients),
+        };
+        let ident = self.identify_who(&st.policy.clients, who);
+        ident.client.map(usize::from)
+    }
+
     /// The policy in force, as `wrendns_verdict` reads it.
     #[inline]
     fn rules<'a>(&'a self, policy: &'a Policy, filter: Option<&'a Arc<FilterState>>) -> Rules<'a> {

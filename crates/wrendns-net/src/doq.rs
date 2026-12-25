@@ -242,12 +242,22 @@ async fn accept_loop<H: QueryHandler>(
                 return;
             };
             stats.connections.fetch_add(1, Ordering::Relaxed);
-            let client_id = conn
+            let sni = conn
                 .handshake_data()
                 .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
-                .and_then(|d| d.server_name.clone())
-                .and_then(|sni| cfg.tls.client_id(&sni));
+                .and_then(|d| d.server_name.clone());
+            let client_id = sni.as_deref().and_then(|s| cfg.tls.client_id(s));
             let gated = cfg.require_client_id;
+            if cfg.tls.hosted_name(sni.as_deref()) {
+                let meta = RequestMeta {
+                    peer,
+                    local: None,
+                    transport: Transport::Doq,
+                    client_id,
+                    gated,
+                };
+                cfg.tls.note_hosted(&meta, false);
+            }
             serve_conn(
                 conn,
                 peer,

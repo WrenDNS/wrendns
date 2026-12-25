@@ -1952,6 +1952,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
+    // REQ: CLD-903 (T36.7) — the devices that use the names of the DNS site.
+    tokio::spawn(crate::cloud::hosted_use::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: API-016 (T23.11) — event sinks follow the configuration without a restart.
     tokio::spawn(crate::sinks::run(
         Arc::clone(&sources),
@@ -2171,6 +2176,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         let src = Arc::clone(&sources);
         let _ = tokio::task::spawn_blocking(move || {
             crate::device_last_seen::flush_on_shutdown(&src);
+            // REQ: CLD-903 — and the devices of the DNS site, on every node.
+            src.cloud.hosted_use.store(&src);
         })
         .await;
     }
@@ -2514,6 +2521,8 @@ async fn reload(
         let _ = tokio::task::spawn_blocking(move || {
             src.device_last_seen
                 .reconfigure(&cfg, src.auth.get().map(|a| a.state().as_ref()));
+            // REQ: CLD-903, ADR-102 — so does the list of the DNS site's devices.
+            src.cloud.hosted_use.take(&src, &cfg);
         })
         .await;
     }

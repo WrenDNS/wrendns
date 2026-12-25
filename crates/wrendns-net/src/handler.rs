@@ -11,7 +11,7 @@ use std::pin::Pin;
 use crate::udp::LocalAddr;
 
 /// Which transport a query arrived on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Transport {
     Udp,
     Tcp,
@@ -74,7 +74,7 @@ const BASELINE_META_SIZE: usize = 124;
 
 /// A client ID (one DNS label: letters, digits, `-`, at most 63 bytes), stored inline so
 /// [`RequestMeta`] stays `Copy` and allocation-free.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClientId {
     len: u8,
     bytes: [u8; 63],

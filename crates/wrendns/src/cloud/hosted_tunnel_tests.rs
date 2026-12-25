@@ -267,6 +267,11 @@ async fn cld_926_a_node_gets_its_certificate_and_renews_it_with_a_connection_ope
     }
     let mut doh = dial(&mut conn, &authority, SITE, 443).await.unwrap();
     doh_answers(&mut doh).await;
+    // REQ: CLD-903 — the DoT connections under the site's names are noted, with the label that came.
+    let label = wrendns_net::ClientId::new(below.split('.').next().unwrap());
+    let noted = used.take_users();
+    assert!(noted.keys().all(|u| u.relayed && u.gated));
+    assert!(noted.keys().any(|u| u.client_id == label));
 
     // The renewal, with a new key; the connection from before it goes on.
     clock.advance(HALF_DAY);

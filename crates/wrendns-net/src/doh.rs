@@ -14,7 +14,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -336,10 +336,11 @@ pub(crate) async fn serve_tls<S, H>(
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     H: QueryHandler,
 {
-    let (sni_id, h2) = {
+    let (sni_id, hosted, h2) = {
         let conn = tls.get_ref().1;
         (
             conn.server_name().and_then(|s| cfg.tls.client_id(s)),
+            cfg.tls.hosted_name(conn.server_name()),
             conn.alpn_protocol() == Some(b"h2"),
         )
     };
@@ -349,6 +350,7 @@ pub(crate) async fn serve_tls<S, H>(
         peer,
         relayed,
         sni_id,
+        unnoted: AtomicBool::new(hosted),
         stats,
         watch: Arc::new(Watch::default()),
     });
@@ -421,6 +423,9 @@ struct Ctx<H> {
     /// REQ: CLD-901 — a relayed stream (always gated: only a key in the path identifies it).
     relayed: bool,
     sni_id: Option<ClientId>,
+    /// REQ: CLD-903 — a connection under a hosted name whose device is not noted yet: the first
+    /// request that is let in names it, for its key is in the path.
+    unnoted: AtomicBool,
     stats: Arc<DohStats>,
     /// REQ: DNS-003 (ADR-1144) — the connection's requests, as its watch sees them.
     watch: Arc<Watch>,
@@ -477,6 +482,9 @@ impl<H: QueryHandler> Ctx<H> {
             self.handler.admit(&meta)
         }) {
             return status(StatusCode::NOT_FOUND);
+        }
+        if self.unnoted.load(Ordering::Relaxed) && self.unnoted.swap(false, Ordering::Relaxed) {
+            self.cfg.tls.note_hosted(&meta, self.relayed);
         }
         let msg = match *req.method() {
             Method::GET => match get_message(req.uri().query()) {

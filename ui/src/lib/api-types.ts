@@ -9688,6 +9688,50 @@ export interface components {
             /** @description `in_use`, `waiting` (none yet) or `unsupported` (none, and this cloud does not offer it yet). */
             state: string;
         };
+        /** @description REQ: CLD-903 (T36.7, ADR-1184) — a device that used the names of the DNS site, as one node knows it. */
+        CloudHostedDevice: {
+            /** @description Its address when it was last seen at home. */
+            address?: string | null;
+            /**
+             * @description The device in the registry (`dev_...`, or `name:<name>` with no ID), or `mac:` or `ip:` and an
+             *     address for one that is not there.
+             */
+            key: string;
+            /**
+             * Format: int64
+             * @description When it last connected at home, Unix seconds.
+             */
+            lastAtHome?: number | null;
+            /**
+             * Format: int64
+             * @description When it last connected through WrenDNS Cloud, Unix seconds.
+             */
+            lastAway?: number | null;
+            /** @description Its configured name, else the one its router or DHCP lease knows. */
+            name?: string | null;
+        };
+        /** @description The devices to move before (or after) an unlink (`GET /api/v1/cloud/hosted-devices`). */
+        CloudHostedDevices: {
+            /** @description Newest first. One that connected without a break since before `since` can be missing. */
+            devices: components["schemas"]["CloudHostedDevice"][];
+            /** @description `false` at privacy level 1 and above: devices are not kept apart, so an empty list says nothing. */
+            known: boolean;
+            /** @description Members that did not answer, so that their devices can be missing. */
+            missingNodes?: string[];
+            /**
+             * Format: int64
+             * @description The list goes back to this time, at most 30 days, Unix seconds.
+             */
+            since: number;
+            /** @description The DNS site they use, `<slug>-dns.<suffix>`; absent when this node has no certificate for one. */
+            site?: string | null;
+            /**
+             * Format: int64
+             * @description When this node's certificate for it ends, Unix seconds. After an unlink the names work at home
+             *     until then.
+             */
+            worksUntil?: number | null;
+        };
         /** @description Member fingerprint summary shown while confirming a device-code link attempt (`spec/14` §4.4). */
         CloudLinkMemberPreview: {
             /** @description Grouped 8x8 SHA-256 fingerprint of the member's cloud key, or null if it did not answer. */

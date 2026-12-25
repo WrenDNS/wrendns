@@ -70,7 +70,7 @@ impl AsRef<[u8]> for MappedFile {
     }
 }
 pub use tcp::{TcpConfig, TcpServer, TcpStats};
-pub use tls::{CertStore, HostedCert};
+pub use tls::{CertStore, HostedCert, HostedUser};
 pub use udp::{LocalAddr, UdpConfig, UdpListener, WorkerStats};
 
 /// Lowers the calling thread's CPU priority to at least `nice` (0–19), for background work
