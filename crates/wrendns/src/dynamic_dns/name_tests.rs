@@ -24,10 +24,10 @@ use crate::secrets_api_tests::{json_of, lone_primary, req_from, token};
 const ONE: &str = "2606:4700:4700::1111";
 const TWO: &str = "2606:4700:4700::1001";
 const THREE: &str = "2620:fe::fe";
-const NAME: &str = "nas.home.example.net";
+const NAME: &str = "files.home.example.net";
 const MAC: &str = "02:00:00:00:00:01";
 const MAC2: &str = "02:00:00:00:00:02";
-const URI: &str = "/api/v1/public-names/nas.home.example.net";
+const URI: &str = "/api/v1/public-names/files.home.example.net";
 
 /// Two locations (one private), a device, a record and the fake provider; `entry` is a
 /// `[[public_name]]` without its name and provider (empty: no entry). Dead settings aside, nothing
@@ -128,8 +128,15 @@ impl Rig {
             .store(Arc::new(l.into_iter().map(|l| (l.ip, l)).collect()));
     }
 
-    /// Lets the device-name task build its table once from what is configured now.
+    /// Gives the pipeline the policy of what is configured now, as the server's reload does, and lets
+    /// the device-name task build its table once.
     async fn settle(&self) {
+        let cfg = self.h.src.config.load_full();
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        self.h.src.pipeline.reload(
+            Arc::clone(&self.h.src.pipeline.current().router),
+            crate::pipeline::Policy::from_config(&cfg, local),
+        );
         let (tx, rx) = tokio::sync::watch::channel(false);
         self.h.src.pipeline.device_names.store(Arc::default());
         let t = tokio::spawn(crate::device_dns::run(
@@ -747,7 +754,8 @@ fn ask(r: &Rig, name: &str, qtype: u16) -> Option<(u8, u16)> {
 /// a device's own local answer stays; a restart forgets nothing; a withdrawal ends the answer.
 #[tokio::test]
 async fn dsc_917_the_published_value_is_answered_at_home() {
-    let public = NAME.replace("nas", "files");
+    let public = NAME.to_owned();
+    let device = "nas.home.example.net";
     let entry = |p: &str, name: &str| toml(p, DEVICE).replace(NAME, name);
     let r = Rig::on("fake-pn-local", harness(&entry("fake-pn-local", &public))).await;
     assert_eq!(ask(&r, &public, 28), Some((3, 0)), "not published yet");
@@ -757,8 +765,9 @@ async fn dsc_917_the_published_value_is_answered_at_home() {
     assert_eq!(ask(&r, &public, 28), Some((0, 1)));
     assert_eq!(ask(&r, &public, 1), Some((0, 0)), "it exists: no data");
     assert_eq!(ask(&r, "other.home.example.net", 28), Some((3, 0)));
-    // The device's own name keeps its LAN answer (A and both AAAA).
-    assert_eq!(ask(&r, NAME, 1), Some((0, 1)));
+    // The device's own name keeps its LAN answer (its A and both its AAAA).
+    assert_eq!(ask(&r, device, 1), Some((0, 1)));
+    assert_eq!(ask(&r, device, 28), Some((0, 2)));
 
     // Outside every location's names only the type that was written is answered here.
     let flat = "files.example.net";
@@ -808,27 +817,43 @@ fn dsc_917_only_configured_names_are_answered_from_the_ledger() {
     );
 }
 
-/// A clustered primary whose member does not know the table refuses the first entry.
+/// The first entry is refused while a member's build does not know the table, and waits for no one in a
+/// cluster that does; a version that carried one is not held again; and the start-up hold takes the
+/// names out when it takes out the table, the providers or the locations.
 #[tokio::test]
 async fn dsc_917_the_first_entry_waits_for_every_members_build() {
-    let (c, _dir) = lone_primary("fake-pn-gate");
-    let before = crate::credential_tests::config(&toml("p", ""));
+    use wrendns_cluster::gate::Feature;
+    let mut before = crate::credential_tests::config(&toml("p", ""));
     let after = crate::credential_tests::config(&toml("p", DEVICE));
-    crate::upgrade_gate::enforce_public_names(Some(&c), &before, &after).unwrap();
-    let mut held = after.clone();
-    crate::upgrade_gate::strip(&mut held, wrendns_cluster::gate::Feature::PublicNames);
-    assert_eq!(held.public_name.len(), 0);
-    // Without the locations nobody knows which names are private: the names go with them.
+    let (alone, _dir) = lone_primary("api");
+    crate::upgrade_gate::enforce_public_names(Some(&alone), &before, &after).unwrap();
+    let known: Vec<String> = wrendns_cluster::gate::own_features()
+        .into_iter()
+        .filter(|f| f != "public_names")
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.1.0", "1.1.0-edge.40", Some(known)).await;
+    let why =
+        crate::upgrade_gate::enforce_public_names(Some(&old.primary), &before, &after).unwrap_err();
+    assert!(why.contains("published names"), "{why}");
+    crate::upgrade_gate::enforce_public_names(Some(&old.primary), &after, &after).unwrap();
     for f in [
-        wrendns_cluster::gate::Feature::Locations,
-        wrendns_cluster::gate::Feature::DnsProviders,
+        Feature::PublicNames,
+        // Without the locations nobody knows which names are private: the names go with them.
+        Feature::Locations,
+        Feature::DnsProviders,
     ] {
         let mut held = after.clone();
         crate::upgrade_gate::strip(&mut held, f);
         assert_eq!(held.public_name.len(), 0, "{f:?}");
     }
-    assert!(
-        crate::replication::published_features(&after)
-            .contains(&wrendns_cluster::gate::Feature::PublicNames)
-    );
+    let dir = tempfile::tempdir().unwrap();
+    before.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+    let cluster = wrendns_cluster::node::dir_of(dir.path());
+    std::fs::create_dir_all(&cluster).unwrap();
+    std::fs::write(
+        cluster.join("published-config.json"),
+        serde_json::to_vec(&json!({"public_name": after.public_name})).unwrap(),
+    )
+    .unwrap();
+    assert!(crate::replication::published_features(&before).contains(&Feature::PublicNames));
 }
