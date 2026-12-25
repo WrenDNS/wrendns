@@ -256,6 +256,11 @@ pub(crate) trait Host: Send + Sync + 'static {
     fn dhcp_boot_now(&self) -> wrendns_dhcp::types::BootMs {
         crate::dhcp::boot_now()
     }
+    /// REQ: OPS-908, API-902 (T52.5) — what the DHCPv6 switch-on judges, with `cfg` as it would be.
+    /// A host without a DHCPv6 listener listens to nothing, which is refused.
+    fn dhcp6_guard(&self, _cfg: &Config) -> crate::dhcp6_answer::GuardView {
+        crate::dhcp6_answer::GuardView::default()
+    }
     /// REQ: CLU-903 (T51.3 stage 3) — sends a DHCP control command (`StoreRestored`, `EndWait`,
     /// `SetServing`) to the running DHCP thread.
     fn dhcp_command(&self, _cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
@@ -366,6 +371,8 @@ pub(crate) struct StubHost {
     pub(crate) dhcp_cluster: std::sync::Mutex<Option<wrendns_api::dhcp_api::DhcpClusterResponse>>,
     pub(crate) dhcp_removed_by_statement: std::sync::Mutex<Vec<String>>,
     pub(crate) dhcp_new_record_calls: std::sync::atomic::AtomicUsize,
+    /// REQ: OPS-908 (T52.5) — what the DHCPv6 switch-on is shown.
+    pub(crate) dhcp6: std::sync::Mutex<crate::dhcp6_answer::GuardView>,
 }
 
 #[cfg(test)]
@@ -488,6 +495,9 @@ impl Host for StubHost {
             .ok()
             .and_then(|g| *g)
             .unwrap_or_else(crate::dhcp::boot_now)
+    }
+    fn dhcp6_guard(&self, _cfg: &Config) -> crate::dhcp6_answer::GuardView {
+        self.dhcp6.lock().map(|g| g.clone()).unwrap_or_default()
     }
     fn dhcp_command(&self, cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
         if let Ok(mut g) = self.dhcp_commands.lock() {

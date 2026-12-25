@@ -2826,6 +2826,10 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let generation = rt.next_generation();
     drop(tokio::task::spawn_blocking(move || {
         // REQ: OPS-908 (T52.4) - the DHCPv6 listener follows the same roles and reload order.
+        let role: Arc<dyn crate::dhcp6_answer::Role> = match &feeds.cluster {
+            Some(c) => Arc::new(crate::dhcp6_answer::Member::new(Arc::clone(c))),
+            None => Arc::new(crate::dhcp6_answer::Alone),
+        };
         let eligible = feeds
             .cluster
             .as_ref()
@@ -2835,7 +2839,8 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
             &cfg_clone,
             &own,
             eligible,
-            crate::dhcp6::listen_addr(),
+            role,
+            &crate::dhcp6::Wire::lan(),
         );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));

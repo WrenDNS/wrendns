@@ -860,6 +860,7 @@ export const api = {
   deleteDhcpReservation: (mac: string, dryRun = false) => delCfg(`/dhcp/reservations/${enc(mac)}`, dryRun),
   // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
   dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
+  dhcpV6CheckNow: () => post<S['DhcpV6CheckResponse']>('/dhcp/v6/check'),
   dhcpReleaseLease: (mac: string) => post<S['DhcpReleaseResponse']>(`/dhcp/leases/${enc(mac)}/release`),
   // REQ: CLD-901, CLD-902 (T36.5; spec/14 §4.4, §4.5, §9, §12.2, §13) — WrenDNS Cloud status and guarded LAN-only admin actions.
   cloudStatus: () => get<S['CloudStatus']>('/cloud/status'),

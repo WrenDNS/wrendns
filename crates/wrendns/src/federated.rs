@@ -3723,6 +3723,13 @@ impl Backend for Federated {
     > {
         self.local.dhcp_check_now()
     }
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpV6CheckResponse, wrendns_api::problem::Problem>,
+    > {
+        self.local.dhcp_v6_check_now()
+    }
     fn dhcp_release_lease(
         &self,
         mac: [u8; 6],

@@ -260,6 +260,18 @@ static REAL: &[Row] = &[
         weakens: dhcp_serve_enabled,
         test_only: false,
     },
+    // REQ: OPS-908, API-902 (T52.5, ADR-1210) - `[node] dhcp_v6_serve`, `{"serve": true|false}`. An
+    // answer to DHCPv6 changes a device's DNS server, so it is guarded as DHCPv4's switch is, and on
+    // its own.
+    Row {
+        id: DHCP_V6_SERVE,
+        label: "DHCPv6 answers",
+        paths: &["node.dhcp_v6_serve"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: dhcp_serve_enabled,
+        test_only: false,
+    },
     // REQ: CLU-903, API-902 (T51.3 stage 3, ADR-1132, ADR-956, ADR-978) - admin statement that
     // this node's DHCP lease store was restored from a backup; starts the long safety wait (Wl).
     Row {
@@ -425,6 +437,9 @@ pub const COMPANIONS: &str = "companions";
 
 /// The ID of the DHCP serving switch-on row (T51.3 stage 3, OPS-905).
 pub const DHCP_SERVE: &str = "dhcp-serve";
+
+/// The ID of the DHCPv6 answers switch-on row (T52.5, OPS-908).
+pub const DHCP_V6_SERVE: &str = "dhcp-v6-serve";
 
 /// The ID of the DHCP lease store restored action (T51.3 stage 3, CLU-903).
 pub const DHCP_STORE_RESTORED: &str = "dhcp-store-restored";

@@ -250,15 +250,15 @@ pub async fn send_v4_pktinfo(
 }
 
 /// REQ: OPS-908 (T52.5) — turns on the reporting of the address and interface that each datagram on
-/// an IPv6 socket came to. Linux only; elsewhere it does nothing.
+/// a UDP socket came to. Linux only; elsewhere it does nothing.
 ///
 /// # Errors
 ///
 /// When the kernel refuses the socket option.
-pub fn enable_v6_pktinfo(sock: &std::net::UdpSocket) -> std::io::Result<()> {
+pub fn enable_pktinfo(sock: &std::net::UdpSocket) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        sys::enable_pktinfo(sock, true)
+        sys::enable_pktinfo(sock, sock.local_addr()?.is_ipv6())
     }
     #[cfg(not(target_os = "linux"))]
     {

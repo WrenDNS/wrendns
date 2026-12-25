@@ -1,41 +1,52 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: OPS-908, OPS-905, CLU-004 (T52.4, ADR-1210; `docs/design/dhcp-options-and-v6.md` section 5.1)
-//! - DHCPv6, listen-only.
+//! REQ: OPS-908, OPS-905, CLU-004 (T52.4, T52.5, ADR-1210; `docs/design/dhcp-options-and-v6.md`
+//! section 5.1) - DHCPv6: listening, and answers with DNS settings.
 //!
 //! With `[dhcp.v6] enabled`, an eligible node opens UDP 547 and joins the servers' multicast group on
-//! its LAN interfaces. It answers nothing: [`Listener`] has no method that sends. It counts what it
-//! hears, records other DHCPv6 servers (clients multicast their messages with the chosen server's
-//! identifier), and reads from the kernel whether the router tells devices to ask. With it off no
-//! thread starts and no socket opens. It runs on its own thread, and a fault here never reaches DNS.
+//! its LAN interfaces. It counts what it hears, records other DHCPv6 servers (clients multicast their
+//! messages with the chosen server's identifier), and reads from the kernel whether the router tells
+//! devices to ask. It answers only when this node was switched on (`[node] dhcp_v6_serve`), the guard
+//! of [`crate::dhcp6_answer`] passed after this start, and it is the active node; [`Listener::reply`]
+//! is the only method that sends, with one caller. With DHCPv6 off no thread starts and no socket
+//! opens. It runs on its own thread, and a fault here never reaches DNS.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use wrendns_config::{Config, DhcpV6Config};
 use wrendns_dhcp::types::BootMs;
-use wrendns_dhcp::wire6::{MAX_MESSAGE6_LEN, foreign_server, parse6};
-use wrendns_net::LinkRouterFlags;
+use wrendns_dhcp::wire6::{MAX_MESSAGE6_LEN, Message6, foreign_server, parse6};
+use wrendns_net::{LinkRouterFlags, LocalAddr};
 use wrendns_telemetry::prom::PromWriter;
 
 use crate::dhcp::boot_now;
+use crate::dhcp6_answer::{
+    Alone, Arrival, Budget, DnsReach, GuardView, LinkAddrs, Role, answer, dns_for, lan_links,
+    listen_min_ms, refusals, stored_id,
+};
 use crate::discovery::runtime::Own;
 
 /// The DHCPv6 server port.
-const SERVER_PORT: u16 = 547;
+pub(crate) const SERVER_PORT: u16 = 547;
+/// The DHCPv6 client port: replies go there, whatever port the question came from.
+pub(crate) const CLIENT_PORT: u16 = 546;
 /// All DHCP relay agents and servers, on the link.
-const SERVERS_GROUP: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
+pub(crate) const SERVERS_GROUP: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
 /// How often the interfaces and the router's flags are read, and a failed bind is tried again.
 const REFRESH: Duration = Duration::from_secs(30);
 /// How long the thread waits for a message before it looks at the clock and the stop flag.
 const POLL: Duration = Duration::from_millis(500);
 /// The most servers kept; the one heard longest ago makes room.
 const MAX_SERVERS: usize = 32;
+/// The least time between two publications of what was heard, so a flood is not copied per message.
+const PUBLISH: Duration = Duration::from_millis(200);
 /// How long a server counts as seen after its last sign.
 const SERVER_KEEP_MS: i64 = 24 * 3_600_000;
 
@@ -69,30 +80,66 @@ fn router_flag(links: &[LinkRouterFlags], ifindex: u32) -> RouterFlag {
     }
 }
 
-/// An interface with a link-local address: `(index, name)`.
-type Link = (u32, String);
-
-/// The LAN interfaces in `/proc/net/if_inet6`: those with a link-local address, without container
-/// and overlay ones. A line that does not read is skipped.
-fn lan_links(table: &str) -> Vec<Link> {
-    let mut out: BTreeSet<Link> = BTreeSet::new();
-    for line in table.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let [addr, index, _prefix, scope, _flags, name] = f.as_slice() else {
-            continue;
-        };
-        let link_local = *scope == "20" && addr.starts_with("fe8");
-        if let Ok(index) = u32::from_str_radix(index, 16)
-            && link_local
-            && !crate::discovery::sources::is_container_or_overlay(name)
-        {
-            out.insert((index, (*name).to_owned()));
-        }
-    }
-    out.into_iter().collect()
+/// Where the node listens and what it reads its interfaces from; tests use the loopback.
+#[derive(Debug, Clone)]
+pub(crate) struct Wire {
+    addr: SocketAddr,
+    interfaces: PathBuf,
+    /// The loopback has no multicast and no link-local address: with this (tests only) every
+    /// message counts as one from a device on the link, and the reply goes back where it came from.
+    #[cfg(test)]
+    loopback: bool,
+    /// How long the node listens first (tests only).
+    #[cfg(test)]
+    listen_min_ms: i64,
 }
 
-/// The receive-only socket. It has no method that sends, as `dhcp::socket::ListenSocket`.
+impl Wire {
+    /// UDP 547 on every interface.
+    pub(crate) fn lan() -> Self {
+        Self {
+            addr: SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, SERVER_PORT, 0, 0)),
+            interfaces: PathBuf::from("/proc/net/if_inet6"),
+            #[cfg(test)]
+            loopback: false,
+            #[cfg(test)]
+            listen_min_ms: listen_min_ms(),
+        }
+    }
+
+    #[cfg(test)]
+    const fn is_loopback(&self) -> bool {
+        self.loopback
+    }
+
+    #[cfg(not(test))]
+    const fn is_loopback(&self) -> bool {
+        let _ = self;
+        false
+    }
+
+    #[cfg(test)]
+    const fn listen_min_ms(&self) -> i64 {
+        self.listen_min_ms
+    }
+
+    #[cfg(not(test))]
+    fn listen_min_ms(&self) -> i64 {
+        let _ = self;
+        listen_min_ms()
+    }
+
+    fn links(&self) -> Vec<LinkAddrs> {
+        std::fs::read_to_string(&self.interfaces)
+            .map(|t| lan_links(&t))
+            .unwrap_or_default()
+    }
+}
+
+/// One message, who sent it and where it arrived.
+type Heard<'a> = (&'a [u8], SocketAddr, Option<LocalAddr>);
+
+/// The socket. [`Self::reply`] is its only method that sends.
 #[derive(Debug)]
 struct Listener {
     sock: std::net::UdpSocket,
@@ -107,16 +154,18 @@ impl Listener {
         }
         sock.bind(&SockAddr::from(addr))?;
         sock.set_read_timeout(Some(POLL))?;
+        let sock: std::net::UdpSocket = sock.into();
+        wrendns_net::enable_pktinfo(&sock)?;
         Ok(Self {
-            sock: sock.into(),
+            sock,
             joined: BTreeSet::new(),
         })
     }
 
     /// Joins the servers' group on each link that is new, and forgets links that are gone.
-    fn join(&mut self, links: &[Link]) {
-        self.joined.retain(|i| links.iter().any(|(k, _)| k == i));
-        for (index, name) in links {
+    fn join(&mut self, links: &[LinkAddrs]) {
+        self.joined.retain(|i| links.iter().any(|l| l.index == *i));
+        for LinkAddrs { index, name, .. } in links {
             if self.joined.contains(index) {
                 continue;
             }
@@ -131,10 +180,10 @@ impl Listener {
         }
     }
 
-    /// The next message; `None` after [`POLL`] without one.
-    fn recv<'a>(&self, buf: &'a mut [u8]) -> io::Result<Option<&'a [u8]>> {
-        match self.sock.recv_from(buf) {
-            Ok((n, _)) => Ok(buf.get(..n)),
+    /// The next message, who sent it and where it arrived; `None` after [`POLL`] without one.
+    fn recv<'a>(&self, buf: &'a mut [u8]) -> io::Result<Option<Heard<'a>>> {
+        match wrendns_net::recv_with_local(&self.sock, buf) {
+            Ok((n, from, local)) => Ok(buf.get(..n).map(|b| (b, from, local))),
             Err(e)
                 if matches!(
                     e.kind(),
@@ -146,6 +195,21 @@ impl Listener {
             Err(e) => Err(e),
         }
     }
+
+    /// Sends the answer from the address and interface in `local`.
+    fn reply(&self, bytes: &[u8], to: SocketAddr, local: LocalAddr) -> io::Result<()> {
+        wrendns_net::send_from(&self.sock, bytes, to, local).map(|_| ())
+    }
+}
+
+/// One LAN interface as the thread sees it.
+#[derive(Debug, Clone)]
+struct LinkState {
+    addrs: LinkAddrs,
+    joined: bool,
+    flag: RouterFlag,
+    /// The DNS servers its devices get.
+    dns: Vec<Ipv6Addr>,
 }
 
 /// What the thread has seen, published for the API and the metrics.
@@ -154,27 +218,32 @@ struct Snapshot {
     running: bool,
     listening_since: Option<BootMs>,
     bind_error: Option<String>,
-    links: Vec<(String, bool, Option<RouterFlag>)>,
+    links: Vec<LinkState>,
+    /// The guard passed since this start and the node is still switched on.
+    started: bool,
+    /// Why nothing is answered although the node is switched on.
+    held_back: Option<String>,
+    /// Whether this node is the one that answers, at the last publication.
+    active: bool,
+    answered: u64,
+    /// Information-requests that got no answer while the node answers, by reason.
+    unanswered: BTreeMap<&'static str, u64>,
     messages: BTreeMap<&'static str, u64>,
     servers: BTreeMap<Vec<u8>, BootMs>,
 }
 
 impl Snapshot {
-    /// Counts one datagram and records the foreign server it names.
-    fn hear(&mut self, bytes: &[u8], now: BootMs) {
-        let kind = match parse6(bytes) {
-            Ok(m) => {
-                // This node has no DHCPv6 identifier while it only listens, so every server named is
-                // another one.
-                if let Some(id) = foreign_server(&m, &[]) {
-                    self.note_server(id.to_vec(), now);
-                }
-                m.msg_type.name()
-            }
-            Err(_) => "unreadable",
-        };
+    /// Counts one datagram and records the foreign server it names: one that is not in `known`, the
+    /// identifiers of this cluster's nodes.
+    fn hear(&mut self, bytes: &[u8], known: &[Vec<u8>], now: BootMs) -> Option<Message6> {
+        let read = parse6(bytes).ok();
+        if let Some(id) = read.as_ref().and_then(|m| foreign_server(m, known)) {
+            self.note_server(id.to_vec(), now);
+        }
+        let kind = read.as_ref().map_or("unreadable", |m| m.msg_type.name());
         let n = self.messages.entry(kind).or_insert(0);
         *n = n.saturating_add(1);
+        read
     }
 
     fn note_server(&mut self, id: Vec<u8>, now: BootMs) {
@@ -190,6 +259,91 @@ impl Snapshot {
     fn forget_old(&mut self, now: BootMs) {
         self.servers.retain(|_, t| now.since(*t) < SERVER_KEEP_MS);
     }
+
+    /// What the guard looks at. `level` is the privacy level: from 2 on, servers are only counted.
+    fn guard_view(&self, level: u8, cluster: Option<String>, now: BootMs) -> GuardView {
+        GuardView {
+            listening_ms: self
+                .listening_since
+                .filter(|_| self.running)
+                .map(|t| now.since(t)),
+            servers: self
+                .servers
+                .keys()
+                .filter(|_| level < 2)
+                .map(|id| hex(id))
+                .collect(),
+            servers_count: self.servers.len(),
+            dns: self
+                .links
+                .iter()
+                .filter(|l| l.joined)
+                .map(|l| (l.addrs.name.clone(), l.dns.clone()))
+                .collect(),
+            router_flags: self
+                .links
+                .iter()
+                .map(|l| (l.addrs.name.clone(), l.flag.name()))
+                .collect(),
+            cluster,
+            identifier: None,
+        }
+    }
+}
+
+/// What the running thread follows; a reload replaces it without a restart, so the listen-only time
+/// goes on.
+struct Params {
+    v6: DhcpV6Config,
+    /// This node was switched on.
+    serve: bool,
+    reach: DnsReach,
+    role: Arc<dyn Role>,
+    /// This node's identifier (`None` while a node without a cluster was never switched on), or why
+    /// there is none.
+    identifier: Result<Option<Vec<u8>>, String>,
+    /// The identifiers that are not foreign.
+    known: Vec<Vec<u8>>,
+    level: u8,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            v6: DhcpV6Config::default(),
+            serve: false,
+            reach: DnsReach::default(),
+            role: Arc::new(Alone),
+            identifier: Ok(None),
+            known: Vec::new(),
+            level: 0,
+        }
+    }
+}
+
+impl Params {
+    fn new(cfg: &Config, data_dir: &Path, role: Arc<dyn Role>) -> Self {
+        let serve = cfg.node.dhcp_v6_serve;
+        let mut known = role.identifiers();
+        let identifier = match known.first() {
+            Some(own) => Ok(Some(own.clone())),
+            None => stored_id(data_dir, serve).map_err(|e| e.to_string()),
+        };
+        if let Ok(Some(own)) = &identifier
+            && !known.contains(own)
+        {
+            known.push(own.clone());
+        }
+        Self {
+            v6: cfg.dhcp.v6.clone(),
+            serve,
+            reach: DnsReach::of(cfg),
+            role,
+            identifier,
+            known,
+            level: cfg.telemetry.qlog.privacy_level,
+        }
+    }
 }
 
 struct Running {
@@ -202,6 +356,9 @@ pub(crate) struct Runtime {
     /// The generation applied last and the thread, when it runs.
     slot: Mutex<(u64, Option<Running>)>,
     snap: Arc<ArcSwap<Snapshot>>,
+    params: Arc<ArcSwap<Params>>,
+    /// Servers that answered a "Check now", until the thread takes them over.
+    probed: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -215,6 +372,8 @@ impl Default for Runtime {
         Self {
             slot: Mutex::new((0, None)),
             snap: Arc::new(ArcSwap::from_pointee(Snapshot::default())),
+            params: Arc::new(ArcSwap::from_pointee(Params::default())),
+            probed: Arc::default(),
         }
     }
 }
@@ -234,7 +393,8 @@ impl Runtime {
         cfg: &Config,
         own: &Own,
         cluster_eligible: bool,
-        addr: SocketAddr,
+        role: Arc<dyn Role>,
+        wire: &Wire,
     ) {
         let want = cfg.dhcp.v6.enabled
             && crate::dhcp::runtime::is_eligible_with_cluster(
@@ -247,19 +407,36 @@ impl Runtime {
             return;
         }
         slot.0 = generation;
+        if want {
+            let data_dir = Path::new(cfg.node.data_dir.as_str());
+            self.params
+                .store(Arc::new(Params::new(cfg, data_dir, role)));
+        }
         match (want, slot.1.is_some()) {
-            (true, false) => slot.1 = self.start(addr),
+            (true, false) => slot.1 = self.start(wire.clone()),
             (false, true) => self.halt(slot.1.take()),
             _ => {}
         }
     }
 
-    fn start(&self, addr: SocketAddr) -> Option<Running> {
+    fn start(&self, wire: Wire) -> Option<Running> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (flag, snap) = (Arc::clone(&stop), Arc::clone(&self.snap));
+        let flag = Arc::clone(&stop);
+        let mut worker = Worker {
+            wire,
+            out: Arc::clone(&self.snap),
+            params: Arc::clone(&self.params),
+            probed: Arc::clone(&self.probed),
+            listener: None,
+            s: Snapshot {
+                running: true,
+                ..Snapshot::default()
+            },
+            budget: Budget::default(),
+        };
         let spawned = std::thread::Builder::new()
             .name("wrendns-dhcp6".to_owned())
-            .spawn(move || listen(addr, &flag, &snap));
+            .spawn(move || worker.run(&flag));
         match spawned {
             Ok(thread) => Some(Running { stop, thread }),
             Err(e) => {
@@ -275,6 +452,49 @@ impl Runtime {
             let _ = r.thread.join();
         }
         self.snap.store(Arc::new(Snapshot::default()));
+        self.lock_probed().clear();
+    }
+
+    fn lock_probed(&self) -> std::sync::MutexGuard<'_, Vec<Vec<u8>>> {
+        self.probed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// REQ: OPS-908, API-902 (T52.5) - what the guarded switch-on judges, with `cfg` as it would be.
+    pub(crate) fn guard(&self, cfg: &Config) -> GuardView {
+        let p = self.params.load();
+        let mut s = Snapshot::clone(&self.snap.load());
+        for l in &mut s.links {
+            l.dns = dns_for(&cfg.dhcp.v6, &DnsReach::of(cfg), &l.addrs);
+        }
+        for id in self.lock_probed().iter() {
+            s.note_server(id.clone(), boot_now());
+        }
+        let level = cfg.telemetry.qlog.privacy_level;
+        s.guard_view(level, p.role.switch_on_refusal(), boot_now())
+    }
+
+    /// REQ: OPS-908, OPS-905 (T52.5, ADR-1210) - "Check now": one Information-request on each
+    /// interface that the node listens on. Returns the identifiers of the servers outside this
+    /// cluster that answered. It takes the proof of an administrator's press, so nothing else can
+    /// call it, and blocks for two seconds.
+    pub(crate) fn check(
+        &self,
+        press: crate::dhcp::probe::AdminPress,
+    ) -> Result<Vec<String>, String> {
+        let s = self.snap.load();
+        if s.listening_since.is_none() {
+            return Err("this node is not listening for DHCPv6".to_owned());
+        }
+        let links: Vec<LinkAddrs> = s
+            .links
+            .iter()
+            .filter(|l| l.joined)
+            .map(|l| l.addrs.clone())
+            .collect();
+        let p = self.params.load();
+        let found = crate::dhcp6_probe::run(press, &links, &p.known)?;
+        self.lock_probed().extend(found.iter().cloned());
+        Ok(found.iter().map(|id| hex(id)).collect())
     }
 
     /// Stops the listener (shutdown).
@@ -299,24 +519,35 @@ impl Runtime {
         }
         let s = self.snap.load();
         let now = boot_now();
+        let state = match (s.running, s.listening_since) {
+            (true, Some(_)) if s.started && s.held_back.is_none() && s.active => "answering",
+            (true, Some(_)) if s.started && s.held_back.is_none() => "standby",
+            (true, Some(_)) => "listen_only",
+            (true, None) => "bind_failed",
+            (false, _) => "off",
+        };
         let ago = |t: BootMs| u64::try_from(now.since(t).max(0) / 1000).unwrap_or(0);
         Some(DhcpV6Status {
             enabled: v6.enabled,
-            state: match (s.running, s.listening_since) {
-                (true, Some(_)) => "listen_only",
-                (true, None) => "bind_failed",
-                (false, _) => "off",
-            }
-            .to_owned(),
+            state: state.to_owned(),
+            serve: s.running && self.params.load().serve,
+            held_back: s.held_back.clone(),
+            answered: s.answered,
+            unanswered: s
+                .unanswered
+                .iter()
+                .map(|(k, n)| ((*k).to_owned(), *n))
+                .collect(),
             listen_only_secs: s.listening_since.map(ago),
             bind_error: s.bind_error.clone(),
             links: s
                 .links
                 .iter()
-                .map(|(name, joined, flag)| DhcpV6Link {
-                    name: name.clone(),
-                    listening: *joined,
-                    router_flag: flag.unwrap_or(RouterFlag::Unknown).name().to_owned(),
+                .map(|l| DhcpV6Link {
+                    name: l.addrs.name.clone(),
+                    listening: l.joined,
+                    router_flag: l.flag.name().to_owned(),
+                    dns: l.dns.iter().map(ToString::to_string).collect(),
                 })
                 .collect(),
             messages: s
@@ -338,7 +569,7 @@ impl Runtime {
     }
 }
 
-fn hex(id: &[u8]) -> String {
+pub(crate) fn hex(id: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(id.len().saturating_mul(2));
     for b in id {
@@ -347,71 +578,198 @@ fn hex(id: &[u8]) -> String {
     out
 }
 
-/// The interfaces and what the router says on each, as published.
-fn read_links(listener: Option<&mut Listener>) -> Vec<(String, bool, Option<RouterFlag>)> {
-    let links = std::fs::read_to_string("/proc/net/if_inet6")
-        .map(|t| lan_links(&t))
-        .unwrap_or_default();
-    let flags = wrendns_net::router_flags().unwrap_or_default();
-    let joined = listener.map(|l| {
-        l.join(&links);
-        l.joined.clone()
-    });
-    links
-        .into_iter()
-        .map(|(index, name)| {
-            let on = joined.as_ref().is_some_and(|j| j.contains(&index));
-            (name, on, Some(router_flag(&flags, index)))
-        })
-        .collect()
+/// The thread's state.
+struct Worker {
+    wire: Wire,
+    out: Arc<ArcSwap<Snapshot>>,
+    params: Arc<ArcSwap<Params>>,
+    probed: Arc<Mutex<Vec<Vec<u8>>>>,
+    listener: Option<Listener>,
+    s: Snapshot,
+    budget: Budget,
 }
 
-/// The thread: binds, listens, and tries again later when the bind fails. It never sends.
-fn listen(addr: SocketAddr, stop: &AtomicBool, out: &ArcSwap<Snapshot>) {
-    let mut s = Snapshot {
-        running: true,
-        ..Snapshot::default()
-    };
-    let mut listener: Option<Listener> = None;
-    let mut buf = vec![0u8; MAX_MESSAGE6_LEN + 1];
-    let mut refreshed: Option<std::time::Instant> = None;
-    while !stop.load(Ordering::Acquire) {
-        let mut changed = false;
-        if refreshed.is_none_or(|t| t.elapsed() >= REFRESH) {
-            refreshed = Some(std::time::Instant::now());
-            if listener.is_none() {
-                match Listener::bind(addr) {
-                    Ok(l) => {
-                        listener = Some(l);
-                        s.bind_error = None;
-                        s.listening_since = Some(boot_now());
-                        tracing::info!(%addr, "DHCPv6: listening only, nothing is answered");
+impl Worker {
+    /// Binds, listens, answers when the node may, and tries again later when the bind fails.
+    fn run(&mut self, stop: &AtomicBool) {
+        let mut buf = vec![0u8; MAX_MESSAGE6_LEN + 1];
+        let mut refreshed: Option<Instant> = None;
+        let mut published: Option<Instant> = None;
+        let mut followed: Option<Arc<Params>> = None;
+        let mut cluster: Option<String> = None;
+        while !stop.load(Ordering::Acquire) {
+            let p = self.params.load_full();
+            let new = !followed.as_ref().is_some_and(|f| Arc::ptr_eq(f, &p));
+            if new || refreshed.is_none_or(|t| t.elapsed() >= REFRESH) {
+                refreshed = Some(Instant::now());
+                followed = Some(Arc::clone(&p));
+                p.role.refresh();
+                cluster = p.role.refusal();
+                self.refresh(&p);
+                published = None;
+            }
+            self.take_probed();
+            self.judge(&p, cluster.as_ref());
+            if published.is_none_or(|t| t.elapsed() >= PUBLISH) {
+                published = Some(Instant::now());
+                self.publish(&p);
+            }
+            self.step(&p, &mut buf);
+        }
+    }
+
+    fn publish(&mut self, p: &Params) {
+        self.s.active = p.role.active();
+        self.out.store(Arc::new(self.s.clone()));
+    }
+
+    /// Takes over what a "Check now" found, and publishes it before the runtime forgets it.
+    fn take_probed(&mut self) {
+        let mut probed = self.probed.lock().unwrap_or_else(PoisonError::into_inner);
+        if !probed.is_empty() {
+            for id in probed.iter() {
+                self.s.note_server(id.clone(), boot_now());
+            }
+            self.out.store(Arc::new(self.s.clone()));
+            probed.clear();
+        }
+    }
+
+    /// Reads the interfaces, and binds when there is no socket.
+    fn refresh(&mut self, p: &Params) {
+        let addr = self.wire.addr;
+        if self.listener.is_none() {
+            match Listener::bind(addr) {
+                Ok(l) => {
+                    self.listener = Some(l);
+                    self.s.bind_error = None;
+                    self.s.listening_since = Some(boot_now());
+                    tracing::info!(%addr, "DHCPv6: listening only, nothing is answered");
+                }
+                Err(e) => {
+                    let text = e.to_string();
+                    if self.s.bind_error.as_ref() != Some(&text) {
+                        tracing::warn!(%addr, error = %e, "DHCPv6 cannot listen; DNS and DHCPv4 are not affected");
                     }
-                    Err(e) => {
-                        let text = e.to_string();
-                        if s.bind_error.as_ref() != Some(&text) {
-                            tracing::warn!(%addr, error = %e, "DHCPv6 cannot listen; DNS and DHCPv4 are not affected");
-                        }
-                        s.bind_error = Some(text);
-                    }
+                    self.s.bind_error = Some(text);
                 }
             }
-            s.links = read_links(listener.as_mut());
-            s.forget_old(boot_now());
-            changed = true;
         }
-        match listener.as_ref().map(|l| l.recv(&mut buf)) {
-            Some(Ok(Some(bytes))) => {
-                s.hear(bytes, boot_now());
-                changed = true;
+        let links = self.wire.links();
+        let flags = wrendns_net::router_flags().unwrap_or_default();
+        if let Some(l) = &mut self.listener {
+            l.join(&links);
+        }
+        let joined = self.listener.as_ref().map(|l| &l.joined);
+        self.s.links = links
+            .into_iter()
+            .map(|addrs| LinkState {
+                joined: self.wire.is_loopback() || joined.is_some_and(|j| j.contains(&addrs.index)),
+                flag: router_flag(&flags, addrs.index),
+                dns: dns_for(&p.v6, &p.reach, &addrs),
+                addrs,
+            })
+            .collect();
+        self.s.forget_old(boot_now());
+    }
+
+    /// REQ: OPS-908, OPS-905 - applies the guard. Every start begins with listen-only, whatever the
+    /// switch says, and switching off and on begins again.
+    fn judge(&mut self, p: &Params, cluster: Option<&String>) {
+        if !p.serve {
+            if self.s.started {
+                tracing::info!("DHCPv6: switched off, listening only");
             }
-            Some(Ok(None)) => {}
-            // A socket error or no socket: wait, so the loop never spins.
-            Some(Err(_)) | None => std::thread::sleep(POLL),
+            self.s.started = false;
+            self.s.held_back = None;
+            return;
         }
-        if changed {
-            out.store(Arc::new(s.clone()));
+        let mut view = self.s.guard_view(p.level, cluster.cloned(), boot_now());
+        view.identifier = p.identifier.as_ref().err().cloned();
+        let why = refusals(&view, self.wire.listen_min_ms(), self.s.started);
+        if why.is_empty() {
+            if !self.s.started {
+                tracing::info!("DHCPv6: the checks passed, the active node answers");
+            }
+            self.s.started = true;
+            self.s.held_back = None;
+        } else {
+            let text: Vec<String> = why.iter().map(ToString::to_string).collect();
+            self.s.held_back = Some(text.join("; "));
         }
+    }
+
+    /// Waits for one message, counts it, and answers it when this node may.
+    fn step(&mut self, p: &Params, buf: &mut [u8]) {
+        let Some(listener) = &self.listener else {
+            std::thread::sleep(POLL);
+            return;
+        };
+        let (bytes, from, local) = match listener.recv(buf) {
+            Ok(Some(m)) => m,
+            Ok(None) => return,
+            // A socket error: wait, so the loop never spins.
+            Err(_) => {
+                std::thread::sleep(POLL);
+                return;
+            }
+        };
+        let Some(m) = self.s.hear(bytes, &p.known, boot_now()) else {
+            return;
+        };
+        if !self.s.started || self.s.held_back.is_some() {
+            return;
+        }
+        let (Ok(Some(own)), Some(local)) = (&p.identifier, local) else {
+            return;
+        };
+        let link = self
+            .s
+            .links
+            .iter()
+            .find(|l| l.joined && l.addrs.index == local.ifindex);
+        let arrival = Arrival { from, to: local.ip };
+        let asked = self.wire.is_loopback() || arrival.on_link_multicast();
+        let dns = link.map(|l| l.dns.as_slice()).unwrap_or_default();
+        let done =
+            answer(&m, asked, own, dns, &p.v6, &*p.role, &mut self.budget).and_then(|reply| {
+                let (to, local) = self.route(from, local, link).ok_or("not_sent")?;
+                listener.reply(&reply, to, local).map_err(|e| {
+                    tracing::debug!(error = %e, "DHCPv6: answer not sent");
+                    "not_sent"
+                })
+            });
+        match done {
+            Ok(()) => self.s.answered = self.s.answered.saturating_add(1),
+            Err(why) => {
+                let n = self.s.unanswered.entry(why).or_insert(0);
+                *n = n.saturating_add(1);
+            }
+        }
+    }
+
+    /// Where the reply goes and from which address: to the device's client port, from this node's
+    /// link-local address on the interface that the message came in on.
+    fn route(
+        &self,
+        from: SocketAddr,
+        local: LocalAddr,
+        link: Option<&LinkState>,
+    ) -> Option<(SocketAddr, LocalAddr)> {
+        if self.wire.is_loopback() {
+            return Some((from, local));
+        }
+        let IpAddr::V6(device) = from.ip() else {
+            return None;
+        };
+        let link = link?;
+        Some((
+            SocketAddr::V6(SocketAddrV6::new(device, CLIENT_PORT, 0, local.ifindex)),
+            LocalAddr {
+                ip: IpAddr::V6(link.addrs.link_local),
+                ifindex: local.ifindex,
+            },
+        ))
     }
 }
 
@@ -445,13 +803,32 @@ pub(crate) fn render_metrics(w: &mut PromWriter) {
     for (kind, n) in &s.messages {
         w.sample("wrendns_dhcp6_messages_total", &[("type", kind)], *n);
     }
-}
-
-/// The address the node listens on.
-pub(crate) const fn listen_addr() -> SocketAddr {
-    SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, SERVER_PORT, 0, 0))
+    w.family(
+        "wrendns_dhcp6_held_back",
+        "gauge",
+        "1 while this node is switched on for DHCPv6 answers and its checks hold it back.",
+    );
+    w.sample(
+        "wrendns_dhcp6_held_back",
+        &[],
+        u64::from(s.held_back.is_some()),
+    );
+    w.family(
+        "wrendns_dhcp6_answers_total",
+        "counter",
+        "DHCPv6 answers sent since the listener started.",
+    );
+    w.sample("wrendns_dhcp6_answers_total", &[], s.answered);
+    w.family(
+        "wrendns_dhcp6_unanswered_total",
+        "counter",
+        "DHCPv6 messages that got no answer while this node answers, by reason.",
+    );
+    for (why, n) in &s.unanswered {
+        w.sample("wrendns_dhcp6_unanswered_total", &[("reason", why)], *n);
+    }
 }
 
 #[cfg(test)]
 #[path = "dhcp6_tests.rs"]
-mod tests;
+pub(crate) mod tests;

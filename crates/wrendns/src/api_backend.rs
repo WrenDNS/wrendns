@@ -4337,6 +4337,22 @@ impl Backend for ApiBackend {
             })
         })
     }
+    // REQ: OPS-908, ADR-1210 (T52.5) — the DHCPv6 "Check now", with the same proof of a press.
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpV6CheckResponse, wrendns_api::problem::Problem>,
+    > {
+        use wrendns_api::problem::Problem;
+        let press = crate::dhcp::probe::AdminPress::from_admin_route();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::dhcp6::global().check(press))
+                .await
+                .map_err(|_| Problem::unavailable("the DHCPv6 check stopped"))?
+                .map(|servers| wrendns_api::dhcp_actions_api::DhcpV6CheckResponse { servers })
+                .map_err(Problem::unavailable)
+        })
+    }
     // REQ: OPS-008 (T51.3 stage 3) — admin lease release (RESET) by MAC address.
     fn dhcp_release_lease(
         &self,

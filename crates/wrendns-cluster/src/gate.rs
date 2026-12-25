@@ -99,6 +99,9 @@ pub enum Feature {
     DhcpVendor,
     /// REQ: OPS-908, CLU-010 (T52.4; ADR-1210) — `[dhcp.v6]`, for the same reason.
     DhcpV6,
+    /// REQ: OPS-908, CLU-010 (T52.5; ADR-1210) — `dns`, `search` and `refresh_secs` in `[dhcp.v6]`: a
+    /// replica that only listens refuses the table if one is set.
+    DhcpV6Answers,
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
     /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
     /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
@@ -174,7 +177,7 @@ pub enum Feature {
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 41] = [
+    pub const ALL: [Feature; 42] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -199,6 +202,7 @@ impl Feature {
         Self::DhcpBoot,
         Self::DhcpVendor,
         Self::DhcpV6,
+        Self::DhcpV6Answers,
         Self::Cloud,
         Self::Companions,
         Self::CustomRoles,
@@ -245,6 +249,7 @@ impl Feature {
             Self::DhcpBoot => "dhcp_boot",
             Self::DhcpVendor => "dhcp_vendor",
             Self::DhcpV6 => "dhcp_v6",
+            Self::DhcpV6Answers => "dhcp_v6_answers",
             Self::Cloud => "cloud",
             Self::Companions => "companions",
             Self::CustomRoles => "custom_roles",
@@ -294,6 +299,7 @@ impl Feature {
             Self::DhcpBoot => "DHCP boot options",
             Self::DhcpVendor => "DHCP vendor options",
             Self::DhcpV6 => "DHCPv6",
+            Self::DhcpV6Answers => "DHCPv6 answers",
             Self::Cloud => "WrenDNS Cloud",
             Self::Companions => "companion pages",
             Self::CustomRoles => "custom roles",
@@ -333,7 +339,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 41] = [
+const ANNOUNCED: [Feature; 42] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -358,6 +364,7 @@ const ANNOUNCED: [Feature; 41] = [
     Feature::DhcpBoot,
     Feature::DhcpVendor,
     Feature::DhcpV6,
+    Feature::DhcpV6Answers,
     Feature::Cloud,
     Feature::Companions,
     Feature::CustomRoles,
@@ -526,6 +533,7 @@ mod tests {
                 "dhcp_boot".to_owned(),
                 "dhcp_vendor".to_owned(),
                 "dhcp_v6".to_owned(),
+                "dhcp_v6_answers".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),

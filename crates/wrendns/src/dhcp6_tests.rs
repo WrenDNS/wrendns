@@ -9,7 +9,7 @@ use super::*;
 
 const SERVER: [u8; 6] = [0, 4, 9, 9, 9, 9];
 
-fn message(code: u8, options: &[(u16, &[u8])]) -> Vec<u8> {
+pub(crate) fn message(code: u8, options: &[(u16, &[u8])]) -> Vec<u8> {
     let mut b = vec![code, 1, 2, 3];
     for (c, v) in options {
         b.extend_from_slice(&c.to_be_bytes());
@@ -29,10 +29,24 @@ fn own() -> Own {
     crate::discovery::runtime::own_of(None, &Config::default())
 }
 
+fn alone() -> Arc<dyn Role> {
+    Arc::new(Alone)
+}
+
+/// The loopback without interfaces; the node listens for 10 minutes first.
+fn wire(addr: SocketAddr) -> Wire {
+    Wire {
+        addr,
+        interfaces: PathBuf::from("/nonexistent"),
+        loopback: true,
+        listen_min_ms: 600_000,
+    }
+}
+
 /// A socket on the loopback address: IPv6, or IPv4 on a host without IPv6, so the tests run
 /// everywhere (the node itself always listens on IPv6, `ops_908_the_node_listens_on_port_547`). In CI
 /// a missing IPv6 is a failure: the real path must be the one that is tested there.
-fn loopback() -> UdpSocket {
+pub(crate) fn loopback() -> UdpSocket {
     UdpSocket::bind("[::1]:0").unwrap_or_else(|e| {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -50,7 +64,11 @@ fn free_addr() -> SocketAddr {
 
 #[test]
 fn ops_908_the_node_listens_on_port_547() {
-    assert_eq!(listen_addr().to_string(), "[::]:547");
+    let w = Wire::lan();
+    assert_eq!(w.addr.to_string(), "[::]:547");
+    assert_eq!(w.interfaces, PathBuf::from("/proc/net/if_inet6"));
+    assert!(!w.is_loopback());
+    assert_eq!(w.listen_min_ms(), 600_000);
 }
 
 fn wait(rt: &Runtime, what: &str, done: impl Fn(&Snapshot) -> bool) {
@@ -65,7 +83,7 @@ fn wait(rt: &Runtime, what: &str, done: impl Fn(&Snapshot) -> bool) {
 fn ops_908_off_starts_nothing_and_opens_no_socket() {
     let rt = Runtime::default();
     let addr = free_addr();
-    rt.reconcile(1, &cfg(false), &own(), false, addr);
+    rt.reconcile(1, &cfg(false), &own(), false, alone(), &wire(addr));
     assert!(rt.slot.lock().unwrap().1.is_none());
     // The port is still free, and nothing shows in the status.
     drop(UdpSocket::bind(addr).unwrap());
@@ -76,7 +94,7 @@ fn ops_908_off_starts_nothing_and_opens_no_socket() {
 fn ops_908_listening_sends_nothing_and_records_another_server() {
     let rt = Runtime::default();
     let addr = free_addr();
-    rt.reconcile(1, &cfg(true), &own(), false, addr);
+    rt.reconcile(1, &cfg(true), &own(), false, alone(), &wire(addr));
     wait(&rt, "the listener", |s| s.listening_since.is_some());
     let client = loopback();
     client
@@ -98,7 +116,7 @@ fn ops_908_listening_sends_nothing_and_records_another_server() {
         "nothing is answered"
     );
 
-    let v6 = DhcpV6Config { enabled: true };
+    let v6 = cfg(true).dhcp.v6;
     let s = rt.status(&v6, 1).unwrap();
     assert_eq!(s.state, "listen_only");
     let heard: Vec<(&str, u64)> = s.messages.iter().map(|(k, n)| (k.as_str(), *n)).collect();
@@ -116,10 +134,10 @@ fn ops_908_listening_sends_nothing_and_records_another_server() {
     assert_eq!((s.servers_seen_count, s.servers_seen.len()), (1, 0));
 
     // Off again: the thread ends and the port is free.
-    rt.reconcile(2, &cfg(false), &own(), false, addr);
+    rt.reconcile(2, &cfg(false), &own(), false, alone(), &wire(addr));
     drop(UdpSocket::bind(addr).unwrap());
     // A reload that comes late does not start it again.
-    rt.reconcile(1, &cfg(true), &own(), false, addr);
+    rt.reconcile(1, &cfg(true), &own(), false, alone(), &wire(addr));
     assert!(rt.slot.lock().unwrap().1.is_none());
 }
 
@@ -128,9 +146,9 @@ fn ops_908_a_failed_bind_is_reported_and_stops_cleanly() {
     let rt = Runtime::default();
     let holder = loopback();
     let addr = holder.local_addr().unwrap();
-    rt.reconcile(1, &cfg(true), &own(), false, addr);
+    rt.reconcile(1, &cfg(true), &own(), false, alone(), &wire(addr));
     wait(&rt, "the bind error", |s| s.bind_error.is_some());
-    let s = rt.status(&DhcpV6Config { enabled: true }, 0).unwrap();
+    let s = rt.status(&cfg(true).dhcp.v6, 0).unwrap();
     assert_eq!(s.state, "bind_failed");
     rt.stop();
     assert!(!rt.snap.load().running);
@@ -155,19 +173,6 @@ fn ops_908_the_router_flag_is_never_guessed() {
 }
 
 #[test]
-fn ops_908_only_lan_links_are_joined() {
-    let table = "\
-00000000000000000000000000000001 01 80 10 80       lo
-fe800000000000000000000000000001 02 40 20 80     eth0
-20010db8000000000000000000000001 02 40 00 00     eth0
-fe800000000000000000000000000002 0a 40 20 80  docker0
-20010db8000000000000000000000002 03 40 00 00     eth1
-not a line
-";
-    assert_eq!(lan_links(table), vec![(2, "eth0".to_owned())]);
-}
-
-#[test]
 fn ops_908_the_list_of_servers_is_bounded_and_forgets() {
     let mut s = Snapshot::default();
     for i in 0..40u8 {
@@ -177,4 +182,205 @@ fn ops_908_the_list_of_servers_is_bounded_and_forgets() {
     assert!(!s.servers.contains_key(&vec![0, 4, 0]));
     s.forget_old(BootMs::new(SERVER_KEEP_MS + 20));
     assert!(s.servers.values().all(|t| t.get() > 20));
+}
+
+/// A node whose loopback has a unique-local address, switched on, that need not listen first.
+struct Node {
+    rt: Runtime,
+    dir: tempfile::TempDir,
+    cfg: Config,
+    wire: Wire,
+    role: Arc<Switch>,
+    generation: u64,
+}
+
+/// The active node or not, as the test says.
+#[derive(Default)]
+struct Switch(AtomicBool);
+
+impl Role for Switch {
+    fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+    fn refusal(&self) -> Option<String> {
+        None
+    }
+    fn identifiers(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+}
+
+const QUESTION: [(u16, &[u8]); 2] = [(1, &[0, 3, 1]), (6, &[0, 23, 0, 24])];
+
+impl Node {
+    fn new(listen_min_ms: i64) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let table = dir.path().join("if_inet6");
+        std::fs::write(
+            &table,
+            "fe800000000000000000000000000001 01 40 20 80 lan0\n\
+             fd000000000000000000000000000053 01 40 00 80 lan0\n",
+        )
+        .unwrap();
+        let mut cfg = cfg(true);
+        cfg.node.data_dir = wrendns_config::SafeString::new(dir.path().to_str().unwrap()).unwrap();
+        cfg.node.dhcp_v6_serve = true;
+        cfg.dhcp.v6.dns = vec!["fd00::53".parse().unwrap()];
+        cfg.dhcp.v6.search = vec!["home.arpa".into()];
+        let role = Arc::new(Switch::default());
+        role.0.store(true, Ordering::Release);
+        Self {
+            rt: Runtime::default(),
+            dir,
+            cfg,
+            wire: Wire {
+                interfaces: table,
+                listen_min_ms,
+                ..wire(free_addr())
+            },
+            role,
+            generation: 0,
+        }
+    }
+
+    fn apply(&mut self) {
+        self.generation += 1;
+        let role = Arc::clone(&self.role) as Arc<dyn Role>;
+        self.rt
+            .reconcile(self.generation, &self.cfg, &own(), false, role, &self.wire);
+        wait(&self.rt, "the listener", |s| s.listening_since.is_some());
+    }
+
+    /// Sends `m` and returns the answer.
+    fn ask(&self, m: &[u8]) -> Option<Message6> {
+        let client = loopback();
+        client
+            .set_read_timeout(Some(Duration::from_millis(700)))
+            .unwrap();
+        client.send_to(m, self.wire.addr).unwrap();
+        let mut buf = [0; 1500];
+        let (n, from) = client.recv_from(&mut buf).ok()?;
+        assert_eq!(from, self.wire.addr);
+        Some(parse6(&buf[..n]).unwrap())
+    }
+
+    fn state(&self) -> (String, Option<String>) {
+        let s = self.rt.status(&self.cfg.dhcp.v6, 0).unwrap();
+        (s.state, s.held_back)
+    }
+}
+
+#[test]
+fn ops_908_a_node_that_was_switched_on_answers_with_settings_only() {
+    let mut n = Node::new(0);
+    n.apply();
+    wait(&n.rt, "the checks", |s| s.started);
+    let reply = n.ask(&message(11, &QUESTION)).expect("an answer");
+    assert_eq!(reply.msg_type.name(), "reply");
+    assert_eq!(reply.xid, [1, 2, 3]);
+    assert_eq!(reply.client_id.as_deref(), Some(&[0, 3, 1][..]));
+    assert!(!reply.has_ia);
+    // The identifier is the one kept in the data directory.
+    let kept = stored_id(n.dir.path(), false).unwrap();
+    assert_eq!(reply.server_id, kept);
+
+    // A device that wants an address gets silence, and it is counted.
+    let solicit = message(1, &[(1, &[0, 3, 1]), (3, &[0; 12])]);
+    assert!(n.ask(&solicit).is_none());
+    wait(&n.rt, "the counts", |s| {
+        s.answered == 1 && s.unanswered.get("not_information_request") == Some(&1)
+    });
+    assert_eq!(n.state(), ("answering".to_owned(), None));
+
+    // Its own identifier in a message is not another server.
+    let own = kept.unwrap();
+    assert!(n.ask(&message(11, &[(2, &own), (6, &[0, 23])])).is_some());
+    assert!(n.rt.snap.load().servers.is_empty());
+
+    // Switched off: silence at once, and it goes on listening.
+    n.cfg.node.dhcp_v6_serve = false;
+    n.apply();
+    wait(&n.rt, "the switch", |s| !s.started);
+    assert!(n.ask(&message(11, &QUESTION)).is_none());
+    assert_eq!(n.state().0, "listen_only");
+    n.rt.stop();
+}
+
+#[test]
+fn ops_908_every_start_listens_first_whatever_the_switch_says() {
+    let mut n = Node::new(600_000);
+    n.apply();
+    wait(&n.rt, "the checks", |s| s.held_back.is_some());
+    assert!(n.ask(&message(11, &QUESTION)).is_none());
+    let (state, why) = n.state();
+    assert_eq!(state, "listen_only");
+    assert!(why.unwrap().contains("10 minutes"));
+    n.rt.stop();
+}
+
+#[test]
+fn ops_908_another_server_holds_the_answers_back() {
+    let mut n = Node::new(0);
+    n.cfg.node.dhcp_v6_serve = false;
+    n.apply();
+    assert!(
+        n.ask(&message(3, &[(1, &[0, 3, 1]), (2, &SERVER)]))
+            .is_none()
+    );
+    wait(&n.rt, "the server", |s| s.servers.len() == 1);
+    n.cfg.node.dhcp_v6_serve = true;
+    n.apply();
+    wait(&n.rt, "the checks", |s| s.held_back.is_some());
+    assert!(n.ask(&message(11, &QUESTION)).is_none());
+    assert!(n.state().1.unwrap().contains("another DHCPv6 server"));
+    n.rt.stop();
+}
+
+#[test]
+fn ops_908_a_server_found_by_check_now_reaches_the_guard_and_the_thread() {
+    let mut n = Node::new(0);
+    n.cfg.node.dhcp_v6_serve = false;
+    n.apply();
+    assert_eq!(n.rt.guard(&n.cfg).servers_count, 0);
+    n.rt.lock_probed().push(SERVER.to_vec());
+    // At once, whether or not the thread took it over yet.
+    for _ in 0..50 {
+        assert_eq!(n.rt.guard(&n.cfg).servers_count, 1);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(n.rt.lock_probed().is_empty());
+    n.rt.stop();
+}
+
+#[test]
+fn clu_903_a_standby_is_silent_and_answers_after_the_failover() {
+    let mut n = Node::new(0);
+    n.role.0.store(false, Ordering::Release);
+    n.apply();
+    wait(&n.rt, "the checks", |s| s.started);
+    assert!(n.ask(&message(11, &QUESTION)).is_none());
+    assert_eq!(n.state().0, "standby");
+    n.role.0.store(true, Ordering::Release);
+    assert!(n.ask(&message(11, &QUESTION)).is_some());
+    n.role.0.store(false, Ordering::Release);
+    assert!(n.ask(&message(11, &QUESTION)).is_none());
+    n.rt.stop();
+}
+
+#[test]
+fn ops_908_a_reload_does_not_begin_the_listening_time_again() {
+    let mut n = Node::new(0);
+    n.apply();
+    let since = n.rt.snap.load().listening_since;
+    n.cfg.dhcp.v6.refresh_secs = 600;
+    n.apply();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(n.rt.snap.load().listening_since, since);
+    n.rt.stop();
+}
+
+#[test]
+fn ops_908_check_now_needs_a_listener() {
+    let press = crate::dhcp::probe::AdminPress::for_tests();
+    assert!(Runtime::default().check(press).is_err());
 }
