@@ -134,8 +134,8 @@ test('cld_923 a key revoked in the cloud is named', async () => {
     body.keys[0].revokedInCloud = true;
     await route.fulfill({ response: r, json: body });
   });
+  // The address keeps the open panel, so it is there again after the reload.
   await page.reload();
-  await page.getByRole('button', { name: `Keys of ${DEVICE}` }).click();
   const panel = page.getByTestId('device-keys');
   await expect(panel.getByTestId('device-key-cloud')).toHaveCount(1);
   await expect(panel.getByTestId('device-key-cloud')).toContainText('revoke it here too');
