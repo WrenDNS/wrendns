@@ -3530,6 +3530,20 @@ impl Backend for Federated {
     fn alerts_status(&self) -> wrendns_api::model::AlertsStatus {
         self.local.alerts_status()
     }
+    // REQ: DSC-926 (T31.15) — companion alerts are accepted on the primary only (421 on replica).
+    fn companion_alert_preflight(&self) -> Result<(), Problem> {
+        self.local.companion_alert_preflight()
+    }
+    fn submit_companion_alert(
+        &self,
+        caller: wrendns_api::companion_alerts_api::CompanionAlertCaller,
+        req: wrendns_api::model::CompanionAlertRequest,
+    ) -> Result<wrendns_api::model::CompanionAlertReply, Problem> {
+        self.local.submit_companion_alert(caller, req)
+    }
+    fn close_all_companion_alerts(&self) -> u32 {
+        self.local.close_all_companion_alerts()
+    }
     // REQ: DSC-906 (T31.2) — the CMDB runs on the node `[discovery]` designates only; any other node
     // answers 503 naming that node (and the status says where it runs).
     fn cmdb_status(&self) -> wrendns_api::cmdb_api::CmdbStatus {

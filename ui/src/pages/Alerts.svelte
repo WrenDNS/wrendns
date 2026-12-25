@@ -4,6 +4,7 @@
   import { api, type S } from '../lib/api';
   import { dateTime } from '../lib/format';
   import { poll } from '../lib/poll';
+  import { session } from '../lib/session.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
   import ConfigEditor, { type Field } from '../lib/components/ConfigEditor.svelte';
@@ -15,6 +16,8 @@
   let status = $state<S['AlertsStatus'] | null>(null);
   let destinations = $state<string[]>([]);
   let error = $state<unknown>(null);
+  let closingCompanion = $state(false);
+  const isAdmin = $derived(session.user?.role === 'admin');
 
   async function load() {
     try {
@@ -24,6 +27,17 @@
       error = null;
     } catch (e) {
       error = e;
+    }
+  }
+  async function closeCompanionAlerts() {
+    closingCompanion = true;
+    try {
+      await api.closeAllCompanionAlerts();
+      await load();
+    } catch (e) {
+      error = e;
+    } finally {
+      closingCompanion = false;
     }
   }
   $effect(() => poll(load, 15_000));
@@ -89,7 +103,15 @@
   <ErrorNote {error} />
 
   <section class="card" data-testid="alerts-now">
-    <h2>Now</h2>
+    <div class="row">
+      <h2>Now</h2>
+      {#if isAdmin && (status?.companionAlertsOpen ?? 0) > 0}
+        <!-- REQ: DSC-926 (T31.15) — admin action to clear all open CMDB companion alerts silently. -->
+        <button class="btn" data-testid="alerts-close-companion" disabled={closingCompanion} onclick={closeCompanionAlerts}>
+          Close companion alerts ({status?.companionAlertsOpen ?? 0})
+        </button>
+      {/if}
+    </div>
     {#if status && !status.evaluating}
       <p class="muted small">Rules are checked on the cluster's primary (or a node on its own); there's nothing to check here.</p>
     {:else if status && status.firing.length === 0}
@@ -135,6 +157,7 @@
     help="alerts" fields={destinationFields} rowAction={test} onchanged={load}
     summary={(d) => `${String(d.type ?? '')}: ${d.type === 'email' ? ((d.to as string[]) ?? []).join(', ') : String(d.url ?? '')}`} />
   <p class="small muted" data-testid="alert-conditions-help">Each rule watches one condition. <HelpButton id="alert-conditions" /> says what each one means and what its threshold is.</p>
+  <p class="small muted" data-testid="cmdb-companion-alerts-help">CMDB companion alerts use this node's destinations through a <code>cmdb_companion</code> rule. <HelpButton id="cmdb-companion-alerts" /> explains limits and privacy rules.</p>
   <ConfigEditor kind="alert_rule" path="alerts/rules" title="Rules" noun="rule" help="alerts" fields={ruleFields}
     summary={(d) => `${String(d.when ?? '')} → ${((d.to as string[]) ?? []).join(', ')}${d.enabled === false ? ' (off)' : ''}`} />
 </div>

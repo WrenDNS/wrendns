@@ -40,6 +40,9 @@ mod cmdb;
 #[cfg(test)]
 mod cmdb_credential_tests;
 mod cmdb_hint;
+mod companion_alerts;
+#[cfg(test)]
+mod companion_alerts_tests;
 mod companion_keys;
 #[cfg(test)]
 mod companion_origins_tests;
@@ -48,6 +51,7 @@ mod companions;
 #[cfg(test)]
 mod companions_tests;
 mod config_paths;
+mod cookie_secret;
 mod credential_rules;
 #[cfg(test)]
 mod credential_rules_tests;

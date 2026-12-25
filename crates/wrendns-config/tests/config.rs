@@ -2291,6 +2291,77 @@ fn obs_010_alert_conditions_match_ui() {
     );
 }
 
+/// REQ: DSC-926 (T31.15) — `when = "cmdb_companion"` is accepted with no threshold or
+/// `quiet_after_hours`, and rejects either field.
+#[test]
+fn dsc_926_cmdb_companion_rule_validation() {
+    let load = |toml: &str| {
+        wrendns_config::Loader::new()
+            .toml_str("t.toml", toml)
+            .env(Vec::<(String, String)>::new())
+            .load()
+    };
+    let ok = load(
+        r#"
+[[alerts.destination]]
+name = "hook"
+type = "webhook"
+url = "https://hooks.example.test/cmdb"
+
+[[alerts.rule]]
+name = "cmdb"
+when = "cmdb_companion"
+to = ["hook"]
+"#,
+    );
+    assert!(ok.is_ok(), "plain cmdb_companion rule failed: {ok:?}");
+
+    let with_threshold = load(
+        r#"
+[[alerts.destination]]
+name = "hook"
+type = "webhook"
+url = "https://hooks.example.test/cmdb"
+
+[[alerts.rule]]
+name = "cmdb"
+when = "cmdb_companion"
+threshold = 10
+to = ["hook"]
+"#,
+    );
+    assert!(
+        with_threshold.is_err(),
+        "cmdb_companion with threshold should fail"
+    );
+    let err = format!("{with_threshold:?}");
+    assert!(err.contains("threshold"), "expected threshold error: {err}");
+
+    let with_quiet = load(
+        r#"
+[[alerts.destination]]
+name = "hook"
+type = "webhook"
+url = "https://hooks.example.test/cmdb"
+
+[[alerts.rule]]
+name = "cmdb"
+when = "cmdb_companion"
+quiet_after_hours = 24
+to = ["hook"]
+"#,
+    );
+    assert!(
+        with_quiet.is_err(),
+        "cmdb_companion with quiet_after_hours should fail"
+    );
+    let err = format!("{with_quiet:?}");
+    assert!(
+        err.contains("quiet_after_hours"),
+        "expected quiet_after_hours error: {err}"
+    );
+}
+
 /// REQ: OBS-013 (T27.5, ADR-1007) — the anomaly settings, the per-client series' cap and the query
 /// log's upper bounds are checked by the server as the settings form shows them: a direct API
 /// write of 0 or a huge value is refused with the field's path.

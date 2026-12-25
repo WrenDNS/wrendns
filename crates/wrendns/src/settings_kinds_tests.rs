@@ -899,3 +899,42 @@ async fn clu_010_t46_1_network_alert_rules_upgrade_gate() {
     let _ = old.stop.send(true);
     crate::upgrade_gate::forget_held();
 }
+
+/// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — a cluster member without `cmdb_companion`
+/// blocks saving a `cmdb_companion` alert rule while allowing unrelated alert rules.
+#[tokio::test]
+async fn clu_010_t31_15_cmdb_companion_upgrade_gate() {
+    use wrendns_cluster::gate::Feature;
+    let _g = crate::secrets_api_tests::GATE.lock().await;
+    crate::upgrade_gate::forget_held();
+
+    let without: Vec<String> = Feature::ALL
+        .iter()
+        .filter(|f| **f != Feature::CmdbCompanion)
+        .map(|f| f.name().to_owned())
+        .collect();
+    let old = crate::secrets_api_tests::pair_features("1.7.0", "1.6.0", Some(without)).await;
+    let h = harness_in("", Some(Arc::clone(&old.primary)));
+
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/alerts/rules/up",
+            Some(&json!({ "when": "upstream_down", "to": ["hook"] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (s, _, v) = h
+        .call(
+            "PUT",
+            "/api/v1/alerts/rules/cmdb",
+            Some(&json!({ "when": "cmdb_companion", "to": ["hook"] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["code"], "upgrade_required", "{v}");
+
+    let _ = old.stop.send(true);
+    crate::upgrade_gate::forget_held();
+}
