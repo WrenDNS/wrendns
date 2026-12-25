@@ -57,7 +57,7 @@ const TENANT_HEX: &str = "101112131415161718191a1b1c1d1e1f";
 const SLUG: &str = "example";
 const SUFFIX: &str = "wrendns.net";
 
-fn fast_timeouts() -> Timeouts {
+pub(super) fn fast_timeouts() -> Timeouts {
     let mut t = Timeouts::production();
     t.control_stream = Duration::from_secs(3);
     t.hello = Duration::from_secs(3);
@@ -69,7 +69,7 @@ fn fast_timeouts() -> Timeouts {
     t
 }
 
-async fn wait_until(what: &str, timeout: Duration, mut pred: impl FnMut() -> bool) {
+pub(super) async fn wait_until(what: &str, timeout: Duration, mut pred: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + timeout;
     while tokio::time::Instant::now() < deadline {
         if pred() {
@@ -91,19 +91,19 @@ async fn wait_listening(addr: std::net::SocketAddr) {
     panic!("listener at {addr} never came up");
 }
 
-struct NodeHarness {
-    dir: tempfile::TempDir,
-    cluster: Arc<Cluster>,
-    src: Arc<Sources>,
-    stop: watch::Sender<bool>,
+pub(super) struct NodeHarness {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) cluster: Arc<Cluster>,
+    pub(super) src: Arc<Sources>,
+    pub(super) stop: watch::Sender<bool>,
 }
 
 impl NodeHarness {
-    fn id(&self) -> String {
+    pub(super) fn id(&self) -> String {
         self.cluster.identity.meta.node_id.clone()
     }
 
-    fn identity(&self) -> Identity {
+    pub(super) fn identity(&self) -> Identity {
         Identity::open(
             self.dir.path(),
             NodeKind {
@@ -129,7 +129,7 @@ fn make_sources(dir: &std::path::Path, site_name: &str, cluster: Arc<Cluster>) -
     src
 }
 
-async fn start_primary(site: &str) -> (NodeHarness, String) {
+pub(super) async fn start_primary(site: &str) -> (NodeHarness, String) {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -153,7 +153,7 @@ async fn start_primary(site: &str) -> (NodeHarness, String) {
     )
 }
 
-async fn join_member(
+pub(super) async fn join_member(
     primary: &NodeHarness,
     primary_url: &str,
     site: &str,
@@ -288,7 +288,7 @@ async fn accept_full_tunnel(
 
 /// Reads frames on `ctrl`, automatically acknowledging any `Heartbeat` frames while waiting for
 /// the first frame matching `pick`.
-async fn recv_matching<T>(
+pub(super) async fn recv_matching<T>(
     ctrl: &mut Control,
     now: u64,
     lease_status: &str,
@@ -658,6 +658,8 @@ async fn cld_902_three_node_cluster_key_query_countersign_enrolment_names_remova
         names_seq: 0,
         names_result: None,
         unlink: None,
+        key_statements: Vec::new(),
+        cluster_key: None,
     };
     let meta = CommitMeta {
         actor: Actor::system("test"),

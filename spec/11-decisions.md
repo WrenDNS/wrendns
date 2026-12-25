@@ -8295,6 +8295,9 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 3. **A rotation** is proved by a statement that both keys sign, made in the phase in which the primary holds both. Statements are chained by the old key's hash, so no counter can go backwards after a restore.
 4. **Linking again starts a new chain,** and no chain leads back to a replaced key. A replaced key that comes without a chain, as after a restore, waits for a tenant admin, who is told when it was replaced.
 5. **No chain, no move:** a lost key, or a restore from before a rotation, needs the tenant admin's confirmation again.
+6. **A new key is told once it signs** (added 2026-12-25 with T36.16a). The statement is made and kept as soon as the primary holds both keys, so a member promoted during the rotation has it. It goes out after the switch, because a pin that moved earlier would refuse a view that the old key signs.
+7. **The key is sent also while sync is off** (added 2026-12-25 with T36.16a). It is a public key; the linking request already carries it, and with the pin in place, turning sync on needs no further confirmation in the portal. "Nothing leaves the node while sync is off" (T36.16b) is about the view, the lists, the events and the DoH key IDs. The page must not say that nothing at all is sent while sync is off: it names the public key in one short sentence.
+8. **A statement that cannot be written never holds a rotation** (added 2026-12-25 with T36.16a). The primary logs it, tries again while it holds both keys, and after that a tenant admin confirms the key as a first one.
 
 **Consequences.** Linking stays one step for a new cluster. An already linked cluster needs one confirmation before sync works. Rejected: signing the new key with the primary's cloud key (a stolen cloud key would then decide the policy), and pinning on first use without a confirmation.
 

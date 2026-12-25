@@ -24,6 +24,8 @@ fuzz_target!(|data: &[u8]| {
         domain: p.hostname.clone(),
         search: p.hostname.iter().cycle().take(n % 70).cloned().collect(),
         lease_secs: u32::try_from(n).unwrap_or(0).wrapping_mul(1_000_003),
+        t1_secs: u32::try_from(n).unwrap_or(0),
+        t2_secs: u32::MAX,
     };
     for t in [MessageType::Offer, MessageType::Ack, MessageType::Nak] {
         let reply = Reply {

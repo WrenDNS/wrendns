@@ -28270,6 +28270,13 @@
             },
             "description": "Cluster full members included in the link request and any fingerprints they reported."
           },
+          "signingKeyFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Grouped 8x8 SHA-256 fingerprint of the cluster signing key that the request carries\n(`spec/14` §4.6), when this node could read it."
+          },
           "userCode": {
             "type": "string",
             "description": "Verbatim RFC 8628 user code to enter in the portal confirmation page."
@@ -28896,6 +28903,20 @@
             "format": "int64",
             "description": "Latest heartbeat round-trip time in milliseconds (`spec/14` §5, §13).",
             "minimum": 0
+          },
+          "signingKeyFingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 fingerprint of the cluster signing key's SPKI, the key that signs what the cloud\ntakes from this cluster (`spec/14` §4.6), as eight groups of eight hex chars. Compare it\nwith the one that the portal shows before confirming it there."
+          },
+          "signingKeyState": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the cloud last said about that key: `pinned`, `pending` (a tenant admin has to confirm\nit in the portal), `refused`, `unsupported` (this cloud does not take it yet) or `unknown`\n(no answer yet)."
           },
           "slug": {
             "type": [
