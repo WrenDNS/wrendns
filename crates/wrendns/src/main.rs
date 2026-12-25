@@ -10,6 +10,7 @@ mod anchors;
 mod annotations;
 mod anomaly;
 mod api_backend;
+mod api_pins;
 mod api_tls;
 mod api_url;
 mod archive;
