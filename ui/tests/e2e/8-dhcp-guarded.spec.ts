@@ -293,7 +293,7 @@ test.describe('ops_905 DHCP guarded controls', () => {
       await card.getByTestId('guarded-apply').click();
       await expect(card.getByTestId('dhcp-v6-state')).toHaveText('answering');
       await expect(card.getByTestId('dhcp-v6-answered')).toContainText('3 device questions answered');
-      await expect(card.getByRole('button', { name: 'Switch DHCPv6 answers off' })).toBeVisible();
+      await expect(card.getByTestId('guarded-result')).toContainText('DHCPv6 answers on');
       expect(checks).toBe(1);
     } finally {
       await page.context().close();

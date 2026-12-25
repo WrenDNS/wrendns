@@ -8431,7 +8431,7 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 6. **At most 200 answers in a second,** and only to a link-local address that multicast its question, so nothing leaves the network and a flood is not amplified.
 7. **Its own version gate, `dhcp_v6_answers`,** because a member that only listens refuses the new settings.
 
-**Consequences.** One more gate and one more alert (`DHCPv6AnswersHeldBack`). A server that was removed stays in the list until the node restarts or 24 hours pass, as for DHCPv4.
+**Consequences.** One more gate and one more alert (`DHCPv6AnswersHeldBack`). A server that was removed stays in the list until the node restarts or 24 hours pass, as for DHCPv4. With manual failover, an old primary that is cut off and the newly promoted one can both answer until they meet again: each gives working DNS servers and no address, so nothing is held twice.
 
 ## ADR-1200 — The web UI's size budget is 600 KiB gzipped (Accepted 2026-12-25, owner decision; API-005; amends ADR-1151)
 
