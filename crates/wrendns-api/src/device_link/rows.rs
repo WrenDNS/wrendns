@@ -6,11 +6,12 @@
 //! label, the time and the reason, and none of its hashes or claimed values: a new primary inherits
 //! it, so nothing makes the link valid again without a person's act.
 //!
-//! **Versions.** Every write moves the stamp `(epoch, seq)`. A new primary (or one restored from a
-//! backup) starts a new line of stamps above every one it has heard of, and records the gap: the
-//! stamps between the one it had and its first own one are writes it never saw ([`Gap`]). A node
-//! that holds a row from inside a gap knows that the row was lost, and says so instead of dropping
-//! it ([`Rows::lost_to`]).
+//! **Versions.** Every write moves the stamp `(epoch, seq)`, which orders the versions. A stamp alone
+//! doesn't name a write: a primary restored from a backup can give out one that it gave out before.
+//! So each run of a primary writes under a [`Line`] of its own, and the document keeps the lines and
+//! where each began. A write is part of the document's history when its line is, and when it came
+//! before the next line began ([`Rows::has_seen`]). A node that holds a row from outside that
+//! history knows that the row was lost, and says so instead of dropping it ([`Rows::lost_to`]).
 
 use std::collections::BTreeMap;
 
@@ -20,12 +21,12 @@ use serde::{Deserialize, Serialize};
 pub const MAX_BYTES: usize = 900 * 1024;
 /// The hours a name-hidden read can cover: seven days, and the hour it begins in.
 pub const KEY_HOURS: u64 = 7 * 24 + 1;
-/// Gaps kept (one for each change of primary).
-const MAX_GAPS: usize = 64;
+/// Lines kept (one for each run of a primary that wrote something).
+const MAX_LINES: usize = 256;
 /// Rows kept of links that ended; the oldest go first.
 pub const MAX_ENDED: usize = 512;
-/// Lost writes kept until an administrator decides.
-pub const MAX_LOST: usize = 64;
+/// Lost writes kept until an administrator decides; ends of links go before new links.
+pub const MAX_LOST: usize = 256;
 
 /// When a row was last written: the primary's epoch, and a number that only grows.
 #[derive(
@@ -33,11 +34,11 @@ pub const MAX_LOST: usize = 64;
 )]
 pub struct Stamp(pub u64, pub u64);
 
-/// Writes a primary never saw: those after `after` and before `from`, its own first one.
+/// One run of a primary, by a random number, and the version it began from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Gap {
+pub struct Line {
+    pub id: u64,
     pub after: Stamp,
-    pub from: Stamp,
 }
 
 /// Where a link is in its life (ADR-1123 point 3).
@@ -104,9 +105,11 @@ pub struct Link {
     pub install_conflict: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
-    /// The stamp of the last write to this row.
+    /// The stamp of the last write to this row, and the line it was made under.
     #[serde(default)]
     pub changed: Stamp,
+    #[serde(default)]
+    pub line: u64,
 }
 
 /// What a link's token is checked against.
@@ -189,12 +192,26 @@ pub struct Lost {
     pub row: Link,
 }
 
+/// Adds `new` to `kept`, once each, at most [`MAX_LOST`]: the end of a link is kept before a new link,
+/// because without it a link that someone ended goes on working. What finds no room is logged.
+pub fn add_lost(kept: &mut Vec<Lost>, new: Vec<Lost>) {
+    for l in new {
+        if !kept.iter().any(|k| k.link == l.link && k.kind == l.kind) {
+            kept.push(l);
+        }
+    }
+    kept.sort_by_key(|l| l.kind != LostKind::Ended);
+    for l in kept.drain(MAX_LOST.min(kept.len())..) {
+        tracing::error!(link = %l.link, device = %l.row.device, kind = ?l.kind, "too many changes to device links wait under Conflicts, so this one is not kept: check the links of the device");
+    }
+}
+
 /// Every device link of the cluster.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rows {
     pub stamp: Stamp,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gaps: Vec<Gap>,
+    pub lines: Vec<Line>,
     /// The key of each hour's name-hidden rows, by hour (Unix time / 3600), in hexadecimal.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hour_keys: BTreeMap<u64, String>,
@@ -231,28 +248,35 @@ impl Rows {
             .then_some(ManagedReason::OtherLinkManaged)
     }
 
-    /// Starts this primary's own line of stamps in `epoch`, above `seen`, the highest stamp of any
-    /// member, and records what it may have missed.
-    pub fn take_over(&mut self, epoch: u64, seen: Stamp) {
-        let after = self.stamp;
-        let top = after.max(seen);
-        self.stamp = Stamp(epoch.max(top.0), top.1.saturating_add(1));
-        self.gaps.push(Gap {
-            after,
-            from: self.stamp,
-        });
-        let over = self.gaps.len().saturating_sub(MAX_GAPS);
-        self.gaps.drain(..over);
+    /// Moves above `seen`, the highest version of any member, so that every member takes the next write.
+    pub fn raise_above(&mut self, seen: Stamp) {
+        self.stamp = self.stamp.max(seen);
+    }
+
+    /// Begins the line `id` after the version `after`.
+    pub fn begin_line(&mut self, id: u64, after: Stamp) {
+        self.lines.push(Line { id, after });
+        let over = self.lines.len().saturating_sub(MAX_LINES);
+        self.lines.drain(..over);
+    }
+
+    /// Whether the write `at`, made under `line`, is part of this document's history.
+    #[must_use]
+    pub fn has_seen(&self, at: Stamp, line: u64) -> bool {
+        match self.lines.iter().position(|l| l.id == line) {
+            Some(i) => at <= self.lines.get(i + 1).map_or(self.stamp, |next| next.after),
+            // Older than the oldest line that is still kept: long settled.
+            None => self.lines.first().is_some_and(|l| at <= l.after),
+        }
     }
 
     /// The writes of `old` that the author of these rows never saw: a computer linked, or a link
     /// ended. A row that differs for another reason was changed later, on purpose.
     #[must_use]
     pub fn lost_to(&self, old: &Self) -> Vec<Lost> {
-        let missed = |s: Stamp| self.gaps.iter().any(|g| g.after < s && s < g.from);
         old.links
             .iter()
-            .filter(|(_, l)| missed(l.changed))
+            .filter(|(_, l)| !self.has_seen(l.changed, l.line))
             .filter_map(|(id, l)| {
                 let here = self.links.get(id);
                 let kind = if l.state == LinkState::Ended {
@@ -275,19 +299,9 @@ impl Rows {
             .collect()
     }
 
-    /// Keeps `lost` for an administrator, once each. Returns whether anything was new.
-    pub fn keep_lost(&mut self, lost: Vec<Lost>) -> bool {
-        let before = self.lost.len();
-        for l in lost {
-            let known = self
-                .lost
-                .iter()
-                .any(|k| k.link == l.link && k.kind == l.kind);
-            if !known && self.lost.len() < MAX_LOST {
-                self.lost.push(l);
-            }
-        }
-        self.lost.len() != before
+    /// Keeps `lost` for an administrator, once each.
+    pub fn keep_lost(&mut self, lost: Vec<Lost>) {
+        add_lost(&mut self.lost, lost);
     }
 
     /// Whether [`Self::rotate_keys`] would change anything in the hour of `now`.
