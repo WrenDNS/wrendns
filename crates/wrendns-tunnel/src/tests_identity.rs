@@ -460,7 +460,7 @@ fn cld_902_up_queue_cap_rate_limit_and_node_names_supersede() {
     let batch1 = q2.take_due(t0, resend);
     assert_eq!(batch1.len(), MAX_UP_PER_MINUTE);
     // Even on a brand-new full tunnel 1 s later, rate limit still blocks sends until 60 s pass.
-    q2.on_new_full_tunnel(false);
+    q2.on_new_full_tunnel(&[]);
     assert!(q2.take_due(t0 + Duration::from_secs(1), resend).is_empty());
     let next_at = q2
         .next_due(t0 + Duration::from_secs(1), resend)
@@ -736,10 +736,72 @@ fn cld_921_a_queued_cluster_key_waits_for_a_broker_that_knows_it() {
     q.push(key(1)).unwrap();
     q.push(key(2)).unwrap();
     assert_eq!(q.take_due(now, resend), [key(2)]);
-    q.on_new_full_tunnel(true);
+    q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
     assert_eq!(q.take_due(now, resend), [key(2)]);
-    q.on_new_full_tunnel(false);
+    q.on_new_full_tunnel(&[]);
     assert_eq!(q.len(), 0);
     let empty = frame(Body::ClusterKey(crate::cloud::ClusterKey::default()));
     assert!(q.push(empty).is_err());
+}
+
+// REQ: CLD-923 (§7.2, ADR-1176 p16) — the frames of the view and the device keys: 60 in 60 s, apart from
+// T36.5's 20; a revocation first, and into a full queue too; a newer set replaces one that waits;
+// each group only to a broker that lists it.
+#[test]
+fn cld_923_device_key_frames_have_a_limit_of_their_own_and_a_revocation_goes_first() {
+    let set = |id: u8, seq: u64| {
+        frame(Body::DeviceKeyRegistered(
+            crate::cloud::DeviceKeyRegistered {
+                request_id: vec![id; 16],
+                generation: 1,
+                seq,
+                replace_all: true,
+                entries: vec![],
+            },
+        ))
+    };
+    let revoked = |id: u8, seq: u64| {
+        frame(Body::DeviceKeyRevoked(crate::cloud::DeviceKeyRevoked {
+            request_id: vec![id; 16],
+            generation: 1,
+            seq,
+            key_ids: vec![vec![7; 16]],
+        }))
+    };
+    let resend = Duration::from_secs(300);
+    let t0 = Instant::now();
+    let mut q = UpQueue::default();
+    for i in 1..=64u8 {
+        q.push(sample_member_removed(i, i)).unwrap();
+    }
+    assert!(matches!(q.push(set(101, 1)), Err(QueueError::Full)));
+    q.push(revoked(102, 1)).unwrap();
+    q.ack(&req_id(64));
+    q.ack(&req_id(63));
+    q.push(set(103, 2)).unwrap();
+    q.push(set(104, 3)).unwrap();
+    // The 20 of T36.5 are full, and the two others go out all the same, the revocation first.
+    let out = q.take_due(t0, resend);
+    assert_eq!(out.len(), MAX_UP_PER_MINUTE + 2);
+    assert_eq!(out[0], revoked(102, 1));
+    assert!(out.contains(&set(104, 3)) && !out.contains(&set(103, 2)));
+
+    // 60 in 60 s, and then none until the window moves on.
+    let mut q = UpQueue::default();
+    for n in 0..70u64 {
+        q.push(set(1, n + 1)).unwrap();
+        let sent = q.take_due(t0, resend).len();
+        assert_eq!(sent, usize::from(n < 60), "frame {n}");
+    }
+    assert_eq!(q.next_due(t0, resend), Some(t0 + RATE_WINDOW));
+    q.push(revoked(2, 99)).unwrap();
+    assert!(
+        q.take_due(t0, resend).is_empty(),
+        "it waits, and is not dropped"
+    );
+    let later = q.take_due(t0 + RATE_WINDOW, resend);
+    assert_eq!(later, [revoked(2, 99), set(1, 70)]);
+
+    q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
+    assert_eq!(q.len(), 0, "this broker does not list the group");
 }
