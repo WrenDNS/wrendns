@@ -459,6 +459,57 @@ async fn dsc_917_only_configured_names_are_published() {
     }
 }
 
+/// What an admin could not have meant for certain is refused when it is saved: a record of one node only,
+/// a device without a MAC address, and one with several until the admin names one.
+#[tokio::test]
+async fn dsc_917_an_unclear_source_is_refused() {
+    let p = "fake-pn-unclear";
+    let r = Rig::new(p, "").await;
+    let device = json!({"provider": p, "device": "nas"});
+    let refused = async |body: &Value, says: &str| {
+        let (s, _, v) = r.h.call("PUT", URI, Some(body)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {v}");
+        assert!(v.to_string().contains(says), "{says}: {v}");
+    };
+    r.put(
+        "/api/v1/records/nas.lan",
+        &json!({"records": [{"type": "AAAA", "value": ONE, "nodeOnly": true}]}),
+    )
+    .await;
+    refused(
+        &json!({"provider": p, "record": "nas.lan"}),
+        "kept on one node",
+    )
+    .await;
+    r.put("/api/v1/clients/nas", &json!({"match": ["192.0.2.5"]}))
+        .await;
+    refused(&device, "not recognised by a MAC").await;
+    r.put("/api/v1/clients/nas", &json!({"match": [MAC, MAC2]}))
+        .await;
+    refused(&device, "several MAC addresses").await;
+    let mut named = device.clone();
+    named["mac"] = json!(MAC);
+    r.put(URI, &named).await;
+}
+
+/// While no router says which network a private location's VLAN is, a device may be in it: nothing is
+/// published.
+#[tokio::test]
+async fn dsc_917_an_unknown_private_network_publishes_nothing() {
+    let text = toml("fake-pn-vlan", DEVICE).replace(
+        "networks = [\"198.51.100.0/24\"]",
+        "networks = [\"vlan:30\"]",
+    );
+    assert!(text.contains("vlan:30"));
+    let r = Rig::on("fake-pn-vlan", harness(&text)).await;
+    r.at(0).await;
+    r.at(5000).await;
+    let s = r.status().await;
+    assert_eq!(s["state"], "no_read", "{s}");
+    assert!(s["reason"].as_str().unwrap().contains("VLAN 30"), "{s}");
+    assert_eq!(r.fake.calls().len(), 0);
+}
+
 /// AC 1: what is refused when it is saved, with the reason; and a dry run of a good one stores nothing.
 #[tokio::test]
 async fn dsc_917_a_save_is_refused_with_the_reason() {
@@ -520,10 +571,10 @@ async fn dsc_917_a_save_is_refused_with_the_reason() {
 /// see an address that was not published.
 #[tokio::test]
 async fn dsc_917_writes_are_admin_only_never_an_agents_and_audited() {
-    let p = "fake-pn-authz";
-    let r = Rig::new(p, "").await;
+    let provider = "fake-pn-authz";
+    let r = Rig::new(provider, "").await;
     let h = &r.h;
-    let body = json!({"provider": p, "device": "nas"});
+    let body = json!({"provider": provider, "device": "nas"});
     r.put(URI, &body).await;
     assert!(
         h.audit_text().contains("public_name."),

@@ -299,7 +299,7 @@ fn parse_name(
                 )));
             }
         };
-        d.mac = Some(wrendns_config::SafeString::new(mac).map_err(|e| wrong(e.to_string()))?);
+        d.mac = Some(wrendns_config::SafeString::new(mac).map_err(wrong)?);
     } else if let Some(record) = &d.record {
         for v6 in [false, true] {
             if !(if v6 { d.ipv6 } else { d.ipv4 }) {
