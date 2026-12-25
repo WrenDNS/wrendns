@@ -8623,6 +8623,11 @@ REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 5. **Differences in defaults are said, not copied:** `prefetch` and `serve-expired` are off in Unbound when they are not set; the import leaves WrenDNS's own default on and notes it.
 6. **Names that can't stand in a rule or a route are left out,** with a note, so a value can't become configuration.
 
+**Amended 2026-12-25,** after T40.7 and T40.8 landed:
+7. `answer-cookie`, `edns-tcp-keepalive` and `pad-responses` or `pad-queries` become `[edns]`, and an `auth-zone` for the root that Unbound's own lookups use becomes `local_root`. The sources the file names for the root zone are not taken over: the copy comes from the root servers, verified (ADR-1201).
+8. **A secret in the file is never repeated:** the value of an option named for a secret or a password is in no note, and so not in the preview or the written file.
+9. **An import waits for older members** as the same settings do when they are set one by one: nothing is stored while a member does not know `edns_options` or `local_root` and the import uses it.
+
 **Special names (DNS-910).** Compared with RFC 6761, RFC 6303, RFC 7686 and RFC 8375, WrenDNS does not answer these itself: `onion`, `test`, `home.arpa` (unless it is the device domain or a zone), the reverse names of the three documentation networks, of `255.255.255.255`, of `::` and of `2001:db8::/32`. They are recorded in `docs/running.md` with a rule to add. **Open for the owner:** whether they are answered NXDOMAIN by default, unless local data or a route covers them. It is a new default on the query path. Recommended: yes for `onion` (a leak to every upstream) and for the reverse names; `test` and `home.arpa` only after a release note, since networks use them.
 
 **Alternatives rejected.** Reading includes from the node's disk (a hostile file could name any path). A second worker and plan store. Applying `access-control`.

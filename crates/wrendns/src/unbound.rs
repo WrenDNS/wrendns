@@ -84,6 +84,9 @@ const NOT_NEEDED: &[&str] = &[
     "prefetch-key",
     "module-config",
     "unwanted-reply-threshold",
+    // The node and the cluster make their own (ADR-1204).
+    "cookie-secret",
+    "cookie-secret-file",
 ];
 
 /// One `option: value value` of a clause, where it was read.
@@ -351,6 +354,8 @@ struct Out {
     notes: Vec<String>,
     names: HashSet<String>,
     nta: Vec<String>,
+    /// No forwarder answers for the root: our own resolver is the default upstream.
+    resolves: bool,
     /// How many options were understood.
     mapped: usize,
     handled: HashSet<&'static str>,
@@ -439,11 +444,13 @@ pub(crate) fn convert(
         notes: r.notes,
         names: HashSet::new(),
         nta: Vec::new(),
+        resolves: false,
         mapped: 0,
         handled: HashSet::new(),
     };
     o.upstreams(&server, &others);
     o.local(&server);
+    o.edns(&server);
     o.dnssec(&server);
     o.cache(&server);
     o.access(&server);
@@ -460,12 +467,14 @@ impl Out {
     }
 
     fn note(&mut self, o: &Opt, why: &str) {
-        self.notes.push(format!(
-            "{}: {} {}: {why}",
-            o.at,
-            o.key,
+        // REQ: API-903 — the notes are in the preview and in the written file: no secret in them.
+        let value = if o.key.contains("secret") || o.key.contains("password") {
+            "(not shown)".to_owned()
+        } else {
             short(&o.values.join(" "))
-        ));
+        };
+        self.notes
+            .push(format!("{}: {} {value}: {why}", o.at, o.key));
     }
 
     /// The options of our own resolver, from the `server:` clause.
@@ -511,10 +520,17 @@ impl Out {
         for c in others.iter().filter(|c| c.name == "stub-zone") {
             self.stub(c, &options);
         }
+        self.resolves = !default;
         if !default {
             // No forwarder for the root: Unbound resolves from the root servers itself.
             self.upstreams
                 .push_str("\n[[upstream]]\nname = \"unbound-recursive\"\nurl = \"recursive://\"\n");
+            let options = options
+                + if root_copy(others) {
+                    "local_root = true\n"
+                } else {
+                    ""
+                };
             if !options.is_empty() {
                 let _ = write!(self.upstreams, "[upstream.recursive]\n{options}");
             }
@@ -799,6 +815,37 @@ impl Out {
         }
     }
 
+    /// REQ: DNS-908 — cookies, padding and keepalive in answers. Unbound has a switch for the
+    /// padding of answers and one for that of queries; here one does both.
+    fn edns(&mut self, server: &Clause) {
+        let mut s = String::new();
+        for (key, field) in [
+            ("answer-cookie", "cookies"),
+            ("edns-tcp-keepalive", "keepalive"),
+        ] {
+            self.take(server, key);
+            if server.yes(key) {
+                let _ = writeln!(s, "{field} = true");
+            }
+        }
+        let pads = ["pad-responses", "pad-queries"];
+        for key in pads {
+            self.take(server, key);
+        }
+        if pads.iter().any(|k| server.yes(k)) {
+            s.push_str("padding = true\n");
+            for key in pads.into_iter().filter(|k| server.last(k) == Some("no")) {
+                if let Some(o) = server.all(key).last() {
+                    self.note(
+                        o,
+                        "one switch pads answers and queries here, and the other is on",
+                    );
+                }
+            }
+        }
+        self.section("edns", &s);
+    }
+
     fn dnssec(&mut self, server: &Clause) {
         for k in [
             "domain-insecure",
@@ -1055,6 +1102,10 @@ impl Out {
                 "log-queries" | "log-replies" => "see the query log",
                 "outgoing-interface" => "set `source` on the upstream",
                 "edns-buffer-size" => "see `[dns] edns_payload`",
+                "edns-tcp-keepalive-timeout" => "an idle connection stays open for 10 seconds here",
+                "pad-responses-block-size" | "pad-queries-block-size" => {
+                    "the block sizes are those of RFC 8467 here, 468 and 128 bytes"
+                }
                 _ => "no equivalent",
             };
             self.note(o, why);
@@ -1066,6 +1117,15 @@ impl Out {
         }
         for c in others {
             if matches!(c.name.as_str(), "forward-zone" | "stub-zone") {
+                continue;
+            }
+            // REQ: DNS-909 — the local copy of the root zone, for our own resolver only.
+            if is_root_copy(c) {
+                self.notes.push(if self.resolves {
+                    "auth-zone .: a verified copy of the root zone (`local_root`), fetched from the root servers that offer it, not from the sources named here; without a good copy the root servers are asked, and clients are not served the zone".into()
+                } else {
+                    "auth-zone .: not imported; every query goes to the forwarders, which ask the root themselves".into()
+                });
                 continue;
             }
             let why = match c.name.as_str() {
@@ -1126,6 +1186,18 @@ impl Out {
             samples: Vec::new(),
         }
     }
+}
+
+/// Whether `c` is an `auth-zone` for the root that Unbound's own lookups use (`for-upstream`, on
+/// unless it is turned off).
+fn is_root_copy(c: &Clause) -> bool {
+    c.name == "auth-zone"
+        && c.last("name").is_some_and(|n| domain(n).is_empty())
+        && c.last("for-upstream") != Some("no")
+}
+
+fn root_copy(others: &[Clause]) -> bool {
+    others.iter().any(is_root_copy)
 }
 
 fn record_toml(table: &str, r: &crate::import::Record) -> String {

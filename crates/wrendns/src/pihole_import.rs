@@ -931,6 +931,32 @@ fn unbound_sections(
             ));
         }
     }
+    // REQ: DNS-908 — cookies, padding and keepalive.
+    if cfg.edns != defaults.edns {
+        let kind = ManagedKind::Edns;
+        let section = settings_kinds::section_json(kind, cfg);
+        let file_section = settings_kinds::section_json(kind, file);
+        match settings_kinds::prepare(kind, &section, &file_section, file) {
+            Ok(body) => {
+                write_item(
+                    items,
+                    writes,
+                    "edns",
+                    managed::EDNS,
+                    "default",
+                    stored.edns.is_some(),
+                    false,
+                    body.to_string(),
+                );
+                set_detail(items, &differences(&cfg.edns, &defaults.edns));
+            }
+            Err(_) => items.push(skip(
+                "edns",
+                "edns",
+                "the config files set these options on this node",
+            )),
+        }
+    }
     // Who may ask is never widened by an import: the admin changes it where the change is
     // reviewed.
     if cfg.access != defaults.access {
@@ -1045,6 +1071,9 @@ fn overlay(e: &mut Entries, w: &Write) -> Result<(), Problem> {
         }
         managed::DNSSEC => {
             e.dnssec = Some(serde_json::from_str(&w.body).map_err(bad)?);
+        }
+        managed::EDNS => {
+            e.edns = Some(serde_json::from_str(&w.body).map_err(bad)?);
         }
         managed::SPECIAL => {
             e.special = Some(serde_json::from_str(&w.body).map_err(bad)?);
@@ -1214,6 +1243,30 @@ pub(crate) async fn apply(src: Arc<Sources>, id: String, by: String) -> Result<V
         .unwrap_or_else(|e| Err(Problem::internal(format!("request worker failed: {e}"))))
 }
 
+/// REQ: CLU-010, API-903 — an import waits for the same members as the settings it writes do when
+/// they are set one by one: an older one would refuse the shared configuration as a whole.
+fn held_by_an_older_member(
+    cluster: Option<&wrendns_cluster::net::Cluster>,
+    file: &Config,
+    stored: &Entries,
+    plan: &Plan,
+) -> Result<(), Problem> {
+    let invalid = |errs: Vec<String>| Problem::new(Code::InvalidConfig, errs.join("; "));
+    let before = managed::merge(file, stored).map_err(invalid)?;
+    let mut entries = stored.clone();
+    for w in &plan.writes {
+        overlay(&mut entries, w)?;
+    }
+    let after = managed::merge(file, &entries).map_err(invalid)?;
+    crate::upgrade_gate::enforce_edns_options(cluster, &before, &after)
+        .and_then(|()| crate::upgrade_gate::enforce_local_root(cluster, &before, &after))
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why).hint(
+                "Upgrade the member named, then preview the import again. Nothing was changed.",
+            )
+        })
+}
+
 async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value, Problem> {
     let at = now();
     let plan = take(&id, at, &by).ok_or_else(|| {
@@ -1229,6 +1282,12 @@ async fn apply_stored(src: Arc<Sources>, id: String, by: String) -> Result<Value
         .ok_or_else(|| Problem::unavailable("the state database isn't open yet"))?;
     crate::api_backend::refuse_unadopted(&src, &state)?;
     let file = crate::api_backend::plan_files(&src);
+    held_by_an_older_member(
+        src.cluster.as_deref(),
+        &file,
+        &managed::entries(&state),
+        &plan,
+    )?;
     // REQ: DSC-925 (T44.0) - the devices the import names: their names' origin is the import.
     // Left before the store write, so a reload that runs between the write and this request's
     // own reload (a timer, a file watcher) still finds it; withdrawn when the write fails.
@@ -1625,7 +1684,7 @@ mod tests {
     fn api_903_the_plan_writes_what_an_admin_may_import() {
         let dir = tempfile::tempdir().unwrap();
         let up = dir.path().join("upload");
-        let text = "server:\n access-control: 0.0.0.0/0 allow\n cache-max-ttl: 99\n auto-trust-anchor-file: k\n domain-insecure: corp.example\n private-address: 10.0.0.0/8\n local-zone: home.example static\n local-data: \"nas.home.example A 192.0.2.4\"\n local-zone: ads.example always_nxdomain\n include: /etc/passwd\nstub-zone:\n name: corp.example\n stub-addr: 127.0.0.1\nforward-zone:\n name: lab.example\n forward-addr: 192.0.2.9\n";
+        let text = "server:\n access-control: 0.0.0.0/0 allow\n cache-max-ttl: 99\n auto-trust-anchor-file: k\n answer-cookie: yes\n domain-insecure: corp.example\n private-address: 10.0.0.0/8\n local-zone: home.example static\n local-data: \"nas.home.example A 192.0.2.4\"\n local-zone: ads.example always_nxdomain\n include: /etc/passwd\nstub-zone:\n name: corp.example\n stub-addr: 127.0.0.1\nforward-zone:\n name: lab.example\n forward-addr: 192.0.2.9\nauth-zone:\n name: .\n";
         let body = json!({ "files": [{ "name": "unbound.conf", "text": text }] });
         std::fs::write(&up, body.to_string()).unwrap();
         let wire = wire_from_bytes(
@@ -1644,6 +1703,7 @@ mod tests {
             (managed::FORWARD, "corp.example"),
             (managed::FORWARD, "lab.example"),
             (managed::DNSSEC, "default"),
+            (managed::EDNS, "default"),
             (managed::LIST, "unbound-local-zones"),
             (managed::GROUP, "default"),
             (managed::UPSTREAM, "unbound-recursive"),
@@ -1672,6 +1732,8 @@ mod tests {
         let v = commit(&state, &file, &p, "admin", 2).unwrap();
         assert!(v > 0);
         let merged = managed::merge(&file, &managed::entries(&state)).unwrap();
+        assert!(merged.edns.cookies && !merged.edns.padding);
+        assert!(merged.upstream.iter().any(|u| u.recursive.local_root));
         assert_eq!(merged.access, file.access, "nobody is let in");
         assert_eq!(merged.cache, file.cache);
         assert_eq!(merged.zone[0].name.as_str(), "home.example");
@@ -1697,6 +1759,47 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    /// REQ: API-903, CLU-010 — cookies and the copy of the root zone wait for every member, through
+    /// an import too; an import without them does not.
+    #[tokio::test]
+    async fn api_903_an_import_waits_for_an_older_member() {
+        use crate::secrets_api_tests::{GATE, pair_features};
+        use wrendns_cluster::gate::Feature;
+        let _turn = GATE.lock().await;
+        let without = |off: &[Feature]| {
+            let known = Feature::ALL.iter().filter(|f| !off.contains(f));
+            Some(known.map(|f| f.name().to_owned()).collect::<Vec<_>>())
+        };
+        let state = wrendns_store::state::State::in_memory().unwrap();
+        let file = Config::default();
+        let plan = |text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let up = dir.path().join("upload");
+            let body = json!({ "files": [{ "name": "unbound.conf", "text": text }] });
+            std::fs::write(&up, body.to_string()).unwrap();
+            let raw = answer_of(unbound_files(&up)).to_string();
+            let wire = wire_from_bytes(raw.as_bytes(), &up, true).unwrap();
+            build(&file, &state, wire, None, 1, "admin").unwrap()
+        };
+        let cookies = plan("server:\n answer-cookie: yes\n");
+        let root = plan("server:\nauth-zone:\n name: .\n");
+        let neither = plan("server:\n do-ip6: yes\n");
+        let stored = managed::entries(&state);
+        for (off, held, free) in [
+            (Feature::EdnsOptions, &cookies, &root),
+            (Feature::LocalRoot, &root, &cookies),
+        ] {
+            let p = pair_features("1.1.0", "1.1.0-edge.40", without(&[off])).await;
+            let check = |plan| held_by_an_older_member(Some(&p.primary), &file, &stored, plan);
+            let e = check(held).expect_err("an older member");
+            assert_eq!(e.code, Code::UpgradeRequired);
+            assert!(check(free).is_ok() && check(&neither).is_ok());
+            assert!(held_by_an_older_member(None, &file, &stored, held).is_ok());
+            let _ = p.stop.send(true);
+        }
+        crate::upgrade_gate::forget_held();
     }
 
     /// REQ: API-007, API-903 - a refusal names what was expected and the upload, never the path

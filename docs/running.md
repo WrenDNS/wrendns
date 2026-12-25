@@ -322,12 +322,18 @@ Only the files you give are read. An `include:` of any other file, an unknown op
 | `trust-anchor-file`, `val-permissive-mode`, `domain-insecure`, `aggressive-nsec: no` | `trust_anchors_file`, `mode = "permissive"`, `negative_trust_anchors`, `aggressive_nsec = false` |
 | `cache-min-ttl`, `cache-max-ttl`, `cache-max-negative-ttl`, `prefetch`, `serve-expired` and its TTLs, `msg-cache-size` + `rrset-cache-size` | `[cache]` (one size for both) |
 | `access-control` | `[access] allowed_networks`; a refused network inside an allowed one is cut out of it, and everyone else is refused |
+| `answer-cookie: yes`, `edns-tcp-keepalive: yes` | `[edns] cookies`, `keepalive` |
+| `pad-responses: yes` or `pad-queries: yes` | `[edns] padding`: one switch for both |
+| `auth-zone` for `.` (unless `for-upstream: no`), without a `forward-zone` for `.` | `local_root = true` on the `recursive://` upstream: a verified copy, fetched from the root servers and not from the sources in the file |
 | `private-address`, `private-domain` | the default group's `rebinding_protection` and `rebinding_allow` |
 
 **Worth knowing:**
 - In the web UI, allowed networks and cache settings are shown but not applied: nobody is let in by an import, and the cache is each node's own setting. The file from the command line holds them.
 - `prefetch` and `serve-expired` are off in Unbound unless you turn them on, and on in WrenDNS. The import says so when the file does not set them.
-- Listeners, `auth-zone`, `rpz`, `view`, `dnstap` and rate limits are not imported; the notes say where each one is set.
+- Unbound pads encrypted messages unless `pad-responses` and `pad-queries` are off; WrenDNS pads only when you turn it on.
+- A `cookie-secret` is not imported or shown: WrenDNS makes its own.
+- In a cluster, an import that turns on cookies, padding, keepalive or the copy of the root zone waits until every node runs a version that knows them.
+- Listeners, any other `auth-zone`, `rpz`, `view`, `dnstap` and rate limits are not imported; the notes say where each one is set.
 
 **Names that never leave the network.** Unbound answers a list of special names itself (RFC 6761, RFC 6303). WrenDNS does the same for `localhost`, `invalid`, `resolver.arpa` and the reverse names of private, loopback, link-local and `100.64.0.0/10` addresses. These it does **not** answer itself today, so they go upstream unless you add a rule:
 
