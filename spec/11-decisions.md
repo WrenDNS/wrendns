@@ -8388,6 +8388,14 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 
 **Consequences.** Phones can use the DNS site at home as soon as the node has its first certificate. A rebuilt node uses one of the four places of the week. A cloud that is broken for long leaves home with a certificate that runs out, and the severe reason comes 7 days before. The figures of the authority's limits and lifetimes are those of ADR-1051 and hosted.md; they are read again where the cloud counts them. Rejected: one key for all members (ADR-1051), the node's own name in this certificate (power over a UI name, only to get another name set), a push of early renewals (a frame that an old node would miss, when asking twice a day is enough), and no local answer while there is no valid certificate.
 
+## ADR-1190 — A node gives a device an ID only when it knows its whole configuration (Proposed 2026-12-25; completes ADR-1118 point 3 and ADR-1179 point 8; DSC-919, CLD-923)
+
+**Context.** The node that takes the writes gives every configured device without a registry ID a new one. A build can fall back: the UI's entries do not merge, the Git commit or the inherited cluster version cannot be used, or a promoted primary has not taken over its rows yet. In such a build a device of a file can be without the ID that it has. A new ID would replace the old one for good, and the device keys go by the ID, so a phone would lose its access without a word.
+
+**Decision.** A node gives IDs only when the configuration just built is the whole one of its own source, as ADR-1179 point 8 defines it, both at its start and at a reload. It gives none either when the stored devices or IDs cannot be read. Until then such a device is served by its name and its matchers, without an ID. The CMDB hints of missing devices are not dropped after a fallback either.
+
+**Consequences.** A new device in a file gets its ID only after the error is repaired, and a key can be made for it only then.
+
 ## ADR-1210 — DHCP boot and vendor options are typed and matched by client, and DHCPv6 begins stateless (Accepted 2026-12-25, owner decision; OPS-906 to OPS-909, OPS-008, OPS-905, CLU-903, CLU-010; GitHub issue 316; M52, T52.1; implements ADR-1138 point 5; design `docs/design/dhcp-options-and-v6.md`)
 
 **Context.** ADR-1138 point 5 ended ADR-1132's deferral of PXE, vendor options and DHCPv6. A wrong DHCP answer can take a network down or make a device run foreign code, and existing DHCPv4 users must see no change until they set an option. ADR-1132 point 9 already asked for a typed, admin-only list.
