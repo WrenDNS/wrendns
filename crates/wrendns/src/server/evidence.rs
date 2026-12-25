@@ -153,6 +153,10 @@ impl<H: QueryHandler> QueryHandler for Observed<H> {
         self.inner.admit_relayed(meta)
     }
 
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        self.inner.knows(meta)
+    }
+
     fn sent(&self) {
         self.inner.sent();
     }
@@ -206,6 +210,10 @@ mod tests {
         fn handle(&self, _: &[u8], _: &RequestMeta, _: &mut [u8]) -> Response {
             Response::Drop
         }
+
+        fn knows(&self, _: &RequestMeta) -> bool {
+            false
+        }
     }
 
     fn meta(peer: &str) -> RequestMeta {
@@ -241,6 +249,7 @@ mod tests {
         let m = RelayedMeta::new(meta("198.51.100.7"));
         o.handle_relayed(&[0; 12], &m, &mut out);
         o.admit_relayed(&m);
+        assert!(!o.knows(m.meta()), "asked of the handler behind it");
         assert_eq!(ev.others(), 0);
     }
 }

@@ -10,7 +10,9 @@ use bytes::{Buf, Bytes};
 use quinn::crypto::rustls::QuicClientConfig;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
-use wrendns_net::{CertStore, Doh3Config, Doh3Server, RequestMeta, Response, Transport};
+use wrendns_net::{
+    CertStore, Doh3Config, Doh3Server, HostedCert, RequestMeta, Response, Transport,
+};
 
 mod support;
 
@@ -475,4 +477,36 @@ async fn dns_004_doh3_a_busy_listener_asks_a_new_address_for_a_retry() {
 
 fn get_path() -> String {
     format!("/dns-query?dns={}", b64url(&query()))
+}
+
+/// A store whose only certificate is the node's hosted one, for `dns.test` and the names below it.
+fn hosted_store(dir: &Path) -> (Arc<HostedCert>, Arc<CertStore>) {
+    let read = |x: &str| std::fs::read_to_string(fixture(x)).unwrap();
+    let both = dir.join("hosted.pem");
+    std::fs::write(&both, format!("{}{}", read("a.crt"), read("a.key"))).unwrap();
+    let hosted = Arc::new(HostedCert::default());
+    hosted.load(&both).unwrap();
+    (Arc::clone(&hosted), CertStore::hosted_only(hosted))
+}
+
+/// REQ: CLD-903 (ADR-1184) — as `cld_903_dot_and_doh_connections_under_a_hosted_name_are_noted_once`.
+#[tokio::test]
+async fn cld_903_a_doh3_connection_under_a_hosted_name_is_noted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hosted, store) = hosted_store(dir.path());
+    let server = Doh3Server::bind(
+        &Doh3Config::new("127.0.0.1:0".parse().unwrap(), store),
+        Arc::new(handler(Seen::default())),
+    )
+    .unwrap();
+    let mut send = connect(server.local_addr(), "dns.test").await;
+    for _ in 0..2 {
+        let ct = Some("application/dns-message");
+        let (st, _) = request(&mut send, "POST", "/dns-query/phone", ct, Some(query())).await;
+        assert_eq!(st, 200);
+    }
+    let noted: Vec<_> = hosted.take_users().into_keys().collect();
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted[0].client_id.unwrap().as_str(), "phone");
+    server.shutdown().await;
 }

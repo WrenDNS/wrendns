@@ -15,7 +15,8 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use wrendns_net::{
-    CertStore, DohConfig, DohServer, RequestMeta, Response, TcpConfig, TcpServer, Transport,
+    CertStore, DohConfig, DohServer, HostedCert, RequestMeta, Response, TcpConfig, TcpServer,
+    Transport,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -355,6 +356,10 @@ impl wrendns_net::QueryHandler for Gate {
     fn admit(&self, meta: &RequestMeta) -> bool {
         !meta.gated || meta.client_id.is_some_and(|c| c.as_str() == self.known)
     }
+
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        meta.client_id.is_some_and(|c| c.as_str() == self.known)
+    }
 }
 
 /// REQ: DNS-901 (T36.2) — a DoH listener with `require_client_id` answers 404 for a missing, an
@@ -425,4 +430,85 @@ async fn dns_901_dot_listener_marks_its_queries_gated() {
         assert_eq!(*handled.lock().unwrap(), vec![gated]);
         server.shutdown().await;
     }
+}
+
+/// A store whose only certificate is the node's hosted one, for `dns.test` and the names below it.
+fn hosted_store(dir: &Path) -> (Arc<HostedCert>, Arc<CertStore>) {
+    let read = |x: &str| std::fs::read_to_string(fixture(x)).unwrap();
+    let both = dir.join("hosted.pem");
+    std::fs::write(&both, format!("{}{}", read("a.crt"), read("a.key"))).unwrap();
+    let hosted = Arc::new(HostedCert::default());
+    hosted.load(&both).unwrap();
+    (Arc::clone(&hosted), CertStore::hosted_only(hosted))
+}
+
+/// REQ: CLD-903 (ADR-1184) — a connection under a name of the hosted certificate is noted once, with
+/// what identifies its device; one under another name is not. On a gated DoH listener only a request
+/// that is let in counts.
+#[tokio::test]
+async fn cld_903_dot_and_doh_connections_under_a_hosted_name_are_noted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hosted, _) = hosted_store(dir.path());
+    // Beside another certificate for the same names, so that only the server name decides.
+    let store =
+        CertStore::load_beside(fixture("b.crt"), fixture("b.key"), Arc::clone(&hosted)).unwrap();
+    let mut cfg = TcpConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.transport = Transport::Dot;
+    cfg.tls = Some(Arc::clone(&store));
+    let dot = TcpServer::bind(cfg, Arc::new(handler(Seen::default()))).unwrap();
+    let mut s = connect_tls(dot.local_addr(), "phone.dns.test", b"dot", b"").await;
+    for id in [1, 2] {
+        dot_exchange(&mut s, id).await;
+    }
+    let noted = hosted.take_users();
+    assert_eq!(noted.len(), 1);
+    let (user, at) = noted.into_iter().next().unwrap();
+    assert!(user.peer.is_loopback() && !user.relayed && !user.gated);
+    assert_eq!(user.client_id.unwrap().as_str(), "phone");
+    assert_eq!(user.transport, Transport::Dot);
+    assert!(at > 1_700_000_000);
+    dot_exchange(&mut s, 3).await;
+    assert!(hosted.take_users().is_empty(), "once for each connection");
+    dot.shutdown().await;
+
+    // A gated DoT listener notes only a key that is known.
+    let gate = || {
+        Arc::new(Gate {
+            known: "knownkey",
+            handled: Arc::default(),
+        })
+    };
+    let mut cfg = TcpConfig::new("127.0.0.1:0".parse().unwrap());
+    cfg.transport = Transport::Dot;
+    cfg.tls = Some(Arc::clone(&store));
+    cfg.require_client_id = true;
+    let dot = TcpServer::bind(cfg, gate()).unwrap();
+    for (name, noted) in [("otherkey", 0), ("knownkey", 1)] {
+        let name = format!("{name}.dns.test");
+        let mut s = connect_tls(dot.local_addr(), &name, b"dot", b"").await;
+        dot_exchange(&mut s, 1).await;
+        assert_eq!(hosted.take_users().len(), noted, "{name}");
+    }
+    dot.shutdown().await;
+
+    let mut cfg = DohConfig::new("127.0.0.1:0".parse().unwrap(), store);
+    cfg.require_client_id = true;
+    let doh = DohServer::bind(cfg, gate()).unwrap();
+    let mut c = h2(doh.local_addr(), "dns.test", b"").await;
+    let ask = |key: &str| {
+        let q = b64url(&query(0));
+        hyper::Request::get(format!("https://dns.test/dns-query/{key}?dns={q}"))
+            .body(Full::new(Bytes::new()))
+            .unwrap()
+    };
+    assert_eq!(send(&mut c, ask("otherkey")).await.0, 404);
+    assert!(hosted.take_users().is_empty());
+    for _ in 0..2 {
+        assert_eq!(send(&mut c, ask("knownkey")).await.0, 200);
+    }
+    let noted: Vec<_> = hosted.take_users().into_keys().collect();
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted[0].client_id.unwrap().as_str(), "knownkey");
+    assert!(noted[0].gated && noted[0].transport == Transport::Doh);
+    doh.shutdown().await;
 }

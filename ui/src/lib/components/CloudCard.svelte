@@ -28,6 +28,7 @@
   let pollSeq = 0;
 
   let confirmAction = $state<'unlink' | 'new-key' | null>(null);
+  let hosted = $state<S['CloudHostedDevices'] | null>(null);
 
   const TUNNEL: Record<string, [string, string]> = {
     up: ['ok', 'Tunnel up'],
@@ -254,6 +255,17 @@
   const retry = () => void run(async () => (await api.cloudRetry()).message);
   const move = (moveId: string, decision: 'confirm' | 'decline') =>
     void run(async () => (await api.cloudMoveSlug({ moveId, decision })).message);
+  // REQ: CLD-903 (ADR-1184) — the devices to move come with the question.
+  const askUnlink = () => {
+    hosted = null;
+    confirmAction = 'unlink';
+    void run(async () => {
+      hosted = await api.cloudHostedDevices();
+      return '';
+    });
+  };
+  const used = (d: S['CloudHostedDevice']) =>
+    [d.name ?? d.address ?? d.key, d.lastAtHome && `at home ${ago(d.lastAtHome)}`, d.lastAway && `away ${ago(d.lastAway)}`].filter(Boolean).join(' · ');
   const confirmRun = () => {
     const act = confirmAction;
     if (!act) return;
@@ -290,7 +302,7 @@
     if (s.linked || s.keyFingerprint || linkPoll?.offersNewKey)
       out.push(['Make a new cloud key', 'danger', 'cloud-new-key-btn', busy, () => (confirmAction = 'new-key')]);
     if (s.linked && !s.pendingDisconnect)
-      out.push(['Unlink', 'danger', 'cloud-unlink-btn', busy, () => (confirmAction = 'unlink')]);
+      out.push(['Unlink', 'danger', 'cloud-unlink-btn', busy, askUnlink]);
     return out;
   });
 </script>
@@ -377,6 +389,17 @@
       {#if confirmAction}
         <div class="notice warn my2" role="alert" data-testid="cloud-{confirmAction}-confirm-box">
           <div>{CONFIRM[confirmAction][1]}</div>
+          {#if confirmAction === 'unlink' && hosted}
+            <div class="mt2" data-testid="cloud-hosted-devices">
+              {#if hosted.site}<div><code class="mono">{hosted.site}</code> stops working away at once, and at home {hosted.worksUntil ? `on ${dateTime(hosted.worksUntil)}` : 'when the certificate ends'}.</div>{/if}
+              {#if !hosted.known}<div>The privacy level keeps no list of devices. Check each phone and laptop for that name.</div>
+              {:else if hosted.devices.length}
+                <div>Move these devices to another DNS setting first (used since {dateTime(hosted.since)}):</div>
+                <ul>{#each hosted.devices as d (d.key)}<li>{used(d)}</li>{/each}</ul>
+              {:else}<div>No device used these names since {dateTime(hosted.since)}.</div>{/if}
+              {#if hosted.missingNodes?.length}<div>Not asked: {hosted.missingNodes.join(', ')}.</div>{/if}
+            </div>
+          {/if}
           <div class="row mt2">
             <button type="button" class="danger" disabled={busy} onclick={confirmRun} data-testid="cloud-{confirmAction}-confirm">{CONFIRM[confirmAction][0]}</button>
             <button type="button" disabled={busy} onclick={() => (confirmAction = null)} data-testid="cloud-{confirmAction}-cancel">Cancel</button>

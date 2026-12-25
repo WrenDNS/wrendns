@@ -69,6 +69,8 @@ pub(crate) struct Fake {
     /// REQ: CLD-901, CLD-902 (T36.5) — controllable WrenDNS Cloud state for API/MCP tests.
     cloud_state: Mutex<Option<crate::cloud_api::CloudStatus>>,
     cloud_calls: Mutex<Vec<String>>,
+    /// REQ: CLD-903 — what the nodes know of the DNS site's devices, and the members that say nothing.
+    hosted_use: Mutex<(crate::cloud_api::HostedUse, Vec<String>)>,
     /// REQ: API-004, CLD-902 (T36.6 AC 10) — accept `ManagedKind::Rule` writes when set.
     rules_ok: std::sync::atomic::AtomicBool,
     /// REQ: API-906 (T31.20) — companion entries and enabled origins served by the fake backend.
@@ -112,6 +114,12 @@ fn fake_finding_id() -> String {
 const NOW: u64 = 1_791_072_000;
 
 impl Backend for Fake {
+    fn hosted_use(&self) -> crate::cloud_api::HostedUse {
+        self.hosted_use.lock().unwrap().0.clone()
+    }
+    fn missing_nodes(&self) -> Vec<String> {
+        self.hosted_use.lock().unwrap().1.clone()
+    }
     fn now_unix_seconds(&self) -> u64 {
         NOW
     }
@@ -3041,7 +3049,8 @@ async fn api_001_openapi_is_served_and_documents_every_route() {
     // /import/unbound/plans/{id} (T40.10).
     // 316 with DNS-908's /edns-settings/default (T40.7).
     // 318 with DSC-926's /alerts/companion and /alerts/companion/close-all (T31.15).
-    assert_eq!(paths.len(), 318);
+    // 319 with CLD-903's /cloud/hosted-devices (T36.7).
+    assert_eq!(paths.len(), 319);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

@@ -9,7 +9,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
@@ -227,11 +227,14 @@ async fn accept_loop<H: QueryHandler>(
                 return;
             };
             stats.accepted.fetch_add(1, Ordering::Relaxed);
-            let sni_id = conn
+            let sni = conn
                 .handshake_data()
                 .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
-                .and_then(|d| d.server_name.clone())
-                .and_then(|sni| cfg.tls.client_id(&sni));
+                .and_then(|d| d.server_name.clone());
+            let names = Names {
+                sni_id: sni.as_deref().and_then(|s| cfg.tls.client_id(s)),
+                unnoted: Arc::new(AtomicBool::new(cfg.tls.hosted_name(sni.as_deref()))),
+            };
             let handle = conn.clone();
             // The HTTP/3 set-up (the control streams) has the handshake's time limit too.
             let built = tokio::time::timeout(
@@ -245,10 +248,18 @@ async fn accept_loop<H: QueryHandler>(
                 handle.close(NO_ERROR, b"no HTTP/3 set-up");
                 return;
             };
-            serve_requests(&mut h3, &handle, &cfg, peer, sni_id, &handler, &stats).await;
+            serve_requests(&mut h3, &handle, &cfg, peer, &names, &handler, &stats).await;
             drop(permit);
         });
     }
+}
+
+/// What the server name of a connection says.
+#[derive(Clone)]
+struct Names {
+    sni_id: Option<ClientId>,
+    /// REQ: CLD-903 — as in `doh::Ctx`: under a hosted name, and its device not noted yet.
+    unnoted: Arc<AtomicBool>,
 }
 
 /// Takes the requests of one connection, each in its own task. The tasks end with the connection
@@ -260,7 +271,7 @@ async fn serve_requests<H: QueryHandler>(
     conn: &quinn::Connection,
     cfg: &Arc<Doh3Config>,
     peer: SocketAddr,
-    sni_id: Option<ClientId>,
+    names: &Names,
     handler: &Arc<H>,
     stats: &Arc<DohStats>,
 ) {
@@ -291,6 +302,7 @@ async fn serve_requests<H: QueryHandler>(
             }
         };
         let (cfg, handler, stats) = (Arc::clone(cfg), Arc::clone(handler), Arc::clone(stats));
+        let names = names.clone();
         requests.spawn(async move {
             // REQ: DNS-004 (ADR-1144) — the request's headers have the request deadline.
             let Ok(Ok((req, stream))) =
@@ -298,7 +310,7 @@ async fn serve_requests<H: QueryHandler>(
             else {
                 return;
             };
-            serve(req, stream, &cfg, peer, sni_id, handler.as_ref(), &stats).await;
+            serve(req, stream, &cfg, peer, &names, handler.as_ref(), &stats).await;
         });
     }
 }
@@ -308,12 +320,12 @@ async fn serve<H: QueryHandler + ?Sized>(
     mut stream: H3Stream,
     cfg: &Doh3Config,
     peer: SocketAddr,
-    sni_id: Option<ClientId>,
+    names: &Names,
     handler: &H,
     stats: &DohStats,
 ) {
     stats.requests.fetch_add(1, Ordering::Relaxed);
-    let result = answer(&req, &mut stream, cfg, peer, sni_id, handler).await;
+    let result = answer(&req, &mut stream, cfg, peer, names, handler).await;
     let (resp, answered) = match result {
         Ok((body, max_age)) => {
             stats.replies.fetch_add(1, Ordering::Relaxed);
@@ -410,7 +422,7 @@ async fn answer<H: QueryHandler + ?Sized>(
     stream: &mut H3Stream,
     cfg: &Doh3Config,
     peer: SocketAddr,
-    sni_id: Option<ClientId>,
+    names: &Names,
     handler: &H,
 ) -> Result<(Vec<u8>, u32), StatusCode> {
     let path_id = route(&cfg.path, req.uri().path())?;
@@ -423,13 +435,16 @@ async fn answer<H: QueryHandler + ?Sized>(
         client_id: if cfg.require_client_id {
             path_id
         } else {
-            path_id.or(sni_id)
+            path_id.or(names.sni_id)
         },
         gated: cfg.require_client_id,
     };
     // REQ: DNS-901 — unknown, revoked and missing keys: 404, before the body is read.
     if !handler.admit(&meta) {
         return Err(StatusCode::NOT_FOUND);
+    }
+    if names.unnoted.swap(false, Ordering::Relaxed) {
+        cfg.tls.note_hosted(&meta, false);
     }
     let msg = match *req.method() {
         Method::GET => get_message(req.uri().query())?,
