@@ -770,6 +770,17 @@ impl Pipeline {
         };
         let ident = self.identify_who(&st.policy.clients, who);
         oc.client_ref = ident.client.map_or(0, |c| u32::from(c) + 1);
+        // REQ: API-908 (T42.5) - plain DNS has no client ID and stops at the first test.
+        if let Some(id) = &who.client_id
+            && ident.source == wrendns_policy::IdSource::ClientId
+        {
+            use wrendns_telemetry::event::{ATTEMPTS_BY_ID, ATTEMPTS_ID_IN_PATH};
+            oc.id_marks = if id.in_path() {
+                ATTEMPTS_BY_ID | ATTEMPTS_ID_IN_PATH
+            } else {
+                ATTEMPTS_BY_ID
+            };
+        }
         oc.group = st
             .policy
             .clients
@@ -2241,6 +2252,8 @@ pub(crate) struct Outcome {
     /// REQ: OBS-902 (ADR-1122 section 1) — the answer is rebuilt for another name (safe search, a
     /// name rewrite): the query that resolves the target records no address.
     pub(crate) no_answer: bool,
+    /// REQ: API-908 (T42.5) - `ATTEMPTS_BY_ID` and `ATTEMPTS_ID_IN_PATH` for the event; 0 without a client ID.
+    pub(crate) id_marks: u8,
 }
 
 /// REQ: OBS-902 — `Outcome::answer_at` for a DNS64-synthesized answer, whose recorded address is
@@ -2379,11 +2392,12 @@ impl Pipeline {
             upstream: oc.upstream,
             // REQ: CLD-901 (spec/14 §12.2) — the row says the address is the relay's claim.
             // (arithmetic, not a branch: this runs for every UDP query too)
-            attempts: if RELAYED {
-                wrendns_telemetry::event::ATTEMPTS_RELAYED
-            } else {
-                0
-            },
+            attempts: oc.id_marks
+                | if RELAYED {
+                    wrendns_telemetry::event::ATTEMPTS_RELAYED
+                } else {
+                    0
+                },
             t_total_us: micros(start.elapsed()),
             t_upstream_us: micros(t_upstream),
             resp_size: resp.map_or(0, |r| u16::try_from(r.len()).unwrap_or(u16::MAX)),
@@ -2488,6 +2502,7 @@ impl Handler {
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let resp = self
             .0
@@ -6954,6 +6969,7 @@ value = "10.50.5.100"
                 answer_at: 0,
                 synth: [0; 4],
                 no_answer: false,
+                id_marks: 0,
             };
             let req = raw.unwrap_or(&buf[..len]);
             let _ = p.handle_sync(req, &meta, false, &mut out, Instant::now(), &mut oc);
@@ -7498,6 +7514,7 @@ mod relayed_tests {
             answer_at: 0,
             synth: [0; 4],
             no_answer: false,
+            id_marks: 0,
         };
         let _ = p.handle_sync(&query(), &m.m, m.relayed, &mut out, Instant::now(), &mut oc);
         (oc.status, oc.client_ref, oc.group)

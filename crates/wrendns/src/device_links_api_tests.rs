@@ -31,8 +31,8 @@ struct Rig {
 
 fn rig() -> Rig {
     let toml = format!(
-        "[[client]]\nname = \"Sam's pc\"\nmatch = [\"192.0.2.70\"]\nid = \"{PC}\"\n\
-         [[client]]\nname = \"tv\"\nmatch = [\"192.0.2.80\"]\nid = \"{TV}\"\n"
+        "[[client]]\nname = \"Sam's pc\"\nmatch = [\"192.0.2.70\"]\nfixed = [\"192.0.2.70\"]\nid = \"{PC}\"\n\
+         [[client]]\nname = \"tv\"\nmatch = [\"192.0.2.80\"]\nfixed = [\"192.0.2.80\"]\nid = \"{TV}\"\n"
     );
     let allowed = ["127.0.0.0/8", "192.0.2.0/24"].map(|n| wrendns_config::Cidr::parse(n).unwrap());
     let h = harness_from(&toml, None, allowed.to_vec());
@@ -587,5 +587,219 @@ async fn api_909_a_fallback_build_ends_no_link() {
     assert_eq!(
         why,
         wrendns_api::device_link::rows::EndReason::DeviceDeleted
+    );
+}
+
+const SELF_KEYS: [&str; 11] = [
+    "apiAddresses",
+    "apiPins",
+    "attribution",
+    "contracts",
+    "device",
+    "group",
+    "link",
+    "node",
+    "read",
+    "resolvers",
+    "usage",
+];
+const SHORT_KEYS: [&str; 5] = ["apiAddresses", "apiPins", "contracts", "device", "link"];
+
+fn keys(v: &Value) -> Vec<&str> {
+    v.as_object().unwrap().keys().map(String::as_str).collect()
+}
+
+impl Rig {
+    async fn me(&self, token: &str, from: [u8; 4]) -> (u16, Value) {
+        self.app("GET", "/self", from, Some((token, Some(INSTALL))), None)
+            .await
+    }
+
+    /// The configuration, changed.
+    fn configure(&self, f: impl FnOnce(&mut wrendns_config::Config)) {
+        let mut cfg = (**self.h.src.config.load()).clone();
+        f(&mut cfg);
+        self.h.src.link_seen.reconfigure(&cfg);
+        self.h.src.config.store(Arc::new(cfg));
+    }
+}
+
+// REQ: API-908 (AC 1, 13) - an active link reads every field; one that waits or is being removed reads the short
+// answer, with the same addresses and pins.
+#[tokio::test]
+async fn api_908_self_answer_and_short_answer() {
+    let r = rig();
+    r.configure(|_| {});
+    let made = r.make("Sam's account", false, true).await;
+    let (_, v) = r.open(&made["code"], INSTALL).await;
+    let token = v["token"].as_str().unwrap().to_owned();
+    let id = made["info"]["id"].as_str().unwrap();
+    let (s, waits) = r.me(&token, PC_IP).await;
+    assert_eq!((s, keys(&waits)), (200, SHORT_KEYS.to_vec()), "{waits}");
+    assert_eq!(waits["device"], json!({ "name": "Sam's pc" }));
+    assert_eq!(waits["link"]["state"], "pending");
+    assert!(waits["link"]["lapsesAt"].is_string());
+
+    let base = format!("/clients/{PC}/links/{id}");
+    let typed = json!({ "fingerprint": "OURA-7ZCF" });
+    let done = r
+        .admin("POST", &format!("{base}/confirm"), Some(typed))
+        .await;
+    assert_eq!(done.0, 200);
+    let (s, v) = r.me(&token, PC_IP).await;
+    assert_eq!((s, keys(&v)), (200, SELF_KEYS.to_vec()), "{v}");
+    assert_eq!(v["device"], json!({ "id": PC, "name": "Sam's pc" }));
+    assert_eq!(v["contracts"], json!({ "link": [1] }));
+    assert_eq!(v["apiAddresses"], json!(["https://dns.example"]));
+    assert_eq!(
+        v["attribution"],
+        json!({ "matched": true, "by": "address" })
+    );
+    assert_eq!(
+        v["usage"],
+        json!({ "available": true, "reason": null, "recentQuery": false })
+    );
+    assert_eq!(v["read"], json!({ "names": "shown", "namesReason": null }));
+    assert_eq!(
+        (&v["group"], &v["link"]["managedReason"]),
+        (&Value::Null, &Value::Null)
+    );
+    for k in ["apiAddresses", "apiPins"] {
+        assert_eq!(v[k], waits[k]);
+    }
+
+    assert_eq!(
+        r.admin("POST", &format!("{base}/remove"), None).await.0,
+        200
+    );
+    let (s, v) = r.me(&token, PC_IP).await;
+    assert_eq!((s, keys(&v)), (200, SHORT_KEYS.to_vec()));
+    assert_eq!(v["link"]["state"], "removing");
+}
+
+// REQ: API-908 (AC 2, 20) - a managed link is not told how its computer is recognised, and carries the switch; one
+// that is not managed is told, and has no switch.
+#[tokio::test]
+async fn api_908_managed_link_withholds_fields() {
+    let r = rig();
+    let (id, token) = r.linked(true, true).await;
+    let (_, v) = r.me(&token, PC_IP).await;
+    assert_eq!(v["attribution"], json!({ "matched": true }));
+    assert_eq!(v["link"]["managedReason"], "own");
+    assert_eq!(v["link"]["userMayStopDns"], false);
+    let on = json!({ "userMayStopDns": true });
+    let path = format!("/clients/{PC}/links/{id}");
+    assert_eq!(r.admin("PATCH", &path, Some(on)).await.0, 200);
+    let (_, v) = r.me(&token, PC_IP).await;
+    assert_eq!(v["link"]["userMayStopDns"], true);
+
+    let r = rig();
+    let (_, token) = r.linked(false, true).await;
+    let (_, v) = r.me(&token, PC_IP).await;
+    assert_eq!(v["attribution"]["by"], "address");
+    assert!(v["link"].get("userMayStopDns").is_none());
+}
+
+// REQ: API-908 (AC 2, 3, 7), ADR-1223 - what the node may say of the use: only for a device known as one computer, at
+// privacy level 0, with the query log on. The address of another device is told as no more than unknown.
+#[tokio::test]
+async fn api_908_per_host_rule() {
+    let r = rig();
+    let (_, token) = r.linked(false, true).await;
+    let why = async || {
+        let (_, v) = r.me(&token, PC_IP).await;
+        assert!(v["usage"].get("recentQuery").is_none() || v["usage"]["available"] == true);
+        (
+            v["usage"]["reason"].clone(),
+            v["attribution"]["matched"].clone(),
+        )
+    };
+    assert_eq!(why().await, (Value::Null, json!(true)));
+    let (_, v) = r.me(&token, [192, 0, 2, 80]).await;
+    assert_eq!(v["attribution"], json!({ "matched": false, "by": null }));
+    assert!(!v.to_string().contains(TV) && !v.to_string().contains("\"tv\""));
+    r.configure(|c| c.client[0].fixed.clear());
+    assert_eq!(why().await, (json!("shared_attribution"), json!(false)));
+    r.configure(|c| {
+        c.client[0].match_keys = vec![wrendns_config::SafeString::new("192.0.2.64/28").unwrap()];
+    });
+    assert_eq!(why().await, (json!("shared_attribution"), json!(false)));
+    r.configure(|c| {
+        c.client[0].match_keys = vec![wrendns_config::SafeString::new("192.0.2.70").unwrap()];
+        c.client[0].fixed = c.client[0].match_keys.clone();
+        c.telemetry.qlog.enabled = false;
+    });
+    assert_eq!(why().await, (json!("querylog_off"), json!(true)));
+    r.configure(|c| c.telemetry.qlog.privacy_level = 1);
+    assert_eq!(why().await.0, json!("privacy_level"));
+}
+
+// REQ: API-908 (AC 4) - a device known by its client ID alone: the call's address is its own while the ID came from
+// there in a DoH path within 15 minutes, and not when another device is fixed to that address.
+#[tokio::test]
+async fn api_908_a_client_id_attributes_the_address() {
+    let r = rig();
+    r.configure(|c| {
+        c.client[0].match_keys = vec![wrendns_config::SafeString::new("id:sams-pc").unwrap()];
+        c.client[0].fixed.clear();
+    });
+    let (_, token) = r.linked(false, true).await;
+    let (_, v) = r.me(&token, PC_IP).await;
+    assert_eq!(
+        v["attribution"],
+        json!({ "matched": false, "by": "default" })
+    );
+    let now = wrendns_verdict::unix_now();
+    for ip in [PC_IP, [192, 0, 2, 80]] {
+        r.h.src
+            .link_seen
+            .note(now, 1, Some(ip.into()), (true, true), |_| None);
+    }
+    let (_, v) = r.me(&token, PC_IP).await;
+    assert_eq!(
+        v["attribution"],
+        json!({ "matched": true, "by": "client_id" })
+    );
+    let (_, v) = r.me(&token, [192, 0, 2, 80]).await;
+    assert_eq!(
+        v["attribution"]["matched"], false,
+        "the television's address"
+    );
+}
+
+// REQ: API-908 (AC 14) - the settings reach the computer: the resolvers, and the group's display name, never its own.
+#[tokio::test]
+async fn api_908_settings_reach_the_computer() {
+    let r = rig();
+    let (_, token) = r.linked(false, true).await;
+    r.configure(|c| {
+        c.clients.resolvers = vec![
+            "192.0.2.53".parse().unwrap(),
+            "2001:db8::53".parse().unwrap(),
+        ];
+    });
+    let (_, v) = r.me(&token, PC_IP).await;
+    assert_eq!(v["resolvers"], json!(["192.0.2.53", "2001:db8::53"]));
+}
+
+// REQ: API-908 (AC 8) - the thirteenth call in a minute is refused, with the wait; every answer counts but a 401, and
+// each token has its own count.
+#[tokio::test]
+async fn api_908_read_limit() {
+    let r = rig();
+    let (_, token) = r.linked(false, true).await;
+    for _ in 0..20 {
+        assert_eq!(r.me("tt_AAAAAAAAAAAAAAAA_x", PC_IP).await.0, 401);
+    }
+    for i in 0..12 {
+        assert_eq!(r.me(&token, PC_IP).await.0, 200, "{i}");
+    }
+    let (s, v) = r.me(&token, PC_IP).await;
+    assert_eq!((s, &v["code"]), (429, &json!("rate_limited")));
+    let me = Some((token.as_str(), Some(INSTALL)));
+    assert_eq!(
+        r.app("DELETE", "/self", PC_IP, me, None).await.0,
+        204,
+        "not a read"
     );
 }

@@ -132,6 +132,8 @@ pub(crate) struct Sources {
     pub(crate) network_dns: Arc<crate::network_dns::NetworkDns>,
     /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last-seen tracking.
     pub(crate) device_last_seen: Arc<crate::device_last_seen::DeviceLastSeen>,
+    /// REQ: API-908 (T42.5) - what a linked computer's read needs of the queries.
+    pub(crate) link_seen: Arc<crate::link_seen::LinkSeen>,
     /// REQ: OBS-018 (T11.5) — shadow lists' would-be blocks and over-blocking suspects.
     pub(crate) shadow: Arc<crate::shadow::Shadow>,
     /// REQ: OBS-017 (T11.6) — latency exemplars and the queries waiting to go out as traces.

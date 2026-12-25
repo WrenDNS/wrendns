@@ -6746,6 +6746,15 @@ impl Backend for ApiBackend {
         Box::pin(async move { crate::device_links::addresses(&src).await })
     }
 
+    fn device_link_self(
+        &self,
+        device: String,
+        from: std::net::IpAddr,
+    ) -> BoxFuture<wrendns_api::device_link::api::SelfFacts> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_links::facts(&src, &device, from).await })
+    }
+
     // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
     // refuses it.
     fn device_link_write(
@@ -7172,6 +7181,7 @@ fn new_device_name(name: &str) -> Result<(), Problem> {
 
 /// Checks a device write against the running configuration (ADR-040): files win, names are
 /// unique, and the resulting configuration must validate.
+#[allow(clippy::too_many_lines)] // one write, checked from top to bottom
 fn plan_client(
     src: &Sources,
     state: &wrendns_store::state::State,
@@ -8785,7 +8795,27 @@ fn plan_settings(
     let before = crate::settings_kinds::section_json(w.kind, &before_cfg);
     let file_section = crate::settings_kinds::section_json(w.kind, &file);
     let stored = if let Some(v) = &w.body {
-        let s = crate::settings_kinds::prepare(w.kind, v, &file_section, &file)?;
+        // REQ: API-908 (T42.5) - the two settings of `[clients]` have a page each: a caller that sends one
+        // does not take the other away.
+        let mut v = v.clone();
+        if w.kind == ManagedKind::Clients
+            && let Some(o) = v.as_object_mut()
+        {
+            let other = if o.contains_key("resolvers") {
+                "mdns"
+            } else {
+                "resolvers"
+            };
+            if !o.contains_key(other)
+                && !file
+                    .file_set
+                    .iter()
+                    .any(|f| *f == format!("clients.{other}"))
+            {
+                o.insert(other.to_owned(), before[other].clone());
+            }
+        }
+        let s = crate::settings_kinds::prepare(w.kind, &v, &file_section, &file)?;
         // REQ: DSC-004 (review of T25.6, ADR-903 §4) - an SNMP credential's files are held to the
         // path rules as every credential file is.
         if w.kind == ManagedKind::Discovery {

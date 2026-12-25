@@ -785,6 +785,10 @@ pub(crate) fn rpc_handler(
                 return serde_json::to_vec(&crate::device_links::own_addresses(&src))
                     .map_err(|e| e.to_string());
             }
+            if kind == crate::device_links::KIND_SEEN {
+                // REQ: API-908 (T42.5) - what this node saw of one device, a DNS-only member included.
+                return crate::device_links::answer_seen(&src, &body);
+            }
             if kind == wrendns_cluster::wire::CLOUD_BINDING_SLUG_MOVED {
                 // REQ: CLD-902 (T36.5, ADR-1120 point 5) — a full member reports a confirmed
                 // `move_applied` so the primary records the `slug_moved` unlink marker.
@@ -4450,6 +4454,13 @@ impl Backend for Federated {
     fn device_link_addresses(&self) -> BoxFuture<wrendns_api::device_link::api::Addresses> {
         self.local.device_link_addresses()
     }
+    fn device_link_self(
+        &self,
+        device: String,
+        from: std::net::IpAddr,
+    ) -> BoxFuture<wrendns_api::device_link::api::SelfFacts> {
+        self.local.device_link_self(device, from)
+    }
     // REQ: DSC-919 (T31.10a) - a hint is stored where the writes are taken: a replica forwards it
     // (an older primary refuses the write it does not know, and the replica says so).
     fn write_cmdb_hint(
@@ -5388,6 +5399,7 @@ mod bounded_tests {
             wrendns_cluster::wire::CLOUD_BINDING_FETCH,
             wrendns_cluster::wire::DEVICE_LINKS_FETCH,
             crate::device_links::KIND_ADDRESSES,
+            crate::device_links::KIND_SEEN,
             wrendns_cluster::wire::CLOUD_KEY_QUERY,
         ] {
             assert!(!is_order_kind(k), "{k} is a read");

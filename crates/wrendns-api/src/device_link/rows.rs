@@ -376,6 +376,10 @@ pub struct Rows {
     pub links: BTreeMap<String, Link>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lost: Vec<Lost>,
+    /// REQ: API-908 (T42.5, ADR-1223) - where each member is reached, by its node ID, as the primary last
+    /// heard it: a linked computer is told of a member that is down too.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub members: BTreeMap<String, super::api::Addresses>,
 }
 
 impl Rows {

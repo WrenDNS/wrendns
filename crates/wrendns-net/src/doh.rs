@@ -741,7 +741,7 @@ pub(crate) fn route(base: &str, path: &str) -> Result<Option<ClientId>, StatusCo
         Some(rest) => rest
             .strip_prefix('/')
             .and_then(ClientId::new)
-            .map(Some)
+            .map(|id| Some(id.from_path()))
             .ok_or(StatusCode::NOT_FOUND),
         None => Err(StatusCode::NOT_FOUND),
     }

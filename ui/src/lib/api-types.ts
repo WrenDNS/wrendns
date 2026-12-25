@@ -1712,10 +1712,11 @@ export interface paths {
         get?: never;
         /**
          * Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).
-         * @description Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which
-         *     names devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`
-         *     stays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent
-         *     can change it.
+         * @description `mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that
+         *     announce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a
+         *     linked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).
+         *     `mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and
+         *     no agent can change it.
          */
         put: operations["put_clients_settings"];
         post?: never;
@@ -9294,6 +9295,8 @@ export interface components {
              *     when it depends on the address it's seen at (a device known only by MAC).
              */
             effectiveGroups?: string[];
+            /** @description REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer. */
+            fixed?: string[];
             /** @description Highest priority first. */
             groups: string[];
             /**
@@ -9381,6 +9384,14 @@ export interface components {
         };
         /** @description A device to create, rename, or change (`PUT /api/v1/clients/{name}`, API-010). */
         ClientInput: {
+            /**
+             * @description REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP
+             *     reservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.
+             * @example [
+             *       "192.168.1.42"
+             *     ]
+             */
+            fixed?: string[] | null;
             /** @description Groups, highest priority first (default `["default"]`). */
             groups?: string[];
             /**
@@ -14737,6 +14748,8 @@ export interface components {
                  *     when it depends on the address it's seen at (a device known only by MAC).
                  */
                 effectiveGroups?: string[];
+                /** @description REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer. */
+                fixed?: string[];
                 /** @description Highest priority first. */
                 groups: string[];
                 /**
@@ -24218,7 +24231,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin may change `mdns`; agents never. */
+            /** @description Only an admin may change these; agents never. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -24227,7 +24240,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description `set_by_file`: the config files set `mdns`, and they win. */
+            /** @description `set_by_file`: the config files set the field, and they win. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -24280,7 +24293,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigChange"];
                 };
             };
-            /** @description Only an admin may change `mdns`; agents never. */
+            /** @description Only an admin may change these; agents never. */
             403: {
                 headers: {
                     [name: string]: unknown;

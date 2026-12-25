@@ -20,6 +20,7 @@
   import { cmdbCompanionOwns, cmdbHref } from '../lib/cmdb-target';
   import RhythmStrip from '../lib/components/RhythmStrip.svelte';
   import DeviceKeys from '../lib/components/DeviceKeys.svelte';
+  import ConfigEditor, { type Field } from '../lib/components/ConfigEditor.svelte';
   import DeviceLinks from '../lib/components/DeviceLinks.svelte';
   import PolicyPanel from '../lib/components/PolicyPanel.svelte';
   import DeviceTimeline from '../lib/components/DeviceTimeline.svelte';
@@ -100,6 +101,16 @@
   const clientCreateReason = $derived(custom ? permReason('clients', 'create', 'devices') : null);
   const clientUpdateReason = $derived(custom ? permReason('clients', 'update', 'devices') : null);
   const clientRemoveReason = $derived(custom ? permReason('clients', 'remove', 'devices') : null);
+  const RESOLVER_FIELDS: Field[] = [
+    {
+      key: 'resolvers',
+      label: 'Addresses (one per line)',
+      type: 'lines',
+      placeholder: '192.168.1.1',
+      helpTopic: 'device-links',
+      help: 'The addresses your devices should use for DNS, as a linked computer is told them: at most 16, no names. Add your router here if it hands out its own address and forwards to WrenDNS. Empty: every node.',
+    },
+  ];
   const isAdmin = $derived(can('admin'));
   const dhcpEnabled = $derived(dhcpStatus?.enabled === true);
   const priv = $derived(dhcpStatus?.privacyLevel ?? 0);
@@ -660,6 +671,18 @@
   {/if}
   </TabPanel>
   <IdentifySettingsCard onchanged={load} />
+  <!-- REQ: API-908 (T42.5) — what a linked computer is told to use for DNS. -->
+  <ConfigEditor
+    kind="clients"
+    path="clients-settings"
+    singleton
+    role="admin"
+    title="DNS servers for your devices"
+    noun="DNS servers for your devices"
+    fields={RESOLVER_FIELDS}
+    summary={(d) => (d.resolvers as string[] | undefined)?.join(', ') || "every node's own DNS address"}
+    help="device-links"
+  />
   {#if rhythmFor}
     <Drawer title={drawerTitle} onclose={closeDevice}>
       <div class="seg" role="group" aria-label="Device view">
@@ -701,7 +724,7 @@
       {:else if view === 'keys' && drawerClient?.id}
         <DeviceKeys id={drawerClient.id} name={drawerClient.name} canChange={isAdmin} />
       {:else if view === 'links' && drawerClient?.id}
-        <DeviceLinks id={drawerClient.id} name={drawerClient.name} canChange={isAdmin} onmatched={load} />
+        <DeviceLinks id={drawerClient.id} name={drawerClient.name} matches={drawerClient.match} fixed={drawerClient.fixed ?? []} editable={drawerClient.source === 'api'} canChange={isAdmin} onmatched={load} />
       {:else if view === 'timeline'}
         <p class="muted small">This device's day from the query log: a lane per domain it talks to, the answer time below, and what happened above.<HelpButton id="device-timeline" /></p>
         <DeviceTimeline client={rhythmFor} />

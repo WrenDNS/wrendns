@@ -1569,9 +1569,21 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&device_last_seen),
         Arc::clone(&pipeline),
     )) as Box<dyn wrendns_telemetry::ring::Sink>;
+    // REQ: API-908 (T42.5) - and what a linked computer's read needs.
+    let link_seen = Arc::new(crate::link_seen::LinkSeen::new(&cfg));
+    let link_seen_sink = Box::new(crate::link_seen::LinkSeenSink {
+        store: Arc::clone(&link_seen),
+        pipeline: Arc::clone(&pipeline),
+    }) as Box<dyn wrendns_telemetry::ring::Sink>;
     let extra: Vec<Box<dyn wrendns_telemetry::ring::Sink>> = anomaly_sink
         .into_iter()
-        .chain([events, shadow_sink, trace_sink, last_seen_sink])
+        .chain([
+            events,
+            shadow_sink,
+            trace_sink,
+            last_seen_sink,
+            link_seen_sink,
+        ])
         .collect();
     let extra =
         Some(Box::new(crate::tail::Fanout(extra)) as Box<dyn wrendns_telemetry::ring::Sink>);
@@ -1718,6 +1730,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         probes: Arc::default(),
         network_dns: Arc::default(),
         device_last_seen,
+        link_seen,
         shadow,
         traces,
         secrets,
@@ -2444,6 +2457,8 @@ async fn reload(
     if let Some(a) = &sources.anomalies {
         a.reconfigure(&new);
     }
+    // REQ: API-908 (T42.5) - the devices as they are now.
+    sources.link_seen.reconfigure(&new);
     // REQ: DSC-919, ADR-102 (T31.10b) — update device slots and clear state if privacy rises >= 1.
     {
         let (src, cfg) = (Arc::clone(sources), new.clone());

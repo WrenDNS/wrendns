@@ -4357,7 +4357,7 @@
           "config"
         ],
         "summary": "Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).",
-        "description": "Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which\nnames devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`\nstays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent\ncan change it.",
+        "description": "`mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that\nannounce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a\nlinked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).\n`mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and\nno agent can change it.",
         "operationId": "put_clients_settings",
         "parameters": [
           {
@@ -4410,7 +4410,7 @@
             }
           },
           "403": {
-            "description": "Only an admin may change `mdns`; agents never.",
+            "description": "Only an admin may change these; agents never.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4420,7 +4420,7 @@
             }
           },
           "409": {
-            "description": "`set_by_file`: the config files set `mdns`, and they win.",
+            "description": "`set_by_file`: the config files set the field, and they win.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4489,7 +4489,7 @@
             }
           },
           "403": {
-            "description": "Only an admin may change `mdns`; agents never.",
+            "description": "Only an admin may change these; agents never.",
             "content": {
               "application/json": {
                 "schema": {
@@ -28087,6 +28087,13 @@
             },
             "description": "The groups that actually apply, highest priority first: `groups` when set, else the\ngroup of the network its addresses are in (ADR-050), else the default group. Empty\nwhen it depends on the address it's seen at (a device known only by MAC)."
           },
+          "fixed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer."
+          },
           "groups": {
             "type": "array",
             "items": {
@@ -28211,6 +28218,19 @@
           "match"
         ],
         "properties": {
+          "fixed": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP\nreservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.",
+            "example": [
+              "192.168.1.42"
+            ]
+          },
           "groups": {
             "type": "array",
             "items": {
@@ -41380,6 +41400,13 @@
                     "type": "string"
                   },
                   "description": "The groups that actually apply, highest priority first: `groups` when set, else the\ngroup of the network its addresses are in (ADR-050), else the default group. Empty\nwhen it depends on the address it's seen at (a device known only by MAC)."
+                },
+                "fixed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer."
                 },
                 "groups": {
                   "type": "array",

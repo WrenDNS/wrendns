@@ -519,7 +519,8 @@ mod tests {
                 "device_quiet".to_owned(),
                 "network_alert_rules".to_owned(),
                 "device_keys".to_owned(),
-                "device_links".to_owned()
+                "device_links".to_owned(),
+                "device_link_settings".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

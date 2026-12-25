@@ -318,22 +318,9 @@ pub(crate) fn setup(cfg: &Config, tls: &ApiTls) -> io::Result<ApiTlsSetup> {
     })
 }
 
-/// The names a self-signed certificate covers: localhost and loopback, this host's name (and
-/// `<name>.local` for mDNS), the listen address if it's a specific one, and the addresses this
-/// host reaches the network from.
-fn names(listen: SocketAddr) -> Vec<String> {
-    let mut v: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
-    if let Some(h) = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|h| h.trim().to_ascii_lowercase())
-        .filter(|h| !h.is_empty() && h != "localhost")
-    {
-        if !h.contains('.') {
-            v.push(format!("{h}.local"));
-        }
-        v.push(h);
-    }
-    let mut ips = vec![listen.ip()];
+/// The addresses this host reaches the network from, one of each family.
+pub(crate) fn outward_addresses() -> Vec<IpAddr> {
+    let mut ips = Vec::new();
     // The address a socket would send from toward a public address (nothing is sent).
     for probe in [
         IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
@@ -351,6 +338,26 @@ fn names(listen: SocketAddr) -> Vec<String> {
             ips.push(a.ip());
         }
     }
+    ips
+}
+
+/// The names a self-signed certificate covers: localhost and loopback, this host's name (and
+/// `<name>.local` for mDNS), the listen address if it's a specific one, and the addresses this
+/// host reaches the network from.
+fn names(listen: SocketAddr) -> Vec<String> {
+    let mut v: Vec<String> = vec!["localhost".into(), "127.0.0.1".into(), "::1".into()];
+    if let Some(h) = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty() && h != "localhost")
+    {
+        if !h.contains('.') {
+            v.push(format!("{h}.local"));
+        }
+        v.push(h);
+    }
+    let mut ips = vec![listen.ip()];
+    ips.extend(outward_addresses());
     for ip in ips {
         let s = ip.to_string();
         if !ip.is_unspecified() && !v.contains(&s) {

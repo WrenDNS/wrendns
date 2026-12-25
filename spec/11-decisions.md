@@ -8489,3 +8489,21 @@ REQ: DSC-904, ADR-1004, ADR-1118.
 9. **Not through the cloud, and only with a link-aware cluster.** Changes through the cloud relay get 403 `remote_not_allowed`. The first link is refused with 409 `upgrade_required` while a member's build does not know links.
 
 **Consequences.** A device page needs the current primary for every change, and shows what the node at hand knows. Until T42.7 the page has no reported MAC to compare the offered matcher with, so it names only what the node saw.
+
+## ADR-1223 — What a linked computer is told about itself: the fixed mark, the steps of its use, and the members that are down (Proposed 2026-12-25; T42.5, API-908; completes ADR-1123 points 10, 11 and 14)
+
+**Context.** ADR-1123 fixes the fields of `GET /api/v1/self`. It leaves open where the "fixed to this computer" mark is kept, how a value can both count the current step and change at the start of a step only, and where the addresses of a member that is down come from.
+
+**Decision (Proposed).**
+1. **The mark is `fixed` on `[[client]]`,** a list of addresses that are in its `match` too. Only an address can be marked, by an administrator. An address without the mark is not one computer's: its device gets `shared_attribution`, and a call from it is not attributed. Adopting an offered address as a matcher marks it. A device key (CLD-923) counts as a client ID.
+2. **`resolvers` is in `[clients]` and `display_name` in `[[group]]`.** The three settings are shared configuration, so each waits for every member's build (`device_link_settings`). A write that names only one of `mdns` and `resolvers` leaves the other as it is.
+3. **A "no" stands until the step is over.** `usage.recentQuery` counts the current 5-minute step and the three before it. Once a member answered false for a device in a step, it answers false until the next step, whatever the device asks meanwhile. Otherwise a reader that asks every few seconds would learn the second at which somebody began. The cost is that use can show up to 5 minutes late on that member; the client says "not using" only after 20 minutes of use, so this does not mislead it.
+4. **Only queries that are surely the computer's count as its use:** by its client ID or key, its MAC, or a fixed address, or any query when the device has no other matcher.
+5. **Every member is asked at the read,** with a wait of 2 seconds: what it saw of this device, and whether the client ID came from this address in a DoH path within 15 minutes. Nothing is spread beforehand, and nothing is written to disk. A member that does not answer makes a "no" `incomplete`, whether it answers DNS or not, because this node cannot know.
+6. **What a member keeps** comes from the telemetry ring, off the answer path: one time for each device (at most 4,096, none above privacy level 0) and at most 4,096 pairs of device and address, under 1.5 MiB in all. Both are forgotten when the matchers of the device change. The query's event carries two marks for this, which the query log does not keep.
+7. **With the query log off the reason is `querylog_off`,** although the node could know: an administrator who keeps no log has decided that use is not recorded.
+8. **The primary keeps each member's addresses, pins and DNS listeners with the link rows,** asked once a minute while there is a link. So the answer names a member that is down. A member that left the cluster is dropped.
+9. **`attribution.by` is null when the address is another device's:** that there is one is not this computer's to know.
+10. **The read limit keeps the last 12 calls of each token.** A refused call counts too, so a computer that goes on asking stays refused, and one that waits as long as `Retry-After` says is served.
+
+**Consequences.** A device that is known by an address alone, linked or not, needs the mark before its computer shows data. The device's page says so and has the mark. The kept API key, the pin announced ahead and their card are the second part of T42.5.

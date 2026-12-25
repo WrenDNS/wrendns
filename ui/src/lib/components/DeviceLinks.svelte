@@ -9,9 +9,8 @@
   import ErrorNote from './ErrorNote.svelte';
   import HelpButton from './HelpButton.svelte';
 
-  let { id, name, canChange, onmatched }: { id: string; name: string; canChange: boolean; onmatched?: () => void } = $props();
+  let { id, name, matches, fixed, editable, canChange, onmatched }: { id: string; name: string; matches: string[]; fixed: string[]; editable: boolean; canChange: boolean; onmatched?: () => void } = $props();
 
-  type Link = S['DeviceLinkInfo'];
   type Act = 'remove' | 'revoke' | 'adopt' | 'drop';
 
   const FINDING: Record<S['DeviceLinkFinding'], string> = {
@@ -123,18 +122,21 @@
       });
       clear();
     });
-  // The matcher is the administrator's own change to the device: read again and written with its version.
-  const adopt = (l: Link) =>
+  // An address says which computer it is only while it stays with it, so the administrator marks it as fixed.
+  const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
+  const isAddress = (m: string) => !MAC.test(m) && !/^(id|hostname):/i.test(m) && (!m.includes('/') || /(^[^:]+\/32|:.*\/128)$/.test(m));
+  // The administrator's own change to the device: read again and written with its version.
+  const change = (f: (d: S['ClientInfo']) => { match: string[]; fixed?: string[] }) =>
     run(async () => {
       const of = id;
       const { device: d, etag } = await api.client(of);
       if (!etag) throw new Error('The device cannot be changed here.');
       const input = {
         name: d.name,
-        match: [...d.match, l.offeredMatcher!.matcher],
         groups: d.groups,
         kind: d.kind ?? undefined,
         location: d.locationPinned ? (d.location ?? undefined) : undefined,
+        ...f(d),
       };
       try {
         await api.putClient(of, input, false, undefined, etag);
@@ -143,6 +145,13 @@
       }
       onmatched?.();
     });
+  const adopt = (m: string) =>
+    change((d) => ({
+      match: d.match.includes(m) ? d.match : [...d.match, m],
+      ...(isAddress(m) ? { fixed: [...new Set([...(d.fixed ?? []), m])] } : {}),
+    }));
+  const mark = (m: string, on: boolean) =>
+    change((d) => ({ match: d.match, fixed: on ? [...(d.fixed ?? []), m] : (d.fixed ?? []).filter((x) => x !== m) }));
 </script>
 
 {#snippet yesno(q: string, v: boolean | undefined, set: (b: boolean) => void)}
@@ -251,8 +260,9 @@
               <div class="notice warn small" data-testid="device-link-ask">
                 {#if ask.act === 'adopt' && l.offeredMatcher}
                   <p>The computer at <span class="mono">{l.offeredMatcher.matcher}</span> will get {name}'s rules. Adopt only if that is the computer you meant.</p>
+                  {#if isAddress(l.offeredMatcher.matcher)}<p>The address is marked as fixed to this computer. Give the computer that address for good, for example with a DHCP reservation.</p>{/if}
                   {#if l.offeredMatcher.randomised}<p>This MAC address is one the computer makes up and may change. Turn off random addresses for this network on the computer first.</p>{/if}
-                  <button type="button" disabled={busy} onclick={() => adopt(l)}>Adopt the match</button>
+                  <button type="button" disabled={busy} onclick={() => adopt(l.offeredMatcher!.matcher)}>Adopt the match</button>
                 {:else if ask.act === 'remove'}
                   <p>The app deletes what it holds and says that the administrator removed the link. If it does not answer, WrenDNS completes the removal after 14 days.</p>
                   <button type="button" disabled={busy} onclick={() => run(() => api.removeDeviceLink(id, l.id))}>Start the removal</button>
@@ -268,6 +278,18 @@
       {/each}
     </ul>
     {#if !first}
+      <!-- REQ: API-908 (T42.5) — what the app shows, and when it can show this computer's own data. -->
+      <div class="small" data-testid="device-link-self">
+        {#each matches.filter(isAddress) as m (m)}
+          <label><input type="checkbox" checked={fixed.includes(m)} disabled={busy || !canChange || !editable} onchange={(e) => void mark(m, e.currentTarget.checked)} /> <span class="mono">{m}</span> is fixed to this computer</label>
+        {/each}
+        {#if !data.perHostMatcher}
+          <p class="notice warn">WrenDNS cannot tell this computer's queries from others', so the app shows no data of its own. Match the device by its MAC address, by a client ID, or by an address that is fixed to it.</p>
+        {/if}
+        <p class="muted">The app shows on its screen: the device's name ({name}), the name of the profile, and the group's name for linked computers, if you set one on the Groups page.</p>
+        <p class="muted">If this computer asks a router that forwards to WrenDNS, its queries count as the router's: the app can then say that it saw none.</p>
+        <p class="muted">A MAC address covers all of the computer's addresses, IPv6 too. A fixed address covers only itself: queries from its other addresses are not counted as this computer's.</p>
+      </div>
       <div data-testid="device-link-answers">
         {#if canChange}
           {@render yesno('Does more than one person use this computer?', data.sharedUse ?? undefined, (b) => void run(() => api.patchDeviceAnswers(id, { sharedUse: b })))}

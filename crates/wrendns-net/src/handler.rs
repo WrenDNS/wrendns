@@ -74,13 +74,39 @@ const BASELINE_META_SIZE: usize = 124;
 
 /// A client ID (one DNS label: letters, digits, `-`, at most 63 bytes), stored inline so
 /// [`RequestMeta`] stays `Copy` and allocation-free.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct ClientId {
+    /// The length, and [`IN_PATH`].
     len: u8,
     bytes: [u8; 63],
 }
 
+/// REQ: API-908 (T42.5, ADR-1123 point 11) - the bit of `ClientId::len` that says the ID came in a DoH path,
+/// inside TLS, and not in a server name, which is sent in clear.
+const IN_PATH: u8 = 0x80;
+
+/// Where an ID came from does not make it another one.
+impl PartialEq for ClientId {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+impl Eq for ClientId {}
+
 impl ClientId {
+    /// The same ID, marked as one that came in a DoH path.
+    #[must_use]
+    pub const fn from_path(mut self) -> Self {
+        self.len |= IN_PATH;
+        self
+    }
+
+    /// Whether it came in a DoH path.
+    #[must_use]
+    pub const fn in_path(&self) -> bool {
+        self.len & IN_PATH != 0
+    }
+
     /// Lowercases `s`; `None` unless it's a valid label.
     pub fn new(s: &str) -> Option<Self> {
         let b = s.as_bytes();
@@ -118,7 +144,7 @@ impl ClientId {
 
     pub fn as_str(&self) -> &str {
         // Built from ASCII only.
-        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+        std::str::from_utf8(&self.bytes[..usize::from(self.len & !IN_PATH)]).unwrap_or_default()
     }
 }
 

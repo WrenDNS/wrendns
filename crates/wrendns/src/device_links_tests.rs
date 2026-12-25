@@ -846,3 +846,68 @@ fn clu_901_failed_calls_wait_before_the_next() {
     p.after(true);
     assert!(p.over());
 }
+
+// REQ: API-908 (T42.5 AC 6, 16; ADR-1223) - in a cluster: an address that one member saw the client ID from counts on
+// the others, a query on any member is use, and a member that cannot be asked makes a "no" unknown. The
+// addresses of a member that is down stay in the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_908_doh_sightings_are_cluster_shared() {
+    let [a, b, c] = three().await;
+    let configure = |n: &Node, i: u8| {
+        let mut cfg = (**n.src.config.load()).clone();
+        let text = |s: &str| wrendns_config::SafeString::new(s).unwrap();
+        cfg.api.public_url = Some(text(&format!("https://n{i}.example")));
+        cfg.client = vec![wrendns_config::ClientConfig {
+            name: text("phone"),
+            match_keys: vec![text("id:phone")],
+            groups: Vec::new(),
+            kind: None,
+            location: None,
+            id: Some(text(DEVICE)),
+            owner: None,
+            fixed: Vec::new(),
+        }];
+        n.src.link_seen.reconfigure(&cfg);
+        n.src.config.store(Arc::new(cfg));
+    };
+    for (n, i) in [(&a, 1), (&b, 2), (&c, 3)] {
+        configure(n, i);
+    }
+    let token = a.link("l1");
+    until("the members know the link", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    let from: IpAddr = [192, 0, 2, 7].into();
+    let f = facts(&b.src, DEVICE, from).await;
+    assert_eq!((f.matched, f.recent), (false, Ok(false)));
+
+    let now = wrendns_verdict::unix_now();
+    c.src
+        .link_seen
+        .note(now, 1, Some(from), (true, true), |_| None);
+    let f = facts(&a.src, DEVICE, from).await;
+    assert_eq!((f.matched, f.by.as_deref()), (true, Some("client_id")));
+    assert_eq!(f.recent, Ok(true), "seen by another member");
+    assert!(!facts(&a.src, DEVICE, [192, 0, 2, 8].into()).await.matched);
+
+    // The primary writes the addresses down, and every member has them.
+    let mut st = Progress::default();
+    keep_members(&a.src, &a.auth, &mut st).await;
+    a.cluster.set_links_head(head(a.auth.links()));
+    let known = |n: &Node| n.auth.links().held().unwrap().rows.members.len();
+    until("the addresses are everywhere", 30, || known(&b) == 3).await;
+    c.down();
+    until("the node is gone", 60, || {
+        a.cluster.reachable_peers().len() == 1
+    })
+    .await;
+    st.members = None;
+    keep_members(&a.src, &a.auth, &mut st).await;
+    let mut api = addresses(&a.src).await.api;
+    api.sort_unstable();
+    let want = [1, 2, 3].map(|i| format!("https://n{i}.example"));
+    assert_eq!((api, known(&a)), (want.to_vec(), 3));
+    let f = facts(&a.src, DEVICE, from).await;
+    assert_eq!(f.recent, Err("incomplete"), "it saw the only query");
+}
