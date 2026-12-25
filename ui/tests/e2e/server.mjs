@@ -221,6 +221,8 @@ const child = spawn(bin, ['run', '-c', cfg], {
   env: {
     ...process.env,
     WRENDNS_KUBERNETES_FIXTURE: fixture,
+    // REQ: DNS-909 - an e2e build asks this address for the root zone, never a real root server.
+    WRENDNS_E2E_ROOT_SERVER: `127.0.0.1:${PORTS.rootServer}`,
     // REQ: API-902 (T27.13, ADR-956 §3, §4a) - the guarded framework's end-to-end hooks, which exist only
     // in a server built with the cargo feature `e2e` (`cargo build -p wrendns --features e2e`): a
     // declared supervisor (so "Restart now" is offered), the simulated restart (the test never kills its

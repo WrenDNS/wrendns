@@ -3737,3 +3737,24 @@ fn dsc_919_t46_1_network_alert_rule_validation() {
         }
     }
 }
+
+/// REQ: DNS-909, CLU-010 — `local_root` is off by default, and an upstream that leaves it off is
+/// written without the field: an older cluster member refuses a field it doesn't know.
+#[test]
+fn dns_909_local_root_is_off_and_left_out_by_default() {
+    let load = |extra: &str| {
+        load_str(&format!(
+            "[[upstream]]\nname = \"root\"\nurl = \"recursive://\"\n[upstream.recursive]\n{extra}"
+        ))
+        .unwrap()
+        .config
+        .upstream
+        .remove(0)
+    };
+    let off = load("ipv6 = true\n");
+    assert!(!off.recursive.local_root);
+    assert!(!serde_json::to_string(&off).unwrap().contains("local_root"));
+    let on = load("local_root = true\n");
+    assert!(on.recursive.local_root);
+    assert!(serde_json::to_string(&on).unwrap().contains("local_root"));
+}

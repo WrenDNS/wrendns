@@ -150,11 +150,14 @@ pub enum Feature {
     /// `infra_memory`, `infra_temperature`, `ip_conflict`, `new_devices_burst`, `dhcp_pool_full`):
     /// older members reject unknown `AlertWhen` variants.
     NetworkAlertRules,
+    /// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) — `local_root` in a `recursive://` upstream's
+    /// options: older members refuse the unknown field, and with it the upstreams section.
+    LocalRoot,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 34] = [
+    pub const ALL: [Feature; 35] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -189,6 +192,7 @@ impl Feature {
         Self::SnmpHealthTables,
         Self::DeviceQuiet,
         Self::NetworkAlertRules,
+        Self::LocalRoot,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -228,6 +232,7 @@ impl Feature {
             Self::SnmpHealthTables => "snmp_health_tables",
             Self::DeviceQuiet => "device_quiet",
             Self::NetworkAlertRules => "network_alert_rules",
+            Self::LocalRoot => "local_root",
         }
     }
 
@@ -278,6 +283,7 @@ impl Feature {
             Self::NetworkAlertRules => {
                 "the network, health, inventory and DHCP pool alert conditions"
             }
+            Self::LocalRoot => "the local copy of the root zone",
         }
     }
 }
@@ -292,7 +298,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 34] = [
+const ANNOUNCED: [Feature; 35] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -327,6 +333,7 @@ const ANNOUNCED: [Feature; 34] = [
     Feature::SnmpHealthTables,
     Feature::DeviceQuiet,
     Feature::NetworkAlertRules,
+    Feature::LocalRoot,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -487,7 +494,8 @@ mod tests {
                 "per_node_assertion_keys".to_owned(),
                 "snmp_health_tables".to_owned(),
                 "device_quiet".to_owned(),
-                "network_alert_rules".to_owned()
+                "network_alert_rules".to_owned(),
+                "local_root".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));

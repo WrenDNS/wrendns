@@ -152,6 +152,8 @@ mod replay;
 mod replication;
 mod rollout;
 mod rollups;
+#[cfg(test)]
+mod root_copy_tests;
 mod router_cert;
 mod router_settings;
 mod routers;

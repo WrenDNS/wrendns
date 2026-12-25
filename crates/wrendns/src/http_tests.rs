@@ -716,3 +716,28 @@ async fn obs_005_metrics_endpoint_exports_both_names() {
     assert!(text.contains("\ntelltale_node_maintenance 0\n"));
 }
 // rebrand:keep-end
+
+/// REQ: DNS-909, OBS-005 — the root zone copy's two series, without labels.
+#[test]
+fn dns_909_root_copy_metrics() {
+    let mut w = PromWriter::new();
+    super::render_root_copy(
+        &mut w,
+        &wrendns_upstream::rootzone::Status {
+            state: "active",
+            serial: Some(1),
+            confirmed: None,
+            expires: None,
+            error: None,
+            bytes: 0,
+            answers: 12,
+        },
+    );
+    let text = w.finish();
+    for line in [
+        "wrendns_root_copy_usable 1\n",
+        "wrendns_root_copy_answers_total 12\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}

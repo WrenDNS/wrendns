@@ -128,6 +128,28 @@ pub fn parse(msg: &[u8]) -> Option<Parsed> {
     Some(p)
 }
 
+/// REQ: DNS-909 — the answer records of a zone transfer's message. Unlike [`parse`], a record
+/// that can't be read fails the whole message: a transfer with a hole in it is not a zone.
+pub(crate) fn answers_strict(msg: &[u8]) -> Option<Vec<Rr>> {
+    let mut out = Vec::new();
+    for r in records(msg).ok()? {
+        let r = r.ok()?;
+        if r.section != Section::Answer {
+            continue;
+        }
+        let mut name = NameBuf::default();
+        read_name(msg, r.name_off, &mut name).ok()?;
+        out.push(Rr {
+            name,
+            rtype: r.rtype,
+            class: r.rclass,
+            ttl: r.ttl,
+            rdata: rdata(msg, r.rtype, r.rdata_off, usize::from(r.rdlen))?,
+        });
+    }
+    (out.len() == usize::from(Header::parse(msg)?.ancount)).then_some(out)
+}
+
 /// What an authoritative server's response means for a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

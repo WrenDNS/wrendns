@@ -1421,6 +1421,55 @@ test('dns_902 recursive upstream options are shown for recursive:// only and sav
   }
 });
 
+// REQ: DNS-909 (T40.8) — the local copy of the root zone is off by default, turned on with a
+// switch on the recursive upstream, and its state is on the upstream's row: here no server gives
+// one, so the row and the health reason say the root servers are asked as usual.
+test('dns_909 the local root zone copy: the switch and its state', async () => {
+  const r = page.request;
+  const h = { 'x-csrf-token': await csrfOf(r) };
+  try {
+    await page.goto('/#/upstreams');
+    await page.reload();
+    await page.getByTestId('view-advanced').click();
+    const editor = page.getByTestId('editor-upstream');
+    await editor.getByRole('button', { name: 'Add upstream', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('dns909-rec');
+    await page.getByRole('textbox', { name: 'Address', exact: true }).fill('recursive://');
+    const sw = page.getByRole('switch', { name: 'Keep a local copy of the root zone', exact: true });
+    await expect(sw).not.toBeChecked();
+    await sw.click();
+    await page.getByRole('button', { name: 'Check', exact: true }).click();
+    const put = page.waitForRequest((q: Request) => q.method() === 'PUT' && q.url().endsWith('/api/v1/upstreams/dns909-rec'));
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    expect(JSON.parse((await put).postData() ?? '{}').recursive).toEqual({ local_root: true });
+    const copy = async () => {
+      const list = await (await r.get('/api/v1/upstreams')).json();
+      return list.items.find((u: { name: string }) => u.name === 'dns909-rec')?.rootCopy;
+    };
+    await expect.poll(async () => (await copy())?.state, { timeout: 40_000 }).toBe('unavailable');
+    await page.reload();
+    const state = page.getByTestId('upstream-root-copy');
+    await expect(state).toHaveAttribute('data-state', 'unavailable');
+    await expect(state).toContainText('the root servers are asked as usual');
+    const health = await (await r.get('/api/v1/system/health')).text();
+    expect(health).toContain('root_copy_unavailable');
+    // A copy in use, as the row words it (no real root zone here).
+    await page.route('**/api/v1/upstreams', async (route) => {
+      const res = await route.fetch();
+      const body = await res.json();
+      for (const u of body.items) if (u.rootCopy) u.rootCopy = { state: 'active', serial: 2026122500, bytes: 2000000, answers: 1234 };
+      await route.fulfill({ response: res, json: body });
+    });
+    await page.reload();
+    await expect(state).toHaveAttribute('data-state', 'active');
+    await expect(state).toContainText('serial 2026122500');
+  } finally {
+    await page.unroute('**/api/v1/upstreams');
+    await r.delete('/api/v1/upstreams/dns909-rec', { headers: h });
+    await page.getByRole('button', { name: 'Simple', exact: true }).click({ timeout: 2000 }).catch(() => {});
+  }
+});
+
 // REQ: DNS-902, DNS-022 (T40.1) — a stub-zone forward whose server is on this machine cannot be
 // saved until the "ask a server on this machine" box is ticked; the box is kept when the forward
 // is opened again, a private server gets its own optional box, and a re-save that does not
