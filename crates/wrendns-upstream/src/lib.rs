@@ -29,6 +29,8 @@ pub mod presets;
 /// REQ: UPS-010 (T7.16)
 pub mod proxy;
 pub mod rfc5011;
+/// REQ: DNS-909 (T40.8)
+pub mod rootzone;
 mod router;
 /// REQ: UPS-013 (T24.31)
 mod source;

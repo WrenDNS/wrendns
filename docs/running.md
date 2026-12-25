@@ -944,6 +944,7 @@ members = ["recursive"]
 # ipv6 = false                 # also ask servers over IPv6 (needs an IPv6 route)
 # allow_local_servers = false  # also ask loopback and link-local servers (see below)
 # allow_private_servers = false  # also ask private-address servers outside the stub zone
+# local_root = false           # keep a checked copy of the root zone (see below)
 # stub_zone / stub_servers     # start one zone at its own servers: see Stub zones
 ```
 The same options are on the Upstreams page (Advanced view): they appear when the address is `recursive://` and are not shown for any other upstream.
@@ -959,6 +960,12 @@ The same options are on the Upstreams page (Advanced view): they appear when the
 - **Fast after the first time:** zone cuts and server addresses are remembered (bounded, by their TTLs), answers go to the normal cache, and servers are picked by measured response time. A first lookup in a new zone takes a few round trips (about 30 to 400 ms); after that, one.
 - **Hedged:** when a server is slower than usual (1.5 times its usual response time, at least 150 ms), the next server is asked too, and the first good answer wins, so one sluggish server doesn't hold up a lookup.
 - **Root priming** (RFC 8109): on first use, the built-in root server addresses are only used to ask for the root's current list, which is then remembered for a day. A root server that changes address doesn't need a new WrenDNS.
+- **A local copy of the root zone** (DNS-909, ADR-1201, RFC 8806; `local_root = true`, or **Keep a local copy of the root zone** on the upstream in the Advanced view; off by default): each node keeps the whole root zone and answers the first step of every lookup from it, so the root servers see no question at all, not even for mistyped names. Turn it on for privacy or for a quicker first lookup.
+  - *Where it comes from:* a zone transfer (AXFR, TCP port 53) from the root servers whose operators allow it (b, c, d, f, g and k), from the upstream's `source` address when it has one, and over IPv6 too with `ipv6 = true`. About 2 MB is fetched at start and whenever the root changes (about twice a day); in between, a node asks one server for the serial number every half hour or so. The copy is in memory only (about 2 MB), so a restart fetches it again.
+  - *When it is trusted:* only when its ZONEMD checksum (RFC 8976) matches the zone received, and the checksum, the SOA record and the zone's keys are signed by a chain that ends at this node's root trust anchor (the same anchors as DNSSEC validation, `trust_anchors_file` included). This check is done with `[dnssec] mode = "off"` too.
+  - *When there is none:* a copy that is missing, refused, or older than the zone's own expiry (a week without news) is not used, and the root servers are asked as usual: DNS goes on. The health reason `root_copy_unavailable` says why; `root_copy_not_refreshed` says that a copy still in use has had no news for more than a day.
+  - *To see it:* the upstream's row on the Upstreams page (`rootCopy` in `GET /api/v1/upstreams`) shows the state, the serial number and how many questions it answered; the metrics are `wrendns_root_copy_usable` and `wrendns_root_copy_answers_total`, and **Trace the lookup** shows `Local root zone copy` in place of a server.
+  - *In a cluster:* each node fetches its own copy. The setting waits until every node runs a build that knows it.
 - **DNSSEC:** with `[dnssec] mode = "validate"` the signatures come along and are checked from the root's trust anchor, as for forwarded answers.
 - It's an upstream like any other: mix it into a group with forwarders (for example `strategy = "failover"` with a public resolver as the fallback), or route only some domains through it.
 - Limits that stop loops and broken zones: 16 CNAME hops, 32 referrals, 96 queries per question; servers get at most 1.2 s each.

@@ -163,11 +163,14 @@ pub enum Feature {
     /// REQ: DSC-915, CLU-010 (T36.10e, ADR-1230) - the `[[dynamic_dns]]` table and its forwarded actions:
     /// an older member refuses the unknown shared section.
     DynamicDns,
+    /// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) — `local_root` in a `recursive://` upstream's
+    /// options: older members refuse the unknown field, and with it the upstreams section.
+    LocalRoot,
 }
 
 impl Feature {
     /// Every gated feature.
-    pub const ALL: [Feature; 38] = [
+    pub const ALL: [Feature; 39] = [
         Self::Locations,
         Self::DnsProviders,
         Self::PemSecrets,
@@ -206,6 +209,7 @@ impl Feature {
         Self::DeviceKeys,
         Self::DeviceLinks,
         Self::DynamicDns,
+        Self::LocalRoot,
     ];
 
     /// The name a build announces the feature under (wire: Hello `features`).
@@ -249,6 +253,7 @@ impl Feature {
             Self::DeviceKeys => "device_keys",
             Self::DeviceLinks => "device_links",
             Self::DynamicDns => "dynamic_dns",
+            Self::LocalRoot => "local_root",
         }
     }
 
@@ -303,6 +308,7 @@ impl Feature {
             Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
             Self::DeviceLinks => "device links",
             Self::DynamicDns => "dynamic DNS",
+            Self::LocalRoot => "the local copy of the root zone",
         }
     }
 }
@@ -317,7 +323,7 @@ pub fn own_features() -> Vec<String> {
 /// The features this build handles end to end. `DnsProviders` joined the list in the commit that
 /// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
 /// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 38] = [
+const ANNOUNCED: [Feature; 39] = [
     Feature::Locations,
     Feature::DnsProviders,
     Feature::PemSecrets,
@@ -356,6 +362,7 @@ const ANNOUNCED: [Feature; 38] = [
     Feature::DeviceKeys,
     Feature::DeviceLinks,
     Feature::DynamicDns,
+    Feature::LocalRoot,
 ];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
@@ -520,7 +527,8 @@ mod tests {
                 "network_alert_rules".to_owned(),
                 "device_keys".to_owned(),
                 "device_links".to_owned(),
-                "dynamic_dns".to_owned()
+                "dynamic_dns".to_owned(),
+                "local_root".to_owned()
             ]
         );
         assert!(knows(&own, Feature::Locations));
