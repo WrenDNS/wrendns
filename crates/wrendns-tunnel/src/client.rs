@@ -1193,6 +1193,23 @@ impl Ctl {
                             Metrics::bump(&conn.metrics().frames_ignored);
                         }
                     }
+                    // REQ: CLD-926 (§4.7) — one answer for each request; any other is ignored.
+                    proto::Body::CertChain(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::hosted::HOSTED_CERTS_V1) =>
+                    {
+                        let matched = sh.up_queue.lock().is_ok_and(|mut q| q.ack(&r.request_id));
+                        if matched {
+                            let qlen = sh.up_queue.lock().map_or(0, |q| q.len());
+                            sh.status.set_identity_queue_len(qlen);
+                            sh.emit_identity(IdentityEvent::CertChain(r));
+                        } else {
+                            Metrics::bump(&conn.metrics().frames_ignored);
+                        }
+                    }
                     proto::Body::MoveSlugRequest(r) => {
                         // §4.5: ignore unless it names our slug and targets another cluster.
                         if r.slug.eq_ignore_ascii_case(&sh.cfg.binding.slug)

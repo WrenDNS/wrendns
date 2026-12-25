@@ -2,8 +2,7 @@
 //! REQ: CLD-926 (spec/14 §4.7, Appendix A; ADR-1180) — the frames of the feature group
 //! `hosted-certs-v1`: a node's request for the certificate of its tenant's DNS site, and the answer.
 //!
-//! This module holds the wire forms and the checks that the bytes alone allow. The node does not
-//! list the group yet, so it sends no request and ignores and counts an answer.
+//! This module holds the wire forms and the checks that the bytes alone allow.
 
 use prost::Message;
 

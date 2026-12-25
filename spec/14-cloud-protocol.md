@@ -616,7 +616,7 @@ A phone at home reaches the node under the names of its DNS site (ADR-1064 point
 - **The public key names the request.** The same key from the same node ID asks for the same certificate: it gets the stored one, or how far its order is, and never starts a second order while one runs or once one has issued. The CSR's bytes do not count, because an ECDSA signature differs each time.
 - **While it holds a certificate,** the node asks every **12 hours** with the key in use. The answer is the same chain with today's `renew_at`, so a renewal that the authority wants early (RFC 9773) reaches the node without a frame of its own. The node never calls the authority.
 - **To renew,** the node makes a new key and asks with it. A key is used for one certificate.
-- Requests follow §4.5 "Re-sending", and count within the 20 request frames of §7.2. Without a `retry_after_s` the node waits 10 minutes, and it never asks more often than every 15 s.
+- Requests follow §4.5 "Re-sending", and count within the 20 request frames of §7.2. Without a `retry_after_s` the node waits 10 minutes, and it never asks more often than every 15 s. A request with no answer for 30 minutes is made anew. After a new certificate the node asks nothing for 12 hours, whatever `renew_at` says, so no answer can make it renew in a loop.
 
 **Who may ask:** a node whose entry in the register is `confirmed`, for itself, while its cluster holds the slug. Every other state is `node_not_confirmed`. A suspended tenant is served as any other (the home keep-alive, ADR-1051 point 2). This is judged at **every** receipt, also of a key that has a certificate already, and once more before a finished order is given out. So a node that was removed, a cluster that was unlinked and a slug that moved get nothing from that moment, not even the result of an order that ran.
 
@@ -626,6 +626,8 @@ A phone at home reaches the node under the names of its DNS site (ADR-1064 point
 3. The key, else `csr_refused`: not one that another node, another tenant or the cloud itself uses for any certificate that the cloud knows of, the tunnel's included.
 
 **What the node checks before use:** the certificate has the key that it asked with, names exactly the two names, is valid now, and leads to a public root that the node trusts. A chain that fails is not used and never replaces one that works; the node shows why and asks again in 10 minutes. The dates are judged by the node's clock, so a node whose clock is wrong refuses a new chain for that time. It never drops the certificate it has for its dates: it serves it on, also after it ran out (ADR-1180 point 6).
+
+**When the site changes.** The certificate and a waiting key belong to one site. When its slug moved to another cluster, or a new link names another site, the node deletes both and stops serving the certificate at once; it asks for the new site with a new key. After an unlink it serves the certificate until it ends, as ADR-1051 point 4 says, but deletes the waiting key, renews nothing and gives no health reason; a new link to the same slug takes the certificate up again. A key that was made for one site is never asked with for another.
 
 **Limits.** The authority limits how many certificates it issues for one set of names, and for the whole suffix. All members of a cluster and the cloud resolver use the same set, so the cloud counts for all of them:
 
@@ -641,7 +643,7 @@ A phone at home reaches the node under the names of its DNS site (ADR-1064 point
 
 An order counts from the moment it is sent, and stops counting only when it is known to have ended without a certificate. One whose end is not known counts, so a cloud that crashes in a loop cannot use the limit up unseen. A renewal that the authority took as the replacement of the certificate before it does not count, because the authority does not count it; the node may ask for one from `renew_at` on, or with a third of the certificate's life left. A renewal before that is a new certificate, and so is each one in the 7 days after a renewal that the authority counted or may have counted. Past a limit the answer is `issuance_limited` with the wait. These are the service's values; it may change them with the authority's.
 
-**The statuses:** `cert_issued` (the chain), `issuance_pending`, `issuance_limited` and `issuance_failed` (each with `retry_after_s`), `csr_refused`, `cert_names_refused`, `node_not_confirmed` and `store_unavailable`. After `csr_refused` the node makes a new key and asks once more no sooner than 10 minutes later; after `cert_names_refused` and `node_not_confirmed` it asks again after an hour.
+**The statuses:** `cert_issued` (the chain), `issuance_pending`, `issuance_limited` and `issuance_failed` (each with `retry_after_s`), `csr_refused`, `cert_names_refused`, `node_not_confirmed` and `store_unavailable`. After `csr_refused` the node makes a new key and asks once more no sooner than 10 minutes later, and after a second one in a row it waits 12 hours; after `cert_names_refused` and `node_not_confirmed` it asks again after an hour.
 
 **Every issuance is recorded** by the cloud before its order is sent, with the node ID and the hash of the public key, and shown to the tenant in its event log. The signed log and the frame that carries it (`IssuanceLog`, tag 35) come with the CT watch (ADR-1051 point 6).
 

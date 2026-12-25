@@ -46,6 +46,9 @@ pub(crate) enum UpKind {
     KeysRevoked,
     /// REQ: CLD-923 — the whole set of device keys: the newest replaces one that still waits.
     KeySet,
+    /// REQ: CLD-926 (§4.7) — as [`UpKind::ClusterKey`], for the group `hosted-certs-v1`. It counts in
+    /// T36.5's limit.
+    HostedCert,
 }
 
 impl UpKind {
@@ -60,6 +63,7 @@ impl UpKind {
             Self::Plain | Self::NodeNames => None,
             Self::ClusterKey => Some(crate::cloud::CLOUD_VIEW_V1),
             Self::KeysRevoked | Self::KeySet => Some(crate::cloud::DEVICE_KEYS_V1),
+            Self::HostedCert => Some(crate::hosted::HOSTED_CERTS_V1),
         }
     }
 }
@@ -97,6 +101,7 @@ pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], UpKind)> {
         Body::ClusterKey(m) => (m.request_id.as_slice(), UpKind::ClusterKey),
         Body::DeviceKeyRevoked(m) => (m.request_id.as_slice(), UpKind::KeysRevoked),
         Body::DeviceKeyRegistered(m) => (m.request_id.as_slice(), UpKind::KeySet),
+        Body::CertRequest(m) => (m.request_id.as_slice(), UpKind::HostedCert),
         _ => return None,
     };
     let arr: [u8; 16] = raw.try_into().ok()?;

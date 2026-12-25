@@ -19,6 +19,7 @@ fn link(state: LinkState) -> Link {
         install_conflict: false,
         ended: None,
         changed: Stamp::default(),
+        line: 0,
     }
 }
 

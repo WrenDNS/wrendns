@@ -40,11 +40,12 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use wrendns_api::auth::routes::TlsConnection;
 use wrendns_api::auth::{Actor, RelayContext, ThroughTunnel};
+use wrendns_api::cloud_api::CloudHostedCertificate;
 use wrendns_api::model::HealthReason;
 use wrendns_cluster::node::Role;
 use wrendns_config::{Config, ListenProto};
 use wrendns_net::{
-    CertStore, DohConfig, IfAddr, Relay, RelayedDoh, RelayedDot, TcpConfig, Transport,
+    CertStore, DohConfig, HostedCert, IfAddr, Relay, RelayedDoh, RelayedDot, TcpConfig, Transport,
 };
 use wrendns_telemetry::prom::PromWriter;
 use wrendns_tunnel::client::Tunnel;
@@ -56,6 +57,7 @@ use wrendns_tunnel::conn::{
     Binding, ClusterView, Config as TunnelConfig, HeartbeatState, HostResolver, IdentityEvent,
     Limits, PipeIo, RelayAcceptor, RelayGuard, RelayedStream, Timeouts,
 };
+use wrendns_tunnel::hosted::{CertChain, HOSTED_CERTS_V1};
 use wrendns_tunnel::proto::{
     self, Body, CloudCert, CloudCertRenew, Countersign, CountersignPurpose, CountersignSigned,
     Disconnect, IDENTITY_V1, Lease, LeaseSigned, MemberCertRequest, MemberRemoved,
@@ -73,8 +75,11 @@ use super::binding::{
 use super::cluster_key;
 use super::cluster_ops::{CertAcquireOutcome, CertRelayPurpose, CertRetryState};
 use super::device_key_sync;
+use super::hosted_cert::{self, HostedFiles};
+use super::hosted_loop::{self, HostedLoop};
 use super::identity::{
     CertRefusal, Clock, Fingerprint, Identity, IdentityError, NodeKind, RenewalPhase, SystemClock,
+    layout,
 };
 use super::renewal::{
     DEFAULT_RENEWAL_JITTER_SECS, RenewalAction, RenewalScheduler, build_self_bootstrap_renew,
@@ -143,6 +148,9 @@ pub(crate) struct RuntimeOptions {
     pub(crate) ids_override: Option<([u8; 8], [u8; 8])>,
     pub(crate) ui_tls: Option<ApiTlsSetup>,
     pub(crate) dns_tls: Option<Arc<CertStore>>,
+    /// Where the DNS site's certificate is kept, which listeners get it, and which roots it must lead
+    /// to; the node's own files and the public roots when unset.
+    pub(crate) hosted: Option<HostedFiles>,
     pub(crate) clock: Option<Arc<dyn Clock>>,
     pub(crate) hook_tick: Option<Duration>,
     pub(crate) renewal_jitter_max_secs: Option<u64>,
@@ -307,6 +315,8 @@ struct ActiveRuntime {
     signer: Arc<RwLock<Arc<Ed25519KeyPair>>>,
     hooks: Arc<Mutex<HookState>>,
     cert_refused: Arc<CertRefusedCounts>,
+    /// REQ: CLD-926 — the certificate of this node's DNS site.
+    hosted: Arc<HostedLoop>,
     stop_tx: watch::Sender<bool>,
     hook_task: Mutex<Option<JoinHandle<()>>>,
     /// REQ: CLD-923 — the configuration changed: a new or a revoked device key goes out at once, not
@@ -664,6 +674,11 @@ impl CloudRuntime {
         }
         let data_dir = Path::new(cfg.node.data_dir.as_str());
         let identity = Identity::open(data_dir, kind).map_err(|e| e.to_string())?;
+        let hosted_files = opts
+            .hosted
+            .unwrap_or_else(|| HostedFiles::new(data_dir, hosted_cert::shared()));
+        // REQ: CLD-926 — a new link can name another site, and a moved slug none.
+        hosted_files.settle(data_dir, unix_now());
         // Fast path for unlinked nodes: never touch or create `<data_dir>/cloud/`.
         if !identity.has_binding() {
             return Ok(false);
@@ -772,11 +787,17 @@ impl CloudRuntime {
             });
         }
 
+        let bound = &binding.state.binding;
+        let hosted = Arc::new(HostedLoop::new(
+            hosted_files,
+            hosted_cert::site_of(&bound.slug, &bound.suffix),
+        ));
         let acceptor = Arc::new(build_relay_acceptor(
             sources,
             cfg,
             opts.ui_tls,
             opts.dns_tls,
+            hosted.files().shared(),
             local_stop_rx.clone(),
         ));
 
@@ -799,7 +820,7 @@ impl CloudRuntime {
             pins_path: Some(identity.pins_path()),
             // `cloud-view-v1`: this build knows the signing key's frames of it (§4.6). The others
             // are ignored and counted until T36.16b and T36.16c.
-            features: [IDENTITY_V1, CLOUD_VIEW_V1, DEVICE_KEYS_V1]
+            features: [IDENTITY_V1, CLOUD_VIEW_V1, DEVICE_KEYS_V1, HOSTED_CERTS_V1]
                 .map(str::to_owned)
                 .to_vec(),
             has_aes: cpu_has_aes(),
@@ -848,6 +869,7 @@ impl CloudRuntime {
             signer,
             hooks,
             cert_refused,
+            hosted,
             stop_tx: local_stop_tx,
             hook_task: Mutex::new(None),
             changed: tokio::sync::Notify::new(),
@@ -1266,6 +1288,35 @@ impl CloudRuntime {
     }
 }
 
+impl CloudRuntime {
+    /// REQ: CLD-927 (ADR-1180 point 6) — a certificate of the DNS site that was not renewed in time,
+    /// for as long as the node is linked, also while its tunnel is not running.
+    pub(crate) fn hosted_health(&self, data_dir: &Path) -> Option<HealthReason> {
+        let now = self.now_unix();
+        match self.active() {
+            Some(active) => active.hosted.health(now),
+            None if data_dir.join(layout::DIR).join(layout::BINDING).exists() => {
+                hosted_loop::health_from_disk(data_dir, now)
+            }
+            None => None,
+        }
+    }
+
+    /// The DNS site's certificate, while the node's tunnel runs.
+    pub(crate) fn hosted(&self) -> Option<Arc<HostedLoop>> {
+        self.active().map(|a| Arc::clone(&a.hosted))
+    }
+
+    /// The state of that certificate, while the tunnel runs.
+    pub(crate) fn hosted_report(&self) -> Option<CloudHostedCertificate> {
+        let active = self.active()?;
+        let snap = active.tunnel.status.snapshot();
+        let offered = (snap.state == State::Up)
+            .then(|| snap.broker_features.iter().any(|f| f == HOSTED_CERTS_V1));
+        Some(active.hosted.report(offered))
+    }
+}
+
 fn cloud_health_reason(code: &str, snap: &Snapshot) -> HealthReason {
     let summary = match code {
         tunnel_health::UNREACHABLE => {
@@ -1580,6 +1631,7 @@ fn build_relay_acceptor(
     cfg: &Config,
     ui_tls_setup: Option<ApiTlsSetup>,
     dns_tls_override: Option<Arc<CertStore>>,
+    hosted: Arc<HostedCert>,
     stop: watch::Receiver<bool>,
 ) -> NodeRelayAcceptor {
     // UI/API relayed streams ALWAYS speak TLS (`spec/14` §6.1). If the operator has `[api] tls`,
@@ -1601,11 +1653,16 @@ fn build_relay_acceptor(
             .ok()
     });
 
-    // DNS relayed streams use the explicit override (tests / future T36.7 hosted certs), else the
-    // first configured DoT/DoH listener's cert, else fall back to the UI cert store.
-    let dns_store = dns_tls_override
-        .or_else(|| load_dns_listener_cert(cfg))
-        .or(ui_store);
+    // REQ: CLD-927 (spec/14 §4.7) — a relayed DNS stream always asks for a name of the DNS site, so it
+    // gets that certificate once there is one. Until then: the first DoT or DoH listener's, else the
+    // UI's. Tests give their own.
+    let dns_store =
+        Some(
+            dns_tls_override.unwrap_or_else(|| match load_dns_listener_cert(cfg).or(ui_store) {
+                Some(own) => own.beside(hosted),
+                None => CertStore::hosted_only(hosted),
+            }),
+        );
     let handler = Arc::new(crate::pipeline::Handler(Arc::clone(&sources.pipeline)));
     let (dot, doh) = match dns_store {
         Some(store) => {
@@ -1884,6 +1941,7 @@ async fn handle_identity_event(
         IdentityEvent::NodeNamesResult(res) => on_node_names_result(active, sources, res).await,
         IdentityEvent::ClusterKeyResult(res) => on_cluster_key_result(active, sources, res).await,
         IdentityEvent::DeviceKeyResult(res) => on_device_key_result(active, sources, res).await,
+        IdentityEvent::CertChain(res) => on_cert_chain(active, res).await,
         IdentityEvent::CloudCert(cert) => on_cloud_cert(active, cert).await,
         IdentityEvent::RenewCertReceived {
             certificate_chain, ..
@@ -1897,6 +1955,7 @@ async fn handle_identity_event(
             // REQ: CLD-902 (`spec/14` §9) — delete the local cloud identity ONLY after the broker
             // confirms `Disconnect` (`Close{removed}` or `certificate_revoked`).
             let dir = active.identity.dir().to_path_buf();
+            let hosted = Arc::clone(&active.hosted);
             let _ = tokio::task::spawn_blocking(move || {
                 if let Some(parent) = dir.parent()
                     && let Ok(id) = Identity::open(
@@ -1909,6 +1968,11 @@ async fn handle_identity_event(
                     && let Err(e) = id.delete()
                 {
                     warn!("cloud: failed to delete identity after Disconnect confirmation: {e}");
+                }
+                // The link is gone: the DNS site's certificate is served until it ends, the key for the
+                // next one goes.
+                if let Some(parent) = dir.parent() {
+                    hosted.files().settle(parent, unix_now());
                 }
             })
             .await;
@@ -2048,6 +2112,9 @@ async fn on_move_slug_result(
 async fn record_slug_moved(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>) {
     let tenant_id = active.binding.state.binding.tenant_id.clone();
     let slug = active.binding.state.binding.slug.clone();
+    // REQ: CLD-926 — the site is the other cluster's from now on.
+    let hosted = Arc::clone(&active.hosted);
+    let _ = tokio::task::spawn_blocking(move || hosted.files().keep_for(None)).await;
     let Some(cluster) = sources.cluster.as_ref() else {
         return;
     };
@@ -2513,6 +2580,27 @@ async fn send_device_keys(
     h.keys_told = Some(told);
 }
 
+/// REQ: CLD-926 (spec/14 §4.7) — asks for the certificate of this node's DNS site when it is time to.
+/// Every full member asks for itself. The keys are read and written off the runtime's threads.
+async fn ask_hosted_cert(active: &Arc<ActiveRuntime>, now: u64) {
+    let hosted = Arc::clone(&active.hosted);
+    let ask = tokio::task::spawn_blocking(move || hosted.next_request(now)).await;
+    if let Ok(Some(msg)) = ask
+        && let Err(e) = (active.tunnel).send_identity(proto::frame(Body::CertRequest(msg)))
+    {
+        debug!("cloud: the request for the DNS site's certificate was not queued: {e:?}");
+        active.hosted.not_sent();
+    }
+}
+
+async fn on_cert_chain(active: &Arc<ActiveRuntime>, res: CertChain) {
+    let (hosted, now) = (Arc::clone(&active.hosted), active.clock.now_unix());
+    let ours = tokio::task::spawn_blocking(move || hosted.on_answer(&res, now)).await;
+    if let Ok(false) = ours {
+        wrendns_tunnel::status::Metrics::bump(&active.tunnel.status.metrics.frames_ignored);
+    }
+}
+
 async fn on_cloud_cert(active: &Arc<ActiveRuntime>, cert: CloudCert) {
     let req_id: Option<[u8; 16]> = cert.request_id.as_slice().try_into().ok();
     let kind = {
@@ -2775,6 +2863,14 @@ async fn periodic_hook_tick(active: &Arc<ActiveRuntime>, sources: &Arc<Sources>)
 
     // The device keys (`spec/14` §6.6).
     send_device_keys(active, sources, &snap, became_ok).await;
+    // The certificate of this node's DNS site (`spec/14` §4.7), on every full member.
+    if tunnel_up
+        && !snap.renew_only
+        && !snap.disconnect_pending
+        && snap.broker_features.iter().any(|f| f == HOSTED_CERTS_V1)
+    {
+        ask_hosted_cert(active, now).await;
+    }
 
     // 2. Primary `MemberRemoved` re-send scheduler (`spec/14` §9 rule 4):
     //    Re-sends `removal_held`, `removal_refused`, `store_unavailable`, unanswered, or unknown

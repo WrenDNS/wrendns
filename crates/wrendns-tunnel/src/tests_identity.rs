@@ -738,7 +738,7 @@ fn cld_921_a_queued_cluster_key_waits_for_a_broker_that_knows_it() {
     assert_eq!(q.take_due(now, resend), [key(2)]);
     q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
     assert_eq!(q.take_due(now, resend), [key(2)]);
-    q.on_new_full_tunnel(&[]);
+    q.on_new_full_tunnel(&["hosted-certs-v1".to_owned()]);
     assert_eq!(q.len(), 0);
     let empty = frame(Body::ClusterKey(crate::cloud::ClusterKey::default()));
     assert!(q.push(empty).is_err());
@@ -804,4 +804,60 @@ fn cld_923_device_key_frames_have_a_limit_of_their_own_and_a_revocation_goes_fir
 
     q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
     assert_eq!(q.len(), 0, "this broker does not list the group");
+}
+
+// REQ: CLD-926 (§3 "The broker's features", §4.7) — the same for a request for the certificate of the
+// DNS site: the newest one only, again on a new tunnel, and never to a broker without the group.
+#[test]
+fn cld_926_a_queued_certificate_request_waits_for_a_broker_that_knows_it() {
+    let ask = |id: u8| {
+        frame(Body::CertRequest(crate::hosted::CertRequest {
+            request_id: vec![id; 16],
+            csr: vec![0x30, id],
+        }))
+    };
+    let (now, resend) = (Instant::now(), Duration::from_secs(300));
+    let mut q = UpQueue::default();
+    q.push(ask(1)).unwrap();
+    q.push(ask(2)).unwrap();
+    assert_eq!(q.take_due(now, resend), [ask(2)]);
+    q.on_new_full_tunnel(&["hosted-certs-v1".to_owned()]);
+    assert_eq!(q.take_due(now, resend), [ask(2)]);
+    q.on_new_full_tunnel(&["cloud-view-v1".to_owned()]);
+    assert_eq!(q.len(), 0);
+    let empty = frame(Body::CertRequest(crate::hosted::CertRequest::default()));
+    assert!(q.push(empty).is_err());
+}
+
+// REQ: CLD-926 (§4.7) — the answer to an outstanding request reaches the node once; a second one, and
+// one to a request that this node did not make, are ignored and counted.
+#[tokio::test]
+async fn cld_926_only_the_answer_to_an_open_request_reaches_the_node() {
+    use crate::hosted::{CertChain, CertRequest, HOSTED_CERTS_V1, status};
+    let mut f = Fixture::with(Opts {
+        features: vec![IDENTITY_V1.into(), HOSTED_CERTS_V1.into()],
+        ..Opts::default()
+    })
+    .await;
+    let mut events = f.tunnel.identity_events();
+    let (_conn, mut ctrl, _) = up(&mut f).await;
+    let ask = frame(Body::CertRequest(CertRequest {
+        request_id: req_id(1),
+        csr: vec![0x30, 1],
+    }));
+    f.tunnel.send_identity(ask).unwrap();
+    let answer = |id: u8| CertChain {
+        request_id: req_id(id),
+        status: status::PENDING.into(),
+        retry_after_s: 60,
+        ..CertChain::default()
+    };
+    for id in [9, 1, 1] {
+        ctrl.send(&frame(Body::CertChain(answer(id)))).await;
+    }
+    let got = tokio::time::timeout(WAIT, events.recv()).await;
+    assert_eq!(got.unwrap(), Some(IdentityEvent::CertChain(answer(1))));
+    let more = tokio::time::timeout(Duration::from_millis(300), events.recv()).await;
+    assert!(more.is_err(), "{more:?}");
+    f.tunnel.stop().await;
 }
