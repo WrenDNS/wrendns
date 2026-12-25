@@ -116,6 +116,7 @@ const TABLE: &[(&str, Class)] = &[
     // REQ: CLD-902, OPS-011 (T36.5, ADR-1120 point 5) — additional LAN CIDRs for relayed traffic.
     ("cloud.home_addresses[]", Scan),
     ("cloud.lan_networks[]", Scan),
+    ("cloud.sync.lists[]", Plain),
     // REQ: API-906, OPS-011 (T31.20; ADR-1121) - companion pages in shared configuration.
     ("companion[].address[]", Scan),
     ("companion[].blocked_paths[]", Plain),

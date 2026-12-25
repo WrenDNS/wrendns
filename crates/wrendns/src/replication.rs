@@ -128,6 +128,10 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_home_addresses(&v) {
         out.push(Feature::CloudHomeAddresses);
     }
+    // REQ: CLD-922 — left out at its defaults, as `[cloud]` is.
+    if v.pointer("/cloud/sync").is_some_and(|s| !s.is_null()) {
+        out.push(Feature::CloudSync);
+    }
     if shared_uses_companions(&v) {
         out.push(Feature::Companions);
     }

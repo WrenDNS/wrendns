@@ -185,6 +185,24 @@ fn cloud(cfg: &Config, r: &mut Report<'_>) {
     if let Err((i, why)) = cloud_home_addresses_ok(&cfg.cloud.home_addresses) {
         r.err(format!("cloud.home_addresses[{i}]"), why);
     }
+    // REQ: CLD-922 — a ticked list that is not there any more is no error: removing a list must not
+    // need two changes.
+    let lists = &cfg.cloud.sync.lists;
+    if lists.len() > crate::schema::MAX_CLOUD_SYNC_LISTS {
+        r.err(
+            "cloud.sync.lists",
+            format!("at most {} lists", crate::schema::MAX_CLOUD_SYNC_LISTS),
+        );
+    }
+    let mut seen = HashSet::new();
+    for (i, name) in lists.iter().enumerate() {
+        if name.trim().is_empty() || !seen.insert(name.as_str()) {
+            r.err(
+                format!("cloud.sync.lists[{i}]"),
+                "a list's name, each one once",
+            );
+        }
+    }
 }
 
 // REQ: UPS-011 (T7.16) — TLS settings only for TLS upstreams; both halves of a client
@@ -4276,6 +4294,25 @@ mod tests {
                 "{shown}: {e:?}"
             );
         }
+    }
+
+    // REQ: CLD-922 (T36.16b) — `[cloud.sync]`: off by default and then not written, so an older member
+    // never sees it; a ticked list is named once.
+    #[test]
+    fn cld_922_the_sync_section_is_checked() {
+        let load = |t: &str| crate::Loader::new().toml_str("t", t.to_owned()).load();
+        let none = load("").unwrap().config;
+        assert!(!none.cloud.sync.enabled);
+        assert!(none.cloud.is_default());
+        let on = load("[cloud.sync]\nenabled = true\nlists = [\"mine\"]\n").unwrap();
+        assert!(on.config.cloud.sync.enabled);
+        assert!(on.config.file_set.iter().any(|k| k == "cloud.sync.enabled"));
+        for bad in ["lists = [\"a\", \"a\"]", "lists = [\" \"]", "on = true"] {
+            assert!(load(&format!("[cloud.sync]\n{bad}\n")).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (0..1025).map(|i| format!("\"l{i}\"")).collect();
+        let e = load(&format!("[cloud.sync]\nlists = [{}]\n", many.join(", ")));
+        assert!(format!("{:?}", e.unwrap_err()).contains("at most 1024 lists"));
     }
 
     // REQ: CLD-927 (ADR-1180 point 8) — one address of each family, and only one that a device can reach.

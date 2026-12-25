@@ -365,6 +365,18 @@ static REAL: &[Row] = &[
         weakens: cloud_settings_weakened,
         test_only: false,
     },
+    // REQ: CLD-922, API-902 (T36.16b; ADR-1176) - `[cloud.sync]`: whether the filtering policy leaves the
+    // house, and which lists may go although they are not public. Turning it off, or taking a list
+    // back, needs no recent sign-in.
+    Row {
+        id: CLOUD_SYNC,
+        label: "WrenDNS Cloud policy sync",
+        paths: &["cloud.sync.enabled", "cloud.sync.lists"],
+        mode: Mode::Immediate,
+        proof: None,
+        weakens: cloud_sync_widened,
+        test_only: false,
+    },
     // REQ: AGT-904, API-913 (T59.2; ADR-1149 amendment, design section 6.7) - this node's two
     // assistant opt-ins for the cloud relay (`[api] assistant_remote_chat` and
     // `assistant_remote_approve`). Turning either on weakens safety (a recent sign-in). The guarded
@@ -405,6 +417,18 @@ pub const CLOUD_MOVE_SLUG: &str = "cloud-move-slug";
 
 /// The ID of the WrenDNS Cloud settings row (T36.4/T36.5, CLD-901/CLD-902, ADR-1120).
 pub const CLOUD_SETTINGS: &str = "cloud-settings";
+
+/// The ID of the WrenDNS Cloud policy sync row (T36.16b, CLD-922, ADR-1176).
+pub const CLOUD_SYNC: &str = "cloud-sync";
+
+/// REQ: CLD-922 (ADR-1176) — turning the policy sync on, or ticking another list, lets more leave the
+/// house.
+pub fn cloud_sync_widened(old: &Value, new: &Value) -> bool {
+    let on = |v: &Value| v.get("enabled").and_then(Value::as_bool) == Some(true);
+    let before = old.get("lists").map(strings).unwrap_or_default();
+    let after = new.get("lists").map(strings).unwrap_or_default();
+    (on(new) && !on(old)) || after.into_iter().any(|l| !before.contains(&l))
+}
 
 /// REQ: CLD-901, CLD-902 (ADR-1047, ADR-1120) — turning remote admin/guarded opt-ins on or
 /// dropping a configured `[cloud] lan_networks` CIDR weakens relay isolation.
@@ -1466,6 +1490,23 @@ addr = \"127.0.0.1:5\"
     fn api_902_phrase_forms() {
         assert_eq!(phrase("pi-a", "listen"), "pi-a listen");
         assert_eq!(phrase("pi-a", RESTART_NOW), "pi-a restart");
+    }
+
+    // REQ: CLD-922, API-902 (T36.16b) — more leaving the house needs a recent sign-in, less does not.
+    #[test]
+    fn cld_922_only_more_sync_weakens() {
+        let v = |on: bool, lists: &[&str]| json!({"enabled": on, "lists": lists});
+        let weakens = row(CLOUD_SYNC).unwrap().weakens;
+        for (old, new, want) in [
+            (v(false, &[]), v(true, &[]), true),
+            (Value::Null, v(true, &[]), true),
+            (v(true, &["a"]), v(true, &["a", "b"]), true),
+            (v(false, &["a"]), v(false, &["b"]), true),
+            (v(true, &["a", "b"]), v(true, &["b"]), false),
+            (v(true, &["a"]), v(false, &["a"]), false),
+        ] {
+            assert_eq!(weakens(&old, &new), want, "{old} {new}");
+        }
     }
 
     // REQ: API-902 (ADR-956 §3) — a release build has no test rows.

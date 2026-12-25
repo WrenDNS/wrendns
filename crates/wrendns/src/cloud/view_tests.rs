@@ -121,7 +121,7 @@ fn cld_922_every_view_has_its_three_entries_and_each_entry_its_origin() {
     let names: Vec<_> = v.entries.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(names, ["filter", "group", "special"]);
     assert_eq!(body(&v, "group", "default")["lists"], Value::Null);
-    assert!(v.omitted.is_empty());
+    assert_eq!(omitted(&v), []);
 
     let mut c = Case::new(
         "[[rule]]\nid = \"a\"\naction = \"block\"\ndomain = \"ads.example\"\n\
@@ -135,6 +135,7 @@ fn cld_922_every_view_has_its_three_entries_and_each_entry_its_origin() {
 
 // AC 3: every section that could tell something about the home, and none of it in the bytes.
 #[test]
+#[allow(clippy::too_many_lines)] // one configuration with everything in it
 fn cld_922_a_view_holds_nothing_of_the_home() {
     let mut c = Case::new(&format!(
         r##"
@@ -327,7 +328,7 @@ fn cld_922_a_list_that_stays_home_is_named_nowhere() {
     assert_eq!(body(&v, "schedule", "both")["tz"], "America/New_York");
     assert_eq!(body(&v, "schedule", "games")["tz"], "Europe/Berlin");
     let cats = g["category_lists"].as_array().unwrap();
-    assert!(!cats.is_empty());
+    assert_ne!(cats.len(), 0);
     for c in cats {
         // What a block reason says at home, also for ad block.
         let home = categories::label_of_list(c["list"].as_str().unwrap());
@@ -389,7 +390,7 @@ fn cld_922_the_view_carries_the_safe_search_that_is_used() {
         let v = Case::new(toml).view();
         v.safe_search.into_iter().map(|e| e.id).collect()
     };
-    assert!(ids("").is_empty());
+    assert_eq!(ids("").len(), 0);
     let one = "[[group]]\nname = \"a\"\nsafe_search = true\nsafe_search_engines = [\"google\"]\n";
     assert_eq!(ids(one), ["google"]);
     let level = format!("{one}youtube_restrict = \"moderate\"\n");
