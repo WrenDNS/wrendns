@@ -275,8 +275,12 @@ pub(crate) fn audit_change(
 /// the new `BindingFile` to every reachable full member.
 ///
 /// The store on this node counts: the pushes run in the background, so a slow member holds back
-/// neither the caller nor the other members. They may overtake each other; a member keeps the
-/// highest `(epoch, seq)`, and one that missed a push fetches it.
+/// neither the caller nor the other members. They may overtake each other: a member takes only a
+/// higher `(epoch, seq)` than that of its own `binding.json`, which is on its disk, so an older push
+/// changes nothing after a restart either. A member that was away or missed the push gets the
+/// newest state without another change, within seconds: the primary pushes to every member whose
+/// heartbeat names another head ([`push_lagging_members`]), and the member fetches when the
+/// primary's heartbeat names a higher one ([`pull_if_behind`]).
 ///
 /// Returning `Ok(None)` from `mutate` is an idempotent no-op that returns the current stored
 /// `BindingFile` without bumping `seq`, re-auditing, or pushing.
