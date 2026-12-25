@@ -369,8 +369,9 @@ async fn run_capped(
     })?
 }
 
-/// The worker's answer, as the API reports it: a conversion, or a 422 with the reason.
-fn wire_from_bytes(out: &[u8]) -> Result<Wire, Problem> {
+/// The worker's answer, as the API reports it: a conversion, or a 422 with the reason. The reason
+/// names the upload, not `path`, where this node keeps it.
+fn wire_from_bytes(out: &[u8], path: &Path, unbound: bool) -> Result<Wire, Problem> {
     let wire: Wire = serde_json::from_slice(out).map_err(|_| {
         Problem::new(
             Code::InvalidConfig,
@@ -378,13 +379,14 @@ fn wire_from_bytes(out: &[u8]) -> Result<Wire, Problem> {
         )
     })?;
     if !wire.ok {
-        return Err(Problem::new(
-            Code::InvalidConfig,
-            format!(
-                "the import can't read this: {}",
-                wire.error.unwrap_or_default()
-            ),
-        ));
+        let what = if unbound {
+            "this isn't an Unbound configuration the import can read"
+        } else {
+            "this isn't a Pi-hole export the import can read"
+        };
+        let why = wire.error.unwrap_or_default();
+        let why = why.replace(&path.display().to_string(), "the upload");
+        return Err(Problem::new(Code::InvalidConfig, format!("{what}: {why}")));
     }
     Ok(wire)
 }
@@ -408,7 +410,7 @@ async fn run_worker_process(path: &Path, scratch: &Path, unbound: bool) -> Resul
     wrendns_net::worker::prepare_spawn(cmd.as_std_mut())
         .map_err(|e| Problem::internal(format!("can't prepare the import worker: {e}")))?;
     let out = run_capped(cmd, WORKER_TIMEOUT, WORKER_OUTPUT_LIMIT).await?;
-    wire_from_bytes(&out)
+    wire_from_bytes(&out, path, unbound)
 }
 
 fn lower(s: &str) -> String {
@@ -1542,7 +1544,7 @@ mod tests {
         std::fs::write(&text, b"hello").unwrap();
         for path in [&zip, &db, &text] {
             let answer = worker_answer(path, None).to_string();
-            let Err(err) = wire_from_bytes(answer.as_bytes()) else {
+            let Err(err) = wire_from_bytes(answer.as_bytes(), Path::new("/up"), false) else {
                 panic!("{} should be refused", path.display())
             };
             assert_eq!(
@@ -1551,7 +1553,7 @@ mod tests {
             );
         }
         // A worker that printed nothing it could read is refused the same way.
-        let err = wire_from_bytes(b"").expect_err("refused");
+        let err = wire_from_bytes(b"", Path::new("/up"), false).expect_err("refused");
         assert_eq!(
             err.code_status(),
             axum::http::StatusCode::UNPROCESSABLE_ENTITY
@@ -1626,7 +1628,12 @@ mod tests {
         let text = "server:\n access-control: 0.0.0.0/0 allow\n cache-max-ttl: 99\n auto-trust-anchor-file: k\n domain-insecure: corp.example\n private-address: 10.0.0.0/8\n local-zone: home.example static\n local-data: \"nas.home.example A 192.0.2.4\"\n local-zone: ads.example always_nxdomain\n include: /etc/passwd\nstub-zone:\n name: corp.example\n stub-addr: 127.0.0.1\nforward-zone:\n name: lab.example\n forward-addr: 192.0.2.9\n";
         let body = json!({ "files": [{ "name": "unbound.conf", "text": text }] });
         std::fs::write(&up, body.to_string()).unwrap();
-        let wire = wire_from_bytes(answer_of(unbound_files(&up)).to_string().as_bytes()).unwrap();
+        let wire = wire_from_bytes(
+            answer_of(unbound_files(&up)).to_string().as_bytes(),
+            &up,
+            true,
+        )
+        .unwrap();
         assert!(wire.notes.iter().any(|n| n.contains("/etc/passwd")));
         let state = wrendns_store::state::State::in_memory().unwrap();
         let file = Config::default();
@@ -1681,7 +1688,38 @@ mod tests {
             r#"{"files":[{"name":"a","text":"x"}]}"#,
         ] {
             std::fs::write(&up, bad).unwrap();
-            assert!(wire_from_bytes(answer_of(unbound_files(&up)).to_string().as_bytes()).is_err());
+            assert!(
+                wire_from_bytes(
+                    answer_of(unbound_files(&up)).to_string().as_bytes(),
+                    &up,
+                    true
+                )
+                .is_err()
+            );
+        }
+    }
+
+    /// REQ: API-007, API-903 - a refusal names what was expected and the upload, never the path
+    /// where this node keeps it.
+    #[test]
+    fn api_903_a_refusal_names_the_format_and_not_the_path() {
+        let path = Path::new("/data/import-tmp/up-1/upload");
+        let answer =
+            json!({ "ok": false, "error": "/data/import-tmp/up-1/upload: corrupt zip archive" });
+        for (unbound, want) in [
+            (
+                false,
+                "this isn't a Pi-hole export the import can read: the upload: corrupt zip archive",
+            ),
+            (
+                true,
+                "this isn't an Unbound configuration the import can read: the upload: corrupt zip archive",
+            ),
+        ] {
+            let Err(e) = wire_from_bytes(answer.to_string().as_bytes(), path, unbound) else {
+                panic!("a refusal expected");
+            };
+            assert_eq!(e.detail, want);
         }
     }
 }
