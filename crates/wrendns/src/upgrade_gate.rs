@@ -185,6 +185,23 @@ pub(crate) fn enforce_dhcp_boot(
     enforce(cluster, Feature::DhcpBoot)
 }
 
+/// REQ: CLU-010, OPS-907 (T52.3) - the same for vendor entries and `dhcp_vendor`.
+pub(crate) fn enforce_dhcp_vendor(
+    cluster: Option<&Cluster>,
+    before: &wrendns_config::Config,
+    after: &wrendns_config::Config,
+) -> Result<(), String> {
+    let new = after
+        .dhcp
+        .pool
+        .iter()
+        .any(|p| !p.vendor.is_empty() && !before.dhcp.pool.contains(p));
+    if !new {
+        return Ok(());
+    }
+    enforce(cluster, Feature::DhcpVendor)
+}
+
 /// REQ: DSC-908 (T36.10a) - the gate for the first location: `Ok` unless `after` starts using
 /// locations (`before` did not) while a member's build does not know them. Used by the API write
 /// path (dry runs too) and by the file loader on a reload; once the table is in use, every

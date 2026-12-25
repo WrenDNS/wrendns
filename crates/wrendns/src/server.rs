@@ -2338,6 +2338,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_local_root(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
+        crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
         crate::upgrade_gate::enforce_cloud(cluster, current, new),
         crate::upgrade_gate::enforce_companions(cluster, current, new),
         crate::upgrade_gate::enforce_match_kinds(cluster, current, new),

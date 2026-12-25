@@ -53,7 +53,8 @@ pub use companion::{
     ParsedUpstream, companion_widened,
 };
 pub use dhcp::{
-    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, normalize_mac,
+    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpReservation, DhcpSubOption,
+    DhcpVendorEntry, normalize_mac,
 };
 pub use discovery::{
     CredentialRole, DiscoveryConfig, DiscoverySubnet, SnmpAgent, SnmpCredential, SnmpTable,

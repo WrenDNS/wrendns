@@ -154,6 +154,7 @@
     if (p.exclusions?.length) out.push(['Exclusions', p.exclusions.join(', ')]);
     if (p.relay_agents?.length) out.push(['Relay agents', p.relay_agents.join(', '), 'dhcp-pool-relay-agents-row']);
     if (p.boot?.length) out.push(['Network boot', p.boot.map((b) => `${b.client}: ${bootText(b)}`).join('; '), 'dhcp-pool-boot-row']);
+    if (p.vendor?.length) out.push(['Vendor options', p.vendor.map((v) => v.class).join(', '), 'dhcp-pool-vendor-row']);
     return out;
   }
 
@@ -176,6 +177,57 @@
       if (v.includes('://')) return [{ client, url: v }];
       const [server, ...file] = v.split(/\s+/);
       return [{ client, server, file: file.join(' ') || null }];
+    });
+
+  // OPS-907: vendor entries as numbered rows of the form; a row without any text is no entry.
+  type Vendor = NonNullable<PoolEntry['pool']['vendor']>[number];
+  type Sub = NonNullable<Vendor['sub_options']>[number];
+  const VENDOR: [string, string, string][] = [
+    ['class', 'Vendor class starts with (option 60)', 'ubnt'],
+    ['controller', 'UniFi controller (option 43)', '192.0.2.30'],
+    ['name', 'TFTP server name (option 66)', 'provision.example.com'],
+    ['servers', 'TFTP servers (option 150)', '192.0.2.31, 192.0.2.32'],
+  ];
+  const vendorRows = $derived(Array.from({ length: Number(f.vendors ?? 0) }, (_, i) => i).filter((i) => !f[`v${i}-gone`]));
+  function addVendor(cls = '') {
+    const i = Number(f.vendors ?? 0);
+    f[`v${i}-class`] = cls;
+    f.vendors = String(i + 1);
+  }
+  const subText = (o: Sub) =>
+    `${o.code} ${o.ipv4?.length ? `ipv4 ${o.ipv4.join(', ')}` : o.text != null ? `text ${o.text}` : o.u8 != null ? `u8 ${o.u8}` : o.u16 != null ? `u16 ${o.u16}` : `u32 ${o.u32}`}`;
+  const vendorForm = (list: Vendor[]): Form =>
+    Object.assign(
+      { vendors: String(list.length) },
+      ...list.map((v, i) => ({
+        [`v${i}-class`]: v.class,
+        [`v${i}-controller`]: v.controller ?? '',
+        [`v${i}-name`]: v.tftp_name ?? '',
+        [`v${i}-servers`]: (v.tftp_servers ?? []).join(', '),
+        [`v${i}-subs`]: (v.sub_options ?? []).map(subText).join('\n'),
+      })),
+    );
+  function subOption(line: string): Sub {
+    const m = /^(\d+) +(ipv4|text|u8|u16|u32) +(.+)$/.exec(line.trim());
+    if (!m) throw new Error(`Sub-option "${line.trim()}": write a code, a type (ipv4, text, u8, u16 or u32) and a value.`);
+    const code = Number(m[1]);
+    if (m[2] === 'ipv4') return { code, ipv4: splitList(m[3]) };
+    if (m[2] === 'text') return { code, text: m[3] };
+    return { code, [m[2]]: Number(m[3]) };
+  }
+  const vendorEntries = (): Vendor[] =>
+    vendorRows.flatMap((i): Vendor[] => {
+      const g = (k: string) => (f[`v${i}-${k}`] ?? '').trim();
+      if (![...VENDOR.map(([k]) => k), 'subs'].some(g)) return [];
+      return [
+        {
+          class: g('class'),
+          controller: g('controller') || null,
+          tftp_name: g('name') || null,
+          tftp_servers: splitList(g('servers')),
+          sub_options: g('subs').split('\n').filter((l) => l.trim()).map(subOption),
+        },
+      ];
     });
 
   async function load() {
@@ -221,6 +273,7 @@
       exclusions: (p?.exclusions ?? []).join('\n'),
       relayAgents: (p?.relay_agents ?? []).join(', '),
       ...Object.fromEntries(BOOT.map(([c]) => [`boot-${c}`, bootText(p?.boot?.find((b) => b.client === c))])),
+      ...vendorForm(p?.vendor ?? []),
     };
     preview = previewedWith = formError = null;
     drawer = 'pool';
@@ -269,6 +322,7 @@
             listen_only_min_secs: optNum(f.listenOnlyMin),
             relay_agents: splitList(f.relayAgents),
             boot: bootEntries(),
+            vendor: vendorEntries(),
           },
           dryRun,
         );
@@ -728,6 +782,24 @@
           {#each BOOT as [client, label, ph] (client)}
             {@render pfield([`boot-${client}`, label, ph])}
           {/each}
+        </details>
+        <details data-testid="dhcp-pool-vendor" open={vendorRows.length > 0}>
+          <summary>Vendor options (optional)</summary>
+          <p class="muted small">For access points, phones and other devices that name their vendor class. No other device gets them.<HelpButton id="dhcp-vendor-options" /></p>
+          {#each vendorRows as i (i)}
+            <fieldset data-testid="dhcp-vendor-entry">
+              {#each VENDOR as [k, label, ph] (k)}{@render pfield([`v${i}-${k}`, label, ph])}{/each}
+              <label class="field">
+                <span>Other sub-options of option 43 (one per line: code, type, value)</span>
+                <textarea rows="2" value={f[`v${i}-subs`] ?? ''} oninput={(e) => (f[`v${i}-subs`] = e.currentTarget.value)} placeholder="1 ipv4 192.0.2.31"></textarea>
+              </label>
+              <button type="button" onclick={() => (f[`v${i}-gone`] = '1')}>Remove entry</button>
+            </fieldset>
+          {/each}
+          <div class="row">
+            <button type="button" onclick={() => addVendor()}>Add vendor entry</button>
+            <button type="button" onclick={() => addVendor('ubnt')}>Add UniFi controller</button>
+          </div>
         </details>
       {:else}
         {#each RFIELDS as [k, label, ph, req] (k)}

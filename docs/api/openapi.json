@@ -34713,6 +34713,13 @@
             "format": "int32",
             "description": "The rebinding time T2 in seconds (option 59).",
             "minimum": 0
+          },
+          "vendor": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpVendorBody"
+            },
+            "description": "REQ: OPS-907 (T52.3) — options for devices of a named vendor class. Empty: none are sent.\nNo other device's reply changes."
           }
         }
       },
@@ -35270,6 +35277,103 @@
               "null"
             ],
             "description": "Why cluster DHCP serving is currently refused (e.g., manual pair with `< 3` voters or an\nolder member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`)."
+          }
+        }
+      },
+      "DhcpSubOptionBody": {
+        "type": "object",
+        "description": "One sub-option of option 43: a code (1 to 254) and exactly one typed value.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The code, each once in an entry.",
+            "minimum": 0
+          },
+          "ipv4": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IPv4 addresses, at most 8."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Text, at most 64 characters."
+          },
+          "u16": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number of two bytes.",
+            "minimum": 0
+          },
+          "u32": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number of four bytes.",
+            "minimum": 0
+          },
+          "u8": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A number of one byte.",
+            "minimum": 0
+          }
+        }
+      },
+      "DhcpVendorBody": {
+        "type": "object",
+        "description": "What devices of one vendor class are told: `controller` or `sub_options` (option 43),\n`tftp_name` (66), `tftp_servers` (150); at least one of them.",
+        "required": [
+          "class"
+        ],
+        "properties": {
+          "class": {
+            "type": "string",
+            "description": "Matches a device whose option 60 starts with it (case matters; the longest match wins). At\nmost 64 characters, each class once in a pool."
+          },
+          "controller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A UniFi controller's IPv4 address (option 43, sub-option 1). Not with `sub_options`."
+          },
+          "sub_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DhcpSubOptionBody"
+            },
+            "description": "The sub-options of option 43, at most 16 and 255 bytes in all."
+          },
+          "tftp_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The TFTP server name (option 66)."
+          },
+          "tftp_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The TFTP server addresses (option 150), at most 4."
           }
         }
       },

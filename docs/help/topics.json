@@ -3302,6 +3302,16 @@
       "docs": "running"
     },
     {
+      "id": "dhcp-vendor-options",
+      "title": "DHCP vendor options",
+      "term": "vendor",
+      "summary": "Tells devices of a named vendor class (option 60), such as access points and phones, where their controller or provisioning server is: option 43 with typed sub-options, a TFTP server name (66) or TFTP server addresses (150). Every other device gets the same answer as before.",
+      "when": "Devices must find a controller or a provisioning server in another network, for example UniFi access points.",
+      "example": "Add UniFi controller, then enter `192.0.2.30`: devices whose class starts with `ubnt` get option 43 with that address.",
+      "caution": "A device may take all its settings from the server named here, so check the address. The class `ubnt` has not been checked on a real device yet: if your devices do not react, look up the class they send. The longest matching class wins. In a cluster every member must run a build that knows vendor options first.",
+      "docs": "running"
+    },
+    {
       "id": "dhcp-relayed-pools",
       "title": "Relayed DHCP pools",
       "term": "relay_agents",
