@@ -977,6 +977,62 @@
     },
     {
       "adr": "ADR-1176",
+      "description": "Stored, and not waiting: judged_after is left out.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "result": "view_received",
+        "seq": 41,
+        "view_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "frame": "CloudViewStatus",
+      "framed_hex": "0000003ed2043b0880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a0d766965775f7265636569766564",
+      "id": "cloud_view/cloud_view_status_view_received",
+      "payload_hex": "d2043b0880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a0d766965775f7265636569766564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "The view waits for its turn at the cloud, until this time.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "judged_after": 1800000600,
+        "result": "view_received",
+        "seq": 41,
+        "view_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "frame": "CloudViewStatus",
+      "framed_hex": "00000044d204410880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a0d766965775f726563656976656478d8a8a7da06",
+      "id": "cloud_view/cloud_view_status_judged_after",
+      "payload_hex": "d204410880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a0d766965775f726563656976656478d8a8a7da06",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
+      "description": "judged_after comes only with view_received.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "epoch": 3,
+        "generation": 1800000000,
+        "judged_after": 1800000600,
+        "result": "view_held",
+        "seq": 41,
+        "view_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+      },
+      "frame": "CloudViewStatus",
+      "framed_hex": "00000040d2043d0880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a09766965775f68656c6478d8a8a7da06",
+      "id": "cloud_view/cloud_view_status_judged_after_with_view_held",
+      "payload_hex": "d2043d0880a4a7da0610031829222077777777777777777777777777777777777777777777777777777777777777772a09766965775f68656c6478d8a8a7da06",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1176",
       "description": "detail is at most 256 bytes.",
       "direction": "down",
       "expect": "close:protocol_error",

@@ -359,15 +359,19 @@ async fn cld_923_a_new_primary_with_an_older_number_is_not_stale() {
     super::cluster_key_tests::link(&p).await;
     let file = p.identity().dir().join(super::identity::layout::BINDING);
     let mut cloud = Broker::default();
-    let mut tell = async |cloud: &mut Broker| {
+    let tell = async |cloud: &mut Broker| {
         let f = super::device_key_sync::due(&p.src, &p.cluster, now)
             .await
             .unwrap()
             .unwrap();
-        if let Some(r) = f.revoked {
+        // The sender gives the request IDs.
+        if let Some(mut r) = f.revoked {
+            r.request_id = vec![1; 16];
             cloud.take(&Body::DeviceKeyRevoked(r));
         }
-        cloud.take(&Body::DeviceKeyRegistered(f.set)).result
+        let mut set = f.set;
+        set.request_id = vec![2; 16];
+        cloud.take(&Body::DeviceKeyRegistered(set)).result
     };
     let lost = make(&p, &s, PHONE, Transport::Dot);
     assert_eq!(tell(&mut cloud).await, "keys_recorded");

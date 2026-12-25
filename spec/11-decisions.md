@@ -8325,6 +8325,7 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 15. **The cloud says what it serves** on each new tunnel, so a cloud restored from a backup is found and gets the current view.
 16. **A frame rate of their own** (added 2026-12-25). The up frames of the view and of the device keys are counted apart from the 20 request frames in 60 s, at most 120 together, and the node keeps to 60. Within the 20 a home that is doing nothing wrong could be cut off, for example one that answers for many lists.
 17. **A policy that the cloud could not process** (added 2026-12-25) is `policy_failed`: about the whole view, not a list, and only after a few tries. The cloud goes on with the view it had. The node shows it and does not send the same view again by itself.
+18. **A view that waits** (added 2026-12-25): the optional field `judged_after` with `view_received` says until when, so that an owner does not think it is stuck. A field and not a new result, so that a node from before it shows `view_received` as today. The node only shows it and never waits for it; more than 24 hours ahead it says "later".
 
 **Consequences.** Each change to the policy sends up to a few hundred kilobytes, at most once in 10 s. A node with an unusual configuration sees what its roaming devices will not have. A member that is off for days holds back the roaming policy. Rejected: deltas in version 1, a generation raised without an admin (a node that is wrong about being current would overrule the others), and shrinking a view to the cloud's limits.
 
