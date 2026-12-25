@@ -368,6 +368,11 @@ export const api = {
     call<PiholePreview>('POST', '/import/pihole', { raw: file, query: q }),
   piholeApply: (planId: string) => post<PiholeApplied>(`/import/pihole/plans/${enc(planId)}/apply`),
   piholeDiscard: (planId: string) => del<{ discarded: boolean }>(`/import/pihole/plans/${enc(planId)}`),
+  // REQ: API-903 (T40.10) — the same for an unbound.conf and the files it includes.
+  unboundPreview: (files: S['UnboundFile'][]) =>
+    call<PiholePreview>('POST', '/import/unbound', { raw: new Blob([JSON.stringify({ files })]) }),
+  unboundApply: (planId: string) => post<PiholeApplied>(`/import/unbound/plans/${enc(planId)}/apply`),
+  unboundDiscard: (planId: string) => del<{ discarded: boolean }>(`/import/unbound/plans/${enc(planId)}`),
   // Sign-in (API-003)
   status: () => get<S['AuthStatus']>('/auth/status'),
   setup: (b: S['SetupRequest']) => post<S['LoginResponse']>('/auth/setup', b),
