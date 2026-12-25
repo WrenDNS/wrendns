@@ -94,6 +94,10 @@ pub fn parse(b: &[u8]) -> Result<Packet, WireError> {
     let mut hostname_raw: Vec<u8> = Vec::new();
     let mut param_list: Vec<u8> = Vec::new();
     let mut max_size = None;
+    let mut vendor_class: Vec<u8> = Vec::new();
+    let mut user_class: Vec<u8> = Vec::new();
+    let mut arch = None;
+    let mut machine_id = None;
     let mut i = HEADER_LEN;
     while i < b.len() {
         let code = *b.get(i).ok_or_else(short)?;
@@ -119,6 +123,12 @@ pub fn parse(b: &[u8]) -> Result<Packet, WireError> {
             12 => append(&mut hostname_raw, v, MAX_ID_LEN),
             55 => append(&mut param_list, v, MAX_ID_LEN),
             57 => max_size = <[u8; 2]>::try_from(v).ok().map(u16::from_be_bytes),
+            // REQ: OPS-906 - a fault in these never drops the message: the device still needs an
+            // address, so an odd value only means that it is not a boot client.
+            60 => append(&mut vendor_class, v, MAX_ID_LEN),
+            77 => append(&mut user_class, v, MAX_ID_LEN),
+            93 => arch = word(v, 0).map(u16::from_be_bytes),
+            97 => machine_id = v.try_into().ok(),
             _ => {}
         }
         i = end;
@@ -144,5 +154,9 @@ pub fn parse(b: &[u8]) -> Result<Packet, WireError> {
         hostname: clean_hostname(&hostname_raw),
         param_list,
         max_size,
+        vendor_class,
+        user_class,
+        arch,
+        machine_id,
     })
 }

@@ -7,12 +7,15 @@
 use std::net::Ipv4Addr;
 
 use libfuzzer_sys::fuzz_target;
-use wrendns_dhcp::wire::{MessageType, Reply, ReplyConfig, build, destination, parse};
+use wrendns_dhcp::wire::{
+    BootReply, MessageType, Reply, ReplyConfig, build, destination, parse,
+};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(p) = parse(data) else { return };
     let _ = p.client_key();
     let _ = p.mac_text();
+    let _ = p.boot_client();
     // Options of the pool come from the packet's own bytes, so odd sizes are covered.
     let n = data.len();
     let cfg = ReplyConfig {
@@ -24,6 +27,18 @@ fuzz_target!(|data: &[u8]| {
         domain: p.hostname.clone(),
         search: p.hostname.iter().cycle().take(n % 70).cloned().collect(),
         lease_secs: u32::try_from(n).unwrap_or(0).wrapping_mul(1_000_003),
+        // REQ: OPS-906 - boot fields of every size, a file name longer than the header's included.
+        boot: match n % 3 {
+            0 => None,
+            1 => Some(BootReply::File {
+                server: Ipv4Addr::new(192, 0, 2, 20),
+                file: "f".repeat(n % 200),
+            }),
+            _ => Some(BootReply::Url {
+                url: "u".repeat(n % 300),
+                http_client: n % 2 == 0,
+            }),
+        },
         t1_secs: u32::try_from(n).unwrap_or(0),
         t2_secs: u32::MAX,
     };

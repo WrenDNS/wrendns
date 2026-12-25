@@ -76,6 +76,24 @@ relay_agents = ["10.20.0.1"]</code></pre>
   </ul>
 </section>
 
+<section id="network-boot">
+  <h2>Network boot (PXE, UEFI HTTP boot, iPXE)</h2>
+  <p>A pool can tell machines that boot from the network which file to load. Each client type has its own entry:</p>
+  <pre><code>[[dhcp.pool]]
+name = "lab"
+# network, range and the rest as above
+boot = [
+  { client = "bios", server = "192.0.2.20", file = "undionly.kpxe" },
+  { client = "uefi-x64", server = "192.0.2.20", file = "ipxe.efi" },
+  { client = "ipxe", url = "http://192.0.2.20/menu.ipxe" },
+]</code></pre>
+  <ul>
+    <li>The types are <code>bios</code>, <code>uefi-x86</code>, <code>uefi-x64</code>, <code>uefi-arm64</code>, <code>http-x64</code>, <code>http-arm64</code> and <code>ipxe</code>. Every other device gets the same answer as before.</li>
+    <li>WrenDNS serves no boot files: run a TFTP or web server for them.</li>
+    <li><b>Take care:</b> a machine that boots this way runs the file with full control, and network boot has no proof of who answers. Use <code>https</code> or Secure Boot where the firmware has it.</li>
+  </ul>
+</section>
+
 <section id="cluster">
   <h2>Cluster failover: what your network sees</h2>
   <p>In a cluster, only the active node answers DHCP requests and every committed lease is replicated to the other serving nodes over mTLS before replying. A cluster requires <b>three voters</b> (three eligible nodes, or two serving nodes plus a witness) to serve DHCP; a <b>manual pair (two nodes, no witness) is refused</b> (ADR-1132 point 2).</p>

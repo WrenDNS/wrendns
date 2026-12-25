@@ -2666,6 +2666,7 @@ mod tests {
                     exclusions: Vec::new(),
                     listen_only_min_secs: 600,
                     relay_agents: Vec::new(),
+                    boot: Vec::new(),
                 }],
                 reservation: Vec::new(),
             },
