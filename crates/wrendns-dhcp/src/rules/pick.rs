@@ -119,8 +119,8 @@ impl PoolDef {
         let lease_s = u32::try_from((dur_ms / 1000).max(1)).unwrap_or(u32::MAX);
         let full_lease = dur_ms >= self.lease_ms;
         let default_t1 = (lease_s / 2).max(1);
-        let default_t2 = ((u64::from(lease_s) * 7) / 8).max(u64::from(default_t1));
-        let default_t2 = u32::try_from(default_t2).unwrap_or(lease_s);
+        // Eighths first, as replies have always carried it (no change for a pool without T2).
+        let default_t2 = (lease_s / 8 * 7).max(default_t1);
         let t1 = if full_lease {
             self.t1_ms
                 .and_then(|ms| u32::try_from((ms / 1000).max(1)).ok())

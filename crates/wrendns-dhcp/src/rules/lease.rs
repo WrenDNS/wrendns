@@ -1526,6 +1526,20 @@ mod tests {
         ClientKey::Mac([2, 0, 0, 0, 0, n])
     }
 
+    /// REQ: OPS-008 - a pool without T1 and T2 sends the timers that replies have always carried:
+    /// half the lease, and seven times its whole eighths.
+    #[test]
+    fn ops_008_default_timers_are_unchanged() {
+        let pool = pool();
+        assert_eq!((pool.t1_ms, pool.t2_ms), (None, None));
+        for l in (8..200_000u32).chain([2_592_000]) {
+            assert_eq!(
+                pool.reply_timers(i64::from(l) * 1000),
+                (l, l / 2, l / 8 * 7)
+            );
+        }
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn ops_008_lease_lifecycle() {
