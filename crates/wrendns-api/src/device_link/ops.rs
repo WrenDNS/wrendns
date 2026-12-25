@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::rows::{
-    Claimed, CodeHash, DeviceAnswers, EndReason, Link, LinkState, Lost, LostKind, MAX_CODES,
-    MAX_LINKS, MAX_SOURCES, ManagedReason, Redeemed, Rows, TokenHash,
+    Claimed, CodeHash, DeviceAnswers, EndReason, LastUse, Link, LinkState, Lost, LostKind,
+    MAX_CODES, MAX_LINKS, MAX_SOURCES, ManagedReason, Redeemed, Rows, TokenHash,
 };
 use super::store::{Linked, unknown};
 use crate::auth::{Actor, Role};
@@ -60,6 +60,15 @@ pub struct Exchange {
     pub token: TokenHash,
     pub claimed: Claimed,
     pub attributed: bool,
+}
+
+/// A call made with a link's token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Use {
+    pub token: TokenOf,
+    pub last: LastUse,
+    /// The call named another install than the one that used the code, or none.
+    pub other_install: bool,
 }
 
 /// What to do.
@@ -116,6 +125,8 @@ pub enum LinkOp {
     Expose { token: TokenOf },
     /// A code crossed the network in clear: it is spent.
     ExposeCode { code: String },
+    /// A node passes on the calls it answered.
+    Used { uses: Vec<Use> },
     /// The computer reports what its network side looks like.
     Report { token: TokenOf },
     /// A member hands over writes that this primary never saw. No person did this.
@@ -165,6 +176,7 @@ impl LinkWrite {
                 LinkOp::KeepLost { .. }
                 | LinkOp::Expose { .. }
                 | LinkOp::ExposeCode { .. }
+                | LinkOp::Used { .. }
                 | LinkOp::Tidy { .. },
                 Caller::Node,
             )
@@ -477,6 +489,32 @@ pub fn perform(rows: &mut Rows, w: &LinkWrite, now: u64) -> Result<Outcome, Prob
             let device = rows.links[&id].device.clone();
             let e = end(rows, &device, &id, now, EndReason::Exposed)?;
             Ok(done(rows, &id, vec![e]))
+        }
+        LinkOp::Used { uses } => {
+            let mut entries = Vec::new();
+            for u in uses {
+                let Some(l) = rows.links.get_mut(&u.token.link).filter(|l| {
+                    l.live() && l.token.as_ref().is_some_and(|t| t.id == u.token.token)
+                }) else {
+                    continue;
+                };
+                if l.used.as_ref().is_none_or(|x| x.at <= u.last.at) {
+                    l.used = Some(u.last.clone());
+                }
+                if u.other_install && !std::mem::replace(&mut l.install_conflict, true) {
+                    let what = json!({ "from": u.last.from });
+                    entries.push(entry(
+                        "device.link.installs.conflict",
+                        l,
+                        &u.token.link,
+                        what,
+                    ));
+                }
+            }
+            Ok(Outcome {
+                entries,
+                ..Outcome::default()
+            })
         }
         LinkOp::Report { .. } => Err(Problem::unavailable(
             "this node does not take device reports yet",

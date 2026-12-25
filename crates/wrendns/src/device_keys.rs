@@ -429,7 +429,7 @@ pub(crate) fn with_keys_of(pinned: Option<Vec<u8>>, now: &[u8]) -> Option<Vec<u8
 /// REQ: CLD-923 (ADR-1179) - the registry IDs that a stored row still holds although `cfg` may not
 /// show them: every device made through the API, also one whose row does not read, and the kept ID
 /// of a device that a file still names. `None` when the store cannot tell.
-fn still_stored(state: &State, cfg: &Config) -> Option<Vec<String>> {
+pub(crate) fn still_stored(state: &State, cfg: &Config) -> Option<Vec<String>> {
     let mut bodies: Vec<String> = state
         .managed(crate::managed::CLIENT)
         .ok()?

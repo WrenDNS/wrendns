@@ -224,6 +224,10 @@ pub(crate) fn effective(file: &Config) -> Config {
 pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
     let (cfg, whole) = unpinned_whole(file);
     if !(mints && takes_writes(file)) {
+        if mints {
+            // What this node noted when it took the writes is not to be acted on later.
+            crate::device_links::note_gone_at(&cfg, false);
+        }
         return cfg;
     }
     let (cfg, whole) = if crate::client_ids::mint(&cfg) {
@@ -237,6 +241,8 @@ pub(crate) fn with_device_ids(file: &Config, mints: bool) -> Config {
     // REQ: CLD-923 (T36.8a, ADR-1179) - and the keys whose grace is over end, and those of removed
     // devices. A build that fell back has devices missing that nobody removed.
     crate::device_keys::tidy_at(&cfg, whole);
+    // REQ: API-909 (T42.4) - the same rule for the links of removed devices.
+    crate::device_links::note_gone_at(&cfg, whole);
     cfg
 }
 

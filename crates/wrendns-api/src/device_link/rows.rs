@@ -142,6 +142,9 @@ pub struct Link {
     /// The code was used again after the link was confirmed: the computer may not have its token.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub late_repeat: bool,
+    /// The last call with its token, as the nodes passed it on (at most once a minute).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<LastUse>,
     /// Two installs used the token: its reports are refused until an administrator clears this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub install_conflict: bool,
@@ -185,6 +188,16 @@ pub struct Claimed {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_version: Option<String>,
     pub app_version: String,
+}
+
+/// The last call made with a link's token. It never proves that the app runs: any program that holds a
+/// copy of the token makes such a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastUse {
+    pub at: u64,
+    pub from: String,
+    /// Whether the address was this device's.
+    pub attributed: bool,
 }
 
 /// One use of a code.
@@ -245,6 +258,7 @@ impl Link {
             ends_at: None,
             user_may_stop_dns: false,
             late_repeat: false,
+            used: None,
             install_conflict: false,
             ended: None,
             changed: Stamp::default(),
@@ -289,6 +303,7 @@ impl Link {
         self.install = None;
         self.claimed = None;
         self.sources.clear();
+        self.used = None;
         self.ended = Some(Ended { at, reason });
     }
 }

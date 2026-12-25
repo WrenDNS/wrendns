@@ -62,6 +62,7 @@ fn add(auth: &Auth, id: &str) -> String {
 fn rig(settings: Settings) -> Rig {
     let auth = Arc::new(Auth::new(Arc::new(Store::in_memory().unwrap()), settings));
     let link = add(&auth, "l1");
+    let backend: Shared = Arc::new(crate::tests::Fake::default());
     let who = |req: Request| async move {
         req.extensions()
             .get::<Linked>()
@@ -84,7 +85,7 @@ fn rig(settings: Settings) -> Rig {
         )
         .route("/api/v1/auth/link", post(|| async { "in" }))
         .layer(axum::middleware::from_fn_with_state(
-            Arc::clone(&auth),
+            (backend, Arc::clone(&auth)),
             guard,
         ));
     let rest = Router::new()

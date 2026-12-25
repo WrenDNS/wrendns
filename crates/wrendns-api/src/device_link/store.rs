@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use wrendns_store::state::State;
 
-use super::ops::TokenOf;
-use super::rows::{Link, MAX_BYTES, Rows, Stamp};
+use super::ops::{TokenOf, Use};
+use super::rows::{LastUse, Link, MAX_BYTES, Rows, Stamp};
 use crate::auth::crypto;
 use crate::auth::routes::now;
 use crate::problem::{Code, Problem};
@@ -112,6 +112,9 @@ pub struct LinkStore {
     /// here at once, until the rows say that their links ended.
     exposed: Mutex<BTreeMap<String, TokenOf>>,
     wake: tokio::sync::Notify,
+    /// REQ: API-909 (ADR-1123 points 13 and 15) - the last call of each token this node answered, until
+    /// the primary has it.
+    uses: Mutex<BTreeMap<String, Use>>,
 }
 
 impl std::fmt::Debug for LinkStore {
@@ -160,6 +163,7 @@ impl LinkStore {
                     .unwrap_or_default(),
             ),
             wake: tokio::sync::Notify::new(),
+            uses: Mutex::default(),
         }
     }
 
@@ -320,6 +324,47 @@ impl LinkStore {
             }
         }
         e.values().cloned().collect()
+    }
+
+    /// Notes a call made with the token of `l`. One from another install goes to the primary at once.
+    pub fn note_use(&self, l: &Linked, last: LastUse, other_install: bool) {
+        let first = {
+            let mut uses = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+            let u = uses.entry(l.token_id.clone()).or_insert_with(|| Use {
+                token: TokenOf::from(l),
+                last: last.clone(),
+                other_install: false,
+            });
+            u.last = last;
+            let news = other_install && !u.other_install && !l.link.install_conflict;
+            u.other_install |= other_install;
+            news
+        };
+        if first {
+            self.wake.notify_one();
+        }
+    }
+
+    /// The calls noted since the last time.
+    pub fn take_uses(&self) -> Vec<Use> {
+        let mut uses = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *uses).into_values().collect()
+    }
+
+    /// Whether a call from another install waits to be passed on.
+    pub fn install_waits(&self) -> bool {
+        let uses = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+        uses.values().any(|u| u.other_install)
+    }
+
+    /// Gives back calls that no primary took; a later one of the same token wins.
+    pub fn return_uses(&self, uses: Vec<Use>) {
+        let mut now = self.uses.lock().unwrap_or_else(PoisonError::into_inner);
+        for u in uses {
+            let e = now.entry(u.token.token.clone());
+            let e = e.or_insert_with(|| u.clone());
+            e.other_install |= u.other_install;
+        }
     }
 
     /// Resolves when a link has to be ended soon ([`Self::expose`]).

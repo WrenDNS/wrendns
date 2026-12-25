@@ -12,16 +12,18 @@
 //!
 //! Nothing here is on the DNS path, and a failure changes no answer (CLU-004).
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 use tracing::{debug, warn};
 use wrendns_api::auth::{Auth, crypto};
-use wrendns_api::device_link::ops::{self, Caller, LinkOp, LinkWrite};
+use wrendns_api::device_link::api::{Addresses, LinkDevice, SourceView};
+use wrendns_api::device_link::ops::{self, Caller, LinkNow, LinkOp, LinkWrite};
 use wrendns_api::device_link::rows::{Lost, Stamp, add_lost};
 use wrendns_api::device_link::store::{Currency, LinkStore, unknown};
-use wrendns_api::problem::Problem;
+use wrendns_api::problem::{Code, Problem};
 use wrendns_cluster::links::{Currency as Heard, LinksHead};
 use wrendns_cluster::net::{Cluster, Member};
 use wrendns_cluster::wire::DEVICE_LINKS_FETCH;
@@ -36,6 +38,8 @@ pub(crate) const NO_PRIMARY: &str = "primary_unreachable";
 const TICK: Duration = Duration::from_millis(500);
 /// The same on a node that is in no cluster: it has only the hour's key to make.
 const TICK_ALONE: Duration = Duration::from_secs(10);
+/// How often the calls of linked computers go to the primary.
+const USES_EVERY: Duration = Duration::from_secs(60);
 const FETCH_DEADLINE: Duration = Duration::from_secs(5);
 /// The longest wait after failed reads: well inside the 30-second bound.
 const BACKOFF_MAX: Duration = Duration::from_secs(8);
@@ -85,8 +89,32 @@ fn hour_key() -> String {
 
 /// REQ: CLU-901, API-907 (T42.2) - performs `w` on this node, which takes the writes: who may do it, the
 /// link token's own state, the rows, their version, and the audit log.
-pub(crate) async fn write(src: &Arc<Sources>, w: LinkWrite) -> Result<(), Problem> {
+pub(crate) async fn write(src: &Arc<Sources>, w: LinkWrite) -> Result<Option<LinkNow>, Problem> {
     w.allowed()?;
+    let mut w = w;
+    if w.node.is_empty() {
+        w.node = this_node(src);
+    }
+    // REQ: CLU-010 - an older member answers 404 to a linked computer, so the first link waits for every
+    // member. Everything that ends a link never waits.
+    if matches!(w.op, LinkOp::Make { .. }) {
+        crate::upgrade_gate::enforce(
+            src.cluster.as_deref(),
+            wrendns_cluster::gate::Feature::DeviceLinks,
+        )
+        .map_err(|why| {
+            Problem::new(Code::UpgradeRequired, why)
+                .hint("Upgrade the member named, then repeat this. DNS is unaffected.")
+        })?;
+        // The registry this node holds decides, not the member that sent the call.
+        if let LinkOp::Make { device: id, .. } = &w.op
+            && device(src, id).is_none_or(|d| d.id != *id)
+        {
+            return Err(Problem::not_found(
+                "no configured device has this registry ID",
+            ));
+        }
+    }
     let auth = src
         .auth
         .get()
@@ -112,7 +140,7 @@ pub(crate) async fn write(src: &Arc<Sources>, w: LinkWrite) -> Result<(), Proble
         if out.refused {
             return Err(unknown());
         }
-        Ok(())
+        Ok(out.link)
     })
     .await
     .map_err(|e| Problem::internal(format!("request worker failed: {e}")))?
@@ -199,7 +227,7 @@ async fn fetch(auth: &Arc<Auth>, cluster: &Arc<Cluster>, primary: &Member) -> Re
 }
 
 /// `w` from this node itself: on the node that takes the writes, or sent to it.
-async fn send(src: &Arc<Sources>, w: LinkWrite) -> Result<(), Problem> {
+async fn send(src: &Arc<Sources>, w: LinkWrite) -> Result<Option<LinkNow>, Problem> {
     match &src.cluster {
         Some(c) if !c.is_primary() => {
             crate::forward::device_link(Arc::clone(c), c.reachable_primary(), w).await
@@ -214,11 +242,15 @@ fn by_node(src: &Sources, op: LinkOp) -> LinkWrite {
         op,
         caller: Caller::Node,
         remote: None,
-        node: src.cluster.as_ref().map_or_else(
-            || src.config.load().node.name.to_string(),
-            |c| c.identity.meta.node_id.clone(),
-        ),
+        node: this_node(src),
     }
+}
+
+fn this_node(src: &Sources) -> String {
+    src.cluster.as_ref().map_or_else(
+        || src.config.load().node.name.to_string(),
+        |c| c.identity.meta.node_id.clone(),
+    )
 }
 
 /// REQ: API-907 (ADR-1123 point 6) - ends the links whose token crossed the network in clear. Until a
@@ -232,7 +264,7 @@ async fn end_exposed(src: &Arc<Sources>, auth: &Auth, pause: &mut Pause) {
     for token in tokens {
         let link = token.link.clone();
         match send(src, by_node(src, LinkOp::Expose { token })).await {
-            Ok(()) => {
+            Ok(_) => {
                 warn!(%link, "a link token crossed the network in clear over plain HTTP: the link was ended");
             }
             // The primary ended it already; its rows are on their way here.
@@ -244,6 +276,245 @@ async fn end_exposed(src: &Arc<Sources>, auth: &Auth, pause: &mut Pause) {
         }
     }
     pause.after(ok);
+}
+
+/// REQ: API-909 (ADR-1123 points 13 and 15) - passes on the calls that linked computers made here: once a
+/// minute, and at once when another install used a token.
+async fn pass_uses(src: &Arc<Sources>, auth: &Auth, st: &mut Progress) {
+    let due = st.uses.is_none_or(|t| t.elapsed() >= USES_EVERY) || auth.links().install_waits();
+    if !due || !st.send.over() {
+        return;
+    }
+    let uses = auth.links().take_uses();
+    if uses.is_empty() {
+        return;
+    }
+    st.uses = Some(Instant::now());
+    let sent = send(src, by_node(src, LinkOp::Used { uses: uses.clone() })).await;
+    st.send.after(sent.is_ok());
+    if sent.is_err() {
+        auth.links().return_uses(uses);
+    }
+}
+
+/// Where the configuration's build leaves the devices that somebody removed, in `state.db`.
+const GONE_KEY: &str = "device_links.gone";
+
+/// REQ: API-909 - after a build of the configuration on the node that takes the writes: which devices
+/// with links are gone from it. Only a `whole` build may say so, and only when no stored row still
+/// holds the device: one that fell back, or a row that does not read, is no removal
+/// ([`crate::device_keys::tidy`] has the same rule).
+pub(crate) fn note_gone_at(cfg: &wrendns_config::Config, whole: bool) {
+    let path = std::path::Path::new(cfg.node.data_dir.as_str()).join("state.db");
+    if !path.is_file() {
+        return;
+    }
+    let Ok(state) = State::open(&path) else {
+        return;
+    };
+    let gone = whole.then(|| gone_from(&state, cfg)).flatten();
+    let text = gone
+        .filter(|g| !g.is_empty())
+        .and_then(|g| serde_json::to_string(&g).ok());
+    if state.meta_get(GONE_KEY).ok().flatten() != text
+        && let Err(e) = state.meta_set(GONE_KEY, text.as_deref())
+    {
+        warn!("the removed devices can't be noted, so their links stay for now: {e}");
+    }
+}
+
+/// The devices of links that `cfg` does not have and no stored row holds; `None`: it can't tell.
+fn gone_from(state: &State, cfg: &wrendns_config::Config) -> Option<Vec<String>> {
+    let links = LinkStore::load(state);
+    let held = links.held().ok()?;
+    let stored = crate::device_keys::still_stored(state, cfg)?;
+    let mut devices: Vec<&String> = held.rows.devices.keys().collect();
+    devices.extend(
+        held.rows
+            .links
+            .values()
+            .filter(|l| l.ended.is_none())
+            .map(|l| &l.device),
+    );
+    devices.sort_unstable();
+    devices.dedup();
+    let here = |id: &str| {
+        cfg.client
+            .iter()
+            .any(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
+    };
+    Some(
+        devices
+            .into_iter()
+            .filter(|d| !here(d) && !stored.iter().any(|b| b.contains(d.as_str())))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// The primary (or a node alone) writes down what is over: links past their time, and those of
+/// devices that a whole build found gone and that are not in force either.
+async fn tidy(src: &Arc<Sources>, auth: &Arc<Auth>) {
+    let (a, s) = (Arc::clone(auth), Arc::clone(src));
+    let due = tokio::task::spawn_blocking(move || {
+        let held = a.links().held().ok()?;
+        let gone: Vec<String> = a
+            .state()
+            .meta_get(GONE_KEY)
+            .ok()
+            .flatten()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let gone: Vec<String> = gone
+            .into_iter()
+            .filter(|d| device(&s, d).is_none())
+            .collect();
+        ops::needs_tidy(&held.rows, &gone, wrendns_verdict::unix_now()).then_some(gone)
+    })
+    .await;
+    if let Ok(Some(gone)) = due
+        && let Err(p) = write(src, by_node(src, LinkOp::Tidy { gone })).await
+    {
+        debug!(
+            "links that are over can't be written down yet: {}",
+            p.detail
+        );
+    }
+}
+
+/// The configured device that `segment` names, by its registry ID first.
+pub(crate) fn device(src: &Sources, segment: &str) -> Option<LinkDevice> {
+    let cfg = src.config.load();
+    let by_id =
+        |c: &&wrendns_config::ClientConfig| c.id.as_ref().is_some_and(|x| x.as_str() == segment);
+    let c = cfg
+        .client
+        .iter()
+        .find(by_id)
+        .or_else(|| cfg.client.iter().find(|c| c.name.as_str() == segment))?;
+    Some(LinkDevice {
+        id: c.id.as_ref()?.to_string(),
+        name: c.name.to_string(),
+        last_query: src
+            .device_last_seen
+            .merged_last_seen(&crate::device_last_seen::device_key(c)),
+    })
+}
+
+/// A matcher of one host, as the configuration writes it.
+#[derive(PartialEq, Eq)]
+enum OneHost {
+    Ip(IpAddr),
+    Mac([u8; 6]),
+    ClientId,
+}
+
+fn one_host(key: &str) -> Option<OneHost> {
+    use wrendns_config::MatchKey as K;
+    match K::parse(key).ok()? {
+        K::Ip(ip) => Some(OneHost::Ip(ip)),
+        K::Cidr(c) => {
+            let whole = if c.addr.is_ipv4() { 32 } else { 128 };
+            (c.prefix == whole).then_some(OneHost::Ip(c.addr))
+        }
+        K::Mac(m) => Some(OneHost::Mac(m)),
+        K::ClientId(_) => Some(OneHost::ClientId),
+        K::Hostname(_) => None,
+    }
+}
+
+/// REQ: API-909 (design section 0, When a source attributes) - whether this node's own identification gives
+/// `ip` to the device `id` under a matcher of one host: its MAC first, then its exact address.
+pub(crate) fn source(src: &Sources, id: &str, ip: IpAddr) -> SourceView {
+    let cfg = src.config.load();
+    let ip = ip.to_canonical();
+    let mac = src.pipeline.neighbors.get(ip);
+    let owner = |k: &OneHost| {
+        cfg.client
+            .iter()
+            .position(|c| c.match_keys.iter().any(|m| one_host(m).as_ref() == Some(k)))
+    };
+    let who = mac
+        .and_then(|m| owner(&OneHost::Mac(m)))
+        .or_else(|| owner(&OneHost::Ip(ip)));
+    let own = cfg
+        .client
+        .iter()
+        .position(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id));
+    SourceView {
+        attributed: own.is_some() && who == own,
+        per_host: own.is_some_and(|i| {
+            let keys = &cfg.client[i].match_keys;
+            keys.iter().any(|k| one_host(k).is_some())
+        }),
+        mac: mac.map(|m| m.map(|b| format!("{b:02x}")).join(":")),
+        randomised: mac.is_some_and(|m| m[0] & 2 != 0),
+        other: who.is_some() && who != own,
+    }
+}
+
+/// The cluster RPC by which a node asks another for its [`own_addresses`].
+pub(crate) const KIND_ADDRESSES: &str = "device.links.addresses";
+
+/// This node's API addresses over HTTPS, and the pin of its certificate's key; no pin when its
+/// certificate is the administrator's own, which the computer checks by its chain.
+pub(crate) fn own_addresses(src: &Sources) -> Addresses {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    let cfg = src.config.load();
+    let (api, pins, _) = crate::companion_keys::local_launch_origins(
+        &cfg,
+        &crate::companion_keys::node_name_of(src),
+    );
+    let api = api
+        .into_iter()
+        .filter(|a| a.starts_with("https://") && a.len() <= 128)
+        .collect();
+    let pins = if pins.iter().any(|p| p == "webpki") {
+        Vec::new()
+    } else {
+        pins.iter()
+            .filter_map(|p| URL_SAFE_NO_PAD.decode(p.strip_prefix("spki_sha256:")?).ok())
+            .map(|d| format!("sha256/{}", STANDARD.encode(d)))
+            .collect()
+    };
+    Addresses { api, pins }
+}
+
+/// Every member's addresses, one of each before a second of any, and their pins. When one member is
+/// checked by its chain, all are: a pinned client would refuse it.
+pub(crate) async fn addresses(src: &Sources) -> Addresses {
+    let mut all = vec![own_addresses(src)];
+    if let Some(c) = &src.cluster {
+        for (_, a) in c
+            .call_all(KIND_ADDRESSES, &[], Duration::from_secs(2))
+            .await
+        {
+            all.extend(
+                a.ok()
+                    .and_then(|b| serde_json::from_slice::<Addresses>(&b).ok()),
+            );
+        }
+    }
+    all.retain(|a| !a.api.is_empty());
+    let pinned = all.iter().all(|a| !a.pins.is_empty());
+    let mut out = Addresses::default();
+    let most = all.iter().map(|a| a.api.len()).max().unwrap_or(0);
+    for i in 0..most {
+        for a in all.iter().filter_map(|a| a.api.get(i)) {
+            if out.api.len() < 8 && !out.api.contains(a) {
+                out.api.push(a.clone());
+            }
+        }
+    }
+    if pinned {
+        for p in all.iter().flat_map(|a| &a.pins) {
+            if out.pins.len() < 16 && !out.pins.contains(p) {
+                out.pins.push(p.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Hands the kept writes to the primary (or takes them here, on a node that became it), and forgets
@@ -343,6 +614,8 @@ pub(crate) struct Progress {
     read: Pause,
     /// Between the writes this node makes for itself.
     send: Pause,
+    /// When the calls of linked computers were last passed on.
+    uses: Option<Instant>,
     /// No kept write waits to be handed over (unknown at start, and after a read).
     handed: bool,
 }
@@ -353,6 +626,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
         return;
     };
     end_exposed(src, &auth, &mut st.send).await;
+    pass_uses(src, &auth, st).await;
     // The primary marks itself current as of now, so that it has a time to count from when it is not.
     let _ = cluster.links_currency();
     cluster.set_links_head(head(auth.links()));
@@ -363,6 +637,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
         }
         cluster.set_links_head(head(auth.links()));
         hand_over(src, &auth, st).await;
+        tidy(src, &auth).await;
         return;
     }
     // Nothing to read, by what the heartbeats said: the usual case, without a look at the disk.
@@ -399,6 +674,8 @@ async fn tick_alone(src: &Arc<Sources>, st: &mut Progress) {
         return;
     };
     end_exposed(src, &auth, &mut st.send).await;
+    pass_uses(src, &auth, st).await;
+    tidy(src, &auth).await;
     let done = tokio::task::spawn_blocking(move || {
         let now = wrendns_verdict::unix_now();
         if !auth.links().held()?.rows.keys_due(now) {
@@ -451,3 +728,7 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
 #[cfg(test)]
 #[path = "device_links_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "device_links_api_tests.rs"]
+mod api_tests;

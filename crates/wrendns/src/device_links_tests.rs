@@ -58,6 +58,7 @@ impl Node {
                 node: self.cluster.identity.meta.site.clone(),
             })
             .await
+            .map(|_| ())
     }
 
     /// Puts a link in the rows of this node, which takes the writes, as T42.4's exchange does.
