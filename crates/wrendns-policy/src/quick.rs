@@ -259,6 +259,59 @@ fn wire(domain: &str) -> Option<Box<[u8]>> {
     (out.len() <= 255).then(|| out.into_boxed_slice())
 }
 
+/// Who rule `r` applies to; `passed` is told each device and group that is not configured.
+fn scope_of(
+    r: &wrendns_config::RuleConfig,
+    clients: &ClientTable,
+    passed: &mut impl FnMut(PassedWhy),
+) -> RuleScope {
+    if !r.devices.is_empty() {
+        let mut ids = Vec::new();
+        let mut nets = Vec::new();
+        let mut hosts = Vec::new();
+        for d in &r.devices {
+            if let Some(i) = clients
+                .clients()
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(d))
+            {
+                ids.extend(u16::try_from(i));
+            } else if let Ok(net) = Cidr::parse(d) {
+                nets.push(net);
+            } else if is_router_key(d) {
+                // REQ: FLT-006 (T24.9, ADR-973) — `hostname:<label>`, the label lowercased.
+                hosts.push(d[9..].to_ascii_lowercase().into_boxed_str());
+            } else {
+                passed(PassedWhy::Device(d.to_string()));
+            }
+        }
+        RuleScope::Devices {
+            clients: ids,
+            nets,
+            hosts,
+        }
+    } else if !r.groups.is_empty() {
+        let ids = r
+            .groups
+            .iter()
+            .filter_map(|g| {
+                clients
+                    .groups()
+                    .iter()
+                    .position(|x| x.name.as_ref() == g.as_str())
+                    .or_else(|| {
+                        passed(PassedWhy::Group(g.to_string()));
+                        None
+                    })
+            })
+            .filter_map(|i| u16::try_from(i).ok())
+            .collect();
+        RuleScope::Groups(ids)
+    } else {
+        RuleScope::Everyone
+    }
+}
+
 impl QuickRules {
     /// Builds the table from a validated configuration and the client table built from it.
     /// Unknown device names and groups are skipped (validation reports them).
@@ -294,51 +347,7 @@ impl QuickRules {
                 passed(PassedWhy::Name);
                 continue;
             };
-            let scope = if !r.devices.is_empty() {
-                let mut ids = Vec::new();
-                let mut nets = Vec::new();
-                let mut hosts = Vec::new();
-                for d in &r.devices {
-                    if let Some(i) = clients
-                        .clients()
-                        .iter()
-                        .position(|c| c.name.eq_ignore_ascii_case(d))
-                    {
-                        ids.extend(u16::try_from(i));
-                    } else if let Ok(net) = Cidr::parse(d) {
-                        nets.push(net);
-                    } else if is_router_key(d) {
-                        // REQ: FLT-006 (T24.9, ADR-973) — `hostname:<label>`, the label lowercased.
-                        hosts.push(d[9..].to_ascii_lowercase().into_boxed_str());
-                    } else {
-                        passed(PassedWhy::Device(d.to_string()));
-                    }
-                }
-                RuleScope::Devices {
-                    clients: ids,
-                    nets,
-                    hosts,
-                }
-            } else if !r.groups.is_empty() {
-                let ids = r
-                    .groups
-                    .iter()
-                    .filter_map(|g| {
-                        clients
-                            .groups()
-                            .iter()
-                            .position(|x| x.name.as_ref() == g.as_str())
-                            .or_else(|| {
-                                passed(PassedWhy::Group(g.to_string()));
-                                None
-                            })
-                    })
-                    .filter_map(|i| u16::try_from(i).ok())
-                    .collect();
-                RuleScope::Groups(ids)
-            } else {
-                RuleScope::Everyone
-            };
+            let scope = scope_of(r, clients, &mut passed);
             let expires = r.expires.as_deref().and_then(wrendns_config::parse_rfc3339);
             if r.expires.is_some() && expires.is_none() {
                 passed(PassedWhy::Expires);
