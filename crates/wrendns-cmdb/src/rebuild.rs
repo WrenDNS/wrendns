@@ -73,6 +73,7 @@ pub(crate) fn rebuild_in(tx: &Tx<'_>, now_ms: i64) -> Result<Report> {
          FROM source_record WHERE rid = ?1",
     )?;
     let mut batch = Batch::start(tx, "", now_ms, 0)?;
+    batch.replaying = true;
     for w in windows {
         // Rows of one window: the window rows, then the runs that start or end here. Each is
         // (observed_at, obs_id, rid, kind, body); the order is (observed_at, obs_id).

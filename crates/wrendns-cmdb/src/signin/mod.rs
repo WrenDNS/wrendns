@@ -149,6 +149,9 @@ pub struct Principal {
     pub node: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
+    /// Owner username for introspected API tokens (`DSC-905`: `agent:<name> (owner: <user>)`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// A ticket-made session.
@@ -202,6 +205,8 @@ struct Inner {
     /// The token was refused for good (`token_invalid`, `companion_removed`, a pulled rotation):
     /// no call to the node can succeed until a new pairing bundle.
     pairing_needed: bool,
+    /// Last cluster member that answered as primary (used first by `node_post_primary`).
+    last_primary: Option<String>,
 }
 
 /// The sign-in.
@@ -1087,6 +1092,97 @@ impl Signin {
         unavailable.ok_or(last)
     }
 
+    /// REQ: DSC-926 (T31.15) - POST to the cluster primary (`POST /api/v1/alerts/companion`)
+    /// using the companion's own paired token. Tries the remembered primary first, follows `421`
+    /// primary hints across paired members, handles `token_rotated` once, and returns
+    /// `(status, body, retry_after_secs, node_name)`.
+    #[allow(clippy::too_many_lines)]
+    pub async fn node_post_primary(
+        &self,
+        only: Option<&str>,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(http::StatusCode, bytes::Bytes, Option<u64>, String), CallError> {
+        if self.pairing_needed() {
+            return Err(CallError::Transport(
+                "the companion needs a new pairing bundle (wrendns-cmdb pair)".into(),
+            ));
+        }
+        let mut members = self.members();
+        if let Some(o) = only {
+            members.retain_mut(|m| {
+                m.api.retain(|a| node::same_origin(a, url_origin(o)));
+                !m.api.is_empty()
+            });
+        }
+        let remembered = self.inner().last_primary.clone();
+        if let Some(last_p) = &remembered
+            && let Some(idx) = members.iter().position(|m| m.node == *last_p)
+        {
+            let m = members.remove(idx);
+            members.insert(0, m);
+        }
+        let mut last = CallError::Transport("the pairing lists no node address".into());
+        let mut last_421: Option<(http::StatusCode, bytes::Bytes, Option<u64>, String)> = None;
+        let mut unavailable: Option<(http::StatusCode, bytes::Bytes, Option<u64>, String)> = None;
+        let mut i = 0;
+        while i < members.len() {
+            let m = members[i].clone();
+            i += 1;
+            let used = self.token();
+            let (s, b, retry_after) = match self
+                .client
+                .call_with_retry_after(&m, &used, "POST", path, Some(body.clone()), PULL_TIMEOUT)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let (s, b, retry_after) = if s.as_u16() == 401 && code_of(&b) == "token_rotated" {
+                let fresh = self.fresh_token(&m, &used).await?;
+                self.client
+                    .call_with_retry_after(
+                        &m,
+                        &fresh,
+                        "POST",
+                        path,
+                        Some(body.clone()),
+                        PULL_TIMEOUT,
+                    )
+                    .await?
+            } else {
+                (s, b, retry_after)
+            };
+            if s.as_u16() == 401
+                && matches!(code_of(&b).as_str(), "token_invalid" | "companion_removed")
+            {
+                self.stop_calls("the node refused the companion token");
+            }
+            if s.as_u16() == 421 {
+                if let Some(hint_origin) = extract_origin_hint(&b)
+                    && let Some(rel) = members[i..].iter().position(|cand| {
+                        cand.api.iter().any(|a| node::same_origin(a, &hint_origin))
+                    })
+                {
+                    let target_idx = i + rel;
+                    members.swap(i, target_idx);
+                }
+                last_421 = Some((s, b, retry_after, m.node));
+                continue;
+            }
+            if s == http::StatusCode::SERVICE_UNAVAILABLE {
+                unavailable = Some((s, b, retry_after, m.node));
+                continue;
+            }
+            self.inner().last_primary = Some(m.node.clone());
+            return Ok((s, b, retry_after, m.node));
+        }
+        last_421.or(unavailable).ok_or(last)
+    }
+
     /// `POST handoff {ticket}` (section 7.14.4): the checks, then a new session or an update of
     /// the browser's own. The cookie value to set (`None`: keep the browser's) and the session.
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
@@ -1445,6 +1541,8 @@ impl Signin {
             #[serde(default)]
             sub: Option<String>,
             #[serde(default)]
+            owner: Option<String>,
+            #[serde(default)]
             name: Option<String>,
             #[serde(default)]
             role: Option<String>,
@@ -1477,6 +1575,7 @@ impl Signin {
                             sub: a.sub.map(|s| s.chars().take(160).collect()),
                             node: Some(m.node.clone()),
                             sid: None,
+                            owner: a.owner.map(|s| s.chars().take(64).collect()),
                         })
                     });
                     result = Ok(p);
@@ -1578,4 +1677,29 @@ where
     })
     .await;
     out.into_iter().flatten().collect()
+}
+
+/// Extracts an `https://...` or `http://...` origin from a `421 not_primary` JSON body's
+/// `hint` or `detail` field.
+fn extract_origin_hint(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    for field in ["hint", "detail"] {
+        let Some(text) = v.get(field).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        for scheme in ["https://", "http://"] {
+            if let Some(idx) = text.find(scheme) {
+                let tail = &text[idx..];
+                let end = tail
+                    .find(|c: char| c.is_whitespace() || matches!(c, ')' | ',' | ';' | '"' | '\''))
+                    .unwrap_or(tail.len());
+                let raw = tail[..end].trim_end_matches('.');
+                let origin = url_origin(raw);
+                if origin.len() > scheme.len() {
+                    return Some(origin.to_owned());
+                }
+            }
+        }
+    }
+    None
 }

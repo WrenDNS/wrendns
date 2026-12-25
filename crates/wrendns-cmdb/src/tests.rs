@@ -688,7 +688,8 @@ fn dsc_918_disk_cap_drops_oldest_runs_first() {
                     &format!("c{i}"),
                     T0 + w * HOUR,
                     now + w * HOUR * 1000,
-                    &format!("n-{i}-{w}"),
+                    // Keep name stable so authored value history (DSC-905) does not fill the 1 MiB cap; blob varies per window.
+                    &format!("n-{i}"),
                     &mac_of(i),
                 );
                 o.attrs.insert("blob".into(), json!(noise().repeat(5)));

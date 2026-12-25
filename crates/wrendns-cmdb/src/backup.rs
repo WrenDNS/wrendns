@@ -76,6 +76,10 @@ const AUTHORED: &[(&str, &str)] = &[
     ("ci_override", ""),
     ("conflict_mute", ""),
     ("conflict_macd_request", ""),
+    ("macd", ""),
+    ("macd_event", ""),
+    ("macd_baseline", ""),
+    ("ci_attr_history", ""),
 ];
 /// The tables required even in older schema v1–v3 backups so they still restore cleanly.
 const CORE_AUTHORED: &[&str] = &["decision", "ci_alias", "xwalk", "site_xwalk"];
@@ -565,6 +569,12 @@ fn is_empty(tx: &Tx<'_>) -> Result<bool, BackupError> {
 /// order is the reverse of the load).
 const WIPE: &[&str] = &[
     "idempotency",
+    "companion_alert",
+    "ci_attr_history",
+    "macd_pending",
+    "macd_baseline",
+    "macd_event",
+    "macd",
     "conflict_macd_request",
     "conflict_mute",
     "ci_override",
@@ -640,7 +650,7 @@ fn restore_in(
             tx.c.execute(&format!("DELETE FROM {t}"), [])?;
         }
         tx.c.execute(
-            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'node_import_wait.%' OR key LIKE 'signin.tenant.%' OR key LIKE 'settings.%' OR key IN ('outbound_capped', 'review_overflow', 'quarantine_overflow')",
+            "DELETE FROM meta WHERE key LIKE 'pull.%' OR key LIKE 'snap.%' OR key LIKE 'node_import.%' OR key LIKE 'node_import_wait.%' OR key LIKE 'signin.tenant.%' OR key LIKE 'settings.%' OR key LIKE 'macd.%' OR key LIKE 'alerts.%' OR key IN ('outbound_capped', 'review_overflow', 'quarantine_overflow', 'macd_detected_overflow')",
             [],
         )?;
     }
