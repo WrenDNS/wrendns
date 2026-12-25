@@ -2569,9 +2569,9 @@ export interface paths {
         };
         get?: never;
         /**
-         * Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).
-         * @description Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the
-         *     `Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or
+         * Update guarded WrenDNS Cloud settings (`[cloud]` and node-local relay opt-ins).
+         * @description Updates the replicated `[cloud] lan_networks` and `home_addresses` lists (stored as
+         *     `cloud_settings` behind an upgrade gate each; config files win for a key that they set) and/or
          *     this node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin
          *     interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the
          *     cloud relay (`403 remote_not_allowed`) unless opted in.
@@ -9894,6 +9894,11 @@ export interface components {
             /** @description Optional guarded confirmation phrase (`<node> cloud-settings`). */
             confirm?: string | null;
             /**
+             * @description Replicated `[cloud] home_addresses`: the address that the names of the DNS site get at home, one
+             *     IPv4 and one IPv6 address at most. An empty list takes the setting away; omit to leave unchanged.
+             */
+            homeAddresses?: string[] | null;
+            /**
              * @description Replicated `[cloud] lan_networks` CIDRs refused on relayed streams (IPv4 `/8..=32`, IPv6
              *     `/32..=128`, up to 64 entries). Omit to leave unchanged.
              */
@@ -9909,6 +9914,11 @@ export interface components {
             allowRemoteGuarded: boolean;
             /** @description Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`). */
             effectiveLanNetworks: string[];
+            /**
+             * @description The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+             *     home_addresses`); empty: each node answers with its own address.
+             */
+            homeAddresses?: string[];
             /** @description Stored `[cloud] lan_networks` CIDRs. */
             lanNetworks: string[];
         };
@@ -9945,6 +9955,11 @@ export interface components {
              *     severe; plain DNS is not affected.
              */
             healthReasons: string[];
+            /**
+             * @description The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+             *     home_addresses`); empty: each node answers with its own address.
+             */
+            homeAddresses?: string[];
             hostedCertificate?: components["schemas"]["CloudHostedCertificate"] | null;
             /** @description SHA-256 fingerprint of this node's cloud SPKI formatted as eight groups of eight hex chars. */
             keyFingerprint?: string | null;
@@ -26573,7 +26588,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloudSettingsResponse"];
                 };
             };
-            /** @description Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32. */
+            /** @description Invalid CIDR, prefix shorter than IPv4 /8 or IPv6 /32, or invalid home address. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -26591,7 +26606,7 @@ export interface operations {
                     "application/json": components["schemas"]["Problem"];
                 };
             };
-            /** @description Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`. */
+            /** @description Config files set the same key of `[cloud]`, node is not primary, or a cluster member lacks `Feature::Cloud`. */
             409: {
                 headers: {
                     [name: string]: unknown;

@@ -271,6 +271,10 @@ pub struct CloudStatus {
     pub lan_networks: Vec<String>,
     /// Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`).
     pub effective_lan_networks: Vec<String>,
+    /// The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+    /// home_addresses`); empty: each node answers with its own address.
+    #[serde(default)]
+    pub home_addresses: Vec<String>,
     /// Node-local opt-in allowing non-guarded admin routes over the cloud relay (default false).
     pub allow_remote_admin: bool,
     /// Node-local opt-in allowing guarded actions over the cloud relay (default false).
@@ -317,6 +321,7 @@ impl CloudStatus {
             members: Vec::new(),
             lan_networks: Vec::new(),
             effective_lan_networks: Vec::new(),
+            home_addresses: Vec::new(),
             allow_remote_admin: false,
             allow_remote_guarded: false,
             last_error: None,
@@ -505,6 +510,10 @@ pub struct CloudSettingsRequest {
     /// `/32..=128`, up to 64 entries). Omit to leave unchanged.
     #[serde(default, alias = "lan_networks")]
     pub lan_networks: Option<Vec<String>>,
+    /// Replicated `[cloud] home_addresses`: the address that the names of the DNS site get at home, one
+    /// IPv4 and one IPv6 address at most. An empty list takes the setting away; omit to leave unchanged.
+    #[serde(default, alias = "home_addresses")]
+    pub home_addresses: Option<Vec<String>>,
     /// Node-local opt-in allowing non-guarded admin routes over the cloud relay. Omit to leave
     /// unchanged.
     #[serde(default, alias = "allow_remote_admin")]
@@ -528,6 +537,10 @@ pub struct CloudSettingsResponse {
     pub lan_networks: Vec<String>,
     /// Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`).
     pub effective_lan_networks: Vec<String>,
+    /// The cluster's setting for the address that the names of its DNS site get at home (`[cloud]
+    /// home_addresses`); empty: each node answers with its own address.
+    #[serde(default)]
+    pub home_addresses: Vec<String>,
     /// Active node-local `allow_remote_admin` opt-in.
     pub allow_remote_admin: bool,
     /// Active node-local `allow_remote_guarded` opt-in.
@@ -1103,10 +1116,10 @@ pub async fn cloud_retry(
     }
 }
 
-/// Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).
+/// Update guarded WrenDNS Cloud settings (`[cloud]` and node-local relay opt-ins).
 ///
-/// Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the
-/// `Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or
+/// Updates the replicated `[cloud] lan_networks` and `home_addresses` lists (stored as
+/// `cloud_settings` behind an upgrade gate each; config files win for a key that they set) and/or
 /// this node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin
 /// interactive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the
 /// cloud relay (`403 remote_not_allowed`) unless opted in.
@@ -1117,9 +1130,9 @@ pub async fn cloud_retry(
     request_body = CloudSettingsRequest,
     responses(
         (status = 200, body = CloudSettingsResponse, description = "Updated WrenDNS Cloud settings."),
-        (status = 400, body = Problem, description = "Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32."),
+        (status = 400, body = Problem, description = "Invalid CIDR, prefix shorter than IPv4 /8 or IPv6 /32, or invalid home address."),
         (status = 403, body = Problem, description = "Not a LAN admin session (`agent_not_allowed`, `remote_not_allowed`, `reauth_required`, or `forbidden`)."),
-        (status = 409, body = Problem, description = "Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`."),
+        (status = 409, body = Problem, description = "Config files set the same key of `[cloud]`, node is not primary, or a cluster member lacks `Feature::Cloud`."),
     )
 )]
 pub async fn cloud_update_settings(
@@ -1149,6 +1162,7 @@ pub async fn cloud_update_settings(
                 "cloud",
                 &serde_json::json!({
                     "lanNetworks": resp.lan_networks,
+                    "homeAddresses": resp.home_addresses,
                     "allowRemoteAdmin": resp.allow_remote_admin,
                     "allowRemoteGuarded": resp.allow_remote_guarded,
                 }),
