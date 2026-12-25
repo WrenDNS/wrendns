@@ -82,6 +82,24 @@ fn api_908_only_own_queries_count_as_use() {
     assert!(!s.asked_since(PC, T));
 }
 
+// REQ: API-908 (AC 3, ADR-1223 point 1) - an address without the mark makes a device's queries doubtful, also when it
+// has a MAC: one from that address counts only when the MAC is seen there.
+#[test]
+fn api_908_an_unmarked_address_is_no_proof() {
+    let mut cfg = config("");
+    cfg.client[1].match_keys.pop();
+    let s = LinkSeen::new(&cfg);
+    let mac = Some([2, 0, 0x5e, 0, 0x53, 1]);
+    s.note(T, 2, Some(ip("192.0.2.9")), (false, false), |_| None);
+    assert!(s.asked_since(PC, T), "every matcher is this computer's");
+    cfg.client[1].fixed.clear();
+    let s = LinkSeen::new(&cfg);
+    s.note(T, 2, Some(ip("192.0.2.7")), (false, false), |_| None);
+    assert!(!s.asked_since(PC, T));
+    s.note(T, 2, Some(ip("192.0.2.7")), (false, false), |_| mac);
+    assert!(s.asked_since(PC, T));
+}
+
 // REQ: API-908 (AC 5) - a query counts in its step and the three after it, and the answer changes at the start of a
 // step only.
 #[test]
