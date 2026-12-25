@@ -744,7 +744,7 @@ fn put(out: &mut Vec<u8>, col: Col, r: &RowIn, min_ts: u64) {
             u64::from(r.kind as u8 | if r.allow { 0x80 } else { 0 })
         }),
         Col::Upstream => u64::from(e.upstream),
-        Col::Attempts => u64::from(e.attempts),
+        Col::Attempts => u64::from(e.attempts_logged()),
         Col::TotalUs => u64::from(e.t_total_us),
         Col::UpstreamUs => u64::from(e.t_upstream_us),
         Col::RespSize => u64::from(e.resp_size),

@@ -1618,9 +1618,21 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&device_last_seen),
         Arc::clone(&pipeline),
     )) as Box<dyn wrendns_telemetry::ring::Sink>;
+    // REQ: API-908 (T42.5) - and what a linked computer's read needs.
+    let link_seen = Arc::new(crate::link_seen::LinkSeen::new(&cfg));
+    let link_seen_sink = Box::new(crate::link_seen::LinkSeenSink {
+        store: Arc::clone(&link_seen),
+        pipeline: Arc::clone(&pipeline),
+    }) as Box<dyn wrendns_telemetry::ring::Sink>;
     let extra: Vec<Box<dyn wrendns_telemetry::ring::Sink>> = anomaly_sink
         .into_iter()
-        .chain([events, shadow_sink, trace_sink, last_seen_sink])
+        .chain([
+            events,
+            shadow_sink,
+            trace_sink,
+            last_seen_sink,
+            link_seen_sink,
+        ])
         .collect();
     let extra =
         Some(Box::new(crate::tail::Fanout(extra)) as Box<dyn wrendns_telemetry::ring::Sink>);
@@ -1768,6 +1780,7 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         probes: Arc::default(),
         network_dns: Arc::default(),
         device_last_seen,
+        link_seen,
         shadow,
         traces,
         secrets,
@@ -2375,6 +2388,7 @@ pub(crate) fn reload_gate(
         crate::upgrade_gate::enforce_local_root(cluster, current, new),
         crate::upgrade_gate::enforce_edns_options(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_relay(cluster, current, new),
+        crate::upgrade_gate::enforce_device_link_settings(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_boot(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_vendor(cluster, current, new),
         crate::upgrade_gate::enforce_dhcp_v6(cluster, current, new),
@@ -2487,7 +2501,12 @@ async fn reload(
         health.abort();
         *health = spawn_health_checks(&router);
     }
-    pipeline.reload(router, policy);
+    // REQ: API-908 (T42.5) - with the devices as a linked computer's read knows them, in one step: an event of
+    // the ring numbers its device by this policy.
+    sources.link_seen.change(&new, || {
+        pipeline.reload(router, policy);
+        pipeline.telemetry.ts_us(std::time::Instant::now())
+    });
     crate::node_resolver::configure(&new, pipeline);
     pipeline.set_dnssec(&new);
     // REQ: API-016 (T23.7, ADR-922) — the router poll loop reads the new list at once.

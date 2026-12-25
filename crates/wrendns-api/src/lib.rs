@@ -650,6 +650,17 @@ pub trait Backend: Send + Sync + 'static {
     fn device_link_addresses(&self) -> BoxFuture<device_link::api::Addresses> {
         Box::pin(async { device_link::api::Addresses::default() })
     }
+
+    /// REQ: API-908 (T42.5) - what the cluster knows of the device with the registry ID `device`, whose linked
+    /// computer calls from `from`.
+    fn device_link_self(
+        &self,
+        device: String,
+        from: std::net::IpAddr,
+    ) -> BoxFuture<device_link::api::SelfFacts> {
+        let _ = (device, from);
+        Box::pin(async { device_link::api::SelfFacts::default() })
+    }
     /// REQ: OBS-014 (ADR-103) — acknowledges findings, or takes acknowledgements back. In a
     /// cluster the primary records them (a replica forwards) and every node takes the set with
     /// the next configuration version.
@@ -3119,7 +3130,7 @@ async fn fallback(
         device_link::api::list_device_links, device_link::api::create_device_link, device_link::api::patch_device_answers,
         device_link::api::patch_device_link, device_link::api::confirm_device_link, device_link::api::remove_device_link,
         device_link::api::revoke_device_link, device_link::api::clear_device_link_installs, device_link::api::settle_device_link_conflict,
-        device_link::api::exchange_link_code, device_link::api::unlink_self,
+        device_link::api::exchange_link_code, device_link::api::read_self, device_link::api::unlink_self,
         local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, dynamic_dns_api::list_public_names, dynamic_dns_api::update_public_name, dynamic_dns_api::withdraw_public_name, config_api::put_public_name, config_api::delete_public_name, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_v6_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_edns_settings, config_api::delete_edns_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
@@ -3155,7 +3166,7 @@ async fn fallback(
         device_link::api::DeviceLinkSource, device_link::api::DeviceLinkClaims, device_link::api::DeviceLinkMatcher, device_link::api::DeviceLinkConflict,
         device_link::api::DeviceLinkInput, device_link::api::NewDeviceLink, device_link::api::DeviceAnswersInput, device_link::api::DeviceLinkPatch,
         device_link::api::DeviceLinkConfirm, device_link::api::DeviceLinkConflictInput, device_link::api::LinkExchange, device_link::api::LinkExchangeOs,
-        device_link::api::LinkToken, device_link::api::SelfLink, device_link::api::SelfDeviceName,
+        device_link::api::LinkToken, device_link::api::SelfLink, device_link::api::SelfDeviceName, device_link::api::SelfState, device_link::api::SelfDevice, device_link::api::SelfAttribution, device_link::api::SelfUsage, device_link::api::SelfRead,
         cmdb_hint_api::CmdbHintInput, cmdb_hint_api::CmdbHintInfo, cmdb_hint_api::CmdbHintChange,
         model::CompanionAlertRequest, model::CompanionAlertReply, model::CompanionAlertsClosed,
         Hour, model::TopHour, LatencyBy, NameMatch, auth::Role, auth::Scope, auth::routes::Me,

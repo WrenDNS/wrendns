@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tracing::{debug, warn};
 use wrendns_api::auth::{Auth, crypto};
-use wrendns_api::device_link::api::{Addresses, LinkDevice, SourceView};
+use wrendns_api::device_link::api::{Addresses, LinkDevice, SelfFacts, SourceView, join_addresses};
 use wrendns_api::device_link::ops::{self, Caller, LinkNow, LinkOp, LinkWrite};
 use wrendns_api::device_link::rows::{Lost, Stamp, add_lost};
 use wrendns_api::device_link::store::{Currency, LinkStore, unknown};
@@ -31,6 +31,7 @@ use wrendns_store::state::State;
 
 use crate::cloud::sync::{current_primary_epoch, is_full_member, write_epoch};
 use crate::http::Sources;
+use crate::link_seen::Host;
 
 /// The `reason` of a 503 when no primary took a write.
 pub(crate) const NO_PRIMARY: &str = "primary_unreachable";
@@ -401,55 +402,264 @@ pub(crate) fn device(src: &Sources, segment: &str) -> Option<LinkDevice> {
     })
 }
 
-/// A matcher of one host, as the configuration writes it.
-#[derive(PartialEq, Eq)]
-enum OneHost {
-    Ip(IpAddr),
-    Mac([u8; 6]),
-    ClientId,
-}
-
-fn one_host(key: &str) -> Option<OneHost> {
-    use wrendns_config::MatchKey as K;
-    match K::parse(key).ok()? {
-        K::Ip(ip) => Some(OneHost::Ip(ip)),
-        K::Cidr(c) => {
-            let whole = if c.addr.is_ipv4() { 32 } else { 128 };
-            (c.prefix == whole).then_some(OneHost::Ip(c.addr))
-        }
-        K::Mac(m) => Some(OneHost::Mac(m)),
-        K::ClientId(_) => Some(OneHost::ClientId),
-        K::Hostname(_) => None,
-    }
-}
-
-/// REQ: API-909 (design section 0, When a source attributes) - whether this node's own identification gives
-/// `ip` to the device `id` under a matcher of one host: its MAC first, then its exact address.
+/// REQ: API-909, API-908 (design section 0, When a source attributes; ADR-1223) - whether this node's own
+/// identification gives `ip` to the device `id` as one computer: its MAC first, then an address marked as
+/// fixed, then, for a device known by its client ID alone, an address where that ID was seen lately.
 pub(crate) fn source(src: &Sources, id: &str, ip: IpAddr) -> SourceView {
     let cfg = src.config.load();
     let ip = ip.to_canonical();
     let mac = src.pipeline.neighbors.get(ip);
-    let owner = |k: &OneHost| {
-        cfg.client
-            .iter()
-            .position(|c| c.match_keys.iter().any(|m| one_host(m).as_ref() == Some(k)))
+    let hosts: Vec<Host> = cfg.client.iter().map(|c| Host::of(c, &cfg)).collect();
+    let owner = mac
+        .and_then(|m| hosts.iter().position(|h| h.macs.contains(&m)))
+        .or_else(|| hosts.iter().position(|h| h.fixed.contains(&ip)));
+    let own = hosts.iter().position(|h| *h.id == *id);
+    let per_host = own.is_some_and(|i| hosts[i].per_host());
+    // Another device's address, marked or not, is never offered to this one.
+    let others = |c: &wrendns_config::ClientConfig| {
+        let one = |k: &wrendns_config::SafeString| {
+            let k = wrendns_config::MatchKey::parse(k).ok()?;
+            Some(k.one_address()?.to_canonical())
+        };
+        c.match_keys.iter().any(|k| one(k) == Some(ip))
     };
-    let who = mac
-        .and_then(|m| owner(&OneHost::Mac(m)))
-        .or_else(|| owner(&OneHost::Ip(ip)));
-    let own = cfg
+    let named = cfg.client.iter().position(others);
+    let sighted = owner.is_none()
+        && own.is_some_and(|i| by_id_alone(&hosts[i]))
+        && src.link_seen.sighted(id, ip, wrendns_verdict::unix_now());
+    SourceView {
+        attributed: own.is_some() && (owner == own || sighted),
+        per_host,
+        mac: mac.map(crate::explain::mac_text),
+        randomised: mac.is_some_and(|m| m[0] & 2 != 0),
+        other: owner.or(named).is_some_and(|w| Some(w) != own),
+    }
+}
+
+/// The device's one mark is its client ID, which a call to the API does not carry.
+fn by_id_alone(h: &Host) -> bool {
+    h.by_id && h.macs.is_empty() && h.fixed.is_empty()
+}
+
+/// The cluster RPC by which a node asks another what it saw of a device.
+pub(crate) const KIND_SEEN: &str = "device.links.seen";
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct Asked {
+    device: String,
+    /// The address of the call, when its client ID may have come from there.
+    from: Option<IpAddr>,
+    /// Queries at this second or later count.
+    since: u64,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Saw {
+    sighted: bool,
+    asked: bool,
+}
+
+fn saw(src: &Sources, a: &Asked) -> Saw {
+    let now = wrendns_verdict::unix_now();
+    Saw {
+        sighted: a
+            .from
+            .is_some_and(|ip| src.link_seen.sighted(&a.device, ip, now)),
+        asked: src.link_seen.asked_since(&a.device, a.since),
+    }
+}
+
+/// The answer to another node's [`KIND_SEEN`].
+pub(crate) fn answer_seen(src: &Sources, body: &[u8]) -> Result<Vec<u8>, String> {
+    let a: Asked = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    serde_json::to_vec(&saw(src, &a)).map_err(|e| e.to_string())
+}
+
+/// REQ: API-908 (T42.5, ADR-1223) - what the cluster knows of the device `id`, whose computer calls from `ip`.
+pub(crate) async fn facts(src: &Arc<Sources>, id: &str, ip: IpAddr) -> SelfFacts {
+    let cfg = src.config.load_full();
+    let mut out = SelfFacts {
+        node: this_node(src),
+        resolvers: resolvers(src, &cfg),
+        ..SelfFacts::default()
+    };
+    let Some(at) = cfg
         .client
         .iter()
-        .position(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id));
-    SourceView {
-        attributed: own.is_some() && who == own,
-        per_host: own.is_some_and(|i| {
-            let keys = &cfg.client[i].match_keys;
-            keys.iter().any(|k| one_host(k).is_some())
-        }),
-        mac: mac.map(|m| m.map(|b| format!("{b:02x}")).join(":")),
-        randomised: mac.is_some_and(|m| m[0] & 2 != 0),
-        other: who.is_some() && who != own,
+        .position(|c| c.id.as_ref().is_some_and(|x| x.as_str() == id))
+    else {
+        return out;
+    };
+    let host = Host::of(&cfg.client[at], &cfg);
+    let view = source(src, id, ip);
+    let now = wrendns_verdict::unix_now();
+    let ask = Asked {
+        device: id.to_owned(),
+        // An address of another device's own is not this one's, whatever ID came from there.
+        from: (by_id_alone(&host) && !view.other).then_some(ip),
+        since: crate::link_seen::recent_from(now),
+    };
+    let mut seen = saw(src, &ask);
+    let mut missing = false;
+    if let Some(c) = &src.cluster {
+        let answers = match serde_json::to_vec(&ask) {
+            Ok(b) => c.call_all(KIND_SEEN, &b, Duration::from_secs(2)).await,
+            Err(_) => Vec::new(),
+        };
+        let mut heard = Vec::new();
+        for (peer, a) in answers {
+            if let Some(s) = a.ok().and_then(|b| serde_json::from_slice::<Saw>(&b).ok()) {
+                seen.sighted |= s.sighted;
+                seen.asked |= s.asked;
+                heard.push(peer);
+            }
+        }
+        missing = c.members().iter().any(|m| !heard.contains(&m.node_id));
+    }
+    out.matched = view.attributed || (ask.from.is_some() && seen.sighted);
+    let qlog = &cfg.telemetry.qlog;
+    out.recent = if qlog.privacy_level > 0 {
+        Err("privacy_level")
+    } else if !qlog.enabled {
+        Err("querylog_off")
+    } else if cfg.client[at].match_keys.is_empty() && !host.by_id {
+        Err("unmatched")
+    } else if !host.per_host() {
+        Err("shared_attribution")
+    } else if missing && !seen.asked {
+        Err("incomplete")
+    } else {
+        Ok(src.link_seen.tell(id, seen.asked, now))
+    };
+    let state = src.pipeline.current();
+    let clients = &state.policy.clients;
+    let who = crate::explain::resolve_identity(
+        clients,
+        &src.pipeline.neighbors,
+        &src.pipeline.workloads,
+        ip,
+        None,
+        None,
+    )
+    .ident;
+    let own = |i: wrendns_policy::Identity| i.client.is_some_and(|c| usize::from(c) == at);
+    out.by = if out.matched && !view.attributed {
+        Some("client_id")
+    } else {
+        by_name(who.source, own(who), out.matched)
+    }
+    .map(str::to_owned);
+    // Its group now: its own, or that of the network it calls from.
+    let me = wrendns_policy::Identity {
+        client: u16::try_from(at).ok(),
+        net: who.net.filter(|_| own(who) || out.matched),
+        ..who
+    };
+    let group = &clients.primary_group(me).name;
+    out.group = cfg
+        .group
+        .iter()
+        .find(|g| *g.name.as_str() == **group)
+        .and_then(|g| g.display_name.as_ref())
+        .map(ToString::to_string);
+    out
+}
+
+/// The kind of the matcher that recognised a call. `None` when it is another device's: that there is one is
+/// not this computer's to know.
+fn by_name(s: wrendns_policy::IdSource, own: bool, matched: bool) -> Option<&'static str> {
+    use wrendns_policy::IdSource as S;
+    match s {
+        S::Default => Some(if matched { "client_id" } else { "default" }),
+        S::Workload => Some("workload"),
+        _ if !own => None,
+        S::ClientId => Some("client_id"),
+        S::EdnsMac | S::NeighborMac => Some("mac"),
+        S::Ip => Some("address"),
+        S::Cidr => Some("network"),
+        S::Hostname => Some("router_name"),
+    }
+}
+
+/// REQ: API-908 (AC 14) - the addresses the devices should use for DNS: the setting, or every member's plain DNS
+/// listeners.
+fn resolvers(src: &Sources, cfg: &wrendns_config::Config) -> Vec<IpAddr> {
+    if !cfg.clients.resolvers.is_empty() {
+        return cfg.clients.resolvers.clone();
+    }
+    let held = src.auth.get().and_then(|a| a.links().held().ok());
+    let mut out: Vec<IpAddr> = Vec::new();
+    let known = held.iter().flat_map(|h| h.rows.members.values());
+    let own = own_dns(cfg);
+    for ip in known.flat_map(|a| a.dns.iter()).chain(&own) {
+        if out.len() < 16 && !out.contains(ip) {
+            out.push(*ip);
+        }
+    }
+    out
+}
+
+/// Where this node answers plain DNS on port 53, as another computer reaches it.
+fn own_dns(cfg: &wrendns_config::Config) -> Vec<IpAddr> {
+    let mut out = Vec::new();
+    for l in &cfg.listen {
+        let plain = l.proto == wrendns_config::ListenProto::Udp && l.addr.port() == 53;
+        if !plain || l.addr.ip().is_loopback() {
+            continue;
+        }
+        let ips = if l.addr.ip().is_unspecified() {
+            crate::api_tls::outward_addresses()
+                .into_iter()
+                .filter(|ip| ip.is_ipv4() == l.addr.is_ipv4())
+                .collect()
+        } else {
+            vec![l.addr.ip().to_canonical()]
+        };
+        for ip in ips {
+            if !ip.is_unspecified() && !ip.is_loopback() && !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}
+
+/// How often the primary asks the members where they are reached.
+const MEMBERS_EVERY: Duration = Duration::from_secs(60);
+
+/// REQ: API-908 (ADR-1123 point 14, ADR-1223) - the node that takes the writes keeps every member's addresses and
+/// pins with the links, so that a computer is told of a member that is down. A member that does not
+/// answer keeps what it said last; one that left the cluster is dropped.
+async fn keep_members(src: &Arc<Sources>, auth: &Auth, st: &mut Progress) {
+    let due = st.members.is_none_or(|t| t.elapsed() >= MEMBERS_EVERY);
+    let Ok(held) = auth.links().held() else {
+        return;
+    };
+    if !due || !held.rows.links.values().any(|l| l.ended.is_none()) {
+        return;
+    }
+    st.members = Some(Instant::now());
+    let mut now = std::collections::BTreeMap::from([(this_node(src), own_addresses(src))]);
+    if let Some(c) = &src.cluster {
+        for (peer, a) in c
+            .call_all(KIND_ADDRESSES, &[], Duration::from_secs(2))
+            .await
+        {
+            if let Some(a) = a.ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                now.insert(peer, a);
+            }
+        }
+        for m in c.members() {
+            if let Some(old) = held.rows.members.get(&m.node_id) {
+                now.entry(m.node_id).or_insert_with(|| old.clone());
+            }
+        }
+    }
+    now.retain(|_, a| !a.api.is_empty() || !a.dns.is_empty());
+    if now != held.rows.members
+        && let Err(p) = write(src, by_node(src, LinkOp::Members { members: now })).await
+    {
+        debug!("the members' addresses can't be kept: {}", p.detail);
     }
 }
 
@@ -478,11 +688,15 @@ pub(crate) fn own_addresses(src: &Sources) -> Addresses {
             .map(|d| format!("sha256/{}", STANDARD.encode(d)))
             .collect()
     };
-    Addresses { api, pins }
+    Addresses {
+        api,
+        pins,
+        dns: own_dns(&cfg),
+    }
 }
 
-/// Every member's addresses, one of each before a second of any, and their pins. When one member is
-/// checked by its chain, all are: a pinned client would refuse it.
+/// Every member's addresses and pins: this node's, what the members say now, and what those that do not
+/// answer said last.
 pub(crate) async fn addresses(src: &Sources) -> Addresses {
     let mut all = vec![own_addresses(src)];
     if let Some(c) = &src.cluster {
@@ -495,26 +709,11 @@ pub(crate) async fn addresses(src: &Sources) -> Addresses {
                     .and_then(|b| serde_json::from_slice::<Addresses>(&b).ok()),
             );
         }
-    }
-    all.retain(|a| !a.api.is_empty());
-    let pinned = all.iter().all(|a| !a.pins.is_empty());
-    let mut out = Addresses::default();
-    let most = all.iter().map(|a| a.api.len()).max().unwrap_or(0);
-    for i in 0..most {
-        for a in all.iter().filter_map(|a| a.api.get(i)) {
-            if out.api.len() < 8 && !out.api.contains(a) {
-                out.api.push(a.clone());
-            }
+        if let Some(Ok(h)) = src.auth.get().map(|a| a.links().held()) {
+            all.extend(h.rows.members.values().cloned());
         }
     }
-    if pinned {
-        for p in all.iter().flat_map(|a| &a.pins) {
-            if out.pins.len() < 16 && !out.pins.contains(p) {
-                out.pins.push(p.clone());
-            }
-        }
-    }
-    out
+    join_addresses(&all)
 }
 
 /// Hands the kept writes to the primary (or takes them here, on a node that became it), and forgets
@@ -616,6 +815,8 @@ pub(crate) struct Progress {
     send: Pause,
     /// When the calls of linked computers were last passed on.
     uses: Option<Instant>,
+    /// When the members were last asked where they are reached.
+    members: Option<Instant>,
     /// No kept write waits to be handed over (unknown at start, and after a read).
     handed: bool,
 }
@@ -638,6 +839,7 @@ pub(crate) async fn tick(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mut Pr
         cluster.set_links_head(head(auth.links()));
         hand_over(src, &auth, st).await;
         tidy(src, &auth).await;
+        keep_members(src, &auth, st).await;
         return;
     }
     // Nothing to read, by what the heartbeats said: the usual case, without a look at the disk.
@@ -676,6 +878,7 @@ async fn tick_alone(src: &Arc<Sources>, st: &mut Progress) {
     end_exposed(src, &auth, &mut st.send).await;
     pass_uses(src, &auth, st).await;
     tidy(src, &auth).await;
+    keep_members(src, &auth, st).await;
     let done = tokio::task::spawn_blocking(move || {
         let now = wrendns_verdict::unix_now();
         if !auth.links().held()?.rows.keys_due(now) {

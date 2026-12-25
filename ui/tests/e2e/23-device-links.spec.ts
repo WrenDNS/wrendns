@@ -70,8 +70,8 @@ const unlink = (token: string, proxied = true) =>
     headers: { authorization: `Bearer ${token}`, ...(proxied ? { 'x-forwarded-proto': 'https' } : {}) },
   });
 
-async function device(name: string, match: string) {
-  const r = await api('PUT', `/clients/${encodeURIComponent(name)}`, { match: [match] });
+async function device(name: string, match: string, fixed = false) {
+  const r = await api('PUT', `/clients/${encodeURIComponent(name)}`, { match: [match], fixed: fixed ? [match] : [] });
   expect(r.status, JSON.stringify(r.json)).toBe(200);
 }
 
@@ -171,7 +171,7 @@ test.afterAll(async () => {
 });
 
 test('api_909 link a profile and confirm with the fingerprint', async () => {
-  await device('Study PC', '127.0.0.1');
+  await device('Study PC', '127.0.0.1', true);
   const panel = await open('Study PC');
   await expect(panel.getByText('This device has no link.')).toBeVisible();
   const line = await make("Sam's account", { shared: false });
@@ -295,10 +295,12 @@ test('api_909 offered matcher wording', async () => {
   const ask = l.getByTestId('device-link-ask');
   await expect(ask).toContainText("The computer at 127.0.0.1 will get New laptop's rules. Adopt only if that is the computer you meant.");
   await expect(ask).not.toContainText('makes up');
+  await expect(ask).toContainText('marked as fixed to this computer');
   await ask.getByRole('button', { name: 'Adopt the match' }).click();
   await expect(l.getByRole('button', { name: /^Match this computer/ })).toHaveCount(0);
   const d = await api('GET', '/clients/New%20laptop');
   expect(d.json.match).toEqual(['198.51.100.0/24', '127.0.0.1']);
+  expect(d.json.fixed).toEqual(['127.0.0.1']);
 
   // A MAC that the computer makes up: the node of this test sees none, so its answer is changed on the way.
   await page.route('**/api/v1/clients/*/links', async (r) => {
@@ -347,4 +349,77 @@ test('clu_901 a lost revoke is applied first and dropped only after a question',
   await finding.getByRole('button', { name: 'Revoke' }).click();
   await expect(page.getByTestId('device-link-ask')).toContainText('lost or stolen');
   await page.unrouteAll();
+});
+
+const self = async (token: string) => {
+  const r = await fetch(`${NODE}/api/v1/self`, { headers: { authorization: `Bearer ${token}`, 'x-forwarded-proto': 'https' } });
+  expect(r.status).toBe(200);
+  return r.json();
+};
+
+test('api_908 device page texts and forwarder line', async () => {
+  await device('Desk PC', '127.0.0.9');
+  await open('Desk PC');
+  const id = install();
+  const token = await redeem(await make('Robin', { shared: false }), id);
+  const l = row('Robin');
+  await expect(l).toContainText('waits for you', { timeout: 15_000 });
+  await l.getByLabel('Fingerprint').fill(fingerprint(id));
+  await l.getByRole('button', { name: 'Confirm the link' }).click();
+  await expect(l.locator('.badge').first()).toHaveText('active');
+
+  const about = page.getByTestId('device-link-self');
+  await expect(about).toContainText("the device's name (Desk PC), the name of the profile, and the group's name");
+  await expect(about).toContainText('a router that forwards to WrenDNS');
+  await expect(about).toContainText('IPv6');
+  // An address without the mark is not one computer's: the app is told so, and the page says why.
+  await expect(about).toContainText("cannot tell this computer's queries from others'");
+  expect((await self(token)).usage.reason).toBe('shared_attribution');
+  const mark = about.getByLabel('127.0.0.9 is fixed to this computer');
+  await expect(mark).not.toBeChecked();
+  await mark.click();
+  await expect(about.getByLabel('127.0.0.9 is fixed to this computer')).toBeChecked();
+  await expect(about).not.toContainText('cannot tell');
+  expect((await self(token)).usage.available).toBe(true);
+});
+
+test('api_908 resolvers and group display name settings', async () => {
+  const token = await test.step('a linked computer', async () => {
+    await device('Loft PC', '127.0.0.10', true);
+    await open('Loft PC');
+    const id = install();
+    const t = await redeem(await make('Lee', { shared: false }), id);
+    const l = row('Lee');
+    await expect(l).toContainText('waits for you', { timeout: 15_000 });
+    await l.getByLabel('Fingerprint').fill(fingerprint(id));
+    await l.getByRole('button', { name: 'Confirm the link' }).click();
+    await expect(l.locator('.badge').first()).toHaveText('active');
+    return t;
+  });
+  await page.keyboard.press('Escape');
+  const card = page.getByTestId('editor-clients');
+  await card.getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabel(/^Addresses \(one per line\)/).fill('192.0.2.53\n2001:db8::53');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(card).toContainText('192.0.2.53, 2001:db8::53');
+  expect((await self(token)).resolvers).toEqual(['192.0.2.53', '2001:db8::53']);
+  // The other setting of the section is as it was.
+  const e = await api('GET', '/config/entries?kind=clients');
+  expect(e.json.items[0].definition.mdns).toBe(false);
+
+  // The group's name on linked computers: only what was set for them.
+  expect((await self(token)).group).toBeNull();
+  const made = await api('PUT', '/groups/default', { name: 'default' });
+  expect(made.status, JSON.stringify(made.json)).toBe(200);
+  await page.goto(`${NODE}/#/groups`);
+  const groups = page.getByTestId('editor-group');
+  await groups.getByTestId('entry-row').filter({ hasText: 'default' }).getByRole('button', { name: 'Edit' }).click();
+  await page.getByLabel(/^Name on linked computers/).fill('Family');
+  await page.getByRole('button', { name: 'Check', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
+  expect((await self(token)).group).toBe('Family');
+  const bad = await api('PUT', '/groups/default', { name: 'default', display_name: 'a\u202eb' });
+  expect(bad.status).toBe(422);
 });

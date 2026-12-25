@@ -215,6 +215,7 @@ pub(crate) fn plan(
                         // made, so the write that stores it is the only one.
                         id: Some(crate::client_ids::new_safe_id()),
                         owner: None,
+                        fixed: Vec::new(),
                     };
                     // Where the new device lands today: its address's network group, else default.
                     let (was, _) =
