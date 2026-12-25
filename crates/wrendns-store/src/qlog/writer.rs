@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use wrendns_telemetry::QueryEvent;
 
+use super::device::{Mark, Marker};
 use super::format::{
     self, BlockHeader, COLUMNS, COLUMNS_V1, Col, HEADER_LEN, MAX_ROWS, SegmentHeader, VERSION,
     VERSION_1, block_header_len,
@@ -103,6 +104,8 @@ struct RowIn {
     name_key: u64,
     client_key: u64,
     answer_key: u64,
+    /// Whose a blocked row is (REQ: API-908).
+    mark: Option<Mark>,
 }
 
 /// Which segment part a block belongs to: hour plus a per-process sequence.
@@ -155,9 +158,15 @@ pub struct Builder {
     /// When the current part started (for `rotate_after`).
     part_opened: Instant,
     thread: Option<std::thread::JoinHandle<()>>,
+    marker: Option<Marker>,
 }
 
 impl Builder {
+    /// REQ: API-908 (T42.6) - gives each blocked row the mark of its device, at privacy level 0.
+    pub fn set_marker(&mut self, m: Marker) {
+        self.marker = Some(m);
+    }
+
     /// Starts the writer thread. With privacy level 3 nothing is ever written.
     pub fn spawn(settings: Settings) -> io::Result<Self> {
         let stats = Arc::new(Stats::default());
@@ -197,6 +206,7 @@ impl Builder {
             opened: Instant::now(),
             part_opened: Instant::now(),
             thread,
+            marker: None,
         })
     }
 
@@ -305,6 +315,10 @@ impl Builder {
                 (id + 1, key)
             }
         };
+        let mark = (privacy == 0 && ev.status == wrendns_telemetry::Status::Blocked)
+            .then(|| self.marker.as_mut()?.mark(&ev))
+            .flatten()
+            .filter(|_| ev.rule.is_some());
         self.rows.push(RowIn {
             ev,
             name_id,
@@ -313,6 +327,7 @@ impl Builder {
             name_key,
             client_key,
             answer_key,
+            mark,
         });
         if self.rows.len() >= MAX_ROWS {
             self.seal();
@@ -638,6 +653,7 @@ pub fn encode_in_memory_with(rows: &[AnswerRow], hour: u64, version: u16) -> io:
                 name_key,
                 client_key,
                 answer_key,
+                mark: None,
             });
         }
         keys.extend(block.new_names.iter().map(|n| format::name_key(n)));
@@ -677,6 +693,9 @@ fn encode_block(b: &RawBlock) -> io::Result<(BlockHeader, Vec<u8>)> {
             // REQ: OBS-003 (ADR-1122 section 6) — the answer filter finds blocks as the client
             // filter does.
             h.bloom_insert(r.answer_key);
+        }
+        if let Some(m) = r.mark {
+            h.bloom_insert(m.key());
         }
     }
     let mut body = Vec::new();
@@ -731,7 +750,7 @@ fn put(out: &mut Vec<u8>, col: Col, r: &RowIn, min_ts: u64) {
         Col::Ts => e.ts_us - min_ts,
         Col::NameId => u64::from(r.name_id),
         Col::ClientId => u64::from(r.client_id),
-        Col::ClientRef => u64::from(e.client_ref),
+        Col::ClientRef => u64::from(e.client_ref) | r.mark.map_or(0, Mark::client_bits),
         Col::Group => u64::from(e.group),
         Col::Qtype => u64::from(e.qtype),
         Col::Qclass => u64::from(e.qclass),
@@ -739,7 +758,9 @@ fn put(out: &mut Vec<u8>, col: Col, r: &RowIn, min_ts: u64) {
         Col::Status => e.status as u64,
         Col::Proto => e.proto as u64,
         Col::Flags => u64::from(e.flags),
-        Col::RuleList => e.rule.map_or(0, |r| u64::from(r.list) + 1),
+        Col::RuleList => e.rule.map_or(0, |x| {
+            (u64::from(x.list) + 1) | r.mark.map_or(0, Mark::list_bits)
+        }),
         Col::RuleKind => e.rule.map_or(0, |r| {
             u64::from(r.kind as u8 | if r.allow { 0x80 } else { 0 })
         }),

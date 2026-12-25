@@ -769,7 +769,7 @@ async fn flt_017_a_deployment_is_one_device() {
     cfg.kubernetes.enabled = true;
     let mut src = crate::http::tests::sources();
     src.config.store(Arc::new(cfg.clone()));
-    let (qlog, stats) = crate::server::query_log(&cfg);
+    let (qlog, stats) = crate::server::query_log(&cfg, None);
     src.qlog = stats;
     let anomalies = crate::anomaly::Anomalies::start(&cfg).unwrap();
     src.anomalies = Some(Arc::clone(&anomalies));

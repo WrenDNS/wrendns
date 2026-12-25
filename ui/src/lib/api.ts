@@ -935,8 +935,8 @@ export const api = {
   deviceLinks: (id: string) => call<S['DeviceLinks']>('GET', `/clients/${enc(id)}/links`),
   createDeviceLink: (id: string, body: S['DeviceLinkInput']) => post<S['NewDeviceLink']>(`/clients/${enc(id)}/links`, body),
   patchDeviceAnswers: (id: string, body: S['DeviceAnswersInput']) => call<void>('PATCH', `/clients/${enc(id)}/links`, { body }),
-  patchDeviceLink: (id: string, link: string, userMayStopDns: boolean) =>
-    call<S['DeviceLinkInfo']>('PATCH', `/clients/${enc(id)}/links/${enc(link)}`, { body: { userMayStopDns } }),
+  patchDeviceLink: (id: string, link: string, body: S['DeviceLinkPatch']) =>
+    call<S['DeviceLinkInfo']>('PATCH', `/clients/${enc(id)}/links/${enc(link)}`, { body }),
   confirmDeviceLink: (id: string, link: string, fingerprint: string) =>
     post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/confirm`, { fingerprint }),
   removeDeviceLink: (id: string, link: string) => post<S['DeviceLinkInfo']>(`/clients/${enc(id)}/links/${enc(link)}/remove`),

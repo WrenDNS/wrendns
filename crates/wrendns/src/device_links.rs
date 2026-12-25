@@ -247,7 +247,7 @@ fn by_node(src: &Sources, op: LinkOp) -> LinkWrite {
     }
 }
 
-fn this_node(src: &Sources) -> String {
+pub(crate) fn this_node(src: &Sources) -> String {
     src.cluster.as_ref().map_or_else(
         || src.config.load().node.name.to_string(),
         |c| c.identity.meta.node_id.clone(),
@@ -469,6 +469,99 @@ fn saw(src: &Sources, a: &Asked) -> Saw {
     }
 }
 
+/// The members that answer DNS and are not among `heard`: those that this node met, and those that it only
+/// knows from the registry, for after a start it has not met them all.
+pub(crate) fn silent(c: &wrendns_cluster::net::Cluster, heard: &[String]) -> Vec<String> {
+    let met = c.members().into_iter().map(|m| m.node_id);
+    let known = c.identity.registry().into_iter().map(|n| n.node_id);
+    let mut all: Vec<String> = met
+        .chain(known)
+        .filter(|n| *n != c.identity.meta.node_id)
+        .filter(|n| !heard.contains(n) && !c.is_witness(n) && !c.is_removed(n))
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+/// The cluster RPC by which a member has the primary ask the members that it has no stream to: without
+/// automatic failover, members are linked to the primary only.
+pub(crate) const KIND_PASS_ON: &str = "device.links.pass_on";
+
+/// A read for other members.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct PassOn {
+    kind: String,
+    body: String,
+    nodes: Vec<String>,
+}
+
+/// REQ: API-908 (ADR-1225) - asks every member that answers DNS, through the primary where there is no other way:
+/// the answers, and the members that gave none.
+pub(crate) async fn ask_all(
+    c: &wrendns_cluster::net::Cluster,
+    kind: &'static str,
+    body: Vec<u8>,
+    wait: Duration,
+) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let answers = c.call_all(kind, &body, wait).await;
+    let tried: Vec<String> = answers.iter().map(|(p, _)| p.clone()).collect();
+    let mut out: Vec<(String, Vec<u8>)> = answers
+        .into_iter()
+        .filter_map(|(p, a)| Some((p, a.ok()?)))
+        .collect();
+    let heard = |out: &[(String, Vec<u8>)]| out.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>();
+    // One that was asked and did not answer is not asked again.
+    let nodes = silent(c, &tried);
+    if let Some(primary) = c.reachable_primary().filter(|_| !nodes.is_empty())
+        && let Ok(body) = String::from_utf8(body)
+        && let Ok(b) = serde_json::to_vec(&PassOn {
+            kind: kind.to_owned(),
+            body,
+            nodes: nodes.clone(),
+        })
+        && let Ok(a) = c
+            .call(&primary, KIND_PASS_ON, b, wait + Duration::from_secs(1))
+            .await
+        && let Ok(more) = serde_json::from_slice::<Vec<(String, String)>>(&a)
+    {
+        let asked = more.into_iter().filter(|(p, _)| nodes.contains(p));
+        out.extend(asked.map(|(p, a)| (p, a.into_bytes())));
+    }
+    let silent = silent(c, &heard(&out));
+    (out, silent)
+}
+
+/// The answer to another member's [`KIND_PASS_ON`]: only these reads, and only to members.
+pub(crate) async fn answer_pass_on(
+    c: &Arc<wrendns_cluster::net::Cluster>,
+    body: &[u8],
+) -> Result<Vec<u8>, String> {
+    let p: PassOn = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    let (kind, wait) = match p.kind.as_str() {
+        KIND_SEEN => (KIND_SEEN, Duration::from_secs(2)),
+        crate::device_blocks::KIND_BLOCKED => (
+            crate::device_blocks::KIND_BLOCKED,
+            crate::device_blocks::WAIT,
+        ),
+        _ => return Err("this read is not passed on".into()),
+    };
+    let peers = c.reachable_peers();
+    let mut calls = tokio::task::JoinSet::new();
+    for n in p.nodes.into_iter().filter(|n| peers.contains(n)) {
+        let (c, body) = (Arc::clone(c), p.body.clone().into_bytes());
+        calls.spawn(async move {
+            let a = c.call(&n, kind, body, wait).await.ok()?;
+            Some((n, String::from_utf8(a).ok()?))
+        });
+    }
+    let mut answers: Vec<(String, String)> = Vec::new();
+    while let Some(a) = calls.join_next().await {
+        answers.extend(a.ok().flatten());
+    }
+    serde_json::to_vec(&answers).map_err(|e| e.to_string())
+}
+
 /// The answer to another node's [`KIND_SEEN`].
 pub(crate) fn answer_seen(src: &Sources, body: &[u8]) -> Result<Vec<u8>, String> {
     let a: Asked = serde_json::from_slice(body).map_err(|e| e.to_string())?;
@@ -502,30 +595,24 @@ pub(crate) async fn facts(src: &Arc<Sources>, id: &str, ip: IpAddr) -> SelfFacts
     let mut seen = saw(src, &ask);
     let mut missing = false;
     if let Some(c) = &src.cluster {
-        let answers = match serde_json::to_vec(&ask) {
-            Ok(b) => c.call_all(KIND_SEEN, &b, Duration::from_secs(2)).await,
-            Err(_) => Vec::new(),
+        let (answers, silent) = match serde_json::to_vec(&ask) {
+            Ok(b) => ask_all(c, KIND_SEEN, b, Duration::from_secs(2)).await,
+            Err(_) => (Vec::new(), silent(c, &[])),
         };
-        let mut heard = Vec::new();
-        for (peer, a) in answers {
-            if let Some(s) = a.ok().and_then(|b| serde_json::from_slice::<Saw>(&b).ok()) {
-                seen.sighted |= s.sighted;
-                seen.asked |= s.asked;
-                heard.push(peer);
+        missing = !silent.is_empty();
+        for (_, a) in answers {
+            match serde_json::from_slice::<Saw>(&a) {
+                Ok(s) => {
+                    seen.sighted |= s.sighted;
+                    seen.asked |= s.asked;
+                }
+                Err(_) => missing = true,
             }
         }
-        missing = c.members().iter().any(|m| !heard.contains(&m.node_id));
     }
     out.matched = view.attributed || (ask.from.is_some() && seen.sighted);
-    let qlog = &cfg.telemetry.qlog;
-    out.recent = if qlog.privacy_level > 0 {
-        Err("privacy_level")
-    } else if !qlog.enabled {
-        Err("querylog_off")
-    } else if cfg.client[at].match_keys.is_empty() && !host.by_id {
-        Err("unmatched")
-    } else if !host.per_host() {
-        Err("shared_attribution")
+    out.recent = if let Some(why) = crate::device_blocks::why_not(&cfg, at) {
+        Err(why)
     } else if missing && !seen.asked {
         Err("incomplete")
     } else {

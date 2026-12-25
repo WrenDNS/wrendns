@@ -2050,10 +2050,12 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Let the person stop the app's DNS part, or no longer (admin).
-         * @description API-909. Only on a managed link, off by default. The app learns it at its next read. Nothing on the
-         *     node changes, and the finding about 24 hours of silence stays. Needs a signed-in admin session.
-         *     Audited as `device.link.update` with the old and the new value.
+         * Change what a link allows (admin).
+         * @description API-909, API-908. One switch in a call, both off by default. `userMayStopDns` (managed links only): the person
+         *     may stop the app's DNS part. Nothing on the node changes, and the finding about 24 hours of silence
+         *     stays. `showNames` (links that are not managed only): on a computer that several people use, this
+         *     profile sees the names that were blocked, whoever asked for them. The app learns either at its next
+         *     read. Needs a signed-in admin session. Audited as `device.link.update` with the old and the new value.
          */
         patch: operations["patch_device_link"];
         trace?: never;
@@ -7053,6 +7055,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/self/blocked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The names blocked for this computer lately (the app on the computer).
+         * @description API-908. With the link token, over HTTPS. One row for each name, the latest first. Only what this node and
+         *     the other members logged for this computer by a matcher that is its alone: a device that shares its
+         *     matcher, or has none, gets `available: false`. Where more than one person uses the computer, names are
+         *     left out and times are whole hours, unless an administrator shows them on this link. Counts as one of
+         *     the 12 reads a minute.
+         */
+        get: operations["read_self_blocked"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/services": {
         parameters: {
             query?: never;
@@ -9175,6 +9201,11 @@ export interface components {
              */
             passphrase?: string | null;
         };
+        /**
+         * @description What blocked a name.
+         * @enum {string}
+         */
+        BlockedBy: "category" | "list" | "rule" | "service" | "schedule";
         /** @description Body of `POST /api/dns/blocking`. */
         BlockingBody: {
             /** @description `true` ends every pause, `false` pauses blocking for everyone. */
@@ -9599,6 +9630,13 @@ export interface components {
             sources: components["schemas"]["SourceView"][];
             /** @description What all of them cost together (distinct sources). */
             total: Record<string, never>;
+        };
+        /** @description A category of the catalog. */
+        Category: {
+            /** @example adult */
+            id: string;
+            /** @example Adult content */
+            title: string;
         };
         /**
          * @description What the node knows that bounds a selection (read from the primary in a cluster: it fetches
@@ -12430,6 +12468,11 @@ export interface components {
             offeredMatcher?: components["schemas"]["DeviceLinkMatcher"] | null;
             /** @description In a removal: when the node completes it by itself. */
             removalEndsAt?: string | null;
+            /**
+             * @description An administrator shows this profile the names blocked on a computer that several people use. Only on
+             *     a link that is not managed.
+             */
+            showNames: boolean;
             /** @description Where the code was used from. Operators and administrators only. */
             sources?: components["schemas"]["DeviceLinkSource"][];
             state: components["schemas"]["DeviceLinkState"];
@@ -12474,7 +12517,10 @@ export interface components {
         };
         /** @description `PATCH /api/v1/clients/{id}/links/{linkId}`. */
         DeviceLinkPatch: {
-            userMayStopDns: boolean;
+            /** @description Only on a link that is not managed. One of the two in a call. */
+            showNames?: boolean | null;
+            /** @description Only on a managed link. */
+            userMayStopDns?: boolean | null;
         };
         /** @description One use of a link's code. */
         DeviceLinkSource: {
@@ -19916,6 +19962,31 @@ export interface components {
             by?: string | null;
             matched: boolean;
         };
+        /** @description `GET /api/v1/self/blocked`. */
+        SelfBlocked: {
+            /** @description False when the node has nothing that it can show. */
+            available: boolean;
+            items: components["schemas"]["SelfBlockedItem"][];
+            /** @description Members that could not be read. */
+            missingNodes: string[];
+            nextCursor?: string | null;
+            /** @description `privacy_level`, `querylog_off`, `unmatched` or `shared_attribution`. */
+            reason?: string | null;
+        };
+        /** @description A blocked name, for the computer. */
+        SelfBlockedItem: {
+            blockedBy: components["schemas"]["BlockedBy"];
+            category?: components["schemas"]["Category"] | null;
+            /**
+             * Format: int64
+             * @description How often, in the time that was asked for.
+             */
+            count: number;
+            /** @description The last time. When names are hidden: the start of its hour. */
+            lastAt: string;
+            /** @description In ASCII: any octet but `a-z`, `0-9`, `-` and `_` is `\DDD`. Null when `read.names` is `hidden`. */
+            name?: string | null;
+        };
         /** @description The device as its linked computer sees it. */
         SelfDevice: {
             /** @description Left out until the link is active. */
@@ -19959,6 +20030,9 @@ export interface components {
             /**
              * @description The versions this node serves of each contract, by its name.
              * @example {
+             *       "blocked": [
+             *         1
+             *       ],
              *       "link": [
              *         1
              *       ]
@@ -26144,7 +26218,7 @@ export interface operations {
                     "application/json": components["schemas"]["DeviceLinkInfo"];
                 };
             };
-            /** @description Another member in the body, or a link that is not managed. */
+            /** @description Not one switch in the body, or one that this link does not have. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -38414,6 +38488,78 @@ export interface operations {
                 };
             };
             /** @description `reason: primary_unreachable` or `identities_stale`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_self_blocked: {
+        parameters: {
+            query?: {
+                /** @description `-24h` (the default), `-90m`, `-7d`, or an RFC 3339 time: at most 7 days back. */
+                from?: string;
+                /** @description 1 to 50, 20 when absent. */
+                limit?: number;
+                /** @description `nextCursor` of the page before. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The names, or why there are none to show. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfBlocked"];
+                };
+            };
+            /** @description `field`: `from`, `limit` or `cursor`. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token is not accepted. The answer never says why. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `link_not_active` with `reason` `pending` or `removing`, not a link token, or `insecure_transport`. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description More than 12 calls in a minute; `Retry-After` says when. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `reason: identities_stale`: this node has not heard from the primary. */
             503: {
                 headers: {
                     [name: string]: unknown;

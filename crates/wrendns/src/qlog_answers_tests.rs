@@ -33,7 +33,7 @@ fn backend(
 ) -> (ApiBackend, Option<Box<dyn Sink>>, wrendns_config::Config) {
     let cfg = cfg_in(dir, toml);
     let (sink, stats) = if log_on {
-        crate::server::query_log(&cfg)
+        crate::server::query_log(&cfg, None)
     } else {
         (None, None)
     };

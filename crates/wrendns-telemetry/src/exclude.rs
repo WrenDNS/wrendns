@@ -204,6 +204,17 @@ impl LogExclusions {
         false
     }
 
+    /// REQ: API-908 - whether the device at `client_ref` is left out by its name.
+    pub fn device(&self, client_ref: u32) -> bool {
+        self.refs.contains(&client_ref)
+    }
+
+    /// REQ: API-908 - whether a logged row of this address and name would be left out now.
+    pub fn row(&self, client_ip: &[u8; 16], name: &[u8]) -> bool {
+        let net = |(n, bits): &([u8; 16], u8)| prefix_eq(n, client_ip, *bits);
+        self.nets.iter().any(net) || self.name(name)
+    }
+
     /// Whether a record is left out of the log (upstream exchanges never are).
     pub fn excludes(&self, r: &Record) -> bool {
         match r {
