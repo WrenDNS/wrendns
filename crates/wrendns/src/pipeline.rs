@@ -7610,6 +7610,21 @@ mod relayed_tests {
         assert!(rows.iter().all(|e| e.attempts_made() == 0));
     }
 
+    /// Serves from a policy whose `default` group has safe search, and asks for `name`.
+    fn with_safe_search(p: &Pipeline, name: &str) -> Vec<u8> {
+        let cfg: wrendns_config::Config =
+            toml::from_str("[[group]]\nname = \"default\"\nsafe_search = true\n").unwrap();
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        let mut policy = Policy::from_config(&cfg, local);
+        policy.allowed = vec![Cidr::parse("192.168.0.0/16").unwrap()];
+        p.reload(Arc::clone(&p.current().router), policy);
+        let n = NameBuf::from_presentation(name).unwrap();
+        let mut buf = [0u8; 512];
+        let len =
+            build_query(&mut buf, 9, &n, rtype::A, 1, true, Some(EdnsOut::new(1232))).unwrap();
+        buf[..len].to_vec()
+    }
+
     /// A measurement tool for AGENTS rule 4, not a gate (it asserts no budget) — what the
     /// pipeline's handler costs for a cache hit, on the path the UDP workers call (`handle`) and
     /// on the relayed one (`handle_relayed`), with no socket and no load generator.
@@ -7641,7 +7656,10 @@ mod relayed_tests {
             );
         }
         let handler = Handler(Arc::clone(&p));
-        let req = query();
+        // REQ: FLT-011 — `COUNT_SAFE=<name>`: the group has safe search, and this name is asked: one
+        // that an engine covers, or one that none does.
+        let req =
+            std::env::var("COUNT_SAFE").map_or_else(|_| query(), |n| with_safe_search(&p, &n));
         let mut out = [0u8; 4096];
         let udp = RequestMeta {
             peer: INSIDE.parse().unwrap(),
@@ -7667,7 +7685,12 @@ mod relayed_tests {
                 } else {
                     handler.handle(&req, &udp, &mut out)
                 };
-                assert!(matches!(reply, Response::Ready(_)));
+                // A rewritten name's answer is put together in a future, also from the cache.
+                match reply {
+                    Response::Ready(_) => {}
+                    Response::Deferred(f) => assert!(f.await.is_some()),
+                    Response::Drop | Response::Close => panic!("no answer"),
+                }
             }
             return;
         }

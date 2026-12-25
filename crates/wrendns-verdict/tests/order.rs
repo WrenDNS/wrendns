@@ -297,8 +297,8 @@ fn dns_901_cld_922_the_three_answer_modes() {
         )
     };
     for (answer, given) in [
-        ("192.0.0.9", [true, true, false]),
-        ("2001:4860::9", [true, true, false]),
+        ("203.0.113.9", [true, true, false]),
+        ("2001:db8::9", [true, true, false]),
         ("10.0.0.9", [true, false, false]),
         ("fd00::9", [true, false, false]),
     ] {
@@ -316,7 +316,7 @@ fn dns_901_cld_922_the_three_answer_modes() {
         }
     }
     for (answer, given) in [
-        ("8.8.4.4", [true, true, true]),
+        ("203.0.113.8", [true, true, true]),
         ("10.0.0.9", [true, false, false]),
         ("safe.example.net", [true, true, true]),
     ] {
