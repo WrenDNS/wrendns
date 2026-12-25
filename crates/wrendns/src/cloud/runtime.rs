@@ -2246,12 +2246,11 @@ async fn send_cluster_key(
     let found = tokio::task::spawn_blocking(move || cluster_key::due(&src, &cluster, now)).await;
     let (key, statements) = match found {
         Ok(Ok(Some(d))) => d,
-        Ok(Ok(None)) => return,
+        Ok(Ok(None)) | Err(_) => return,
         Ok(Err(why)) => {
             tracing::debug!("cloud: the cluster signing key was not sent: {why}");
             return;
         }
-        Err(_) => return,
     };
     let last = {
         let h = active.hooks.lock().unwrap_or_else(PoisonError::into_inner);

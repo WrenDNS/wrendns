@@ -236,7 +236,7 @@ async fn cld_921_eight_statements_are_kept() {
     link(&p).await;
     let out = statements_for(&stored(&p), &owner(&p), &key_pem(&p), 7).unwrap();
     assert_eq!(out.len(), 1);
-    assert!(out[0].old_sig.is_empty());
+    assert_eq!(out[0].old_sig, [0u8; 0]);
     p.stop.send(true).ok();
 }
 
@@ -330,6 +330,7 @@ fn word(n: &NodeHarness) -> &'static str {
 // portal's confirmation, which comes with the same request ID; then silence; and after a rotation
 // that the cloud missed, the chain from the pin.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one tunnel's life, told in order
 async fn cld_921_the_key_is_sent_until_it_is_pinned_and_a_rotation_follows_by_its_chain() {
     const QUIET: Duration = Duration::from_millis(700);
     let (p, _) = start_primary("pi-a").await;
