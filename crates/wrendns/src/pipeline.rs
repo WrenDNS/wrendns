@@ -20,9 +20,9 @@ use wrendns_filter::matcher::Matcher;
 use wrendns_net::{QueryHandler, RelayedMeta, RequestMeta, Response, Transport};
 use wrendns_policy::{ClientTable, Identity, LocalData, Neighbors, Pause, RateLimiter, Special};
 use wrendns_proto::{
-    EdnsOut, NameBuf, Query, QueryError, ResponseBuilder, Section, badvers_from_raw, build_query,
-    ede, error_from_raw, parse_query, rcode, records, response_edns, rtype, truncate_for_udp,
-    udp_limit,
+    EdnsOut, NameBuf, Query, QueryError, ResponseBuilder, Section, add_option, badvers_from_raw,
+    build_query, ede, error_from_raw, parse_query, rcode, records, response_edns, rtype,
+    truncate_for_udp, udp_limit,
 };
 use wrendns_telemetry::{Hub, Metrics, Proto, QueryEvent, Rule, RuleKind, Status, UpstreamEvent};
 use wrendns_upstream::{Question, Router};
@@ -174,28 +174,6 @@ fn retire<T: Send + 'static>(old: T) {
     drop(spawned);
 }
 
-/// REQ: DNS-021 (T12.4) — appends an NSID option (RFC 5001) holding `id` to the response's OPT
-/// record and returns the new length. Only when the OPT is the message's last record (ours
-/// always is) and the option fits in `out`; otherwise the answer goes out as it was.
-fn add_nsid(out: &mut [u8], len: usize, id: &[u8]) -> Option<usize> {
-    let opt = records(out.get(..len)?)
-        .ok()?
-        .flatten()
-        .find(|r| r.section == Section::Additional && r.rtype == rtype::OPT)?;
-    let end = opt.rdata_off + usize::from(opt.rdlen);
-    let id_len = u16::try_from(id.len()).ok()?;
-    let rdlen = opt.rdlen.checked_add(4)?.checked_add(id_len)?;
-    let new_len = end.checked_add(4 + id.len())?;
-    if end != len || new_len > out.len() {
-        return None;
-    }
-    out[opt.rdata_off - 2..opt.rdata_off].copy_from_slice(&rdlen.to_be_bytes());
-    out[end..end + 2].copy_from_slice(&wrendns_proto::consts::opt::NSID.to_be_bytes());
-    out[end + 2..end + 4].copy_from_slice(&id_len.to_be_bytes());
-    out[end + 4..new_len].copy_from_slice(id);
-    Some(new_len)
-}
-
 /// REQ: CLU-014 — a device's `[[client]]` name and groups as identification sees them from its
 /// address alone (no MAC or client ID): drill targets and reports, off the query path.
 pub(crate) fn name_and_groups(
@@ -309,6 +287,9 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-023 (T22.1) — the device names answered in DNS, built off the query path by
     /// `device_dns::run`; empty while `[local] device_domain` is unset.
     pub(crate) device_names: arc_swap::ArcSwap<crate::device_dns::DeviceNames>,
+    /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
+    /// the query path by `cloud::hosted_names::run`; one branch while there is none.
+    pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
     /// REQ: CLU-002 (ADR-125) — the names other nodes' routers and mDNS know (after this
     /// node's own).
     pub(crate) peer_names: arc_swap::ArcSwap<crate::devices::Names>,
@@ -341,6 +322,8 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-906 (T40.5) — the root trust anchors RFC 5011 keeps, shared by every validator
     /// and kept across reloads.
     pub(crate) rollover: Arc<wrendns_upstream::rfc5011::Rollover>,
+    /// REQ: DNS-908 (T40.7) — cookies, keepalive and padding in answers.
+    pub(crate) edns: crate::edns_answers::EdnsAnswers,
     /// REQ: OBS-019 (T11.4) — per-upstream answer quality (EDE codes, DNSSEC verdicts, second
     /// opinions), kept across reloads.
     pub(crate) quality: Arc<crate::upstream_checks::Quality>,
@@ -444,6 +427,7 @@ impl Pipeline {
             mdns_names: Arc::default(),
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
+            hosted_names: crate::cloud::hosted_names::HostedNames::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),
             flights: Singleflight::new(),
@@ -455,9 +439,17 @@ impl Pipeline {
             dnssec: ArcSwapOption::empty(),
             dnssec_stats: Arc::default(),
             rollover: Arc::default(),
+            edns: crate::edns_answers::EdnsAnswers::default(),
             quality: Arc::default(),
             checker: ArcSwapOption::empty(),
         })
+    }
+
+    /// REQ: DNS-908 (T40.7) — the EDNS options of answers, and padding towards upstreams.
+    pub(crate) fn set_edns(&self, cfg: &wrendns_config::Config) {
+        let e = &cfg.edns;
+        self.edns.set(e.cookies, e.padding, e.keepalive);
+        wrendns_upstream::set_query_padding(e.padding);
     }
 
     /// REQ: OBS-019 (T11.4) — second opinions on or off for `cfg` (at start and on reload).
@@ -574,6 +566,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
+        let hosted = self.hosted_names.site();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -582,6 +575,7 @@ impl Pipeline {
             pause: &self.pause,
             schedules: &schedules,
             devices: Some(&devices),
+            hosted: hosted.as_deref(),
         };
         f(&st)
     }
@@ -596,6 +590,7 @@ impl Pipeline {
         let filter = self.filter.load();
         let schedules = self.schedules.load();
         let devices = self.device_names.load();
+        let hosted = self.hosted_names.site();
         let st = crate::explain::State {
             dynamic: &dynamic,
             filter: filter.as_deref(),
@@ -604,6 +599,7 @@ impl Pipeline {
             pause: &self.pause,
             schedules: &schedules,
             devices: Some(&devices),
+            hosted: hosted.as_deref(),
         };
         crate::explain::explain(&st, req, source)
     }
@@ -672,7 +668,7 @@ impl Pipeline {
             st.policy
                 .nsid
                 .as_deref()
-                .and_then(|id| add_nsid(out, len, id))
+                .and_then(|id| add_option(out, len, wrendns_proto::consts::opt::NSID, id))
                 .unwrap_or(len)
         } else {
             len
@@ -818,6 +814,16 @@ impl Pipeline {
             Ok(special) => special,
             Err(early) => return early,
         };
+        // REQ: CLD-927 (ADR-1180 point 8) — the DNS site at home, never for a relayed query. Before the
+        // rule for a key sent in clear: that is how a phone's DoT asks, and the site is no secret.
+        if !RELAYED
+            && let Some(len) = self.hosted_names.answer(&q, who.peer, meta.gated, out, || {
+                response_edns(&q, self.settings.edns_payload, None)
+            })
+        {
+            oc.status = Status::Local;
+            return Response::Ready(self.finish(&q, out, len, meta.transport));
+        }
         // REQ: DNS-901 (ADR-1090 point 3) — a key sent in clear (DoT, DoQ) is treated as leaked:
         // public answers only, so no local, device, zone or inventory record is answered.
         if !public_only(meta)
@@ -2542,6 +2548,44 @@ impl Handler {
     }
 }
 
+impl Handler {
+    /// REQ: DNS-908 (T40.7) — the answer with the EDNS options its client asked for; as it is,
+    /// for one relaxed load, while every option is off.
+    #[inline]
+    fn with_options(
+        &self,
+        req: &[u8],
+        meta: &RequestMeta,
+        out: &mut [u8],
+        resp: Response,
+    ) -> Response {
+        if !self.0.edns.any() {
+            return resp;
+        }
+        let payload = self.0.settings.edns_payload;
+        #[allow(clippy::cast_possible_truncation)] // cookie times are the low 32 bits
+        let now = unix_now() as u32;
+        match resp {
+            Response::Ready(len) => {
+                Response::Ready(self.0.edns.apply(req, meta, out, len, payload, now))
+            }
+            Response::Deferred(f) => {
+                let (this, req, meta) = (Arc::clone(&self.0), req.to_vec(), *meta);
+                Response::Deferred(Box::pin(async move {
+                    let mut out = f.await?;
+                    let len = out.len();
+                    // Room for a cookie, the timeout and one block of padding.
+                    out.resize(len + crate::edns_answers::ROOM, 0);
+                    let len = this.edns.apply(&req, &meta, &mut out, len, payload, now);
+                    out.truncate(len);
+                    Some(out)
+                }))
+            }
+            r @ (Response::Drop | Response::Close) => r,
+        }
+    }
+}
+
 impl QueryHandler for Handler {
     /// REQ: DNS-901 (T36.2) — DoH and DoH3 ask before reading the body.
     fn admit(&self, meta: &RequestMeta) -> bool {
@@ -2557,11 +2601,13 @@ impl QueryHandler for Handler {
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
         // REQ: NFR-001 — the UDP and socket path, the stage compiled without the relayed
         // branches. Only the relayed entries set `relayed`, and they call `handle_relayed`.
-        self.handle_as::<false>(req, meta, out)
+        let resp = self.handle_as::<false>(req, meta, out);
+        self.with_options(req, meta, out, resp)
     }
 
     fn handle_relayed(&self, req: &[u8], meta: &RelayedMeta, out: &mut [u8]) -> Response {
-        self.handle_as::<true>(req, meta.meta(), out)
+        let resp = self.handle_as::<true>(req, meta.meta(), out);
+        self.with_options(req, meta.meta(), out, resp)
     }
 
     /// REQ: DNS-007, DNS-008 — the batch's answers are out: start the refreshes it queued.
@@ -7211,6 +7257,64 @@ mod key_gate_tests {
             }
         }
         assert_eq!(answered, 60);
+    }
+
+    // REQ: CLD-927 (T36.7a AC 7 and 8) — the DNS site at home: before a block list with its suffix, on a
+    // gated DoT listener only for a client at home, and never for a relayed query.
+    #[tokio::test]
+    async fn cld_927_the_dns_site_is_answered_at_home_only() {
+        use wrendns_net::RelayedMeta;
+        const INSIDE: &str = "192.168.1.9:4000";
+        let (p, _) = node().await;
+        super::tests::install_filter(
+            &p,
+            "||wrendns.net^\n",
+            wrendns_filter::matcher::Lookup::Indexed,
+        );
+        let home = "192.0.2.10";
+        let phone = format!("{KEY}.example-dns.wrendns.net");
+        let query = a_query(&phone);
+        let addressed = |out: &[u8]| {
+            let ip: std::net::Ipv4Addr = home.parse().unwrap();
+            out.windows(4).any(|w| w == ip.octets())
+        };
+        let ask = |m: &RequestMeta| {
+            let mut out = [0u8; 4096];
+            match Handler(Arc::clone(&p)).handle(&query, m, &mut out) {
+                Response::Ready(n) => addressed(&out[..n]),
+                _ => false,
+            }
+        };
+        let plain = meta(INSIDE, Transport::Udp, None, false);
+        assert!(!ask(&plain), "no site, no answer");
+        p.hosted_names.set(crate::cloud::hosted_names::tests::fixed(
+            home,
+            "192.168.0.0/16",
+        ));
+        assert!(ask(&plain));
+        assert!(ask(&meta(INSIDE, Transport::Dot, Some(KEY), false)));
+        // Gated: at home it is answered, also with the key in clear; from outside it is not.
+        assert!(ask(&meta(INSIDE, Transport::Dot, Some(KEY), true)));
+        let away = "198.51.100.77:4000";
+        assert!(!ask(&meta(away, Transport::Dot, Some(KEY), true)));
+        for transport in [Transport::Dot, Transport::Doh] {
+            let m = RelayedMeta::new(meta(INSIDE, transport, Some(KEY), true));
+            let mut out = [0u8; 4096];
+            let n = match Handler(Arc::clone(&p)).handle_relayed(&query, &m, &mut out) {
+                Response::Ready(n) => n,
+                _ => 0,
+            };
+            assert!(!addressed(&out[..n]), "{transport:?}");
+        }
+        // Another name of the suffix is blocked as the list says.
+        let mut out = [0u8; 4096];
+        let other = a_query("other.wrendns.net");
+        let Response::Ready(n) = Handler(Arc::clone(&p)).handle(&other, &plain, &mut out) else {
+            panic!("blocked at once");
+        };
+        assert!(!addressed(&out[..n]));
+        p.hosted_names.set(None);
+        assert!(!ask(&plain));
     }
 
     /// A key in clear (DoT, DoQ) gets public answers only: a local record is not answered and the

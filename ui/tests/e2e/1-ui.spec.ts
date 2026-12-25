@@ -9201,6 +9201,42 @@ test('api_007 import from pi-hole with preview', async () => {
   }
 });
 
+// REQ: API-903 (T40.10) — importing an unbound.conf and the file it includes: the preview lists what
+// would change and what has no equivalent, and applying it needs the typed confirmation.
+test('api_903 import from unbound with preview', async () => {
+  const r = page.request;
+  await openImport();
+  const panel = page.getByTestId('unbound-import');
+  await expect(panel.getByRole('heading', { name: 'Import from Unbound' })).toBeVisible();
+  const conf = 'server:\n made-up: 1\n access-control: 198.51.100.0/24 allow\n include: "/etc/unbound/unbound.conf.d/*.conf"\nforward-zone:\n name: "."\n forward-addr: 192.0.2.1\n';
+  await panel.getByTestId('unbound-file').setInputFiles([
+    { name: 'lab.conf', mimeType: 'text/plain', buffer: Buffer.from('forward-zone:\n name: lab903.example\n forward-addr: 192.0.2.9\n') },
+    { name: 'unbound.conf', mimeType: 'text/plain', buffer: Buffer.from(conf) },
+  ]);
+  await panel.getByTestId('unbound-preview').click();
+  await expect(panel.getByTestId('unbound-summary')).toContainText('to add', { timeout: 20_000 });
+  const items = panel.getByTestId('unbound-item');
+  await expect(items.filter({ hasText: 'lab903.example' }).first()).toContainText('add');
+  await expect(items.filter({ hasText: '198.51.100.0/24' }).first()).toContainText('skip');
+  await panel.locator('summary').click();
+  await expect(panel).toContainText('unbound.conf:2: made-up 1: no equivalent');
+  await expect(panel.getByTestId('unbound-apply')).toBeDisabled();
+  await panel.getByTestId('unbound-confirm').fill('IMPORT');
+  await panel.getByTestId('unbound-apply').click();
+  await expect(panel.getByTestId('unbound-applied')).toContainText('Applied:', { timeout: 20_000 });
+  try {
+    const f = await (await r.get('/api/v1/forwards')).json();
+    expect(f.items.some((x: { domain: string }) => x.domain === 'lab903.example')).toBe(true);
+    const audit = await (await r.get('/api/v1/audit?limit=20')).text();
+    expect(audit).toContain('import.unbound');
+  } finally {
+    const h = { 'x-csrf-token': await csrfOf(r) };
+    await r.delete('/api/v1/forwards/lab903.example', { headers: h });
+    await r.delete('/api/v1/upstream-groups/default', { headers: h });
+    await r.delete('/api/v1/upstreams/unbound-1', { headers: h });
+  }
+});
+
 // REQ: API-007 (T24.18) — an operator can't see the import tab at all.
 test('api_007 operator cannot see the import page', async () => {
   const op = await operatorPage('operator1', 'operator long password');

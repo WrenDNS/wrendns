@@ -404,6 +404,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
                 ManagedKind::Slo => "slo",
                 ManagedKind::Probe => "probe",
                 ManagedKind::UpstreamCheck => "upstream_check",
+                ManagedKind::Edns => "edns",
                 ManagedKind::Assistant => "assistant",
                 ManagedKind::TelemetryAnomaly => "anomaly_settings",
                 ManagedKind::TelemetryQlog => "qlog_settings",
@@ -483,7 +484,7 @@ async fn apply(src: &Sources, local: &Shared, peer: &str, via: &str, w: Write) -
             // link token's state, are checked where it is performed.
             via.clone_into(&mut w.node);
             return match local.device_link_write(w).await {
-                Ok(()) => Answer::Ok(serde_json::Value::Null),
+                Ok(l) => Answer::Ok(serde_json::to_value(l).unwrap_or_default()),
                 Err(p) => Answer::Err(p.into()),
             };
         }
@@ -905,6 +906,7 @@ fn settings_kinds_understood(
             | ManagedKind::Slo
             | ManagedKind::Probe
             | ManagedKind::UpstreamCheck
+            | ManagedKind::Edns
             | ManagedKind::Assistant
             | ManagedKind::TelemetryAnomaly
             | ManagedKind::TelemetryQlog
@@ -1147,7 +1149,7 @@ pub(crate) async fn device_link(
     cluster: Arc<Cluster>,
     primary: Option<String>,
     w: wrendns_api::device_link::ops::LinkWrite,
-) -> Result<(), Problem> {
+) -> Result<Option<wrendns_api::device_link::ops::LinkNow>, Problem> {
     send(&cluster, primary, Write::DeviceLink(w))
         .await
         .map_err(|p: Problem| {

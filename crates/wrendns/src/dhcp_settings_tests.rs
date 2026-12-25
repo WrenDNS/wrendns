@@ -862,3 +862,40 @@ async fn ops_906_t52_2_boot_entries_api_warning_and_gate() {
     let new = vec!["dhcp_boot".to_owned()];
     check([("node-b", "1.1.0", new.as_slice())], Feature::DhcpBoot).unwrap();
 }
+
+/// REQ: OPS-907, CLU-010 (T52.3 AC3, AC4) — vendor entries round-trip through the pool API with a
+/// warning when they change, raw bytes are refused, and `Feature::DhcpVendor` refuses a member that
+/// does not announce `dhcp_vendor`.
+#[tokio::test]
+async fn ops_907_t52_3_vendor_entries_api_warning_and_gate() {
+    use wrendns_cluster::gate::{Feature, check};
+
+    let h = harness("");
+    let vendor = json!([
+        { "class": "ubnt", "controller": "192.0.2.30" },
+        { "class": "exampleap", "tftp_name": "ap.example.com", "tftp_servers": ["192.0.2.31"],
+          "sub_options": [{ "code": 1, "ipv4": ["192.0.2.31"] }, { "code": 2, "u16": 7 }] }
+    ]);
+    let mut pool = json!({
+        "network": "192.0.2.0/24",
+        "range_start": "192.0.2.100",
+        "range_end": "192.0.2.199",
+        "vendor": vendor
+    });
+    let path = "/api/v1/dhcp/pools/lab";
+    let (s, _, v) = h.call("PUT", path, Some(&pool)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let warnings = v["warnings"].to_string();
+    assert!(warnings.contains("ubnt, exampleap"), "{v}");
+    let (_, _, list) = h.call("GET", "/api/v1/dhcp/pools", None).await;
+    assert_eq!(list["items"][0]["pool"]["vendor"], vendor);
+    pool["vendor"][0] = json!({ "class": "ubnt", "hex": "0104c000021e" });
+    let (s, _, v) = h.call("PUT", path, Some(&pool)).await;
+    assert!(s.is_client_error(), "{v}");
+
+    let old = vec!["dhcp_boot".to_owned()];
+    let err = check([("node-b", "1.1.0", old.as_slice())], Feature::DhcpVendor).unwrap_err();
+    assert!(err.to_string().contains("DHCP vendor options"), "{err}");
+    let new = vec!["dhcp_vendor".to_owned()];
+    check([("node-b", "1.1.0", new.as_slice())], Feature::DhcpVendor).unwrap();
+}

@@ -20,6 +20,7 @@
   import { cmdbCompanionOwns, cmdbHref } from '../lib/cmdb-target';
   import RhythmStrip from '../lib/components/RhythmStrip.svelte';
   import DeviceKeys from '../lib/components/DeviceKeys.svelte';
+  import DeviceLinks from '../lib/components/DeviceLinks.svelte';
   import PolicyPanel from '../lib/components/PolicyPanel.svelte';
   import DeviceTimeline from '../lib/components/DeviceTimeline.svelte';
   import { groupFromText, loadWorkloads, workloadOf, workloads } from '../lib/workloads.svelte';
@@ -267,7 +268,7 @@
       : '',
   );
   // REQ: FLT-006, API-010 (T24.30) — `view=policy` is the device's Policy panel.
-  const view = $derived((['timeline', 'policy', 'keys'] as const).find((v) => v === route.params.get('view')) ?? 'rhythm');
+  const view = $derived((['timeline', 'policy', 'keys', 'links'] as const).find((v) => v === route.params.get('view')) ?? 'rhythm');
   let rhythm = $state<S['ClientRhythm'] | null>(null);
   let rhythmError = $state<unknown>(null);
   let askingAssistant = $state(false);
@@ -283,7 +284,7 @@
       askingAssistant = false;
     }
   }
-  function openDevice(ip: string, v: 'rhythm' | 'timeline' | 'policy' | 'keys') {
+  function openDevice(ip: string, v: 'rhythm' | 'timeline' | 'policy' | 'keys' | 'links') {
     const params: Record<string, string> = { device: ip, view: v };
     const t = route.params.get('tab');
     if (t) params.tab = t;
@@ -527,6 +528,7 @@
                   <td class="num nowrap">
                     <button type="button" class="link small" onclick={() => openDevice(c.name, 'policy')} data-testid="open-policy" aria-label={`Policy of ${c.name}`}>Policy</button>
                     {#if c.id}<button type="button" class="link small" onclick={() => openDevice(c.name, 'keys')} data-testid="open-keys" aria-label={`Keys of ${c.name}`}>Keys</button>{/if}
+                    {#if c.id}<button type="button" class="link small" onclick={() => openDevice(c.name, 'links')} data-testid="open-links" aria-label={`Links of ${c.name}`}>Links</button>{/if}
                     {#if c.source === 'api' && (canEdit || custom)}
                       <button class="link small" disabled={!canRemoveClient} title={clientRemoveReason ?? undefined} onclick={() => remove(c.name)} aria-label={`Forget ${c.name}`}>Forget</button>
                     {/if}
@@ -665,6 +667,7 @@
         <button type="button" aria-pressed={view === 'timeline'} onclick={() => openDevice(rhythmFor, 'timeline')} data-testid="device-timeline">Timeline</button>
         <button type="button" aria-pressed={view === 'policy'} onclick={() => openDevice(rhythmFor, 'policy')} data-testid="device-policy">Policy</button>
         {#if drawerClient?.id}<button type="button" aria-pressed={view === 'keys'} onclick={() => openDevice(rhythmFor, 'keys')} data-testid="device-keys-tab">Keys</button>{/if}
+        {#if drawerClient?.id}<button type="button" aria-pressed={view === 'links'} onclick={() => openDevice(rhythmFor, 'links')} data-testid="device-links-tab">Links</button>{/if}
       </div>
       <!-- REQ: OBS-907 (T58.4) — from a device's page: what it had blocked, next to another device. -->
       <p class="small"><a href={compareHref([rhythmFor])} data-testid="device-compare">Compare what this device had blocked with another device</a><HelpButton id="compare-devices" /></p>
@@ -697,6 +700,8 @@
         <PolicyPanel client={rhythmFor} />
       {:else if view === 'keys' && drawerClient?.id}
         <DeviceKeys id={drawerClient.id} name={drawerClient.name} canChange={isAdmin} />
+      {:else if view === 'links' && drawerClient?.id}
+        <DeviceLinks id={drawerClient.id} name={drawerClient.name} canChange={isAdmin} onmatched={load} />
       {:else if view === 'timeline'}
         <p class="muted small">This device's day from the query log: a lane per domain it talks to, the answer time below, and what happened above.<HelpButton id="device-timeline" /></p>
         <DeviceTimeline client={rhythmFor} />

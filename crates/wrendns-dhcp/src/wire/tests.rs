@@ -17,6 +17,7 @@ fn cfg() -> ReplyConfig {
         search: vec!["lan".into(), "home.arpa".into()],
         lease_secs: 3600,
         boot: None,
+        vendor: None,
         t1_secs: 1800,
         t2_secs: 3150,
     }
@@ -462,7 +463,7 @@ fn ops_906_a_file_entry_fills_the_header_and_the_options() {
         ..cfg()
     };
     let built = build_reply(&c, &p, &OFFER);
-    assert!(!built.boot_left_out);
+    assert!(!built.left_out);
     let reply = built.bytes;
     assert_eq!(reply[20..24], [192, 0, 2, 20]);
     assert_eq!(reply[108..117], *b"ipxe.efi\0");
@@ -531,7 +532,7 @@ fn ops_906_boot_fields_that_do_not_fit_go_together() {
     let mut p = msg(MessageType::Discover, 2, Ipv4Addr::UNSPECIFIED);
     p.machine_id = Some([1; MACHINE_ID_LEN]);
     let small = build_reply(&c, &p, &OFFER);
-    assert!(small.boot_left_out);
+    assert!(small.left_out);
     let plain = ReplyConfig {
         boot: None,
         ..c.clone()
@@ -543,6 +544,72 @@ fn ops_906_boot_fields_that_do_not_fit_go_together() {
     );
     p.max_size = Some(1500);
     let large = build_reply(&c, &p, &OFFER);
-    assert!(!large.boot_left_out);
+    assert!(!large.left_out);
     assert_eq!(options(&large.bytes)[&67].len(), MAX_BOOT_URL_LEN);
+}
+
+#[test]
+fn ops_907_sub_options_encode_by_type() {
+    let ip = Ipv4Addr::new(192, 0, 2, 30);
+    // The UniFi form: 01 04 and the controller's address.
+    let unifi = encode_sub_options(&[(1, SubValue::Ipv4(vec![ip]))]);
+    assert_eq!(unifi, Some(vec![1, 4, 192, 0, 2, 30]));
+    let all = encode_sub_options(&[
+        (2, SubValue::Text("ab".into())),
+        (3, SubValue::U8(7)),
+        (4, SubValue::U16(0x0102)),
+        (254, SubValue::U32(0x0102_0304)),
+    ]);
+    let want = vec![2, 2, b'a', b'b', 3, 1, 7, 4, 2, 1, 2, 254, 4, 1, 2, 3, 4];
+    assert_eq!(all, Some(want));
+    // One byte over the limit is refused, never cut.
+    let text = |n: usize| [(9, SubValue::Text("x".repeat(n)))];
+    assert_eq!(
+        encode_sub_options(&text(253)).unwrap().len(),
+        MAX_VENDOR_LEN
+    );
+    assert_eq!(encode_sub_options(&text(254)), None);
+    assert_eq!(encode_sub_options(&text(300)), None);
+}
+
+#[test]
+fn ops_907_a_vendor_entry_writes_only_its_options() {
+    let p = msg(MessageType::Discover, 2, Ipv4Addr::UNSPECIFIED);
+    let plain = options(&build(&cfg(), &p, &OFFER));
+    let vendor = VendorReply {
+        sub_options: vec![1, 4, 192, 0, 2, 30],
+        tftp_name: Some("provision.example.com".into()),
+        tftp_servers: vec![Ipv4Addr::new(192, 0, 2, 31), Ipv4Addr::new(192, 0, 2, 32)],
+    };
+    let c = ReplyConfig {
+        vendor: Some(vendor),
+        ..cfg()
+    };
+    let mut got = options(&build(&c, &p, &OFFER));
+    assert_eq!(got.remove(&43), Some(vec![1, 4, 192, 0, 2, 30]));
+    assert_eq!(got.remove(&66), Some(b"provision.example.com".to_vec()));
+    assert_eq!(got.remove(&150), Some(vec![192, 0, 2, 31, 192, 0, 2, 32]));
+    assert_eq!(got, plain, "every other option is as before");
+    // An empty field writes nothing, and a boot client gets boot options only.
+    let c = ReplyConfig {
+        vendor: Some(VendorReply::default()),
+        ..cfg()
+    };
+    assert_eq!(options(&build(&c, &p, &OFFER)), plain);
+}
+
+#[test]
+fn ops_907_vendor_fields_that_do_not_fit_go_together() {
+    let c = ReplyConfig {
+        vendor: Some(VendorReply {
+            sub_options: vec![1; MAX_VENDOR_LEN],
+            tftp_name: Some("a".repeat(200)),
+            tftp_servers: vec![Ipv4Addr::new(192, 0, 2, 31)],
+        }),
+        ..cfg()
+    };
+    let p = msg(MessageType::Discover, 2, Ipv4Addr::UNSPECIFIED);
+    let built = build_reply(&c, &p, &OFFER);
+    assert!(built.left_out);
+    assert_eq!(built.bytes, build(&cfg(), &p, &OFFER));
 }

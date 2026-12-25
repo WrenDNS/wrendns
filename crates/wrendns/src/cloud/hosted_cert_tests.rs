@@ -308,6 +308,7 @@ fn cld_926_the_key_in_use_can_get_another_certificate() {
     assert_eq!(kept.serialize_der(), waiting.serialize_der());
     assert!(f.validity_for(SITE).is_some());
     assert!(f.validity_for("other-dns.wrendns.net").is_none());
+    assert_eq!(f.site_in_use().as_deref(), Some(SITE));
 }
 
 // REQ: CLD-926 (ADR-1051 point 4, ADR-1180) — the files belong to one site. After a move they are gone
@@ -392,4 +393,27 @@ fn cld_926_another_site_gets_neither_the_certificate_nor_the_waiting_key() {
     let first = f.next_key(SITE).unwrap();
     let other = f.next_key("other-dns.wrendns.net").unwrap();
     assert_ne!(first.serialize_der(), other.serialize_der());
+}
+
+// REQ: CLD-926 — a certificate that is being installed when the slug moves away is not put back after it
+// was deleted, in whichever order the two come.
+#[test]
+fn cld_926_an_answer_does_not_bring_back_what_a_move_deleted() {
+    let ca = ca();
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let f = files(dir.path(), &ca);
+        let key = f.next_key(SITE).unwrap();
+        let chain = ca.chain(&key, |_| {});
+        std::thread::scope(|s| {
+            s.spawn(|| f.install(&chain, SITE, NOW, Asked::Next));
+            s.spawn(|| f.keep_for(None));
+        });
+        assert!(!f.in_use.exists() && !f.shared.is_loaded());
+        // Later too: the site was given up, even with a key that waits.
+        let key = f.next_key(SITE).unwrap();
+        let late = f.install(&ca.chain(&key, |_| {}), SITE, NOW, Asked::Next);
+        assert_eq!(late, Err(ChainFault::Names));
+        assert!(!f.in_use.exists() && !f.shared.is_loaded());
+    }
 }

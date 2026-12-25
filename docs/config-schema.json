@@ -233,6 +233,10 @@
         "$ref": "#/$defs/DynamicDnsConfig"
       }
     },
+    "edns": {
+      "description": "REQ: DNS-908 — the EDNS options answers carry. Left out while at its defaults: an older\ncluster member refuses a section it doesn't know (CLU-010).",
+      "$ref": "#/$defs/EdnsConfig"
+    },
     "exclusions": {
       "description": "REQ: OBS-022 (T12.1) — names and devices kept out of the query log and analytics.\nAlways serialized, like every top-level section: a replica merges the primary's shared\nsections into its own by key (`shared::with_shared`).",
       "$ref": "#/$defs/ExclusionsConfig",
@@ -1786,6 +1790,13 @@
       "description": "REQ: CLD-902, CLD-901 (T36.5, `spec/14` §12.2, ADR-1120 point 5) — WrenDNS Cloud relay\nconfiguration (`[cloud]`): shared across the cluster. Holds `lan_networks` only; the cluster's\ncloud binding is cluster state replicated outside the configuration manifest, and the relay\nopt-ins stay node-local guarded settings.",
       "type": "object",
       "properties": {
+        "home_addresses": {
+          "description": "REQ: CLD-927 (ADR-1180 point 8) — the address that the names of the cluster's DNS site get at\nhome, one IPv4 and one IPv6 address at most: the shared address (VIP) of a cluster, or the\naddress of a load balancer or a container's host. Without it a node answers a client on one of\nits own networks with its own address there.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "lan_networks": {
           "description": "Additional CIDRs refused as relayed source addresses (`spec/14` §12.2), beyond the\nbuilt-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.",
           "type": "array",
@@ -2535,6 +2546,13 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "vendor": {
+          "description": "REQ: OPS-907 (T52.3, ADR-1210) — options for devices of a named vendor class (option 60),\nsuch as access points and phones. No other device's reply changes. Empty: none are sent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpVendorEntry"
+          }
         }
       },
       "additionalProperties": false,
@@ -2588,6 +2606,114 @@
       "required": [
         "mac",
         "ip"
+      ]
+    },
+    "DhcpSubOption": {
+      "description": "REQ: OPS-907 — one sub-option of option 43: a code and exactly one typed value.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The sub-option's code, 1 to 254. Each at most once in an entry.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "ipv4": {
+          "description": "IPv4 addresses, 1 to 8.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        },
+        "text": {
+          "description": "Text, 1 to 64 printable ASCII characters (spaces allowed inside).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "u16": {
+          "description": "A number of two bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "u32": {
+          "description": "A number of four bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "u8": {
+          "description": "A number of one byte.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ]
+    },
+    "DhcpVendorEntry": {
+      "description": "REQ: OPS-907 — what devices of one vendor class are told, as typed values: `controller` or\n`sub_options` (option 43), `tftp_name` (66) and `tftp_servers` (150); at least one of them.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "The vendor class: matches a device whose option 60 starts with it (case matters; the longest\nmatch wins). 1 to 64 printable ASCII characters. `PXEClient` and `HTTPClient` belong to\n`boot`.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "controller": {
+          "description": "A UniFi controller's IPv4 address: option 43, sub-option 1. Not with `sub_options`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "sub_options": {
+          "description": "The sub-options of option 43, in order: at most 16, 255 bytes in all.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpSubOption"
+          }
+        },
+        "tftp_name": {
+          "description": "The TFTP server name (option 66): a host name or an IPv4 address.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "tftp_servers": {
+          "description": "The TFTP server addresses (option 150): at most 4.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "class"
       ]
     },
     "DiscoveryConfig": {
@@ -3136,6 +3262,28 @@
         "blocked",
         "filtered"
       ]
+    },
+    "EdnsConfig": {
+      "description": "`[edns]`: options answers carry for clients that ask for them (REQ: DNS-908, T40.7). All off\nby default.",
+      "type": "object",
+      "properties": {
+        "cookies": {
+          "description": "DNS cookies (RFC 7873, RFC 9018) over UDP and TCP: a client that sends a cookie gets a\nserver cookie back, which makes a forged answer harder. No query is refused for a wrong\none. Each node has its own secret.",
+          "type": "boolean",
+          "default": false
+        },
+        "keepalive": {
+          "description": "The idle timeout (RFC 7828), told over TCP and DoT to clients that ask, so they keep the\nconnection for their next question.",
+          "type": "boolean",
+          "default": false
+        },
+        "padding": {
+          "description": "Padding (RFC 7830, RFC 8467), so the size of an encrypted message says less about it:\nanswers over DoT, DoH, DoH3 and DoQ to clients that pad, in blocks of 468 bytes, and\nqueries to `tls://`, `https://`, `h3://` and `quic://` upstreams, in blocks of 128.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "ExclusionsConfig": {
       "description": "REQ: OBS-022 (T12.1, ADR-111) — queries left out of the query log, the live view, the\nanalytics (dashboard, top lists, anomalies), and every export: noise like connectivity checks,\ntime servers, or a monitoring probe. They're still answered normally, and still counted in\n`/metrics`. Shared by the whole cluster.",
@@ -5164,6 +5312,10 @@
           "description": "0x20: random letter case in queries, checked in answers (spoofing defense; servers\nthat don't echo the case are asked again without it).",
           "type": "boolean",
           "default": false
+        },
+        "cookies": {
+          "description": "REQ: DNS-908 — send DNS cookies (RFC 7873) to authoritative servers: a reply with another\ncookie is dropped, and a server that insists on cookies can be asked. Off by default.",
+          "type": "boolean"
         },
         "ipv6": {
           "description": "Ask servers over IPv6 too (needs an IPv6 route to the Internet).",

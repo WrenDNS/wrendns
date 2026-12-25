@@ -119,6 +119,7 @@ pub(crate) const SINK: &str = "sink";
 pub(crate) const SLO: &str = "slo";
 pub(crate) const PROBE: &str = "probe";
 pub(crate) const UPSTREAM_CHECK: &str = "upstream_check";
+pub(crate) const EDNS: &str = "edns";
 /// REQ: AGT-904 (T59.2, ADR-1149) — `[assistant]`: a shared singleton (one entry, `default`), admins
 /// only, written only by `PUT /api/v1/assistant/settings`; the files win field by field.
 pub(crate) const ASSISTANT: &str = "assistant";
@@ -334,6 +335,7 @@ pub(crate) struct Entries {
     pub(crate) slo: Option<serde_json::Value>,
     pub(crate) probe: Option<serde_json::Value>,
     pub(crate) upstream_check: Option<serde_json::Value>,
+    pub(crate) edns: Option<serde_json::Value>,
     /// REQ: AGT-904 (T59.2) — the stored `[assistant]` section, likewise.
     pub(crate) assistant: Option<serde_json::Value>,
     /// REQ: OBS-013, OBS-003, OBS-005 (T27.5) — the stored `[telemetry.*]` sections, likewise.
@@ -609,6 +611,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         slo: single(state, SLO),
         probe: single(state, PROBE),
         upstream_check: single(state, UPSTREAM_CHECK),
+        edns: single(state, EDNS),
         assistant: single(state, ASSISTANT),
         telemetry_anomaly: single(state, ANOMALY_SETTINGS),
         telemetry_qlog: single(state, QLOG_SETTINGS),
@@ -718,13 +721,33 @@ fn apply_one_of(cfg: &mut Config, own: &Config, e: &Entries) {
     }
     // REQ: CLD-902 (T36.5, ADR-1120 point 5) — `[cloud] lan_networks` stored through the API;
     // the config files win when they set `cloud.lan_networks` (ADR-040).
-    let cloud_file_wins = own.file_set.iter().any(|k| k == "cloud.lan_networks")
-        || !own.cloud.lan_networks.is_empty();
-    if let Some(cloud) = &e.cloud_settings
-        && !cloud_file_wins
-    {
-        cfg.cloud.lan_networks.clone_from(&cloud.lan_networks);
+    // The same for `home_addresses` (REQ: CLD-927), each key by itself.
+    if let Some(cloud) = &e.cloud_settings {
+        if !cloud_file_sets(own, "cloud.lan_networks") {
+            cfg.cloud.lan_networks.clone_from(&cloud.lan_networks);
+        }
+        if !cloud_file_sets(own, "cloud.home_addresses") {
+            cfg.cloud.home_addresses.clone_from(&cloud.home_addresses);
+        }
     }
+}
+
+/// Whether the configuration files set this key of `[cloud]`; they then win over the stored one.
+pub(crate) fn cloud_file_sets(file: &Config, key: &str) -> bool {
+    let used = match key {
+        "cloud.home_addresses" => !file.cloud.home_addresses.is_empty(),
+        _ => !file.cloud.lan_networks.is_empty(),
+    };
+    used || file.file_set.iter().any(|k| k == key)
+}
+
+/// The stored `[cloud]` settings, without what the files say.
+pub(crate) fn stored_cloud(state: &State) -> wrendns_config::CloudConfig {
+    decode::<wrendns_config::CloudConfig>(state, CLOUD_SETTINGS)
+        .into_iter()
+        .next()
+        .map(|(_, c)| c)
+        .unwrap_or_default()
 }
 
 /// REQ: API-016 (T23.10, T23.11, ADR-967, ADR-984) - the node-managed kinds: OIDC providers, event
@@ -1581,6 +1604,7 @@ url = \"{PRO}\"
         let e = Entries {
             cloud_settings: Some(wrendns_config::CloudConfig {
                 lan_networks: vec!["203.0.113.0/24".into()],
+                home_addresses: vec!["192.0.2.10".into()],
             }),
             ..Entries::default()
         };
@@ -1598,6 +1622,8 @@ url = \"{PRO}\"
             .config;
         let kept = merge(&file_set, &e).unwrap();
         assert_eq!(kept.cloud.lan_networks, vec!["198.51.100.0/24".to_owned()]);
+        // REQ: CLD-927 — each key by itself: the stored home address stays.
+        assert_eq!(kept.cloud.home_addresses, vec!["192.0.2.10".to_owned()]);
 
         let file_empty = wrendns_config::Loader::new()
             .toml_str(
@@ -1614,6 +1640,7 @@ url = \"{PRO}\"
         let bad = Entries {
             cloud_settings: Some(wrendns_config::CloudConfig {
                 lan_networks: vec!["0.0.0.0/0".into()],
+                ..Default::default()
             }),
             ..Entries::default()
         };

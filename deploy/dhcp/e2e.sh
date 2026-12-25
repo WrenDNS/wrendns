@@ -141,6 +141,7 @@ boot = [
   { client = "uefi-x64", server = "192.0.2.20", file = "e2e-x64.efi" },
   { client = "ipxe", url = "http://192.0.2.20/e2e.ipxe" },
 ]
+vendor = [{ class = "ubnt", controller = "192.0.2.30", tftp_name = "provision.example.com" }]
 
 [[dhcp.pool]]
 name = "vlan20"
@@ -414,9 +415,9 @@ boot_ask() { # udhcpc arguments
   docker run --rm --network "$NET" --cap-add NET_ADMIN --cap-add NET_RAW \
     --entrypoint sh "$CLIENTS_IMG" -ec '
       ip addr flush dev eth0
-      printf "#!/bin/sh\necho \"EVENT=\$1 SIADDR=\${siaddr:-} FILE=\${boot_file:-} OPT66=\${tftp:-} OPT67=\${bootfile:-}\"\n" >/tmp/s
+      printf "#!/bin/sh\necho \"EVENT=\$1 SIADDR=\${siaddr:-} FILE=\${boot_file:-} OPT66=\${tftp:-} OPT67=\${bootfile:-} OPT43=\${opt43:-}\"\n" >/tmp/s
       chmod +x /tmp/s
-      udhcpc -i eth0 -f -n -q -t 5 -T 2 -O tftp -O bootfile -s /tmp/s "$@"
+      udhcpc -i eth0 -f -n -q -t 5 -T 2 -O tftp -O bootfile -O 43 -s /tmp/s "$@"
     ' sh "$@" 2>&1 || true # what it printed decides, and shows why it failed
 }
 uefi_out=$(boot_ask -V PXEClient:Arch:00007:UNDI:003001 -x 0x5d:0007)
@@ -433,6 +434,17 @@ if grep -qE "e2e-x64.efi|e2e.ipxe|192.0.2.20" <<<"$plain_out"; then
   bad "an ordinary client got boot fields"
 fi
 pass "boot file by client type"
+
+# REQ: OPS-907 (T52.3): a client that names the vendor class gets its options; the ordinary client
+# above got none (its line is compared here).
+step "T52.3: vendor options by class"
+vendor_out=$(boot_ask -V ubnt)
+echo "$vendor_out"
+grep -qE "OPT66=provision.example.com OPT67= OPT43=0104c000021e" <<<"$vendor_out" \
+  || bad "the ubnt client did not get its vendor options"
+grep -qE "EVENT=bound SIADDR= FILE= OPT66= OPT67= OPT43=$" <<<"$plain_out" \
+  || bad "an ordinary client got boot or vendor options"
+pass "vendor options by class"
 
 step "AC2: dhcpcd (BSD-2-Clause) client DORA, API lease visibility, renew, and release"
 docker rm -f wrendns-dhcp-dhcpcd >/dev/null 2>&1 || true
