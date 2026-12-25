@@ -1003,9 +1003,9 @@ mod tests {
     }
 
     /// The OFFER and the ACK that a fresh node gives to the client of `disc`.
-    fn offer_and_ack(boot: Vec<DhcpBootEntry>, disc: &Packet) -> [Vec<u8>; 2] {
+    fn offer_and_ack(entries: Vec<DhcpBootEntry>, disc: &Packet) -> [Vec<u8>; 2] {
         let mut cfg = sample_dhcp_cfg();
-        cfg.pool[0].boot = boot;
+        cfg.pool[0].boot = entries;
         let pools = pool_defs(&cfg);
         let server_ip = Ipv4Addr::new(192, 0, 2, 2);
         let now = BootMs::new(1_000_000);
