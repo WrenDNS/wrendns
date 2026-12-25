@@ -153,8 +153,30 @@
     if (p.dns?.length) out.push(['DNS', p.dns.join(', ')]);
     if (p.exclusions?.length) out.push(['Exclusions', p.exclusions.join(', ')]);
     if (p.relay_agents?.length) out.push(['Relay agents', p.relay_agents.join(', '), 'dhcp-pool-relay-agents-row']);
+    if (p.boot?.length) out.push(['Network boot', p.boot.map((b) => `${b.client}: ${bootText(b)}`).join('; '), 'dhcp-pool-boot-row']);
     return out;
   }
+
+  // OPS-906: one input per boot client type, "server file" or a URL.
+  const BOOT: [string, string, string][] = [
+    ['bios', 'BIOS PXE', '192.0.2.20 undionly.kpxe'],
+    ['uefi-x64', 'UEFI PXE, x64', '192.0.2.20 ipxe.efi'],
+    ['uefi-arm64', 'UEFI PXE, ARM64', '192.0.2.20 arm64.efi'],
+    ['uefi-x86', 'UEFI PXE, 32-bit', '192.0.2.20 ia32.efi'],
+    ['http-x64', 'UEFI HTTP boot, x64', 'http://192.0.2.20/ipxe.efi'],
+    ['http-arm64', 'UEFI HTTP boot, ARM64', 'http://192.0.2.20/arm64.efi'],
+    ['ipxe', 'iPXE', 'http://192.0.2.20/menu.ipxe'],
+  ];
+  type Boot = NonNullable<PoolEntry['pool']['boot']>[number];
+  const bootText = (b?: Boot) => (b ? (b.url ?? `${b.server ?? ''} ${b.file ?? ''}`.trim()) : '');
+  const bootEntries = (): Boot[] =>
+    BOOT.flatMap(([client]): Boot[] => {
+      const v = f[`boot-${client}`]?.trim();
+      if (!v) return [];
+      if (v.includes('://')) return [{ client, url: v }];
+      const [server, ...file] = v.split(/\s+/);
+      return [{ client, server, file: file.join(' ') || null }];
+    });
 
   async function load() {
     try {
@@ -198,6 +220,7 @@
       listenOnlyMin: String(p?.listen_only_min_secs ?? 600),
       exclusions: (p?.exclusions ?? []).join('\n'),
       relayAgents: (p?.relay_agents ?? []).join(', '),
+      ...Object.fromEntries(BOOT.map(([c]) => [`boot-${c}`, bootText(p?.boot?.find((b) => b.client === c))])),
     };
     preview = previewedWith = formError = null;
     drawer = 'pool';
@@ -245,6 +268,7 @@
             exclusions: splitList(f.exclusions),
             listen_only_min_secs: optNum(f.listenOnlyMin),
             relay_agents: splitList(f.relayAgents),
+            boot: bootEntries(),
           },
           dryRun,
         );
@@ -698,6 +722,13 @@
           <span>Relay agents (optional IPv4 or CIDR, comma-separated; blank = direct LAN only)<HelpButton id="dhcp-relayed-pools" /></span>
           <input type="text" data-testid="dhcp-pool-relay-agents" value={f.relayAgents} oninput={(e) => (f.relayAgents = e.currentTarget.value)} placeholder="10.20.0.1, 10.20.1.0/24" />
         </label>
+        <details data-testid="dhcp-pool-boot" open={!!editingPool?.pool.boot?.length}>
+          <summary>Network boot (optional)</summary>
+          <p class="muted small">A TFTP server and a file name, or a URL. Only devices that ask to boot from the network get it.<HelpButton id="dhcp-network-boot" /></p>
+          {#each BOOT as [client, label, ph] (client)}
+            {@render pfield([`boot-${client}`, label, ph])}
+          {/each}
+        </details>
       {:else}
         {#each RFIELDS as [k, label, ph, req] (k)}
           <label class="field">

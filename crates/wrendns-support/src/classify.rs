@@ -133,6 +133,10 @@ const TABLE: &[(&str, Class)] = &[
     // REQ: OPS-008, OPS-011 (T51.3, ADR-1132) - DHCPv4 pool and reservation configuration.
     ("dhcp.eligible_nodes[]", Name(C::Node)),
     ("dhcp.pool[].dns[]", Scan),
+    // REQ: OPS-906, OPS-011 (T52.2) - boot entries: addresses, file names and URLs of boot servers.
+    ("dhcp.pool[].boot[].file", Scan),
+    ("dhcp.pool[].boot[].server", Scan),
+    ("dhcp.pool[].boot[].url", Url),
     ("dhcp.pool[].domain", Scan),
     ("dhcp.pool[].exclusions[]", Scan),
     ("dhcp.pool[].name", Plain),

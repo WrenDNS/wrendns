@@ -137,6 +137,10 @@ domain = "lan.test"
 lease_time_secs = 120
 mclt_secs = 300
 listen_only_min_secs = 600
+boot = [
+  { client = "uefi-x64", server = "192.0.2.20", file = "e2e-x64.efi" },
+  { client = "ipxe", url = "http://192.0.2.20/e2e.ipxe" },
+]
 
 [[dhcp.pool]]
 name = "vlan20"
@@ -402,6 +406,33 @@ if grep -qF "$VIP_IP.67 >" <<<"$udhcpc_out"; then
 fi
 udhcpc_ip=$(sed -n 's/.*EVENT=bound IP=\([0-9.]*\).*/\1/p' <<<"$udhcpc_out" | head -n 1)
 pass "udhcpc bound $udhcpc_ip, renewed, released; reply src == option 54 == $NODE_IP (not VIP $VIP_IP)"
+
+# REQ: OPS-906 (T52.2 AC7): a client that says it is UEFI x64 firmware gets the boot file, one that
+# says it is iPXE gets the URL, and an ordinary client gets neither.
+step "T52.2 AC7: boot clients get their boot file, an ordinary client gets none"
+boot_ask() { # udhcpc arguments
+  docker run --rm --network "$NET" --cap-add NET_ADMIN --cap-add NET_RAW \
+    --entrypoint sh "$CLIENTS_IMG" -ec '
+      ip addr flush dev eth0
+      printf "#!/bin/sh\necho \"EVENT=\$1 SIADDR=\${siaddr:-} FILE=\${boot_file:-} OPT66=\${tftp:-} OPT67=\${bootfile:-}\"\n" >/tmp/s
+      chmod +x /tmp/s
+      udhcpc -i eth0 -f -n -q -t 5 -T 2 -O tftp -O bootfile -s /tmp/s "$@"
+    ' sh "$@" 2>&1 || true # what it printed decides, and shows why it failed
+}
+uefi_out=$(boot_ask -V PXEClient:Arch:00007:UNDI:003001 -x 0x5d:0007)
+echo "$uefi_out"
+grep -qF "EVENT=bound SIADDR=192.0.2.20 FILE=e2e-x64.efi OPT66=192.0.2.20 OPT67=e2e-x64.efi" <<<"$uefi_out" \
+  || bad "the UEFI x64 client did not get its boot file"
+ipxe_out=$(boot_ask -V PXEClient:Arch:00007:UNDI:003001 -x 0x5d:0007 -x 0x4d:69505845)
+echo "$ipxe_out"
+grep -qF "OPT67=http://192.0.2.20/e2e.ipxe" <<<"$ipxe_out" || bad "the iPXE client did not get its URL"
+plain_out=$(boot_ask)
+echo "$plain_out"
+grep -qF "EVENT=bound" <<<"$plain_out" || bad "the ordinary client did not bind"
+if grep -qE "e2e-x64.efi|e2e.ipxe|192.0.2.20" <<<"$plain_out"; then
+  bad "an ordinary client got boot fields"
+fi
+pass "boot file by client type"
 
 step "AC2: dhcpcd (BSD-2-Clause) client DORA, API lease visibility, renew, and release"
 docker rm -f wrendns-dhcp-dhcpcd >/dev/null 2>&1 || true

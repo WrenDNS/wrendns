@@ -73,6 +73,28 @@ pub struct DhcpPoolBody {
     /// Empty means direct LAN only; non-empty means relayed pool matched by `giaddr`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relay_agents: Vec<String>,
+    /// REQ: OPS-906 (T52.2) — network boot: one entry per client type. Empty: no boot fields are
+    /// sent. A device that does not ask to boot gets the same reply with and without entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot: Vec<DhcpBootBody>,
+}
+
+/// What one kind of network boot client is told: `server` and `file`, or `url`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DhcpBootBody {
+    /// `bios`, `uefi-x86`, `uefi-x64`, `uefi-arm64`, `http-x64`, `http-arm64` or `ipxe`; each at most
+    /// once in a pool.
+    pub client: String,
+    /// The TFTP server's IPv4 address, with `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
+    /// The file name on `server`, at most 127 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The boot URL instead of `server` and `file` (the `http` types and `ipxe`), at most 255
+    /// characters, with no user name or password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// One pool in effect.

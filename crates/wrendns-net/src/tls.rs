@@ -8,6 +8,9 @@
 //! Client IDs from SNI (FLT-006): when the certificate has a wildcard name `*.dns.example.com`
 //! and a client connects with SNI `kids-tablet.dns.example.com`, the client ID is
 //! `kids-tablet`. No extra configuration: the certificate says which names are ours.
+//!
+//! REQ: CLD-926, CLD-927 (ADR-1180) — [`HostedCert`] is a second certificate, for the names of the
+//! node's DNS site: a store picks it by the client's SNI, and a listener without files uses it alone.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,13 +41,88 @@ struct Loaded {
     wildcard_bases: Vec<String>,
 }
 
-/// A certificate and key from files, reloadable.
+/// The certificate for the names under which the node's own listeners are reached through WrenDNS
+/// Cloud (REQ: CLD-926, CLD-927; ADR-1180), shared by every [`CertStore`] that is given it. Empty
+/// until the node has one; a listener that has nothing else then starts to answer, with no restart.
+#[derive(Debug, Default)]
+pub struct HostedCert(RwLock<Option<Arc<Hosted>>>);
+
+#[derive(Debug)]
+struct Hosted {
+    loaded: Loaded,
+    /// The certificate's names, lowercased; a wildcard is in `loaded.wildcard_bases` instead.
+    names: Vec<String>,
+}
+
+impl Hosted {
+    /// Whether the certificate is for `sni`: one of its names, or one label below a wildcard's.
+    fn covers(&self, sni: &str) -> bool {
+        let sni = sni.strip_suffix('.').unwrap_or(sni);
+        self.names.iter().any(|n| n.eq_ignore_ascii_case(sni))
+            || sni.split_once('.').is_some_and(|(label, rest)| {
+                !label.is_empty()
+                    && (self.loaded.wildcard_bases.iter()).any(|b| b.eq_ignore_ascii_case(rest))
+            })
+    }
+}
+
+impl HostedCert {
+    /// Puts the certificate and key of the PEM file `path` in use: the chain, leaf first, and the
+    /// key in the same file, so that one rename replaces both. New handshakes use it; connections
+    /// that are open keep theirs. On an error the one in use stays. Its dates are not judged here.
+    pub fn load(&self, path: &Path) -> io::Result<()> {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let loaded = read(path, path, &provider)?;
+        let leaf = loaded.key.end_entity_cert().map_err(|e| invalid(path, e))?;
+        let names = webpki::EndEntityCert::try_from(leaf)
+            .map_err(|e| invalid(path, e))?
+            .valid_dns_names()
+            .filter(|n| !n.starts_with("*."))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(Hosted { loaded, names }));
+        Ok(())
+    }
+
+    /// Takes the certificate out of use.
+    pub fn clear(&self) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Whether there is one.
+    pub fn is_loaded(&self) -> bool {
+        self.get().is_some()
+    }
+
+    fn get(&self) -> Option<Arc<Hosted>> {
+        self.0
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// A listener's certificate and key from files, reloadable; and beside or in place of them the
+/// node's [`HostedCert`].
 #[derive(Debug)]
 pub struct CertStore {
+    own: Option<Own>,
+    hosted: Option<Arc<HostedCert>>,
+    provider: Arc<CryptoProvider>,
+}
+
+#[derive(Debug)]
+struct Own {
     cert: PathBuf,
     key: PathBuf,
-    provider: Arc<CryptoProvider>,
     current: RwLock<Arc<Loaded>>,
+}
+
+impl Own {
+    fn get(&self) -> Arc<Loaded> {
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 fn invalid(path: &Path, e: impl std::fmt::Display) -> io::Error {
@@ -73,43 +151,67 @@ fn stamp(cert: &Path, key: &Path) -> Stamp {
 impl CertStore {
     /// Loads `cert` (a PEM chain, leaf first) and `key` (PEM PKCS#8, PKCS#1, or SEC1).
     pub fn load(cert: impl Into<PathBuf>, key: impl Into<PathBuf>) -> io::Result<Arc<Self>> {
-        let (cert, key) = (cert.into(), key.into());
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let loaded = read(&cert, &key, &provider)?;
-        Ok(Arc::new(Self {
-            cert,
-            key,
-            provider,
-            current: RwLock::new(Arc::new(loaded)),
-        }))
+        Self::build(cert.into(), key.into(), None)
     }
 
-    fn get(&self) -> Arc<Loaded> {
-        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    /// REQ: CLD-927 — as [`CertStore::load`], and for the names of `hosted` its certificate instead.
+    pub fn load_beside(
+        cert: impl Into<PathBuf>,
+        key: impl Into<PathBuf>,
+        hosted: Arc<HostedCert>,
+    ) -> io::Result<Arc<Self>> {
+        Self::build(cert.into(), key.into(), Some(hosted))
+    }
+
+    /// REQ: CLD-927 — a store with no files: the certificate is `hosted`'s, whatever name a client
+    /// asks for. While it is empty every handshake is refused.
+    pub fn hosted_only(hosted: Arc<HostedCert>) -> Arc<Self> {
+        Arc::new(Self {
+            own: None,
+            hosted: Some(hosted),
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        })
+    }
+
+    fn build(
+        cert: PathBuf,
+        key: PathBuf,
+        hosted: Option<Arc<HostedCert>>,
+    ) -> io::Result<Arc<Self>> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let current = RwLock::new(Arc::new(read(&cert, &key, &provider)?));
+        Ok(Arc::new(Self {
+            own: Some(Own { cert, key, current }),
+            hosted,
+            provider,
+        }))
     }
 
     /// Re-reads the files if either changed. `Ok(true)` when a new certificate is in use;
     /// on error the previous one stays.
     pub fn reload_if_changed(&self) -> io::Result<bool> {
-        let now = stamp(&self.cert, &self.key);
-        if now == self.get().stamp {
+        let Some(own) = &self.own else {
+            return Ok(false);
+        };
+        let now = stamp(&own.cert, &own.key);
+        if now == own.get().stamp {
             return Ok(false);
         }
-        let loaded = read(&self.cert, &self.key, &self.provider)?;
-        *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(loaded);
+        let loaded = read(&own.cert, &own.key, &self.provider)?;
+        *own.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(loaded);
         Ok(true)
     }
 
-    /// The certificate file (for logs).
+    /// The certificate file (for logs); empty for a store with no files.
     pub fn cert_path(&self) -> &Path {
-        &self.cert
+        self.own.as_ref().map_or(Path::new(""), |o| &o.cert)
     }
 
     /// A server config that resolves to this store's current certificate, offering `alpn`.
     pub fn server_config(self: &Arc<Self>, alpn: &[&[u8]]) -> io::Result<Arc<ServerConfig>> {
         let mut cfg = ServerConfig::builder_with_provider(Arc::clone(&self.provider))
             .with_safe_default_protocol_versions()
-            .map_err(|e| invalid(&self.cert, e))?
+            .map_err(|e| invalid(self.cert_path(), e))?
             .with_no_client_auth()
             .with_cert_resolver(Arc::clone(self) as Arc<dyn ResolvesServerCert>);
         cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
@@ -117,22 +219,35 @@ impl CertStore {
     }
 
     /// The client ID carried in `sni`: the single label in front of one of the
-    /// certificate's wildcard names.
+    /// certificate's wildcard names, the hosted one's included.
     pub fn client_id(&self, sni: &str) -> Option<ClientId> {
         let sni = sni.trim_end_matches('.').to_ascii_lowercase();
         let (label, rest) = sni.split_once('.')?;
-        self.get()
-            .wildcard_bases
-            .iter()
-            .any(|b| b == rest)
-            .then(|| ClientId::new(label))
-            .flatten()
+        let below = |l: &Loaded| l.wildcard_bases.iter().any(|b| b == rest);
+        let hosted = self.hosted.as_ref().and_then(|h| h.get());
+        (self.own.as_ref().is_some_and(|o| below(&o.get()))
+            || hosted.is_some_and(|h| below(&h.loaded)))
+        .then(|| ClientId::new(label))
+        .flatten()
+    }
+
+    /// The key and chain for a client that asks for `sni`.
+    fn pick(&self, sni: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        let hosted = self.hosted.as_ref().and_then(|h| h.get());
+        match (&self.own, hosted) {
+            (Some(own), Some(h)) if !sni.is_some_and(|s| h.covers(s)) => {
+                Some(Arc::clone(&own.get().key))
+            }
+            (_, Some(h)) => Some(Arc::clone(&h.loaded.key)),
+            (Some(own), None) => Some(Arc::clone(&own.get().key)),
+            (None, None) => None,
+        }
     }
 }
 
 impl ResolvesServerCert for CertStore {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        Some(Arc::clone(&self.get().key))
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.pick(hello.server_name())
     }
 }
 
@@ -182,7 +297,14 @@ pub(crate) mod tests {
         std::fs::copy(fixture("a.crt"), &cert).unwrap();
         std::fs::copy(fixture("a.key"), &key).unwrap();
         let store = CertStore::load(&cert, &key).unwrap();
-        let leaf = |s: &CertStore| s.get().key.end_entity_cert().unwrap().as_ref().to_vec();
+        let leaf = |s: &CertStore| {
+            s.pick(None)
+                .unwrap()
+                .end_entity_cert()
+                .unwrap()
+                .as_ref()
+                .to_vec()
+        };
         let first = leaf(&store);
         assert!(!store.reload_if_changed().unwrap(), "unchanged");
 
@@ -232,5 +354,79 @@ pub(crate) mod tests {
         assert!(store.client_id("dns.test").is_none());
         assert!(store.client_id("a.b.dns.test").is_none());
         assert!(store.client_id("x.other.test").is_none());
+    }
+
+    /// A PEM file with the chain and then the key, as the node writes the hosted one.
+    fn one_file(dir: &Path, which: &str) -> PathBuf {
+        let read = |x: &str| std::fs::read_to_string(fixture(&format!("{which}.{x}"))).unwrap();
+        let path = dir.join(format!("{which}.pem"));
+        std::fs::write(&path, format!("{}{}", read("crt"), read("key"))).unwrap();
+        path
+    }
+
+    fn leaf_of(name: &str) -> Vec<u8> {
+        CertificateDer::from_pem_file(fixture(name))
+            .unwrap()
+            .to_vec()
+    }
+
+    // REQ: CLD-927 — the hosted certificate is for its own names only, beside a listener's own one.
+    #[test]
+    fn cld_927_the_hosted_certificate_is_picked_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosted = Arc::new(HostedCert::default());
+        // Both are for `dns.test` and `*.dns.test`: the listener's own is b, the hosted one a.
+        let store = CertStore::load_beside(fixture("b.crt"), fixture("b.key"), Arc::clone(&hosted))
+            .unwrap();
+        let got = |sni: Option<&str>| store.pick(sni).unwrap().end_entity_cert().unwrap().to_vec();
+        assert_eq!(got(Some("dns.test")), leaf_of("b.crt"), "none yet");
+        hosted.load(&one_file(dir.path(), "a")).unwrap();
+        for sni in [
+            "dns.test",
+            "DNS.test",
+            "dns.test.",
+            "phone.dns.test",
+            "Phone.Dns.Test",
+        ] {
+            assert_eq!(got(Some(sni)), leaf_of("a.crt"), "{sni}");
+        }
+        for sni in [
+            "a.b.dns.test",
+            ".dns.test",
+            "xdns.test",
+            "test",
+            "router.lan",
+        ] {
+            assert_eq!(got(Some(sni)), leaf_of("b.crt"), "{sni}");
+        }
+        assert_eq!(got(None), leaf_of("b.crt"));
+        // The label below the wildcard is the client's ID here too.
+        assert_eq!(store.client_id("phone.dns.test").unwrap().as_str(), "phone");
+        hosted.clear();
+        assert_eq!(got(Some("dns.test")), leaf_of("b.crt"));
+    }
+
+    // REQ: CLD-927 — a listener without files has no certificate until the hosted one comes.
+    #[test]
+    fn cld_927_a_store_without_files_waits_for_the_hosted_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let hosted = Arc::new(HostedCert::default());
+        let store = CertStore::hosted_only(Arc::clone(&hosted));
+        assert!(store.client_id("phone.dns.test").is_none());
+        assert!(store.server_config(&[b"dot"]).is_ok());
+        assert!(store.pick(Some("dns.test")).is_none() && !hosted.is_loaded());
+        hosted.load(&one_file(dir.path(), "a")).unwrap();
+        for sni in [Some("dns.test"), Some("198.51.100.7"), None] {
+            assert!(store.pick(sni).is_some(), "{sni:?}");
+        }
+        // The label below its wildcard is the client's ID.
+        assert_eq!(store.client_id("Phone.dns.test").unwrap().as_str(), "phone");
+        assert!(!store.reload_if_changed().unwrap());
+        // A file that is no good leaves the one in use.
+        let bad = dir.path().join("bad.pem");
+        std::fs::write(&bad, std::fs::read(fixture("a.crt")).unwrap()).unwrap();
+        assert!(hosted.load(&bad).is_err());
+        assert!(hosted.load(&dir.path().join("none.pem")).is_err());
+        assert!(hosted.is_loaded());
     }
 }
