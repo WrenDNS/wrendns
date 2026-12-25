@@ -225,6 +225,7 @@ provider = "main"
 
     /// REQ: DSC-917 (ADR-1097 point 2) - what is refused when the entry is saved, by field.
     #[test]
+    #[allow(clippy::too_many_lines)] // one table of refused entries
     fn dsc_917_each_refused_entry_names_the_field() {
         let rec = |a: &str| format!("record = \"nas.lan\"\naddress6 = \"{a}\"");
         let rec4 = |a: &str| {

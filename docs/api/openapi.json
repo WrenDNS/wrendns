@@ -17556,6 +17556,420 @@
         }
       }
     },
+    "/api/v1/public-names": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "The local names published in a public zone, and where their records stand.",
+        "description": "DSC-917. Everything here is an admin's choice, one name at a time, and the names and addresses that\nwere published are visible to everyone on the internet. The state comes from the primary, as for\ndynamic DNS; `currentAddress` is shown to admins only.",
+        "operationId": "list_public_names",
+        "responses": {
+          "200": {
+            "description": "The published names.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicNameList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/public-names/{name}": {
+      "put": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Publish a local name in a public zone, or change how it is published.",
+        "description": "DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them\nup. The body has the fields of `[[public_name]]` (the public name comes from the path):\n`provider`, one of `device` (a configured device, whose address the routers report) and `record`\n(a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,\n`debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without\n`mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they\nare now. When someone changes them later, nothing more is written until an admin saves the entry\nagain. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a\nprivate location, is refused (422). Saving it writes nothing by itself: the record follows after the\ndebounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,\nnever agents (403). An entry the config files define is read-only here (409 `set_by_file`). The\nfirst entry waits until every cluster member's build knows the table (409 `upgrade_required`;\ndry runs too).",
+        "operationId": "put_public_name",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The public name, such as `nas.example.net`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied (or, with dryRun, what would change).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can publish a name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A field is wrong, or the name or address may not be published; the message says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Stop publishing a local name that the API added.",
+        "description": "DSC-917 (T36.10f). The record already published stays at the DNS host: to take it away, turn the\nentry off and use `POST .../withdraw` first. Admins only.",
+        "operationId": "delete_public_name",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The public name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Validate and report the change without applying it.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "simulate",
+            "in": "query",
+            "description": "REQ: OBS-024 — with `dryRun=true`: replay the query log over this window (`24h`,\n`7d`; at most 7 days; `true` for `[simulate] default_window`) and report what the\nchange would have done to those queries (`simulation`). `auto`: only when\n`[simulate] plans_by_default` is on.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "simulateUntil",
+            "in": "query",
+            "description": "REQ: OBS-024 — where the simulated window ends: RFC 3339 or relative (`-24h`).\nDefault now.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can remove a published name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The name is not published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`set_by_file`: the config files define it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The configuration changed since the If-Match version: re-read it and retry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/public-names/{name}/update": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Publish a local name's address now.",
+        "description": "DSC-917. Writes the address without waiting for the debounce. Every check stands: a private,\ncarrier-grade NAT, link-local or reserved address and anything of a private location is refused, so\nis a device or record that changed since an admin confirmed it, and a record this node did not\nmake is left alone until an admin adopts it. With `dryRun` nothing is sent and the answer says\nwhat would change (audited as a dry run). Admin only, never for agents.",
+        "operationId": "update_public_name",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The public name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was done, or would be, to each record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DynamicDnsResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can publish an address (agents never).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The name is not published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The entry is off, this cluster has no node that may write, the record is not this node's to change, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A write limit is reached; `Retry-After` says when to come back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider refused or did not answer the call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/public-names/{name}/withdraw": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Take a published name's records away.",
+        "description": "DSC-917. Deletes the A and AAAA records of the name at the DNS host, only while the entry is off, and\nonly record sets this node made or an admin adopted, unchanged since. With `dryRun` nothing is\nsent. Admin only, never for agents.",
+        "operationId": "withdraw_public_name",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "The public name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "dryRun",
+            "in": "query",
+            "description": "Check and report without changing anything.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was done, or would be, to each record.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DynamicDnsResult"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can withdraw a record (agents never).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The name is not published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The entry is still on, the record is not this node's to delete, or `upgrade_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A write limit is reached; `Retry-After` says when to come back.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The provider refused or did not answer the call.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/qlog-settings/default": {
       "put": {
         "tags": [
@@ -37042,7 +37456,7 @@
               "string",
               "null"
             ],
-            "description": "The WAN address the router reports now. Only an admin sees it: it may be one that is not\npublished."
+            "description": "The address the router or the entry's source gives now. Only an admin sees it: it may be one that\nis not published."
           },
           "publishedAddress": {
             "type": [
@@ -48554,6 +48968,64 @@
           }
         },
         "additionalProperties": false
+      },
+      "PublicNameEntry": {
+        "type": "object",
+        "description": "REQ: DSC-917 (T36.10f) - one published name.",
+        "required": [
+          "name",
+          "source",
+          "definition",
+          "providerDryRun",
+          "records"
+        ],
+        "properties": {
+          "definition": {
+            "type": "object",
+            "description": "The settings in effect: the `[[public_name]]` fields as JSON."
+          },
+          "name": {
+            "type": "string",
+            "description": "The public name."
+          },
+          "providerDryRun": {
+            "type": "boolean",
+            "description": "The provider only computes changes until its first successful test."
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DynamicDnsRecord"
+            },
+            "description": "One for each address family that is on. Empty when the state could not be read. The state\n`confirm` means that the device or record changed since an admin saved the entry."
+          },
+          "source": {
+            "type": "string",
+            "description": "`file` (read-only here) or `api`."
+          }
+        }
+      },
+      "PublicNameList": {
+        "type": "object",
+        "description": "REQ: DSC-917 (T36.10f) - the local names published in a public zone (`GET /api/v1/public-names`).",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "blocked": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why nothing is published now, as in [`DynamicDnsList`]."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicNameEntry"
+            }
+          }
+        }
       },
       "Puller": {
         "type": "object",
