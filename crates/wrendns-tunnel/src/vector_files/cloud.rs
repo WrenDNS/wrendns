@@ -1253,6 +1253,26 @@ fn view_file() -> Value {
             "malformed",
         ),
         (
+            "schedule_without_a_list",
+            "`enable_lists` with no list left: the primary leaves such a schedule out whole.",
+            enc(&|m| {
+                edit(m, "schedule", "bedtime", |b| {
+                    b["action"] = json!("enable_lists");
+                });
+            }),
+            "malformed",
+        ),
+        (
+            "schedule_without_a_service",
+            "`block_services` with no service left: so too.",
+            enc(&|m| {
+                edit(m, "schedule", "bedtime", |b| {
+                    b["action"] = json!("block_services");
+                });
+            }),
+            "malformed",
+        ),
+        (
             "list_match_unknown",
             "`match` is `subtree` or `exact` (`auto` is a value of `format`).",
             enc(&|m| m.lists[0].match_mode = "auto".into()),

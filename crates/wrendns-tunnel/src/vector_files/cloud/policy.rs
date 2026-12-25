@@ -293,6 +293,15 @@ pub(super) fn judge(v: &CloudViewSigned) -> &'static str {
             "rule" => serde_json::from_value::<Rule>(b).is_ok(),
             "schedule" => match serde_json::from_value::<Schedule>(b) {
                 Ok(s) => {
+                    // As the node's validation: a schedule turns something on, at some time.
+                    let empty = match s.action {
+                        ScheduleAction::EnableLists => s.lists.is_empty(),
+                        ScheduleAction::BlockServices => s.services.is_empty(),
+                        ScheduleAction::BlockAll => false,
+                    };
+                    if empty || s.window.is_empty() {
+                        return "malformed";
+                    }
                     lists_used.extend(s.lists);
                     lists_used.extend(s.services.iter().map(|s| format!("svc-{s}")));
                     true

@@ -750,7 +750,14 @@ A field that a later build adds to one of these entries stays out until this tab
 
 **Three entries are in every view:** `filter`, `special` and the group `default`, each with every field, also when all of them are at their defaults and no file and nobody made one. At home the group `default` exists even then. A view without one of them is `view_malformed`, because the receiver would have to fill in the defaults of its own build.
 
-**What an entry names is in the view.** The primary takes the name of a list that it left out (below) from every group and schedule that names it, and an emptied `lists` stays an empty list, never `null`, which means every list. So a list that a group, a schedule, a blocked service or a category uses and that is not in `lists` makes the view `view_malformed`, and so does a group whose `safe_search_engines` names an engine that `safe_search` does not hold. Otherwise the group would lose that protection, and nobody would see it.
+**What an entry names is in the view.** When the primary leaves a list out (below), it takes the list from every entry that uses it, in the form that the entry uses:
+- an ordinary list: its name, from `lists` of the groups and schedules;
+- a blocked service's list (`svc-<id>`): the service's ID, from `blocked_services` of the groups and `services` of the schedules;
+- a category's list: its entry, from `category_lists` of the groups.
+
+An emptied `lists` of a group stays an empty list, never `null`, which means every list. **A schedule that is left with nothing to turn on is left out whole,** and its name is taken from the `schedules` of the groups: `enable_lists` without a list, or `block_services` without a service. It is counted in `omitted` as a `schedule`, under the code of the list. The node's own validation refuses such a schedule, and one in a view is `view_malformed`.
+
+So a list that a group, a schedule, a blocked service or a category uses and that is not in `lists` makes the view `view_malformed`, and so does a group whose `safe_search_engines` names an engine that `safe_search` does not hold. Otherwise the group would lose that protection, and nobody would see it.
 
 **A node that is newer than the cloud** [ADR-1176 p14]. The fields of this table are **view revision 1**. A later change of the table raises the revision and says which fields came with it. The view names its `revision`, and its bodies hold exactly the fields of that revision. `BrokerHello.view_revision` is the highest revision that the cloud can serve. **The primary writes the view at the lowest revision that says all of its policy:** a later field counts only when the policy sets it to something other than its default, and a later value only when the policy uses it, so a newer node goes on with an older cloud until the new field is used. When the revision needed is above the cloud's, it does not offer the view. The service is updated before the nodes are, so this is the exception. Then, and also when the cloud answers `view_unsupported`:
 - the cloud goes on with the last Accepted view, so roaming devices keep the older policy;
