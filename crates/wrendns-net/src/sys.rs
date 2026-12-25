@@ -635,6 +635,21 @@ pub(crate) fn recv_v4_pktinfo(
     sock: &impl AsRawFd,
     buf: &mut [u8],
 ) -> io::Result<(usize, SocketAddrV4, Option<LocalAddr>)> {
+    match recv_pktinfo(sock, buf)? {
+        (n, SocketAddr::V4(peer), local) => Ok((n, peer, local)),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected IPv4 peer address on DHCPv4 socket",
+        )),
+    }
+}
+
+/// REQ: OPS-008, OPS-908 — receives one UDP datagram of either family with the address it was sent
+/// to and the interface it came in on (`recvmsg` on a nonblocking or blocking socket).
+pub(crate) fn recv_pktinfo(
+    sock: &impl AsRawFd,
+    buf: &mut [u8],
+) -> io::Result<(usize, SocketAddr, Option<LocalAddr>)> {
     // SAFETY: all-zero is a valid sockaddr_storage, iovec, and msghdr.
     let mut peer_storage: libc::sockaddr_storage = unsafe { mem::zeroed() };
     let mut ctrl: CtrlBuf = [0; CTRL_WORDS];
@@ -658,14 +673,48 @@ pub(crate) fn recv_v4_pktinfo(
         return Err(io::Error::last_os_error());
     }
     let n = usize::try_from(rc).map_err(io::Error::other)?;
-    let Some(SocketAddr::V4(peer)) = sockaddr_to_std(&peer_storage, msg.msg_namelen) else {
+    let Some(peer) = sockaddr_to_std(&peer_storage, msg.msg_namelen) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "expected IPv4 peer address on DHCPv4 socket",
+            "no peer address on a UDP socket",
         ));
     };
     let local = pktinfo_from_cmsgs(&msg);
     Ok((n, peer, local))
+}
+
+/// REQ: OPS-908 (T52.5) — sends one UDP datagram from the address and interface in `local`, as
+/// [`write_pktinfo`] sets them.
+pub(crate) fn send_from(
+    sock: &impl AsRawFd,
+    payload: &[u8],
+    dest: SocketAddr,
+    local: LocalAddr,
+) -> io::Result<usize> {
+    // SAFETY: all-zero is a valid sockaddr_storage.
+    let mut dest_storage: libc::sockaddr_storage = unsafe { mem::zeroed() };
+    let dest_len = std_to_sockaddr(dest, &mut dest_storage);
+    let mut ctrl: CtrlBuf = [0; CTRL_WORDS];
+    let ctrl_len = write_pktinfo(&mut ctrl, local);
+    let mut iov = libc::iovec {
+        iov_base: payload.as_ptr().cast_mut().cast(),
+        iov_len: payload.len(),
+    };
+    // SAFETY: all-zero is a valid msghdr.
+    let mut msg: libc::msghdr = unsafe { mem::zeroed() };
+    msg.msg_name = ptr::from_mut(&mut dest_storage).cast();
+    msg.msg_namelen = dest_len;
+    msg.msg_iov = ptr::from_mut(&mut iov);
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctrl.as_mut_ptr().cast();
+    msg.msg_controllen = ctrl_len as _;
+    // SAFETY: `msg` points exclusively to stack locals and `payload` that outlive the call; the
+    // kernel only reads them. `sock` is a valid open file descriptor.
+    let rc = unsafe { libc::sendmsg(sock.as_raw_fd(), &raw const msg, 0) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    usize::try_from(rc).map_err(io::Error::other)
 }
 
 /// REQ: OPS-008 (T51.3 stage 3) — sends one IPv4 UDP datagram with explicit `IP_PKTINFO`
@@ -1417,6 +1466,33 @@ mod tests {
 
     /// REQ: OPS-008 (T51.3 stage 3) — `send_v4_pktinfo` pins source IP and `recv_v4_pktinfo`
     /// reports peer and `IP_PKTINFO` local metadata over loopback.
+    /// REQ: OPS-908 (T52.5) - a datagram sent from a chosen address arrives with that address, and the
+    /// receiver sees where it was sent to and on which interface. Over IPv6; over IPv4 on a host
+    /// without it, and never so in CI.
+    #[test]
+    fn ops_908_send_from_and_recv_with_local_roundtrip() {
+        let rx = std::net::UdpSocket::bind("[::1]:0").unwrap_or_else(|e| {
+            assert!(std::env::var_os("CI").is_none(), "CI needs IPv6: {e}");
+            eprintln!("no IPv6 on this host ({e}): tested over IPv4");
+            std::net::UdpSocket::bind("127.0.0.1:0").unwrap()
+        });
+        let to = rx.local_addr().unwrap();
+        enable_pktinfo(&rx, to.is_ipv6()).unwrap();
+        let any = if to.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+        let tx = std::net::UdpSocket::bind(any).unwrap();
+        let from = LocalAddr {
+            ip: to.ip(),
+            ifindex: 0,
+        };
+        assert_eq!(send_from(&tx, b"dhcp6", to, from).unwrap(), 5);
+        let mut buf = [0u8; 64];
+        let (n, peer, local) = recv_pktinfo(&rx, &mut buf).unwrap();
+        assert_eq!((&buf[..n], peer.ip()), (&b"dhcp6"[..], to.ip()));
+        let local = local.unwrap();
+        assert_eq!(local.ip, to.ip());
+        assert!(local.ifindex > 0);
+    }
+
     #[test]
     fn ops_008_v4_pktinfo_loopback_roundtrip() {
         let rx = std::net::UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
