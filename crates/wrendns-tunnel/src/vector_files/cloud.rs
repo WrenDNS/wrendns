@@ -984,6 +984,7 @@ fn good_view() -> CloudViewSigned {
         lists: vec![
             list("ads", "||ads.example^\n"),
             list("cat-later", "||bets.example^\n"),
+            list("cat-none", "||banner.example^\n"),
             list("svc-tiktok", "||tiktok.example^\n"),
         ],
         devices: vec![ViewDevice {
@@ -1250,6 +1251,27 @@ fn view_file() -> Value {
             "list_not_in_the_view",
             "A group uses a category list that the view does not hold: it would not be protected by it.",
             enc(&|m| m.lists.retain(|l| l.name != "cat-later")),
+            "malformed",
+        ),
+        (
+            "category_missing",
+            "`category` is never left out: a list that is no category's says `null`, as `cat-none` of the good view.",
+            enc(&|m| {
+                edit(m, "group", "kids", |b| {
+                    let c = b["category_lists"][1].as_object_mut().expect("object");
+                    c.remove("category");
+                });
+            }),
+            "malformed",
+        ),
+        (
+            "category_empty",
+            "An empty text is no category's name.",
+            enc(&|m| {
+                edit(m, "group", "kids", |b| {
+                    b["category_lists"][1]["category"] = json!("");
+                });
+            }),
             "malformed",
         ),
         (

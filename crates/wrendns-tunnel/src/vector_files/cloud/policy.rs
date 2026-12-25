@@ -89,7 +89,7 @@ fn body(fields: &[(&str, Value)]) -> Value {
 }
 
 /// The entries of the view as (`kind`, `name`, body), in their order. `category_lists` of `kids` is
-/// what the node's catalog resolved.
+/// what the node's catalog resolved: one list of a category and one of none, as ad block's.
 pub(super) fn entries() -> Vec<(&'static str, String, Value)> {
     let cfg = config();
     let mut out = vec![(
@@ -99,7 +99,10 @@ pub(super) fn entries() -> Vec<(&'static str, String, Value)> {
     )];
     for g in &cfg.group {
         let categories = if g.name.as_str() == "kids" {
-            json!([{"list": "cat-later", "category": "Betting"}])
+            json!([
+                {"list": "cat-later", "category": "Betting"},
+                {"list": "cat-none", "category": null},
+            ])
         } else {
             json!([])
         };
@@ -273,6 +276,16 @@ pub(super) fn judge(v: &CloudViewSigned) -> &'static str {
         let all = want.iter().all(|k| m.contains_key(k));
         let b = Value::Object(m);
         if !all || canonical(&b) != e.body {
+            return "malformed";
+        }
+        // serde takes a missing `category` for `null`: only the JSON itself tells them apart.
+        let category_said = |c: &Value| match c.get("category") {
+            Some(Value::Null) => true,
+            Some(Value::String(s)) => !s.is_empty(),
+            _ => false,
+        };
+        let categories = b.get("category_lists").and_then(Value::as_array);
+        if !categories.is_none_or(|c| c.iter().all(category_said)) {
             return "malformed";
         }
         let typed = match e.kind.as_str() {
