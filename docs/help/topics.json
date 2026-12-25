@@ -3347,12 +3347,12 @@
     },
     {
       "id": "dhcp-v6",
-      "title": "DHCPv6, listening only",
+      "title": "DHCPv6",
       "term": "v6",
-      "summary": "With `[dhcp.v6] enabled = true` in the configuration file the node listens for DHCPv6 messages on UDP port 547. It answers nothing and gives no addresses. The page shows other DHCPv6 servers that devices use, and whether your router tells devices to ask for DHCPv6 settings.",
-      "when": "Finding out who answers DHCPv6 on your network.",
-      "example": "A line with an identifier under DHCPv6 means that a device chose another DHCPv6 server, often the router.",
-      "caution": "A server that only hands out settings, without addresses, is not named by devices and stays unseen. \"Not known\" means that this host took no router advertisement. In a cluster every member must run a build that knows DHCPv6 first.",
+      "summary": "With `[dhcp.v6] enabled = true` in the configuration file the node listens for DHCPv6 messages on UDP port 547. After the guarded switch-on it also tells devices that ask which DNS servers and search domains to use. It never gives an address: devices keep the addresses they get from your router.",
+      "when": "Devices use IPv6 and should get your DNS servers over IPv6, or you want to know who answers DHCPv6 on your network.",
+      "example": "`eth0: devices get DNS fd00::53` shows what a device on that interface receives. A line with an identifier means that a device chose another DHCPv6 server, often the router.",
+      "caution": "An answer changes the DNS servers of every device that asks, so listen for at least 10 minutes and use Check for another DHCPv6 server first. Devices ask only when the router tells them to. After you remove another server, restart the node to clear it. In a cluster every member must run a build that knows DHCPv6 answers first.",
       "docs": "running"
     },
     {

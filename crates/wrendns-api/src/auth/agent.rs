@@ -781,6 +781,7 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: OPS-905, OPS-008 (T51.3 stage 3, T51.9) — active DHCP Check now probe, lease release,
     // and pool writes: admin only, never agent tokens whatever their scopes.
     let dhcp_actions = p == "/api/v1/dhcp/check"
+        || p == "/api/v1/dhcp/v6/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
         || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
     // REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — encrypted device configuration backups hold
@@ -1966,6 +1967,7 @@ mod tests {
         // even for a token holding every scope.
         let forbidden_for_agents: &[(Method, &str)] = &[
             (Method::POST, "/api/v1/dhcp/check"),
+            (Method::POST, "/api/v1/dhcp/v6/check"),
             (
                 Method::POST,
                 "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
@@ -1974,6 +1976,8 @@ mod tests {
             (Method::DELETE, "/api/v1/dhcp/pools/lan"),
             (Method::POST, "/api/v1/guarded/dhcp-serve/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-serve"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored"),
             (Method::POST, "/api/v1/guarded/dhcp-wait-end/preview"),

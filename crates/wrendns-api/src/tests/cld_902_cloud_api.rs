@@ -535,7 +535,7 @@ async fn cld_929_api_certificates_are_read_with_the_cloud_scope_only() {
     assert_ne!(send(&app, post).await.0, StatusCode::OK);
 }
 
-// REQ: CLD-903, AGT-006 (T36.7 AC 7, ADR-1184) — the devices to move before an unlink: read by a viewer
+// REQ: CLD-903, AGT-006 (T36.7 AC 7, ADR-1186) — the devices to move before an unlink: read by a viewer
 // and with `cloud:read`, refused without it, and an unknown list says so.
 #[tokio::test]
 async fn cld_903_api_hosted_devices_lists_who_has_to_move() {

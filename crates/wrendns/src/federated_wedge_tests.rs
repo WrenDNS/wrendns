@@ -1865,7 +1865,7 @@ fn dsc_919_device_seen_on_member_reaches_primary_in_one_merge() {
     });
 }
 
-/// REQ: CLD-903 (T36.7, ADR-1184) — the list before an unlink has the devices that another member saw,
+/// REQ: CLD-903 (T36.7, ADR-1186) — the list before an unlink has the devices that another member saw,
 /// and names a member that does not know the question instead of leaving its devices out unsaid.
 #[test]
 fn cld_903_the_devices_of_another_member_are_listed_and_an_older_one_is_named() {

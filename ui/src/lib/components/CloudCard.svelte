@@ -255,7 +255,7 @@
   const retry = () => void run(async () => (await api.cloudRetry()).message);
   const move = (moveId: string, decision: 'confirm' | 'decline') =>
     void run(async () => (await api.cloudMoveSlug({ moveId, decision })).message);
-  // REQ: CLD-903 (ADR-1184) — the devices to move come with the question.
+  // REQ: CLD-903 (ADR-1186) — the devices to move come with the question.
   const askUnlink = () => {
     hosted = null;
     confirmAction = 'unlink';

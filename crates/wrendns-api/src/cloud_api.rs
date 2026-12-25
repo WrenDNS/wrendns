@@ -439,7 +439,7 @@ pub struct CloudActionRequest {
     pub reason: Option<String>,
 }
 
-/// REQ: CLD-903 (T36.7, ADR-1184) — a device that used the names of the DNS site, as one node knows it.
+/// REQ: CLD-903 (T36.7, ADR-1186) — a device that used the names of the DNS site, as one node knows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudHostedDevice {

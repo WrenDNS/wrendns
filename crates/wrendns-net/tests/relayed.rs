@@ -395,7 +395,7 @@ async fn cld_901_relayed_doh_does_not_take_a_key_from_the_server_name() {
     assert_eq!(seen.lock().unwrap()[0].1, None);
 }
 
-/// REQ: CLD-903 (ADR-1184) — a relayed DoT connection is noted for the list of devices only with a
+/// REQ: CLD-903 (ADR-1186) — a relayed DoT connection is noted for the list of devices only with a
 /// known key, so that made-up ones from the internet cannot crowd a real phone out.
 #[tokio::test]
 async fn cld_903_a_relayed_dot_connection_is_noted_only_with_a_known_key() {

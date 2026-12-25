@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: CLD-903 (T36.7; ADR-1184; ADR-1051 point 4; ADR-102) — which devices used the names of this
+//! REQ: CLD-903 (T36.7; ADR-1186; ADR-1051 point 4; ADR-102) — which devices used the names of this
 //! node's DNS site in the last 30 days, for the list that an admin moves them by before an unlink.
 //!
 //! The listeners note a connection under such a name once, when it is opened ([`HostedCert`]); nothing

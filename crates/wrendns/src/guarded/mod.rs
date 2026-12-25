@@ -27,6 +27,7 @@ pub(crate) mod assertion;
 pub(crate) mod cli;
 pub(crate) mod companions;
 pub(crate) mod dhcp;
+mod dhcp6;
 pub(crate) mod dns_proof;
 pub(crate) mod dnstap;
 #[cfg(feature = "e2e")]

@@ -551,7 +551,7 @@ fn hosted_store(dir: &Path) -> (Arc<HostedCert>, Arc<CertStore>) {
     (Arc::clone(&hosted), CertStore::hosted_only(hosted))
 }
 
-/// REQ: CLD-903 (ADR-1184) — a DoQ connection under a hosted name is noted once, and one under another
+/// REQ: CLD-903 (ADR-1186) — a DoQ connection under a hosted name is noted once, and one under another
 /// name of the listener is not.
 #[tokio::test]
 async fn cld_903_a_doq_connection_under_a_hosted_name_is_noted_once() {

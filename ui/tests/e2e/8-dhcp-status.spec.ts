@@ -213,10 +213,13 @@ test.describe('ops_008 DHCP status and observations UI', () => {
             v6: {
               enabled: true,
               state: 'listen_only',
+              serve: false,
+              answered: 0,
+              unanswered: {},
               listenOnlySecs: 90,
               links: [
-                { name: 'eth0', listening: true, routerFlag: 'set' },
-                { name: 'eth1', listening: false, routerFlag: 'unknown' },
+                { name: 'eth0', listening: true, routerFlag: 'set', dns: ['fd00::53'] },
+                { name: 'eth1', listening: false, routerFlag: 'unknown', dns: [] },
               ],
               messages: { request: 1 },
               serversSeenCount: 1,
@@ -231,7 +234,7 @@ test.describe('ops_008 DHCP status and observations UI', () => {
       await expect(card.getByTestId('dhcp-v6-state')).toHaveText('listen-only');
       await expect(card.getByTestId('dhcp-v6-servers')).toContainText('000409090909');
       const links = card.getByTestId('dhcp-v6-link');
-      await expect(links.nth(0)).toContainText('the router tells devices to ask');
+      await expect(links.nth(0)).toContainText('the router tells devices to ask for DHCPv6 settings; devices get DNS fd00::53');
       await expect(links.nth(1)).toContainText('not listening; what the router tells devices is not known');
     } finally {
       await page.context().close();

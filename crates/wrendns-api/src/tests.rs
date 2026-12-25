@@ -8,6 +8,7 @@ use tower::ServiceExt;
 use super::*;
 
 mod agt_904_assistant;
+mod api_001_routes;
 mod api_004_custom_roles;
 mod api_906_companions;
 mod api_910_updates;
@@ -2955,115 +2956,12 @@ async fn flt_006_client_policy_over_http() {
 }
 
 #[tokio::test]
-async fn api_001_openapi_is_served_and_documents_every_route() {
+async fn api_001_openapi_is_served_with_a_text_for_every_operation() {
     let (app, _) = app();
     let (status, _, v) = get(&app, "/api/v1/openapi.json").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["openapi"], "3.1.0");
     let paths = v["paths"].as_object().unwrap();
-    // 86 with OPS-010's /nodes/{id}/maintenance, OBS-024's /simulate and
-    // /simulate-settings/default, and OBS-025's /clients/identities and /clients/{id}/identity;
-    // 93 with CLU-013's /cluster/rollout-settings/default, /cluster/rollout, …/promote, …/abort,
-    // /cluster/versions, /cluster/versions/{version}/pin, and /cluster/pin; 94 with OBS-033's
-    // /annotations; 95 with OBS-027's /stats/slo/attribution; 96 with OBS-029's
-    // /stats/heatmap; 98 with OBS-030's /stats/latency/heatmap and /exemplars; 99 with
-    // OBS-032's /stats/flow.
-    // 100 with OBS-028's /cluster/compare; 101 with OBS-031's /clients/{id}/rhythm; 102 with
-    // OBS-034's /clients/{id}/timeline.
-    // 105 with OBS-035's /auth/display, /displays and /displays/{id}.
-    // 108 with FLT-017's /kubernetes/workloads, /kubernetes/status and /kubernetes/map/{key}.
-    // 112 with CLU-014's /nodes/{id}/drill, /drills, /drills/{id} and /clients/affinity.
-    // 113 with CLU-001's /cluster/nodes/{id}.
-    // 114 with OBS-038's /anomaly-mutes/{name}; 116 with OPS-011's /system/support-package and
-    // /system/support-package/{id}/map.
-    // 117 with API-013's /networks; 118 with FLT-004's /lists/refresh; 120 with API-015's
-    // /secrets and /secrets/{name}; 123 with DNS-019's /special-names/default and DNS-023's
-    // /local-settings/default and /clients-settings/default; 127 with API-016's /routers,
-    // /routers/{name}, /checks/router and /checks/router-certificate; 129 with DSC-001's
-    // /discovery-settings/default and DSC-014's /discovery/status; 132 with API-007's
-    // /import/pihole, /import/pihole/plans/{id}/apply and /import/pihole/plans/{id}; 142 with
-    // API-005's /pihole-api and /pihole-api/token (T24.10) and the Pi-hole compatible paths
-    // /api/auth, /api/stats/{summary,top_domains,top_clients,upstreams}, /api/info/version,
-    // /api/dns/blocking and /admin/api.php; 147 with OBS-901's /map, /map/stream, /map/world,
-    // /map/health and /map-settings/default (T26.2); 149 with API-016's /oidc-providers and
-    // /oidc-providers/{id} (T23.10); 153 with API-016's /sinks, /sinks/{name}, /otlp and
-    // /otlp/default (T23.11); 158 with API-902's /guarded, /guarded/{id},
-    // /guarded/{id}/preview, /guarded/pending/{id}/confirm and /guarded/pending/{id}/cancel (T27.13);
-    // 170 with DNS-006's /node-settings, /node-settings/{node} and /cache-settings/{node}, OPS-011's
-    // /support-settings/{node}, OPS-012's /updates-settings/{node}, and DNS-011's, FLT-004's and
-    // CLU-014's /dnssec-settings/default, /filter-settings/default and /drill-settings/default
-    // (T27.2, T27.11), plus FLT-004's /lists/overlap, /lists/prune-plan and /lists/prune (T24.28) and
-    // FLT-006's /clients/{id}/policy (T24.30), which the merge of feat/ipam-integrations adds.
-    // 171 with UPS-004's /upstream-presets (T24.36), from the same merge.
-    // 172 with DSC-004's /discovery/snmp/test (T25.6).
-    // 173 with DNS-010's /zones/{name} (T27.7), from the merge of feat/t27.5-t27.7-settings.
-    // 179 with the tuning sections' /slo-settings/default, /probe-settings/default,
-    // /upstream-check-settings/default, /anomaly-settings/default, /qlog-settings/default and
-    // /metrics-settings/default (T27.5), from the same merge.
-    // 181 with OBS-902's /map/geoip and /map/geoip/update (T26.4), from the merge of
-    // feat/ipam-integrations into feat/t26.4-t26.5-world.
-    // 186 with FLT-901's /categories, /categories/budget and /groups/{name}/content and FLT-902's
-    // /groups/{name}/sources and /profiles/devices (T24.29; its /filter-settings/default is the one above).
-    // 195 with DSC-901's /cmdb-settings/default and DSC-902's /cmdb/status, /cmdb/cis,
-    // /cmdb/cis/{id}, /cmdb/proposals and DSC-903's /cmdb/cis/{id}/link, /unlink, /merge and /split
-    // (T31.2).
-    // 200 with DNS-904's /recursor/trace (T40.3), DNS-014's /access-settings/default (T27.14h), API-902's GET
-    // /guarded/pending/{id} (T27.14b) and DSC-913's /locations and /locations/{slug} (T36.10a).
-    // 201 with OBS-007's /dnstap-settings/default (T40.13).
-    // 202 with DNS-906's /dnssec/anchors (T40.5).
-    // 204 with CLD-904's /dns-providers and /dns-providers/{name} (T36.10b).
-    // 207 with CLD-904's /dns-providers/{name}/test and CLD-919's /dns-providers/{name}/records and
-    // /dns-providers/{name}/records/adopt (T36.10b step b3).
-    // 208 with API-902's GET /guarded/nodes/{node}/api (T27.14g0).
-    // 209 with CLD-904's /dns-providers/{name}/verify (T36.10b step b5).
-    // 210 with API-904's POST /guarded/pending/{id}/confirm-relay (T27.14g).
-    // 211 with OBS-902's POST /system/notices/{id}/dismiss (T26.7 stage B).
-    // 212 with OBS-902's POST /map/geoip/check (T26.9).
-    // 218 with API-910's /updates, /updates/plan, /updates/rollout, /updates/rollout/cancel and
-    // /updates/rollout/nodes/{node}/retry and /skip (T43.6).
-    // 220 with API-910's /updates/proof/oidc and /updates/proof/code (T43.6 criterion 4).
-    // 221 with DSC-919's PUT /clients/{id}/cmdb-hint (T31.10a).
-    // 225 with DSC-918's /cmdb-feed-settings/default, /observations, /observations/snapshot and
-    // /observations/status (T31.9b).
-    // 229 with OPS-008's /dhcp/pools, /dhcp/pools/{name}, /dhcp/reservations and
-    // /dhcp/reservations/{mac} (T51.3 stage 1).
-    // 231 with OPS-008/OPS-905's /dhcp/status and /dhcp/observations (T51.3 stage 2).
-    // 233 with OPS-905/OPS-008's /dhcp/check and /dhcp/leases/{mac}/release (T51.3 stage 3).
-    // 234 with CLU-903/API-901's GET /dhcp/cluster (T51.6 stage 3).
-    // 236 with CLU-903's POST /dhcp/record/new and /dhcp/members/{name}/retire (T51.7).
-    // 239 with API-906's /companions, /companions/discover and /companions/{id} (T31.20).
-    // 248 with API-906's /companions/{id}/token, /companions/keys/rotate, /companions/{id}/ticket,
-    // /companions/self, /self/keys, /self/ended-sessions, /self/introspect, /self/token/rotated,
-    // and /self/entitlement (T31.21) plus Stage 2 /pass and /pass/step-up routes.
-    // 256 with CLD-901/CLD-902's /cloud/status, /cloud/link/start, /cloud/link/poll/{attempt_id},
-    // /cloud/unlink, /cloud/key/new, /cloud/move-slug, /cloud/retry, and /cloud/settings (T36.5 B5).
-    // 273 with API-004/API-016/CLD-902's 17 hosted sign-in, self-service node-factor, subject
-    // approval, hosted settings, and CT-alert routes (T36.6).
-    // 276 with DSC-001/API-901's /routers/{name}/config-backups, /diff and /snapshot (T50.1/T50.2).
-    // 278 with API-004's /roles and /roles/{name} (T36.3).
-    // 279 with FLT-005/OBS-903's /queries/match-preview (T58.3).
-    // 280 with OBS-907's /queries/compare (T58.4).
-    // 281 with DSC-918's /cmdb/export (T31.9c).
-    // 283 with AGT-904's /assistant/settings and /assistant/usage (T59.2).
-    // 284 with CLD-919's /dns-providers/{name}/records/release (release, the inverse of adopt).
-    // 285 with API-906's /companions/origins (#395).
-    // 286 with OBS-902's PUT /map/geoip/file (T26.11).
-    // 291 with AGT-901/AGT-903/API-913's /assistant/conversations, /conversations/{id},
-    // /conversations/{id}/messages, /conversations/{id}/answers, and /conversations/{id}/sent (T59.3).
-    // 293 with AGT-902/API-913's /assistant/proposals/{id}/approve and /reject (T59.4).
-    // 294 with API-016/OBS-025's /identify-settings/default (T23.13).
-    // 295 with OBS-020's /system/network-dns (T47.1, ADR-1161).
-    // 297 with DSC-918/DSC-004's /observations/live and /discovery/health (T38.11, ADR-1131).
-    // 300 with CLD-923's /clients/{id}/keys, /keys/{key_id} and /keys/{key_id}/rotate (T36.8a).
-    // 304 with DSC-915's /dynamic-dns, /dynamic-dns/{location}, and its /update and /withdraw (T36.10e).
-    // 312 with API-909's /auth/link, /self and /clients/{id}/links with its link paths (T42.4).
-    // 315 with API-903's /import/unbound, /import/unbound/plans/{id}/apply and
-    // /import/unbound/plans/{id} (T40.10).
-    // 316 with DNS-908's /edns-settings/default (T40.7).
-    // 318 with DSC-926's /alerts/companion and /alerts/companion/close-all (T31.15).
-    // 319 with CLD-903's /cloud/hosted-devices (T36.7).
-    // 320 with CLD-929's /cloud/certificates (T36.7).
-    assert_eq!(paths.len(), 320);
     for (path, ops) in paths {
         for (method, op) in ops.as_object().unwrap() {
             // AGT-001: every operation has a summary and a description for agents.

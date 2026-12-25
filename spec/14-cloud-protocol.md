@@ -14,6 +14,8 @@
 > **Amended 2026-12-25 by ADR-1173 to ADR-1178, for the hosted resolver (T36.12; T36.8a, T36.16a to T36.16c):** the cluster signing key gets a field at linking, a frame and a rotation (§4.6); the one-way signed cloud view, the primary's Accepted statement and switching off (§6.4); list sources by hash (§6.5); device keys (§6.6); sealed roaming events (§6.7); and one rule for home's return (§6.8). `BrokerHello` gains `features`, so a node knows what a broker serves (§3). The owner decided on 2026-12-25 that these come before change signing, that the hosted resolver shares this repository's verdict code, and that lists travel as source text; every other choice in these sections is **Proposed**. The byte vectors of the new frames are written with their code (§14.10). No existing frame, field number or byte vector changed.
 >
 > **Amended 2026-12-25 by ADR-1180 (T36.7a):** the certificate for the DNS site (§4.7), the group `hosted-certs-v1` with the frames `CertRequest` 32 and `CertChain` 33. Tag 34 is free and 35 is kept for `IssuanceLog`. **Proposed.** No existing frame, field number or byte vector changed.
+>
+> **Amended 2026-12-25 by ADR-1185 (T36.7):** the certificate for the web UI's names (§4.8) with the group `hosted-ui-certs-v1`, over the frames of §4.7, and the node's neutral label. Accepted by the owner. No frame, field number or byte vector changed. The vectors of the label and of the requests come with the code.
 
 ## 0. Scope, sources and conventions
 
@@ -648,6 +650,30 @@ An order counts from the moment it is sent, and stops counting only when it is k
 **The statuses:** `cert_issued` (the chain), `issuance_pending`, `issuance_limited` and `issuance_failed` (each with `retry_after_s`), `csr_refused`, `cert_names_refused`, `node_not_confirmed` and `store_unavailable`. After `csr_refused` the node makes a new key and asks once more no sooner than 10 minutes later, and after a second one in a row it waits 12 hours; after `cert_names_refused` and `node_not_confirmed` it asks again after an hour.
 
 **Every issuance is recorded** by the cloud before its order is sent, with the node ID and the hash of the public key, and shown to the tenant in its event log. The signed log and the frame that carries it (`IssuanceLog`, tag 35) come with the CT watch (ADR-1051 point 6).
+
+### 4.8 The certificate for the web UI's names [ADR-1051 as amended by ADR-1185]
+**No cloud offers it before the CT watch runs (ADR-1185 point 10).** A browser reaches the node under the UI names, at home and through the relay, and needs a certificate that it trusts. Everything in §4.7 holds here too, with the differences below. The group is **`hosted-ui-certs-v1`**. A node sends a request for these names only to a cloud that lists it, and a cloud lists it only together with `hosted-certs-v1`.
+
+**The names** are exactly two, each once: `<slug>.<suffix>` and `<label>.<slug>.<suffix>`. There is no wildcard, because the authority refuses one beside a name that it covers.
+
+**The label** is `n-` followed by eight characters: the first 5 bytes of SHA-256 over `"wrendns-node-label-v1" || 0x00 || cluster_id || node_id`, in the lowercase base32 alphabet of RFC 4648 (`a` to `z`, `2` to `7`) without padding. Each ID is its 8 bytes (§1). Both sides work the label out for themselves; no frame carries it, and it does not change when a node is renamed. A node name of this form is refused as `name_reserved` (§4 "Node names"). If two entries of one register ever had the same label, the cloud issues for neither (`cert_names_refused`) and routes it to neither.
+
+**Which certificate a request is for** is said by its names. The node's request has the two names above or those of §4.7, and any other set is `cert_names_refused`. A cloud that does not list this group for the tenant answers a request for these names with `cert_names_refused`. A public key belongs to one of the two certificates: used for the other, it is `csr_refused`. The answer comes back by its `request_id`, and the node puts a chain into use only for the certificate that it asked for with that key.
+
+**The helper** takes the slug from its own records and works the label out from the node ID that it has there, never from the frame or the broker's word.
+
+**Limits.** These are beside those of §4.7, and an order here never counts against the DNS site's five:
+
+| Limit | Value |
+|---|---|
+| New UI certificates for one node ID in 7 days | 2 |
+| New UI certificates under the whole suffix in 7 days | 10 |
+| Orders for one node's UI names at a time | 1 |
+| After an order that failed | as in §4.7, for the UI names of that node ID alone |
+
+The limits of the whole suffix, 30 for the DNS sites of homes and 10 here, leave 10 of the authority's 50 for the cloud resolver and for what nobody planned. When the authority itself says that a limit is reached, orders for UI names wait until no DNS site waits.
+
+**Routing** (§6.1, §6.2). The label is routed as the node's name is: to the `pending` or `confirmed` entry that it belongs to, and to no other. The node takes a relayed UI stream for its own label as well as for its own name. The name goes on being routed until every confirmed entry of the cluster has this certificate; then the label takes its place in the portal's links. A `pending` entry gets no certificate (§4.7 "Who may ask") and is reached as before.
 
 ## 5. Heartbeats [ADR-1047 p5; ADR-1048 p6; ADR-1099 p12, p13]
 

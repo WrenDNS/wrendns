@@ -442,7 +442,7 @@ fn hosted_store(dir: &Path) -> (Arc<HostedCert>, Arc<CertStore>) {
     (Arc::clone(&hosted), CertStore::hosted_only(hosted))
 }
 
-/// REQ: CLD-903 (ADR-1184) — a connection under a name of the hosted certificate is noted once, with
+/// REQ: CLD-903 (ADR-1186) — a connection under a name of the hosted certificate is noted once, with
 /// what identifies its device; one under another name is not. On a gated DoH listener only a request
 /// that is let in counts.
 #[tokio::test]
