@@ -458,7 +458,7 @@ pub(crate) fn tidy(state: &State, cfg: &Config, whole: bool, now: u64) -> bool {
     } else {
         None
     };
-    let removed = |device: &str| {
+    let gone = |device: &str| {
         !ids.contains(device)
             && stored
                 .as_ref()
@@ -466,7 +466,7 @@ pub(crate) fn tidy(state: &State, cfg: &Config, whole: bool, now: u64) -> bool {
     };
     let ended: Vec<(&str, String)> = all
         .iter()
-        .filter(|(_, r)| r.revoked == 0 && (!r.live(now) || removed(&r.device)))
+        .filter(|(_, r)| r.revoked == 0 && (!r.live(now) || gone(&r.device)))
         .map(|(id, r)| (id.as_str(), r.ended(now).body()))
         .collect();
     let mut revoked: Vec<(u64, &str)> = all
