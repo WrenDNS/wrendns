@@ -5,7 +5,9 @@
 //! The node always sends its **whole** set, and before it every key that it has revoked. So a frame
 //! that was lost needs no memory of its own, and a label of another key never stands in the way
 //! (`label` cannot be the answer to a whole set). Both frames go by one counter in the cluster's
-//! cloud state: a change takes two numbers, the revocation's and then the set's.
+//! cloud state: a change takes two numbers, the revocation's and then the set's. The upper half of
+//! that counter is the primary's epoch, so a new primary is above every earlier one, also when the
+//! last push of the cloud state never reached it.
 //!
 //! **What leaves the node:** key IDs and DoT labels. While sync is off, nothing about a DoH key, and
 //! never a DoH key, its hash, a device's name or an address.
@@ -53,15 +55,20 @@ fn digest(t: &Told) -> String {
     Fingerprint::of_spki(&b).to_hex()
 }
 
-/// The state to store before `t` goes out, or `None` when the stored one is of `t` already (and when
-/// there never was a key: a cluster without keys tells nothing).
-fn next(cur: Option<&KeySetState>, t: &Told, now: u64) -> Option<KeySetState> {
+/// The first set's number of the primary at `epoch`. Each primary has 2^31 changes to itself.
+fn floor(epoch: u64) -> u64 {
+    (epoch.min(u64::from(u32::MAX)) << 32) + 2
+}
+
+/// The state to store before `t` goes out, or `None` when the stored one is of `t` and of this
+/// primary already (and when there never was a key: a cluster without keys tells nothing).
+fn next(cur: Option<&KeySetState>, t: &Told, epoch: u64, now: u64) -> Option<KeySetState> {
     let digest = digest(t);
     let Some(cur) = cur else {
         let none = t.labels.is_empty() && t.revoked.is_empty();
         return (!none).then(|| KeySetState {
             generation: now.max(1),
-            seq: 2,
+            seq: floor(epoch),
             digest,
             ..KeySetState::default()
         });
@@ -69,7 +76,7 @@ fn next(cur: Option<&KeySetState>, t: &Told, now: u64) -> Option<KeySetState> {
     // A generation from a clock that was wrong is made anew once the clock is right (§6.4).
     let anew = now.max(cur.held_generation.saturating_add(1));
     let ahead = cur.reason.as_deref() == Some(GENERATION_AHEAD) && anew < cur.generation;
-    if cur.digest == digest && !ahead {
+    if cur.digest == digest && !ahead && cur.seq >= floor(epoch) {
         return None;
     }
     let live = |id: &String| {
@@ -79,7 +86,7 @@ fn next(cur: Option<&KeySetState>, t: &Told, now: u64) -> Option<KeySetState> {
     };
     Some(KeySetState {
         generation: if ahead { anew } else { cur.generation },
-        seq: cur.seq.saturating_add(2),
+        seq: cur.seq.saturating_add(2).max(floor(epoch)),
         digest,
         result: None,
         reason: None,
@@ -130,6 +137,7 @@ pub(crate) async fn due(
         .get()
         .map(|a| Arc::clone(a.state()))
         .ok_or("the state database isn't open yet")?;
+    let epoch = sync::write_epoch(cluster, true).map_err(|e| sync::not_primary_msg(e, true))?;
     let (src_bg, c) = (Arc::clone(src), Arc::clone(cluster));
     let read = tokio::task::spawn_blocking(move || {
         let id = sync::identity_of(&src_bg, &c)?;
@@ -141,7 +149,7 @@ pub(crate) async fn due(
     let Some(state) = file.map(|f| f.state).filter(|s| s.unlink.is_none()) else {
         return Ok(None);
     };
-    if next(state.device_keys.as_ref(), &told, now).is_none() {
+    if next(state.device_keys.as_ref(), &told, epoch, now).is_none() {
         return Ok(state.device_keys.as_ref().map(|s| frames(s, &told)));
     }
     let meta = CommitMeta {
@@ -157,10 +165,12 @@ pub(crate) async fn due(
         let Some(cur) = cur.filter(|c| c.unlink.is_none()) else {
             return Ok(None);
         };
-        Ok(next(cur.device_keys.as_ref(), &t, now).map(|k| CloudState {
-            device_keys: Some(k),
-            ..cur.clone()
-        }))
+        Ok(
+            next(cur.device_keys.as_ref(), &t, epoch, now).map(|k| CloudState {
+                device_keys: Some(k),
+                ..cur.clone()
+            }),
+        )
     })
     .await?;
     Ok(stored.state.device_keys.as_ref().map(|s| frames(s, &told)))

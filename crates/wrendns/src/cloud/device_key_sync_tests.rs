@@ -176,7 +176,8 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
         cloud.set,
         BTreeMap::from([(id.clone(), label.value.clone())])
     );
-    assert_eq!(order(&first), (now, 2));
+    let e = p.cluster.role().1 << 32;
+    assert_eq!(order(&first), (now, e + 2));
     until_word(&p, "recorded").await;
     reload(&p);
     assert!(quiet(&mut ctrl, now).await, "nothing changed");
@@ -185,7 +186,7 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     let second = make(&p, &s, TABLET, Transport::Dot);
     reload(&p);
     let b = next(&mut ctrl, now).await;
-    assert_eq!(order(&b), (now, 4));
+    assert_eq!(order(&b), (now, e + 4));
     answer(&mut ctrl, cloud.take(&b)).await;
     assert_eq!(cloud.set.len(), 2);
     until_word(&p, "recorded").await;
@@ -200,7 +201,7 @@ async fn cld_923_the_broker_learns_labels_and_a_late_set_brings_no_key_back() {
     };
     assert_eq!(m.key_ids.len(), 1, "not a word about the DoH key");
     let set = next(&mut ctrl, now).await;
-    assert_eq!((order(&r), order(&set)), ((now, 5), (now, 6)));
+    assert_eq!((order(&r), order(&set)), ((now, e + 5), (now, e + 6)));
     answer(&mut ctrl, cloud.take(&r)).await;
     // The set from before the revocation arrives only now.
     assert_eq!(cloud.take(&b).result, "keys_stale");
@@ -345,5 +346,56 @@ async fn cld_923_a_cluster_without_labels_tells_nothing() {
     assert!(quiet(&mut ctrl, now).await);
     assert!(state_word(&stored(&p)).is_none());
     stop.send(true).ok();
+    p.stop.send(true).ok();
+}
+
+// §6.6: a new primary that missed the last push of the cloud state has an older number. Its first set
+// is above all of the earlier primary's by its epoch; without that the cloud would call it stale and
+// nobody would ask again. A node with an old state and no new epoch (a restore) stays stale.
+#[tokio::test]
+async fn cld_923_a_new_primary_with_an_older_number_is_not_stale() {
+    let (p, _, s) = node().await;
+    let now = crate::pipeline::unix_now();
+    super::cluster_key_tests::link(&p).await;
+    let file = p.identity().dir().join(super::identity::layout::BINDING);
+    let mut cloud = Broker::default();
+    let mut tell = async |cloud: &mut Broker| {
+        let f = super::device_key_sync::due(&p.src, &p.cluster, now)
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(r) = f.revoked {
+            cloud.take(&Body::DeviceKeyRevoked(r));
+        }
+        cloud.take(&Body::DeviceKeyRegistered(f.set)).result
+    };
+    let lost = make(&p, &s, PHONE, Transport::Dot);
+    assert_eq!(tell(&mut cloud).await, "keys_recorded");
+    let missed = std::fs::read(&file).unwrap();
+    make(&p, &s, TABLET, Transport::Dot);
+    assert_eq!(tell(&mut cloud).await, "keys_recorded");
+    device_keys::revoke(&s, &lost.info.key_id, 6, "admin").unwrap();
+    assert_eq!(tell(&mut cloud).await, "keys_recorded");
+    let before = cloud.mark;
+
+    // The state from before the last two changes, as a member has it that missed their pushes.
+    std::fs::write(&file, &missed).unwrap();
+    assert_eq!(tell(&mut cloud).await, "keys_stale", "no new epoch");
+    std::fs::write(&file, &missed).unwrap();
+    let (role, epoch) = p.cluster.role();
+    p.cluster.set_role(role, epoch + 1).unwrap();
+    assert_eq!(tell(&mut cloud).await, "keys_recorded");
+    assert!(cloud.mark > before);
+    assert_eq!(cloud.set.len(), 1);
+    assert!(!cloud.set.contains_key(&lost.info.key_id));
+
+    // The same keys at the next primary: a number of its own, once.
+    let held = cloud.mark;
+    p.cluster.set_role(role, epoch + 2).unwrap();
+    assert_eq!(tell(&mut cloud).await, "keys_recorded");
+    let next = cloud.mark;
+    assert!(next > held);
+    assert_eq!(tell(&mut cloud).await, "keys_recorded");
+    assert_eq!(cloud.mark, next);
     p.stop.send(true).ok();
 }

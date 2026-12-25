@@ -57,7 +57,7 @@ fn state(n: &NodeHarness) -> CloudState {
     }
 }
 
-async fn link(n: &NodeHarness) {
+pub(super) async fn link(n: &NodeHarness) {
     let next = state(n);
     let meta = CommitMeta {
         actor: Actor::system("test"),
