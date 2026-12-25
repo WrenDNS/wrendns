@@ -17,6 +17,7 @@ pub mod neigh;
 pub mod peer_limit;
 pub mod proxy;
 mod quic_limits;
+pub mod ra_flags;
 pub mod relay;
 #[cfg(target_os = "linux")]
 pub mod stacks;
@@ -36,6 +37,7 @@ pub use handler::{
 pub use iface::{IfaceAddr, Ipv4Interface, ipv4_interfaces};
 pub use ifaddrs::{IfAddr, local_addrs};
 pub use neigh::{Neighbor, neighbors};
+pub use ra_flags::{LinkRouterFlags, router_flags};
 pub use relay::{Relay, RelayedDoh, RelayedDot, RelayedEnd, RelayedStats};
 #[cfg(target_os = "linux")]
 pub use sys::MappedFile;
