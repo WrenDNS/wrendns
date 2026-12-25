@@ -8,6 +8,7 @@
 // feed off again at the end.
 import { readFileSync } from 'node:fs';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -74,8 +75,7 @@ test('dsc_918 the companion card turns the feed on and shows what it produces', 
   await expect
     .poll(async () => ((await (await page.request.get('/api/v1/observations/status')).json()) as { running: boolean }).running, { timeout: 30_000 })
     .toBe(true);
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=companions');
+  await reopen(page, '/#/settings?tab=companions');
   const status = card().getByTestId('cmdb-feed-status');
   await expect(status).toContainText('Producing on', { timeout: 30_000 });
   await expect(status).toContainText('of 4.0 MiB');
@@ -113,8 +113,7 @@ test('dsc_918 each companion setting has a help topic', async () => {
   await page.keyboard.press('Escape');
   for (const label of ['Send observations to a CMDB companion', 'Memory for unread observations (MiB)']) {
     // Escape closes the help panel and the editor's drawer: open the drawer for each field.
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=companions');
+    await reopen(page, '/#/settings?tab=companions');
     await card().getByTestId('editor-cmdb_feed').getByRole('button', { name: 'Edit' }).click();
     const field = page.locator('label', { hasText: label });
     await field.getByRole('button', { name: 'Help: Send what your sources read to a CMDB companion' }).click();
@@ -137,8 +136,7 @@ test('dsc_918 a member that refuses the reads says so on its card', async () => 
     }),
   );
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=companions');
+    await reopen(page, '/#/settings?tab=companions');
     await expect(card().getByTestId('cmdb-feed-status')).toContainText('not producing here', { timeout: 30_000 });
     await expect(card().getByTestId('cmdb-feed-refused-here')).toContainText('refuses the observations');
   } finally {
@@ -231,8 +229,7 @@ test('dsc_918 the companion card exports the CMDB; the route serves an admin and
 // REQ: DSC-918 (T38.10, ADR-1131 points 2-3) — the "What the topology sends" help topic opens from
 // the feed card's topology indicator and states the numeric port IDs and 4 MiB default ring.
 test('dsc_918 topology help topic opens from the companion card', async () => {
-  await page.goto('/#/');
-  await page.goto('/#/settings?tab=companions');
+  await reopen(page, '/#/settings?tab=companions');
   await expect(card().getByTestId('cmdb-feed-topology')).toBeVisible({ timeout: 30_000 });
   await card().getByTestId('cmdb-feed-topology').getByRole('button', { name: 'Help: What the topology sends' }).click();
   const panel = page.getByTestId('help-panel');
@@ -263,8 +260,7 @@ test('dsc_918 topology status shows port counts, room/cap counts, batches, and 4
     }),
   );
   try {
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=companions');
+    await reopen(page, '/#/settings?tab=companions');
     const status = card().getByTestId('cmdb-feed-status');
     await expect(status).toContainText('12 ports', { timeout: 30_000 });
     await expect(status).toContainText('room: 2, cap: 1');
@@ -313,8 +309,7 @@ test('dsc_918 enabling discovery and feed together turns topology on with 4 MiB 
     expect(st.ring_capacity_bytes).toBe(4 << 20);
     expect(st.snapshot_capacity_bytes).toBe(8 << 20);
     expect(st.max_tracked).toBe(20480);
-    await page.goto('/#/');
-    await page.goto('/#/settings?tab=companions');
+    await reopen(page, '/#/settings?tab=companions');
     await expect(card().getByTestId('cmdb-feed-topology')).toContainText('Topology on', { timeout: 30_000 });
     await expect(card().getByTestId('cmdb-feed-status')).toContainText('4.0 MiB');
   } finally {
