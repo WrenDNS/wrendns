@@ -850,7 +850,7 @@ async fn dsc_917_the_published_value_is_answered_at_home() {
 fn dsc_917_only_configured_names_are_answered_from_the_ledger() {
     use crate::dns_provider::ledger::{Owned, Owner};
     let cfg = crate::credential_tests::config(&toml("p", DEVICE));
-    let row = |provider: &str, name: &str| Owned {
+    let row = |provider: &str, name: &str, address: &str| Owned {
         provider: provider.to_owned(),
         name: name.to_owned(),
         rtype: RecordType::Aaaa,
@@ -859,9 +859,13 @@ fn dsc_917_only_configured_names_are_answered_from_the_ledger() {
         at: 0,
         change_id: None,
         wrote: None,
-        addresses: vec![ONE.to_owned()],
+        addresses: vec![address.to_owned()],
     };
-    let rows = [row("p", NAME), row("q", NAME), row("p", "www.example.net")];
+    let rows = [
+        row("p", NAME, ONE),
+        row("q", NAME, TWO),
+        row("p", "www.example.net", THREE),
+    ];
     assert_eq!(
         super::local::published(&cfg, &rows),
         vec![(NAME.to_owned(), ONE.parse().unwrap())]
