@@ -2435,7 +2435,7 @@ async fn put_macd_settings(State(app): State<App>, req: Request) -> Response {
     }
 }
 
-// REQ: DSC-907 (T31.16; ADR-1186) - CI effective DNS policy proxy and plan-only agent write queue.
+// REQ: DSC-907 (T31.16; ADR-1187) - CI effective DNS policy proxy and plan-only agent write queue.
 
 fn is_registry_device_id(id: &str) -> bool {
     let hex = id.strip_prefix("ci_").or_else(|| id.strip_prefix("dev_"));

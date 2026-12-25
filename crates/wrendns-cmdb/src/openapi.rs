@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: DSC-907, AGT-001 (T31.16; ADR-168, ADR-1005 §8, ADR-1118 point 8, ADR-1186) -
+//! REQ: DSC-907, AGT-001 (T31.16; ADR-168, ADR-1005 §8, ADR-1118 point 8, ADR-1187) -
 //! the CMDB companion's OpenAPI 3.1 document.
 //!
 //! At runtime `GET /api/v1/openapi.json` serves the committed `docs/api/cmdb-openapi.json`

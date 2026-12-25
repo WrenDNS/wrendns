@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: DSC-907, AGT-001, AGT-006, AGT-007 (T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1186) -
+// REQ: DSC-907, AGT-001, AGT-006, AGT-007 (T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1187) -
 // Playwright E2E coverage for the CMDB companion's OpenAPI document, Streamable HTTP MCP (15 tools),
 // Effective DNS policy card on joined CIs (and omitted on unjoined CIs), Pending agent plans card
 // (preview diff, Apply, Discard), Status API & MCP card, all 3 new help topics, offline read

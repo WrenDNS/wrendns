@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DSC-907, AGT-001, AGT-002, AGT-005, AGT-006, AGT-007, AGT-009, DSC-015, DSC-926 (T31.16;
-//! ADR-1005 §§8–10, ADR-1118 point 8, ADR-1186) - tests for the CMDB companion's OpenAPI 3.1
+//! ADR-1005 §§8–10, ADR-1118 point 8, ADR-1187) - tests for the CMDB companion's OpenAPI 3.1
 //! snapshot, Streamable HTTP MCP server (15 tools), cursor pagination + 256 KiB page cap,
 //! agent REST `403 agent_not_allowed` boundaries, SQLite plan queue lifecycle/ownership/expiry/
 //! backup wipe, CI effective DNS policy proxy, offline read resilience, and `?dryRun=true` /

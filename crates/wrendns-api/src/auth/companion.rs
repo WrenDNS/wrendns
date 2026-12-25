@@ -238,7 +238,7 @@ pub fn companion_allows(method: &Method, path: &str, grant: &CompanionGrant) -> 
     {
         return true;
     }
-    // REQ: DSC-907 (T31.16; ADR-1186) — let the CMDB companion proxy a joined device's effective
+    // REQ: DSC-907 (T31.16; ADR-1187) — let the CMDB companion proxy a joined device's effective
     // DNS policy strictly by registry device ID (`^(ci|dev)_[0-9a-f]{32}$`), never by IP/name.
     if read
         && grant.companion_id == "cmdb"

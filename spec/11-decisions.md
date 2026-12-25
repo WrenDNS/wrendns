@@ -8617,7 +8617,7 @@ REQ: DSC-926, ADR-1118, ADR-1131.
 
 REQ: DSC-905, DSC-926, ADR-1004, ADR-1118.
 
-## ADR-1186 — CMDB companion OpenAPI, Streamable HTTP MCP, SQLite plan queue, and strict client-policy proxy (Proposed 2026-12-25; DSC-907; M31, T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1121 point 12)
+## ADR-1187 — CMDB companion OpenAPI, Streamable HTTP MCP, SQLite plan queue, and strict client-policy proxy (Proposed 2026-12-25; DSC-907; M31, T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1121 point 12)
 
 **Context.** `T31.16` delivers the CMDB companion's OpenAPI 3.1 contract, Streamable HTTP MCP server (`15` tools), plan-only agent write queue, effective DNS policy panel for joined CIs, offline read resilience, and `spec/13` updates (`ADR-1185` is reserved by open PR #503). Five implementation choices needed recording for owner review.
 

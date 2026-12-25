@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! REQ: DSC-907, AGT-006, AGT-007, AGT-009, DSC-015 (T31.16; ADR-1005 §10, ADR-1118 point 8,
-//! ADR-1186) - the CMDB companion's Streamable HTTP MCP server (`POST /mcp`).
+//! ADR-1187) - the CMDB companion's Streamable HTTP MCP server (`POST /mcp`).
 //!
 //! Speaks JSON-RPC 2.0 over Streamable HTTP with the same authentication and role rules as the
 //! REST API. Device-supplied strings are flagged as untrusted data in tool descriptions and

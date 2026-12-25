@@ -1361,7 +1361,7 @@ async fn dsc_918_the_companion_409_on_cmdb_settings_follows_the_role_check() {
     }
 }
 
-// REQ: DSC-907 (T31.16; ADR-1186) - only companion `cmdb` holding `cmdb:observe` may GET
+// REQ: DSC-907 (T31.16; ADR-1187) - only companion `cmdb` holding `cmdb:observe` may GET
 // `/api/v1/clients/{id}/policy`, and strictly for canonical registry IDs (`^(ci|dev)_[0-9a-f]{32}$`).
 #[tokio::test]
 async fn dsc_907_cmdb_companion_reads_client_policy_for_registry_id_only() {

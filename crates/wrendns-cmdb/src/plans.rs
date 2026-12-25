@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: DSC-907, AGT-002, AGT-007 (T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1186) -
+//! REQ: DSC-907, AGT-002, AGT-007 (T31.16; ADR-1005 §§8–10, ADR-1118 point 8, ADR-1187) -
 //! plan-only agent write queue for the CMDB companion.
 //!
 //! Agents create short-lived (10-minute) plans backed by read-only dry-run previews for:
