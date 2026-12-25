@@ -277,6 +277,16 @@
       "docs": "naming-devices-in-the-ui"
     },
     {
+      "id": "device-keys",
+      "title": "Keys for a device away from home",
+      "term": "Device key",
+      "summary": "A device key lets one device use this WrenDNS from any network, on an encrypted listener that asks for a key. A DoH key is the last part of the DoH address and travels encrypted. A DoT label is the first part of the Private DNS name on a phone and travels in clear. Each is 26 random characters, shown once when it is made.",
+      "when": "A phone or a laptop should keep your filtering when it is away from home.",
+      "example": "Make a DoT label for \"Anna's phone\" and enter <label>.dns.example.net as its Private DNS name.",
+      "caution": "WrenDNS cannot show a value again. If you lost it, rotate the key: the old value goes on working for the time you choose. If the device is lost, revoke its keys; every node refuses them at once and they cannot be taken back.",
+      "docs": "device-keys"
+    },
+    {
       "id": "device-id",
       "title": "The device's ID",
       "term": "Device ID",
