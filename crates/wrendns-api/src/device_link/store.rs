@@ -17,10 +17,13 @@ use wrendns_store::state::State;
 use super::ops::TokenOf;
 use super::rows::{Link, MAX_BYTES, Rows, Stamp};
 use crate::auth::crypto;
+use crate::auth::routes::now;
 use crate::problem::{Code, Problem};
 
 /// Where the rows are in `state.db` (and so in a backup).
 const KEY: &str = "device_links.rows";
+/// The tokens this node got in clear, by their public parts, until their links are over.
+const EXPOSED_KEY: &str = "device_links.exposed";
 
 /// Whether this node may say that a token is unknown (`wrendns_cluster::links`, seen from here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,7 +151,14 @@ impl LinkStore {
             held: arc_swap::ArcSwapOption::from(held.map(Arc::new)),
             write: Mutex::new(None),
             currency: OnceLock::new(),
-            exposed: Mutex::default(),
+            exposed: Mutex::new(
+                state
+                    .meta_get(EXPOSED_KEY)
+                    .ok()
+                    .flatten()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default(),
+            ),
             wake: tokio::sync::Notify::new(),
         }
     }
@@ -283,25 +293,31 @@ impl LinkStore {
     }
 
     /// REQ: API-907 (ADR-1123 point 6) - `presented` crossed the network in clear. If it is a link's
-    /// token, this node takes it no more, and the link is ended as soon as a primary can.
-    pub fn expose(&self, presented: &str) {
+    /// token, this node takes it no more, also after a restart, and the link is ended as soon as a
+    /// primary can. Blocking.
+    pub fn expose(&self, state: &State, presented: &str) {
         let Some(l) = self.held.load().as_ref().and_then(|h| find(h, presented)) else {
             return;
         };
-        self.exposed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(l.token_id.clone(), TokenOf::from(&l));
+        {
+            let mut e = self.exposed.lock().unwrap_or_else(PoisonError::into_inner);
+            e.insert(l.token_id.clone(), TokenOf::from(&l));
+            keep_exposed(state, &e);
+        }
         self.wake.notify_one();
     }
 
     /// The exposed tokens whose links have not ended yet by the rows held here; the others are done
-    /// with and forgotten.
-    pub fn still_exposed(&self) -> Vec<TokenOf> {
+    /// with and forgotten. Blocking when one is.
+    pub fn still_exposed(&self, state: &State) -> Vec<TokenOf> {
         let held = self.held.load();
         let mut e = self.exposed.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(h) = held.as_ref() {
+            let before = e.len();
             e.retain(|id, _| h.tokens.contains_key(id));
+            if e.len() != before {
+                keep_exposed(state, &e);
+            }
         }
         e.values().cloned().collect()
     }
@@ -312,13 +328,26 @@ impl LinkStore {
     }
 }
 
+fn keep_exposed(state: &State, exposed: &BTreeMap<String, TokenOf>) {
+    let text = (!exposed.is_empty()).then(|| serde_json::to_string(exposed).unwrap_or_default());
+    if let Err(e) = state.meta_set(EXPOSED_KEY, text.as_deref()) {
+        tracing::error!(
+            "a link token that crossed the network in clear can't be noted, so a restart may forget it: {e}"
+        );
+    }
+}
+
 /// The live link whose token is `presented`.
 fn find(held: &Held, presented: &str) -> Option<Linked> {
     let rest = presented.trim().strip_prefix("tt_")?;
     let (token_id, secret) = rest.split_at_checked(16)?;
     let secret = secret.strip_prefix('_')?;
     let id = held.tokens.get(token_id)?;
-    let link = held.rows.links.get(id).filter(|l| l.live())?;
+    let link = held
+        .rows
+        .links
+        .get(id)
+        .filter(|l| l.live() && l.over(now()).is_none())?;
     let hash = crypto::hex(&crypto::secret_hash(secret));
     let good = crypto::ct_eq(hash.as_bytes(), link.token.as_ref()?.hash.as_bytes());
     good.then(|| Linked {

@@ -20,7 +20,7 @@ use tracing::{debug, warn};
 use wrendns_api::auth::{Auth, crypto};
 use wrendns_api::device_link::ops::{self, Caller, LinkOp, LinkWrite};
 use wrendns_api::device_link::rows::{Lost, Stamp, add_lost};
-use wrendns_api::device_link::store::{Currency, LinkStore};
+use wrendns_api::device_link::store::{Currency, LinkStore, unknown};
 use wrendns_api::problem::Problem;
 use wrendns_cluster::links::{Currency as Heard, LinksHead};
 use wrendns_cluster::net::{Cluster, Member};
@@ -96,18 +96,21 @@ pub(crate) async fn write(src: &Arc<Sources>, w: LinkWrite) -> Result<(), Proble
     tokio::task::spawn_blocking(move || {
         let now = wrendns_verdict::unix_now();
         let epoch = epoch(cluster.as_ref())?;
-        let entries = auth.links().change(auth.state(), epoch, |rows| {
-            let entries = ops::perform(rows, &w.op, now)?;
+        let out = auth.links().change(auth.state(), epoch, |rows| {
+            let out = ops::perform(rows, &w, now)?;
             rows.rotate_keys(now, hour_key);
-            Ok(entries)
+            Ok(out)
         })?;
         if let Some(c) = &cluster {
             c.set_links_head(head(auth.links()));
         }
         let actor = w.actor();
-        for mut e in entries {
+        for mut e in out.entries {
             e.detail["node"] = w.node.clone().into();
             auth.record(&actor, e.action, &e.target, &e.detail);
+        }
+        if out.refused {
+            return Err(unknown());
         }
         Ok(())
     })
@@ -221,7 +224,7 @@ fn by_node(src: &Sources, op: LinkOp) -> LinkWrite {
 /// REQ: API-907 (ADR-1123 point 6) - ends the links whose token crossed the network in clear. Until a
 /// primary has done it, this node refuses the token and tries again.
 async fn end_exposed(src: &Arc<Sources>, auth: &Auth, pause: &mut Pause) {
-    let tokens = auth.links().still_exposed();
+    let tokens = auth.links().still_exposed(auth.state());
     if tokens.is_empty() || !pause.over() {
         return;
     }

@@ -97,8 +97,8 @@ async fn admit(auth: &Arc<Auth>, req: &mut Request) -> Result<(), Problem> {
     let secure = encrypted(auth, req.extensions(), req.headers());
     let (session, bearer, basic) = presented(req.headers(), secure);
     if !secure {
-        if let Some(t) = &bearer {
-            auth.links().expose(t);
+        if let Some(t) = bearer {
+            expose(auth, t).await?;
         }
         return Err(insecure());
     }
@@ -135,6 +135,16 @@ async fn admit(auth: &Arc<Auth>, req: &mut Request) -> Result<(), Problem> {
     .await?;
     req.extensions_mut().insert(linked);
     Ok(())
+}
+
+/// Notes that the token `t` crossed the network in clear, off the async workers.
+pub(crate) async fn expose(auth: &Arc<Auth>, t: String) -> Result<(), Problem> {
+    let auth = Arc::clone(auth);
+    blocking(move || {
+        auth.links().expose(auth.state(), &t);
+        Ok(())
+    })
+    .await
 }
 
 fn not_a_link() -> Problem {

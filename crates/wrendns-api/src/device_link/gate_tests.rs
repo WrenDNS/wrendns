@@ -11,7 +11,7 @@ use axum::routing::{any, get, post};
 use tower::ServiceExt as _;
 use wrendns_store::state::State as Store;
 
-use super::super::rows::{EndReason, Link, LinkState, Stamp, TokenHash};
+use super::super::rows::{CodeHash, EndReason, Link, LinkState, Stamp, TokenHash};
 use super::super::store::{Currency, Linked};
 use super::*;
 use crate::auth::{Role, Settings, ThroughTunnel, crypto};
@@ -33,17 +33,21 @@ fn token() -> (String, TokenHash) {
 fn add(auth: &Auth, id: &str) -> String {
     let (t, hash) = token();
     let row = Link {
-        device: format!("dev_{id}"),
-        label: "Sam".into(),
-        managed: false,
         state: LinkState::Active,
-        created: 1,
-        created_by: "root".into(),
         token: Some(hash),
-        install_conflict: false,
-        ended: None,
+        code: None,
         changed: Stamp::default(),
         line: 0,
+        ..Link::offered(
+            format!("dev_{id}"),
+            "Sam".into(),
+            "root".into(),
+            1,
+            CodeHash {
+                hash: String::new(),
+                until: 0,
+            },
+        )
     };
     auth.links()
         .change(auth.state(), 0, |r| {
@@ -280,7 +284,7 @@ async fn api_907_plain_http_revokes_the_token() {
         };
         assert_eq!((s, code(&b).as_str()), (403, want), "{path} {from:?}");
         assert!(!b.contains(&r.link[20..]));
-        let spent = r.auth.links().still_exposed();
+        let spent = r.auth.links().still_exposed(r.auth.state());
         assert_eq!(spent.len(), 1, "{path}");
         assert_eq!(
             (spent[0].device.as_str(), spent[0].link.as_str()),
@@ -301,7 +305,7 @@ async fn api_907_plain_http_revokes_the_token() {
         .0,
         403
     );
-    assert_eq!(r.auth.links().still_exposed().len(), 0);
+    assert_eq!(r.auth.links().still_exposed(r.auth.state()).len(), 0);
 }
 
 // REQ: API-907 (AC 5) - `X-Forwarded-Proto: https` counts from a listed proxy only, not from the

@@ -9,7 +9,7 @@
 use tokio::net::TcpListener;
 use wrendns_api::auth::{Role, Settings};
 use wrendns_api::device_link::ops::{TokenOf, device_actor};
-use wrendns_api::device_link::rows::{Link, LinkState, LostKind, TokenHash};
+use wrendns_api::device_link::rows::{CodeHash, Link, LinkState, LostKind, TokenHash};
 use wrendns_api::{ManagedKind, ManagedWrite, Shared};
 use wrendns_cluster::net::{dial, join, serve_on};
 use wrendns_cluster::node::{Identity, JoinRequest, NodeRecord, Role as NodeRole, TokenGrants};
@@ -64,20 +64,24 @@ impl Node {
     fn link(&self, id: &str) -> String {
         let (token, secret) = (crypto::random_id(), crypto::random_secret());
         let row = Link {
-            device: DEVICE.into(),
-            label: "Sam's account".into(),
-            managed: false,
             state: LinkState::Active,
-            created: 1,
-            created_by: "root".into(),
             token: Some(TokenHash {
                 id: token.clone(),
                 hash: crypto::hex(&crypto::secret_hash(&secret)),
             }),
-            install_conflict: false,
-            ended: None,
+            code: None,
             changed: Stamp::default(),
             line: 0,
+            ..Link::offered(
+                DEVICE.into(),
+                "Sam's account".into(),
+                "root".into(),
+                1,
+                CodeHash {
+                    hash: String::new(),
+                    until: 0,
+                },
+            )
         };
         self.auth
             .links()
@@ -167,6 +171,18 @@ fn run(dir: Arc<tempfile::TempDir>, listener: TcpListener, url: &str) -> Node {
         tasks: std::sync::Mutex::new(Some(tasks)),
         _stop: stop,
     }
+}
+
+/// The node of `dir` started again at its address, which the node that went down frees a moment later.
+async fn again(dir: Arc<tempfile::TempDir>, url: &str) -> Node {
+    let addr = url.strip_prefix("https://").unwrap();
+    for _ in 0..200 {
+        if let Ok(l) = TcpListener::bind(addr).await {
+            return run(dir, l, url);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{addr} is still taken after 10 s");
 }
 
 async fn listener() -> (TcpListener, String) {
@@ -447,7 +463,15 @@ async fn clu_901_revoke_then_failover_is_an_orphaned_change() {
     .await;
     a.auth
         .links()
-        .change(a.auth.state(), 1, |r| ops::perform(r, &revoke("l1"), 50))
+        .change(a.auth.state(), 1, |r| {
+            let w = LinkWrite {
+                op: revoke("l1"),
+                caller: admin(),
+                remote: None,
+                node: "pi-a".into(),
+            };
+            ops::perform(r, &w, 50)
+        })
         .unwrap();
     let late = a.link("l2");
     assert!(!a.accepts(&token));
@@ -473,8 +497,7 @@ async fn clu_901_revoke_then_failover_is_an_orphaned_change() {
     let dir = Arc::clone(&a.dir);
     let url = a.url.clone();
     drop(a);
-    let addr = url.strip_prefix("https://").unwrap().to_owned();
-    let a = run(dir, TcpListener::bind(addr).await.unwrap(), &url);
+    let a = again(dir, &url).await;
     let lost = |n: &Node| {
         let held = n.auth.links().held().unwrap();
         let mut l: Vec<_> = held
@@ -563,8 +586,7 @@ async fn clu_901_a_restored_primary_learns_of_the_revoke() {
     let st = State::open(&dir.path().join("state.db")).unwrap();
     st.meta_set("device_links.rows", Some(&backup)).unwrap();
     drop(st);
-    let addr = url.strip_prefix("https://").unwrap().to_owned();
-    let a = run(dir, TcpListener::bind(addr).await.unwrap(), &url);
+    let a = again(dir, &url).await;
     // A write before it has heard any member takes the stamp that the revoke had.
     let early = a.link("l2");
     let waits = |n: &Node| {
@@ -599,10 +621,11 @@ async fn api_907_an_exposed_token_ends_its_link_everywhere() {
         b.accepts(&token) && c.accepts(&token)
     })
     .await;
-    b.auth.links().expose(&token);
+    b.auth.links().expose(b.auth.state(), &token);
     assert!(!b.accepts(&token));
     until("the link is over everywhere", 30, || {
-        [&a, &c].iter().all(|n| !n.accepts(&token)) && b.auth.links().still_exposed().is_empty()
+        [&a, &c].iter().all(|n| !n.accepts(&token))
+            && b.auth.links().still_exposed(b.auth.state()).is_empty()
     })
     .await;
     let ended = a.auth.links().held().unwrap().rows.links["l1"].ended;
@@ -616,6 +639,39 @@ async fn api_907_an_exposed_token_ends_its_link_everywhere() {
         "{log}"
     );
     assert!(!log.contains(&token[20..]));
+}
+
+// REQ: API-907 (ADR-1221 point 3) - a node that restarts before it reached a primary still refuses the token
+// that it got in clear, and ends the link when a primary is there again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn api_907_a_restart_forgets_no_exposed_token() {
+    let [a, b, c] = three().await;
+    let token = a.link("l1");
+    until("the members take the token", 30, || {
+        b.accepts(&token) && c.accepts(&token)
+    })
+    .await;
+    let (dir, url) = (Arc::clone(&a.dir), a.url.clone());
+    drop(a);
+    b.auth.links().expose(b.auth.state(), &token);
+    let (dir_b, url_b) = (Arc::clone(&b.dir), b.url.clone());
+    drop(b);
+    let b = again(dir_b, &url_b).await;
+    assert_eq!(b.auth.links().still_exposed(b.auth.state()).len(), 1);
+    let a = again(dir, &url).await;
+    until("the link is over everywhere", 60, || {
+        assert!(!b.accepts(&token), "taken again after the restart");
+        [&a, &c].iter().all(|n| !n.accepts(&token))
+    })
+    .await;
+    until("the mark is gone with the link", 30, || {
+        b.auth.links().still_exposed(b.auth.state()).is_empty()
+    })
+    .await;
+    assert_eq!(
+        b.auth.state().meta_get("device_links.exposed").unwrap(),
+        None
+    );
 }
 
 // REQ: API-907 (T42.3 AC 7) - a device's new name can't hold a character that turns the text around; one
