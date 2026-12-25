@@ -47,6 +47,8 @@ pub fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
+mod t31_16_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_11b;
@@ -60,8 +62,6 @@ mod tests_12;
 mod tests_14;
 #[cfg(test)]
 mod tests_15;
-#[cfg(test)]
-mod tests_16;
 #[cfg(test)]
 mod tests_9c;
 #[cfg(test)]

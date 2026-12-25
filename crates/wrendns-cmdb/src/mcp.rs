@@ -17,7 +17,6 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use bytes::Bytes;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
@@ -71,6 +70,7 @@ pub fn router(app: App) -> Router {
     };
     Router::new()
         .route("/mcp", post(handle_post).get(method_not_allowed))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_MCP_BODY))
         .with_state(state)
 }
 
@@ -260,22 +260,26 @@ fn is_registry_device_id(id: &str) -> bool {
     })
 }
 
-async fn handle_post(State(state): State<McpState>, headers: HeaderMap, body: Bytes) -> Response {
+async fn handle_post(
+    State(state): State<McpState>,
+    headers: HeaderMap,
+    body: Result<axum::Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
     // Authenticate every POST with write=true so cookie sessions enforce same-origin CSRF checks.
     let who = match signed_in(&state.app, &headers, Role::Viewer, true).await {
         Ok(p) => p,
         Err(p) => return p.into_response(),
     };
-    if body.len() > MAX_MCP_BODY {
-        return Problem::new(
-            413,
-            Code::PayloadTooLarge,
-            format!("MCP request body exceeds {MAX_MCP_BODY} bytes"),
-        )
-        .into_response();
-    }
-    let parsed: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
+    let parsed: Value = match body {
+        Ok(axum::Json(v)) => v,
+        Err(axum::extract::rejection::JsonRejection::BytesRejection(e)) => {
+            return Problem::new(
+                413,
+                Code::PayloadTooLarge,
+                format!("MCP request body exceeds {MAX_MCP_BODY} bytes: {e}"),
+            )
+            .into_response();
+        }
         Err(e) => {
             return (
                 StatusCode::OK,
