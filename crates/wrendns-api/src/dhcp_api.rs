@@ -137,7 +137,8 @@ pub struct DhcpV6Status {
     pub bind_error: Option<String>,
     /// The LAN interfaces with IPv6.
     pub links: Vec<DhcpV6Link>,
-    /// Messages heard since the start, by type (`unreadable` for those that do not parse).
+    /// Messages heard since the start, by type (`unreadable` for those that do not parse,
+    /// `not_local` for those that do not come from a device on a LAN link, which are not read).
     pub messages: std::collections::BTreeMap<String, u64>,
     /// How many other DHCPv6 servers devices named in the last 24 hours.
     pub servers_seen_count: usize,

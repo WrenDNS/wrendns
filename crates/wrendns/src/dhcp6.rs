@@ -70,7 +70,7 @@ fn router_flag(links: &[LinkRouterFlags], ifindex: u32) -> RouterFlag {
 }
 
 /// An interface with a link-local address: `(index, name)`.
-type Link = (u32, String);
+pub(crate) type Link = (u32, String);
 
 /// The LAN interfaces in `/proc/net/if_inet6`: those with a link-local address, without container
 /// and overlay ones. A line that does not read is skipped.
@@ -90,6 +90,19 @@ fn lan_links(table: &str) -> Vec<Link> {
         }
     }
     out.into_iter().collect()
+}
+
+/// Which messages count: those that `true` is returned for. Tests, which have only the loopback, pass
+/// their own; a real build has [`from_lan`] alone.
+pub(crate) type Accept = fn(&SocketAddr, &[Link]) -> bool;
+
+/// REQ: OPS-908 (T52.4) - whether `from` is a device on one of the LAN links. A DHCPv6 client sends
+/// from its link-local address (RFC 9915), and the kernel names the link such a message came in on.
+/// The socket is open to every address of the host, so without this one packet from outside could
+/// report another server.
+pub(crate) fn from_lan(from: &SocketAddr, lan: &[Link]) -> bool {
+    matches!(from, SocketAddr::V6(a) if a.ip().is_unicast_link_local()
+        && lan.iter().any(|(index, _)| *index == a.scope_id()))
 }
 
 /// The receive-only socket. It has no method that sends, as `dhcp::socket::ListenSocket`.
@@ -131,10 +144,10 @@ impl Listener {
         }
     }
 
-    /// The next message; `None` after [`POLL`] without one.
-    fn recv<'a>(&self, buf: &'a mut [u8]) -> io::Result<Option<&'a [u8]>> {
+    /// The next message and who sent it; `None` after [`POLL`] without one.
+    fn recv<'a>(&self, buf: &'a mut [u8]) -> io::Result<Option<(&'a [u8], SocketAddr)>> {
         match self.sock.recv_from(buf) {
-            Ok((n, _)) => Ok(buf.get(..n)),
+            Ok((n, from)) => Ok(buf.get(..n).map(|b| (b, from))),
             Err(e)
                 if matches!(
                     e.kind(),
@@ -173,6 +186,10 @@ impl Snapshot {
             }
             Err(_) => "unreadable",
         };
+        self.count(kind);
+    }
+
+    fn count(&mut self, kind: &'static str) {
         let n = self.messages.entry(kind).or_insert(0);
         *n = n.saturating_add(1);
     }
@@ -235,6 +252,7 @@ impl Runtime {
         own: &Own,
         cluster_eligible: bool,
         addr: SocketAddr,
+        accept: Accept,
     ) {
         let want = cfg.dhcp.v6.enabled
             && crate::dhcp::runtime::is_eligible_with_cluster(
@@ -248,18 +266,18 @@ impl Runtime {
         }
         slot.0 = generation;
         match (want, slot.1.is_some()) {
-            (true, false) => slot.1 = self.start(addr),
+            (true, false) => slot.1 = self.start(addr, accept),
             (false, true) => self.halt(slot.1.take()),
             _ => {}
         }
     }
 
-    fn start(&self, addr: SocketAddr) -> Option<Running> {
+    fn start(&self, addr: SocketAddr, accept: Accept) -> Option<Running> {
         let stop = Arc::new(AtomicBool::new(false));
         let (flag, snap) = (Arc::clone(&stop), Arc::clone(&self.snap));
         let spawned = std::thread::Builder::new()
             .name("wrendns-dhcp6".to_owned())
-            .spawn(move || listen(addr, &flag, &snap));
+            .spawn(move || listen(addr, accept, &flag, &snap));
         match spawned {
             Ok(thread) => Some(Running { stop, thread }),
             Err(e) => {
@@ -348,31 +366,32 @@ fn hex(id: &[u8]) -> String {
 }
 
 /// The interfaces and what the router says on each, as published.
-fn read_links(listener: Option<&mut Listener>) -> Vec<(String, bool, Option<RouterFlag>)> {
-    let links = std::fs::read_to_string("/proc/net/if_inet6")
-        .map(|t| lan_links(&t))
-        .unwrap_or_default();
+fn read_links(
+    links: &[Link],
+    listener: Option<&mut Listener>,
+) -> Vec<(String, bool, Option<RouterFlag>)> {
     let flags = wrendns_net::router_flags().unwrap_or_default();
     let joined = listener.map(|l| {
-        l.join(&links);
+        l.join(links);
         l.joined.clone()
     });
     links
-        .into_iter()
+        .iter()
         .map(|(index, name)| {
-            let on = joined.as_ref().is_some_and(|j| j.contains(&index));
-            (name, on, Some(router_flag(&flags, index)))
+            let on = joined.as_ref().is_some_and(|j| j.contains(index));
+            (name.clone(), on, Some(router_flag(&flags, *index)))
         })
         .collect()
 }
 
 /// The thread: binds, listens, and tries again later when the bind fails. It never sends.
-fn listen(addr: SocketAddr, stop: &AtomicBool, out: &ArcSwap<Snapshot>) {
+fn listen(addr: SocketAddr, accept: Accept, stop: &AtomicBool, out: &ArcSwap<Snapshot>) {
     let mut s = Snapshot {
         running: true,
         ..Snapshot::default()
     };
     let mut listener: Option<Listener> = None;
+    let mut lan: Vec<Link> = Vec::new();
     let mut buf = vec![0u8; MAX_MESSAGE6_LEN + 1];
     let mut refreshed: Option<std::time::Instant> = None;
     while !stop.load(Ordering::Acquire) {
@@ -396,13 +415,20 @@ fn listen(addr: SocketAddr, stop: &AtomicBool, out: &ArcSwap<Snapshot>) {
                     }
                 }
             }
-            s.links = read_links(listener.as_mut());
+            lan = std::fs::read_to_string("/proc/net/if_inet6")
+                .map(|t| lan_links(&t))
+                .unwrap_or_default();
+            s.links = read_links(&lan, listener.as_mut());
             s.forget_old(boot_now());
             changed = true;
         }
         match listener.as_ref().map(|l| l.recv(&mut buf)) {
-            Some(Ok(Some(bytes))) => {
-                s.hear(bytes, boot_now());
+            Some(Ok(Some((bytes, from)))) => {
+                if accept(&from, &lan) {
+                    s.hear(bytes, boot_now());
+                } else {
+                    s.count("not_local");
+                }
                 changed = true;
             }
             Some(Ok(None)) => {}

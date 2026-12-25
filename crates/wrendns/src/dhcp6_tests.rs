@@ -65,7 +65,7 @@ fn wait(rt: &Runtime, what: &str, done: impl Fn(&Snapshot) -> bool) {
 fn ops_908_off_starts_nothing_and_opens_no_socket() {
     let rt = Runtime::default();
     let addr = free_addr();
-    rt.reconcile(1, &cfg(false), &own(), false, addr);
+    rt.reconcile(1, &cfg(false), &own(), false, addr, |_, _| true);
     assert!(rt.slot.lock().unwrap().1.is_none());
     // The port is still free, and nothing shows in the status.
     drop(UdpSocket::bind(addr).unwrap());
@@ -76,7 +76,7 @@ fn ops_908_off_starts_nothing_and_opens_no_socket() {
 fn ops_908_listening_sends_nothing_and_records_another_server() {
     let rt = Runtime::default();
     let addr = free_addr();
-    rt.reconcile(1, &cfg(true), &own(), false, addr);
+    rt.reconcile(1, &cfg(true), &own(), false, addr, |_, _| true);
     wait(&rt, "the listener", |s| s.listening_since.is_some());
     let client = loopback();
     client
@@ -116,11 +116,45 @@ fn ops_908_listening_sends_nothing_and_records_another_server() {
     assert_eq!((s.servers_seen_count, s.servers_seen.len()), (1, 0));
 
     // Off again: the thread ends and the port is free.
-    rt.reconcile(2, &cfg(false), &own(), false, addr);
+    rt.reconcile(2, &cfg(false), &own(), false, addr, |_, _| true);
     drop(UdpSocket::bind(addr).unwrap());
     // A reload that comes late does not start it again.
-    rt.reconcile(1, &cfg(true), &own(), false, addr);
+    rt.reconcile(1, &cfg(true), &own(), false, addr, |_, _| true);
     assert!(rt.slot.lock().unwrap().1.is_none());
+}
+
+#[test]
+fn ops_908_only_a_link_local_source_on_a_lan_link_counts() {
+    let lan = [(2, "eth0".to_owned())];
+    let counts = |from: &str| from_lan(&from.parse().unwrap(), &lan);
+    assert!(counts("[fe80::9%2]:546"));
+    assert!(!counts("[fe80::9%7]:546"), "a link that is not a LAN link");
+    assert!(!counts("[fe80::9]:546"), "no link named");
+    for from in [
+        "[2001:db8::9]:546",
+        "[fd00::9%2]:546",
+        "[::1]:546",
+        "192.0.2.9:546",
+    ] {
+        assert!(!counts(from), "{from}");
+    }
+}
+
+/// REQ: OPS-908 (T52.4, review) - with the check that a real build has, a message that does not come
+/// from the LAN is counted, and the server it names is not recorded.
+#[test]
+fn ops_908_a_message_from_elsewhere_records_no_server() {
+    let rt = Runtime::default();
+    let addr = free_addr();
+    rt.reconcile(1, &cfg(true), &own(), false, addr, from_lan);
+    wait(&rt, "the listener", |s| s.listening_since.is_some());
+    let names_a_server = message(3, &[(1, &[0, 3, 1]), (2, &SERVER)]);
+    loopback().send_to(&names_a_server, addr).unwrap();
+    wait(&rt, "the message", |s| !s.messages.is_empty());
+    let s = rt.snap.load();
+    assert_eq!(s.messages, BTreeMap::from([("not_local", 1)]));
+    assert!(s.servers.is_empty());
+    rt.stop();
 }
 
 #[test]
@@ -128,7 +162,7 @@ fn ops_908_a_failed_bind_is_reported_and_stops_cleanly() {
     let rt = Runtime::default();
     let holder = loopback();
     let addr = holder.local_addr().unwrap();
-    rt.reconcile(1, &cfg(true), &own(), false, addr);
+    rt.reconcile(1, &cfg(true), &own(), false, addr, |_, _| true);
     wait(&rt, "the bind error", |s| s.bind_error.is_some());
     let s = rt.status(&DhcpV6Config { enabled: true }, 0).unwrap();
     assert_eq!(s.state, "bind_failed");

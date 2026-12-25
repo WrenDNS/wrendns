@@ -2843,6 +2843,7 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
             &own,
             eligible,
             crate::dhcp6::listen_addr(),
+            crate::dhcp6::from_lan,
         );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));
