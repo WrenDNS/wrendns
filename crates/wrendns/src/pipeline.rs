@@ -107,6 +107,14 @@ pub(crate) struct Zone {
 }
 
 impl Policy {
+    /// REQ: FLT-005 - one log line for each quick rule that is not applied as written, when the policy
+    /// comes into force. Validation refuses such a rule, so this says that something got past it.
+    fn warn_passed_over(&self) {
+        for p in self.quick.passed_over() {
+            tracing::warn!(rule = %p.rule, "a quick rule is not applied as written: {}", p.why);
+        }
+    }
+
     pub(crate) fn from_config(cfg: &wrendns_config::Config, local: LocalData) -> Self {
         let clients = ClientTable::from_config(cfg);
         let quick = Arc::new(wrendns_policy::QuickRules::from_config(cfg, &clients));
@@ -413,6 +421,7 @@ impl Pipeline {
         router: Arc<Router>,
         policy: Policy,
     ) -> Arc<Self> {
+        policy.warn_passed_over();
         Arc::new(Self {
             inflight: Arc::new(Semaphore::new(settings.max_inflight.max(1))),
             metrics: Arc::new(Metrics::new(wrendns_net::default_workers() * 2 + 4)),
@@ -599,6 +608,7 @@ impl Pipeline {
     /// Swaps in new routing/policy (OPS-009). In-flight queries finish with the state they
     /// started with; new queries see the new state immediately.
     pub(crate) fn reload(&self, router: Arc<Router>, policy: Policy) {
+        policy.warn_passed_over();
         retire(self.state.swap(Arc::new(Dynamic { router, policy })));
         // Group/client changes re-derive the per-client list masks for the current snapshot.
         self.set_filter(None);
@@ -824,7 +834,11 @@ impl Pipeline {
             &q,
             ident,
             &who,
-            public_only(meta),
+            if public_only(meta) {
+                wrendns_verdict::Answers::SentInClear
+            } else {
+                wrendns_verdict::Answers::All
+            },
         );
         if let Some(cause) = verdict.cause {
             oc.rule = Some(rule_of(&st.policy, cause));
@@ -7596,6 +7610,21 @@ mod relayed_tests {
         assert!(rows.iter().all(|e| e.attempts_made() == 0));
     }
 
+    /// Serves from a policy whose `default` group has safe search, and asks for `name`.
+    fn with_safe_search(p: &Pipeline, name: &str) -> Vec<u8> {
+        let cfg: wrendns_config::Config =
+            toml::from_str("[[group]]\nname = \"default\"\nsafe_search = true\n").unwrap();
+        let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+        let mut policy = Policy::from_config(&cfg, local);
+        policy.allowed = vec![Cidr::parse("192.168.0.0/16").unwrap()];
+        p.reload(Arc::clone(&p.current().router), policy);
+        let n = NameBuf::from_presentation(name).unwrap();
+        let mut buf = [0u8; 512];
+        let len =
+            build_query(&mut buf, 9, &n, rtype::A, 1, true, Some(EdnsOut::new(1232))).unwrap();
+        buf[..len].to_vec()
+    }
+
     /// A measurement tool for AGENTS rule 4, not a gate (it asserts no budget) — what the
     /// pipeline's handler costs for a cache hit, on the path the UDP workers call (`handle`) and
     /// on the relayed one (`handle_relayed`), with no socket and no load generator.
@@ -7627,7 +7656,10 @@ mod relayed_tests {
             );
         }
         let handler = Handler(Arc::clone(&p));
-        let req = query();
+        // REQ: FLT-011 — `COUNT_SAFE=<name>`: the group has safe search, and this name is asked: one
+        // that an engine covers, or one that none does.
+        let req =
+            std::env::var("COUNT_SAFE").map_or_else(|_| query(), |n| with_safe_search(&p, &n));
         let mut out = [0u8; 4096];
         let udp = RequestMeta {
             peer: INSIDE.parse().unwrap(),
@@ -7653,7 +7685,12 @@ mod relayed_tests {
                 } else {
                     handler.handle(&req, &udp, &mut out)
                 };
-                assert!(matches!(reply, Response::Ready(_)));
+                // A rewritten name's answer is put together in a future, also from the cache.
+                match reply {
+                    Response::Ready(_) => {}
+                    Response::Deferred(f) => assert!(f.await.is_some()),
+                    Response::Drop | Response::Close => panic!("no answer"),
+                }
             }
             return;
         }

@@ -11,6 +11,26 @@ use wrendns_proto::Query;
 
 use crate::{ScheduleNow, unix_now};
 
+/// A list that the policy uses and the snapshot does not hold ([`FilterState::missing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingList {
+    /// The group that uses it; `None` for a schedule's.
+    pub group: Option<String>,
+    pub list: String,
+}
+
+/// The blocked service that list `n` stands for, by its name alone: a service that this build's
+/// catalog does not have is still a service, and never an ordinary list (which would apply to every
+/// group that uses all lists).
+fn service_of(n: &str) -> Option<&str> {
+    n.strip_prefix(wrendns_config::services::PREFIX)
+}
+
+/// The service's name for a block reason: the catalog's, else its ID.
+fn service_name(id: &str) -> &str {
+    wrendns_config::services::find(id).map_or(id, |s| s.name.as_str())
+}
+
 /// The active filter (`spec/03` §3 step 6): a matcher plus, per client, which lists apply.
 #[derive(Debug)]
 pub struct FilterState {
@@ -82,8 +102,8 @@ impl FilterState {
                     let by_category = g.cat_lists.iter().any(|x| **x == **n);
                     let wanted = now
                         || by_category
-                        || match wrendns_config::services::of_list(n) {
-                            Some(s) => g.services.iter().any(|x| **x == *s.id),
+                        || match service_of(n) {
+                            Some(id) => g.services.iter().any(|x| **x == *id),
                             None if wrendns_config::categories::is_category_list(n) => false,
                             None if sched.scheduled.iter().any(|x| x == n) => explicit,
                             None => g.lists.is_none() || explicit,
@@ -127,14 +147,14 @@ impl FilterState {
         // REQ: FLT-901 - the category a list stands for: a `cat-` list, or the list a file defines
         // that provides a catalog source to some group.
         let label_of = |n: &str| {
-            wrendns_config::categories::label_of_list(n).or_else(|| {
-                clients
-                    .groups()
-                    .iter()
-                    .flat_map(|g| g.cat_labels.iter())
-                    .find(|(l, _)| **l == *n)
-                    .map(|(_, c)| c.to_string())
-            })
+            // What the table was given comes before this build's catalog.
+            clients
+                .groups()
+                .iter()
+                .flat_map(|g| g.cat_labels.iter())
+                .find(|(l, _)| **l == *n)
+                .map(|(_, c)| c.to_string())
+                .or_else(|| wrendns_config::categories::label_of_list(n))
         };
         let unknown = Identity {
             client: None,
@@ -149,8 +169,8 @@ impl FilterState {
                 .collect(),
             reasons: names
                 .iter()
-                .map(|n| match wrendns_config::services::of_list(n) {
-                    Some(s) => format!("blocked service {}", s.name),
+                .map(|n| match service_of(n) {
+                    Some(id) => format!("blocked service {}", service_name(id)),
                     // REQ: FLT-901 — a category list names the category it stands for.
                     None => match label_of(n) {
                         Some(c) => format!("blocked by category {c} (list {n})"),
@@ -160,8 +180,8 @@ impl FilterState {
                 .collect(),
             cname_reasons: names
                 .iter()
-                .map(|n| match wrendns_config::services::of_list(n) {
-                    Some(s) => format!("CNAME target blocked: service {}", s.name),
+                .map(|n| match service_of(n) {
+                    Some(id) => format!("CNAME target blocked: service {}", service_name(id)),
                     None => match label_of(n) {
                         Some(c) => format!("CNAME target blocked by category {c} (list {n})"),
                         None => format!("CNAME target blocked by list {n}"),
@@ -174,6 +194,45 @@ impl FilterState {
             clients,
             matcher,
         }
+    }
+
+    /// REQ: CLD-922, FLT-005 — the lists that a group uses and that this snapshot does not hold: named by
+    /// the group, wanted for its categories or its blocked services, or turned on by one of
+    /// `schedules` (which any group may have). The masks pass over such a list. On the node that is a list
+    /// not compiled yet; a caller whose snapshot should be complete must refuse it, because nobody
+    /// would see that the group is not protected by it. Not on the query path.
+    #[must_use]
+    pub fn missing(&self, schedules: &ScheduleNow) -> Vec<MissingList> {
+        let held = |n: &str| self.list_names.iter().any(|x| x == n);
+        let mut out: Vec<MissingList> = Vec::new();
+        for g in self.clients.groups() {
+            let named = g.lists.iter().flatten().chain(&g.cat_lists);
+            let wanted = named.map(ToString::to_string).chain(
+                g.services
+                    .iter()
+                    .map(|s| wrendns_config::services::list_name(s)),
+            );
+            for list in wanted.filter(|l| !held(l)) {
+                let m = MissingList {
+                    group: Some(g.name.to_string()),
+                    list,
+                };
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            }
+        }
+        out.extend(
+            schedules
+                .scheduled
+                .iter()
+                .filter(|l| !held(l))
+                .map(|l| MissingList {
+                    group: None,
+                    list: l.clone(),
+                }),
+        );
+        out
     }
 
     pub fn mask(&self, id: Identity) -> &ListMask {

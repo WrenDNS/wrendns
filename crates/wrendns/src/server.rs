@@ -501,7 +501,12 @@ async fn schedule_ticker(
     loop {
         let cfg = sources.config.load_full();
         if compiled_for.as_ref().is_none_or(|c| !Arc::ptr_eq(c, &cfg)) {
-            compiled = wrendns_config::schedule::compile(&cfg);
+            let (ok, bad) = wrendns_config::schedule::compile_all(&cfg);
+            // REQ: FLT-010 - validation refuses these, but by the time zones it found then.
+            for b in bad {
+                warn!(schedule = %b.name, "a schedule is never on: {}", b.why);
+            }
+            compiled = ok;
             compiled_for = Some(Arc::clone(&cfg));
         }
         let clients = Arc::clone(&sources.pipeline.current().policy.clients);

@@ -629,6 +629,16 @@ pub(crate) fn check_view(v: &CloudViewSigned) -> Result<(), ObjectFault> {
         need(e.body_sha256 == sum.as_ref(), "body_sha256")?;
     }
 
+    // What home falls back on when nothing names it: a receiver must not fill in its own defaults.
+    for (kind, name) in [
+        ("filter", "filter"),
+        ("group", "default"),
+        ("special", "special"),
+    ] {
+        let held = v.entries.iter().any(|e| e.kind == kind && e.name == name);
+        need(held, "an entry that every view has")?;
+    }
+
     need(v.lists.len() <= 1024, "lists")?;
     need(
         rising(&v.lists, |l| l.name.as_bytes()),
@@ -637,6 +647,12 @@ pub(crate) fn check_view(v: &CloudViewSigned) -> Result<(), ObjectFault> {
     for l in &v.lists {
         need(text(&l.name, 256), "list name")?;
         need(matches!(l.kind.as_str(), "block" | "allow"), "list kind")?;
+        need(
+            matches!(l.match_mode.as_str(), "subtree" | "exact"),
+            "list match",
+        )?;
+        need(matches!(l.format.as_str(), "auto" | "rpz"), "list format")?;
+        need(matches!(l.mode.as_str(), "enforce" | "shadow"), "list mode")?;
         need(l.source_sha256.len() == 32, "source_sha256")?;
         need(l.size <= MAX_LIST_BYTES, "list size")?;
     }
