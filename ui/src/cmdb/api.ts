@@ -85,6 +85,88 @@ export interface MatchingSettings {
   window_minutes: number;
 }
 
+export interface MacdSettings {
+  disappear_after_days: number;
+  detect_settle_secs: number;
+  unconfirmed_alert_hours: number;
+  plan_expiry_days: number;
+  history_days: number;
+  macd_retention_days: number;
+  require_second_approver: boolean;
+}
+
+export interface AlertDeliveryStatus {
+  state: string;
+  open: number;
+  reason: string | null;
+  error: string | null;
+  primary: string | null;
+  last_ms: number | null;
+  last_ok_ms: number | null;
+}
+
+export interface MacdEvent {
+  id: number;
+  from_state: string | null;
+  to_state: string;
+  closure_reason: string | null;
+  actor: string;
+  comment: string | null;
+  at_ms: number;
+}
+
+export interface MacdRecord {
+  id: number;
+  kind: 'move' | 'add' | 'change' | 'delete';
+  uid: string;
+  ci_name: string;
+  ci_type: string;
+  ci_protected: boolean;
+  attribute: string | null;
+  from_value: string | null;
+  to_value: string | null;
+  origin: string;
+  source_key: string | null;
+  observed: boolean;
+  state: 'requested' | 'approved' | 'done' | 'rejected';
+  display_state: string;
+  closure_reason: string | null;
+  reason: string;
+  requested_by: string;
+  approver: string | null;
+  comment: string | null;
+  created_at: number;
+  updated_at: number;
+  approved_at: number | null;
+  closed_at: number | null;
+  events?: MacdEvent[];
+}
+
+export interface MacdListResponse {
+  items: MacdRecord[];
+  total: number;
+  next_cursor: number | null;
+  counts: {
+    open: number;
+    requested: number;
+    approved: number;
+    detected_adds_open: number;
+    detected_overflow: number;
+    detected_cap: number;
+  };
+  in_learning: boolean;
+  learning_until_ms: number | null;
+}
+
+export interface AttrHistoryRow {
+  id: number;
+  attribute: string;
+  old_value: string | null;
+  new_value: string | null;
+  deciding_source: string;
+  at_ms: number;
+}
+
 export interface Settings {
   listen: string;
   data_dir: string;
@@ -136,6 +218,14 @@ export interface Status {
   conflicts_open: number;
   conflicts_muted: number;
   silent_sources: number;
+  macd_open: number;
+  macd_requested: number;
+  macd_approved: number;
+  macd_detected_overflow: number;
+  macd_in_learning: boolean;
+  macd_learning_until_ms: number | null;
+  macd_settings: MacdSettings;
+  alerts: AlertDeliveryStatus;
   precedence_rules: number;
   matching: MatchingSettings;
   outbound_capped: number;
@@ -177,6 +267,8 @@ export interface CiSummary {
   protected: boolean;
   conflict_count: number;
   fallback_count: number;
+  macd_open: number;
+  unexpected_flags: number;
   created: number;
   last_seen: number | null;
   source_count: number;
@@ -382,6 +474,7 @@ export interface ResolvedAttr {
   pin_source: string | null;
   manual_value: string | null;
   attr_protected: boolean;
+  unexpected_flag: boolean;
   conflict: AttrConflict | null;
 }
 
@@ -443,6 +536,8 @@ export interface CiDetailResponse {
     created: number;
     last_window: number;
     last_seen: number | null;
+    last_seen_ms: number | null;
+    days_seen: number;
     registry_device_id: string | null;
     aliases: { alias: string; at_ms: number; by_who: string; reverted: boolean }[];
     idents: { kind: string; value: string }[];
@@ -489,6 +584,9 @@ export interface CiDetailResponse {
     by_who: string;
     detail: string | null;
   }[];
+  macd: MacdRecord[];
+  history: AttrHistoryRow[];
+  unexpected_flags: string[];
 }
 
 export interface ReviewListResponse {

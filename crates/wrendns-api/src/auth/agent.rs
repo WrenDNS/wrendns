@@ -547,8 +547,10 @@ pub fn required(method: &Method, path: &str) -> Need {
                 return Need::Scope("config:read");
             }
             // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1) — WrenDNS Cloud status read
-            // (MCP `cloud_status`), and of the policy sync (MCP `cloud_sync_status`). Every other `/api/v1/cloud/*` route is refused (`never_for_agents`).
-            "/api/v1/cloud/status" | "/api/v1/cloud/sync" => {
+            // (MCP `cloud_status`), the devices that use the hosted names, and the policy sync (MCP
+            // `cloud_sync_status`). Every other `/api/v1/cloud/*` route is refused
+            // (`never_for_agents`).
+            "/api/v1/cloud/status" | "/api/v1/cloud/hosted-devices" | "/api/v1/cloud/sync" => {
                 return Need::Scope("cloud:read");
             }
             // REQ: DSC-918 (T31.9b, T38.11, ADR-1118) - the observation feed (no default or wildcard grant).
@@ -778,6 +780,7 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: OPS-905, OPS-008 (T51.3 stage 3, T51.9) — active DHCP Check now probe, lease release,
     // and pool writes: admin only, never agent tokens whatever their scopes.
     let dhcp_actions = p == "/api/v1/dhcp/check"
+        || p == "/api/v1/dhcp/v6/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
         || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
     // REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — encrypted device configuration backups hold
@@ -786,11 +789,14 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: CLD-901, CLD-902 (T36.5; ADR-1048 point 5, `spec/13` §3.2) — WrenDNS Cloud Link,
     // Unlink, Make a new cloud key, MoveSlugConfirm, Retry, and `[cloud]` guarded settings are
     // admin-only, LAN-only, and never for agent tokens whatever their scopes; only
-    // `GET /api/v1/cloud/status` and (CLD-922) `GET /api/v1/cloud/sync` are readable with `cloud:read`.
+    // `GET /api/v1/cloud/status`, `/hosted-devices` and (CLD-922) `/sync` are readable with
+    // `cloud:read`.
     let cloud_non_status = p == "/api/v1/cloud"
         || (p.starts_with("/api/v1/cloud/")
-            && !((p == "/api/v1/cloud/status" || p == "/api/v1/cloud/sync")
-                && (*method == Method::GET || *method == Method::HEAD)))
+            && !(matches!(
+                p,
+                "/api/v1/cloud/status" | "/api/v1/cloud/hosted-devices" | "/api/v1/cloud/sync"
+            ) && (*method == Method::GET || *method == Method::HEAD)))
         || p.starts_with("/api/v1/auth/hosted/");
     // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions
     // only, never agent tokens whatever their scopes (`GET /api/v1/companions` is read-only).
@@ -1959,6 +1965,7 @@ mod tests {
         // even for a token holding every scope.
         let forbidden_for_agents: &[(Method, &str)] = &[
             (Method::POST, "/api/v1/dhcp/check"),
+            (Method::POST, "/api/v1/dhcp/v6/check"),
             (
                 Method::POST,
                 "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
@@ -1967,6 +1974,8 @@ mod tests {
             (Method::DELETE, "/api/v1/dhcp/pools/lan"),
             (Method::POST, "/api/v1/guarded/dhcp-serve/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-serve"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored"),
             (Method::POST, "/api/v1/guarded/dhcp-wait-end/preview"),

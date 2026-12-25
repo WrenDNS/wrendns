@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { E2E_ROOT } from './ports';
 import { signInSent } from './signin';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -201,8 +202,7 @@ test('clu_003 set git credentials from the cluster page', async () => {
 
   // File-backed credentials show read-only "set by file" with no password input.
   fileBacked = true;
-  await page.goto('/#/dashboard');
-  await page.goto('/#/cluster');
+  await reopen(page, '/#/cluster');
   await expect(page.getByTestId('git-credentials-field')).toHaveAttribute('data-mode', 'file');
   await expect(page.getByTestId('git-credentials-field')).toContainText('set by file');
   await expect(page.getByTestId('git-credentials-field')).toContainText('/etc/wrendns/git-token');

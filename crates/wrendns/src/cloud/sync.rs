@@ -808,10 +808,11 @@ pub(crate) async fn run_once(src: &Arc<Sources>, cluster: &Arc<Cluster>, st: &mu
     cluster.set_cloud_binding_head(local_head);
 
     if cluster.is_primary() {
-        push_lagging_members(cluster, local_binding, st).await;
+        // Boxed: the cloud state in them makes these futures large.
+        Box::pin(push_lagging_members(cluster, local_binding, st)).await;
     } else {
-        pull_if_behind(src, cluster, local_head, st).await;
-        super::cluster_ops::drive_member_background(src, cluster).await;
+        Box::pin(pull_if_behind(src, cluster, local_head, st)).await;
+        Box::pin(super::cluster_ops::drive_member_background(src, cluster)).await;
     }
 }
 
@@ -826,7 +827,7 @@ pub(crate) fn spawn(src: Arc<Sources>, mut stop: watch::Receiver<bool>) {
     tokio::spawn(async move {
         let mut st = Progress::default();
         loop {
-            Box::pin(run_once(&src, &cluster, &mut st)).await;
+            run_once(&src, &cluster, &mut st).await;
             tokio::select! {
                 _ = stop.changed() => return,
                 () = tokio::time::sleep(TICK) => {}

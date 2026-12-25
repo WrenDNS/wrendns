@@ -346,6 +346,8 @@ impl std::fmt::Debug for ActiveRuntime {
 pub(crate) struct CloudRuntime {
     active: RwLock<Option<Arc<ActiveRuntime>>>,
     pub(crate) api: super::api::ApiState,
+    /// REQ: CLD-903 (T36.7) — the devices that used the DNS site's names, also with no link.
+    pub(crate) hosted_use: super::hosted_use::Users,
     member_retry: Mutex<CertRetryState>,
     needs_new_key_handled: Mutex<Option<(u64, u64)>>,
     rotating_key: Arc<AtomicBool>,

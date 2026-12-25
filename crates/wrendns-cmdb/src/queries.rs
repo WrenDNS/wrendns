@@ -40,6 +40,8 @@ struct CiRow {
     protected: bool,
     conflict_count: usize,
     fallback_count: usize,
+    macd_open: i64,
+    unexpected_flags: usize,
     aliases: Vec<String>,
 }
 
@@ -73,6 +75,8 @@ struct RawCiDetail {
     rand: bool,
     created: i64,
     lw: i64,
+    last_seen_ms: i64,
+    days_seen: i64,
 }
 
 struct XwRow {
@@ -288,6 +292,26 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
             }
         }
     }
+    let mut macd_counts: BTreeMap<String, i64> = BTreeMap::new();
+    {
+        let mut st = tx.c.prepare(
+            "SELECT uid, COUNT(*) FROM macd WHERE state IN ('requested', 'approved') GROUP BY uid",
+        )?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (u, c) = row?;
+            macd_counts.insert(u, c);
+        }
+    }
+    let mut flag_counts: BTreeMap<String, usize> = BTreeMap::new();
+    {
+        let mut st = tx.c.prepare(
+            "SELECT uid, COUNT(DISTINCT attribute) FROM macd_baseline WHERE flagged = 1 GROUP BY uid",
+        )?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (u, c) = row?;
+            flag_counts.insert(u, usize::try_from(c).unwrap_or(0));
+        }
+    }
 
     let now_ms = crate::now_ms();
     let rules = crate::resolve::load_precedence(tx)?;
@@ -418,6 +442,8 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
         }
         let quarantine_open = q_counts.get(&uid).copied().unwrap_or(0);
         let review_open = r_counts.get(&uid).copied().unwrap_or(0);
+        let macd_open = macd_counts.get(&uid).copied().unwrap_or(0);
+        let unexpected_flags = flag_counts.get(&uid).copied().unwrap_or(0);
         let resolved = crate::resolve::resolve_ci_with_rules(tx, &uid, &rules, now_ms)?;
         let conflict_count = resolved.as_ref().map_or(0, |r| r.conflict_count);
         let fallback_count = resolved.as_ref().map_or(0, |r| r.fallback_count);
@@ -434,6 +460,8 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
                 "conflict" => conflict_count > 0,
                 "fallback" => fallback_count > 0,
                 "protected" => protected,
+                "macd" => macd_open > 0,
+                "flagged" => unexpected_flags > 0,
                 _ => true,
             };
             if !ok {
@@ -492,6 +520,8 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
             protected,
             conflict_count,
             fallback_count,
+            macd_open,
+            unexpected_flags,
             aliases,
         });
     }
@@ -554,6 +584,8 @@ pub fn list_cis(tx: &Tx<'_>, q: &CiQuery, viewer: bool) -> Result<Value> {
                 "protected": r.protected,
                 "conflict_count": r.conflict_count,
                 "fallback_count": r.fallback_count,
+                "macd_open": r.macd_open,
+                "unexpected_flags": r.unexpected_flags,
                 "aliases": r.aliases,
             })
         })
@@ -582,7 +614,8 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
     let ci_row: Option<RawCiDetail> =
         tx.c.query_row(
             "SELECT uid, category, class, name, confirmed_name, confirmed_class, location,
-                    manufacturer, model, state, randomised, created, last_window
+                    manufacturer, model, state, randomised, created, last_window,
+                    last_seen_ms, days_seen
              FROM ci WHERE uid = ?1",
             [&resolved],
             |r| {
@@ -600,6 +633,8 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
                     rand: r.get::<_, i64>(10)? != 0,
                     created: r.get(11)?,
                     lw: r.get(12)?,
+                    last_seen_ms: r.get(13)?,
+                    days_seen: r.get(14)?,
                 })
             },
         )
@@ -618,6 +653,8 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
         rand,
         created,
         lw,
+        last_seen_ms,
+        days_seen,
     }) = ci_row
     else {
         return Ok(None);
@@ -915,6 +952,9 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
     let attributes_json = resolution
         .as_ref()
         .map_or_else(|| json!([]), |r| json!(r.attributes));
+    let macd_rows = crate::macd::list_ci_macd(tx, &uid)?;
+    let history_rows = crate::macd::list_ci_history(tx, &uid, 100)?;
+    let unexpected_flags = crate::macd::flagged_attrs(tx, &uid)?;
 
     Ok(Some(json!({
         "ci": {
@@ -938,6 +978,8 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
             "created": created,
             "last_window": lw,
             "last_seen": (last_seen_max > 0).then_some(last_seen_max),
+            "last_seen_ms": (last_seen_ms > 0).then_some(last_seen_ms),
+            "days_seen": days_seen,
             "registry_device_id": registry_device_id,
             "aliases": aliases,
             "idents": idents,
@@ -954,6 +996,9 @@ pub fn get_ci(tx: &Tx<'_>, uid_or_alias: &str, viewer: bool) -> Result<Option<Va
         "quarantine": quarantine,
         "review": review,
         "decisions": decisions,
+        "macd": macd_rows,
+        "history": history_rows,
+        "unexpected_flags": unexpected_flags,
     })))
 }
 

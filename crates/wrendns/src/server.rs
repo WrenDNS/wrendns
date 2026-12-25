@@ -1959,6 +1959,11 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         Arc::clone(&sources),
         http_stopped.clone(),
     ));
+    // REQ: CLD-903 (T36.7) — the devices that use the names of the DNS site.
+    tokio::spawn(crate::cloud::hosted_use::run(
+        Arc::clone(&sources),
+        http_stopped.clone(),
+    ));
     // REQ: API-016 (T23.11) — event sinks follow the configuration without a restart.
     tokio::spawn(crate::sinks::run(
         Arc::clone(&sources),
@@ -2178,6 +2183,8 @@ pub(crate) async fn serve(files: Vec<PathBuf>, mut cfg: Config) -> io::Result<()
         let src = Arc::clone(&sources);
         let _ = tokio::task::spawn_blocking(move || {
             crate::device_last_seen::flush_on_shutdown(&src);
+            // REQ: CLD-903 — and the devices of the DNS site, on every node.
+            src.cloud.hosted_use.store(&src);
         })
         .await;
     }
@@ -2529,6 +2536,8 @@ async fn reload(
         let _ = tokio::task::spawn_blocking(move || {
             src.device_last_seen
                 .reconfigure(&cfg, src.auth.get().map(|a| a.state().as_ref()));
+            // REQ: CLD-903, ADR-102 — so does the list of the DNS site's devices.
+            src.cloud.hosted_use.take(&src, &cfg);
         })
         .await;
     }
@@ -2855,6 +2864,10 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
     let generation = rt.next_generation();
     drop(tokio::task::spawn_blocking(move || {
         // REQ: OPS-908 (T52.4) - the DHCPv6 listener follows the same roles and reload order.
+        let role: Arc<dyn crate::dhcp6_answer::Role> = match &feeds.cluster {
+            Some(c) => Arc::new(crate::dhcp6_answer::Member::new(Arc::clone(c))),
+            None => Arc::new(crate::dhcp6_answer::Alone),
+        };
         let eligible = feeds
             .cluster
             .as_ref()
@@ -2864,8 +2877,8 @@ fn reconcile_dhcp(sources: &http::Sources, pipeline: &Pipeline, cfg: &Config) {
             &cfg_clone,
             &own,
             eligible,
-            crate::dhcp6::listen_addr(),
-            crate::dhcp6::from_lan,
+            role,
+            &crate::dhcp6::Wire::lan(),
         );
         rt.reconcile(generation, &cfg_clone, &data_dir, &own, feeds);
     }));

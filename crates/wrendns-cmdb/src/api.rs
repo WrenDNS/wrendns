@@ -270,6 +270,7 @@ async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, P
                 sub: None,
                 node: None,
                 sid: None,
+                owner: None,
             });
         }
         if let Some(want) = &app.dev_operator_token
@@ -283,6 +284,7 @@ async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, P
                 sub: None,
                 node: None,
                 sid: None,
+                owner: None,
             });
         }
         let Some(si) = &app.signin else {
@@ -332,6 +334,7 @@ async fn principal(app: &App, h: &HeaderMap, write: bool) -> Result<Principal, P
             sub: Some(s.sub),
             node: Some(s.node),
             sid: Some(s.sid),
+            owner: None,
         });
     }
     Err(Problem::unauthorized())
@@ -377,6 +380,16 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                 .get("silent_findings")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len);
+            let macd_requested = n("SELECT COUNT(*) FROM macd WHERE state = 'requested'")?;
+            let macd_approved = n("SELECT COUNT(*) FROM macd WHERE state = 'approved'")?;
+            let macd_detected_overflow = tx
+                .meta("macd_detected_overflow")?
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            let macd_in_learning = crate::macd::in_learning(tx, now_ms)?;
+            let macd_learning_until_ms = crate::macd::learning_until_ms(tx, now_ms)?;
+            let macd_settings = crate::macd::MacdSettings::load(tx)?;
+            let alerts = crate::alerts::status_view(tx)?;
             Ok(json!({
                 "schemas_read": [wrendns_observation::SCHEMA],
                 "source_records": n("SELECT COUNT(*) FROM source_record")?,
@@ -394,6 +407,14 @@ async fn status(State(app): State<App>, h: HeaderMap) -> Response {
                 "conflicts_open": conflicts_open,
                 "conflicts_muted": conflicts_muted,
                 "silent_sources": silent_sources,
+                "macd_open": macd_requested + macd_approved,
+                "macd_requested": macd_requested,
+                "macd_approved": macd_approved,
+                "macd_detected_overflow": macd_detected_overflow,
+                "macd_in_learning": macd_in_learning,
+                "macd_learning_until_ms": macd_learning_until_ms,
+                "macd_settings": macd_settings,
+                "alerts": alerts,
                 "precedence_rules": n("SELECT COUNT(*) FROM precedence")?,
                 "matching": crate::matching::MatchingSettings::load(tx)?,
                 "outbound_capped": tx.meta("outbound_capped")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0),

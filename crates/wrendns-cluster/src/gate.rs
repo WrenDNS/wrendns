@@ -5,414 +5,234 @@
 //! A released replica refuses a shared section it does not know and keeps its last applied
 //! version, so the first entry of a new section (or the first secret of a new kind) must wait
 //! until every member runs a build that knows it. Each member's heartbeat carries its build
-//! version; [`Feature::since`] is the table of when each gated feature arrived. One check
+//! version and the features it announces; `features!` is the table of them. One check
 //! ([`check`]) serves the API and the file loader; it is pure and off the query path.
 
 use std::fmt;
 
 use crate::net::Member;
 
-/// A shared section or secret kind that older builds do not know.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Feature {
+/// The one table of the gated features. A row makes the variant, its place in [`Feature::ALL`], the
+/// name it is announced under and the words of a refusal, so there is no list to keep in step and no
+/// count.
+///
+/// **To add a feature:** add a row at the end, in the commit that handles it end to end (what stands
+/// here is announced: a row for something this build refuses would let the gate pass it), and its name
+/// to `dsc_908_a_build_announces_only_the_features_it_handles`. When a merge conflicts here, keep both
+/// rows. A name on the wire never changes.
+macro_rules! features {
+    ($($(#[$doc:meta])* $variant:ident: $name:literal, $what:literal;)+) => {
+        /// A shared section or secret kind that older builds do not know.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Feature {
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl Feature {
+            /// Every gated feature.
+            pub const ALL: [Feature; [$($name,)+].len()] = [$(Self::$variant,)+];
+
+            /// The name a build announces the feature under (wire: Hello `features`).
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+
+            /// How the refusal names it ("which does not know ...").
+            pub const fn what(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $what,)+
+                }
+            }
+        }
+    };
+}
+
+features! {
     /// The `[[location]]` table (DSC-908).
-    Locations,
+    Locations: "locations", "locations";
     /// The `[[dns_provider]]` table (CLD-904).
-    DnsProviders,
+    DnsProviders: "dns_providers", "DNS providers";
     /// The `pem` secret kind (CLD-920).
-    PemSecrets,
+    PemSecrets: "pem_secrets", "secrets of the `pem` kind";
     /// The `access` settings kind, the cluster-wide allowed networks (DNS-014, T27.14h).
-    Access,
+    Access: "access", "the allowed networks";
     /// The `dnstap_settings` kind, the whole `[telemetry.dnstap]` section (OBS-007, API-905, T40.13).
-    Dnstap,
+    Dnstap: "dnstap", "the dnstap settings";
     /// A list with `format = "rpz"` (FLT-906, T40.9): an older member reads the unknown field as
     /// a refusal of the whole lists section (or, were it lenient, a zone file as plain lines).
-    RpzLists,
+    RpzLists: "rpz_lists", "lists in the RPZ format";
     /// The peer read of a node's root trust anchors (DNS-906, T40.5). Nothing is replicated: an
     /// older member does not know the read, and is listed as not supporting it.
-    Rfc5011,
+    Rfc5011: "rfc5011", "the trust anchor read";
     /// `compression = "gzip"` in the OTLP export entry; a build that does not know the field
     /// refuses the whole entry (OBS-006, issue #155).
-    OtlpCompression,
+    OtlpCompression: "otlp_compression", "gzip compression of the OpenTelemetry export";
     /// The DNS-provider write engine's ownership ledger and its test, records and adopt actions
     /// (CLD-919, T36.10b step b3): the ledger rows ride the node-managed blob and the actions are
     /// forwarded writes, which an older primary does not know.
-    DnsProviderLedger,
+    DnsProviderLedger: "dns_provider_ledger", "the DNS-provider ownership ledger";
     /// The API URL a member announces and the per-node read of its web UI and API settings
     /// (API-902, T27.14g0, ADR-1113). Nothing is replicated: an older member announces no URL and
     /// does not know the read, so a card says so plainly instead of asking it.
-    MemberApiAddress,
+    MemberApiAddress: "member_api_address", "the web UI and API address read";
     /// `encoding` (protobuf, grpc), `resource_attributes`, `tls_ca` and `tls_ca_ref` in the OTLP export entry; a
     /// build that does not know the fields refuses the whole entry (OBS-006, T41.2).
-    OtlpOptions,
+    OtlpOptions: "otlp_options", "the protobuf and gRPC encodings, resource attributes and private CA of the OpenTelemetry export";
     /// The `delegated` DNS-provider kind (CLD-904, T36.10b step b5, ADR-1115): a build that does
     /// not know the kind refuses the whole `[[dns_provider]]` section, so the first delegated
     /// entry waits for every member to announce it, though they all know the table.
-    DnsProviderDelegation,
+    DnsProviderDelegation: "dns_provider_delegation", "delegated DNS providers";
     /// The `listen` confirm the primary relays for an admin whose browser cannot open the node's own
     /// web UI (API-904, T27.14g, ADR-1116). Nothing is replicated: the relay is one more operation on
     /// the guarded forwarding channel, which an older member cannot decode, so the primary refuses to
     /// send it to any member that does not announce this.
-    GuardedConfirmRelay,
+    GuardedConfirmRelay: "guarded_confirm_relay", "the confirm relayed by the primary";
     /// Query-log segment version 2 with the answer address (OBS-003, OBS-902, T26.7, ADR-1122
     /// section 2, CLU-010): an older build reads only version 1 and skips a version 2 segment, so a
     /// node in ship mode writes version 1 until its target announces this; and an older member
     /// refuses a stored `[telemetry.qlog]` entry that names `record_answers`, so the first `false`
     /// waits for every member.
-    QlogAnswers,
+    QlogAnswers: "qlog_answers", "answer addresses in the query log (segment version 2)";
     /// `own_fetches_bypass_lists` in the stored `[filter]` entry (UPS-009, T26.8, ADR-1127,
     /// CLU-010): `filter` refuses unknown fields, so an older member refuses an entry that names
     /// the key, and the first `false` waits for every member.
-    OwnFetchBypass,
+    OwnFetchBypass: "own_fetch_bypass", "the switch for the node's own downloads past its block lists";
     /// `databases` in the stored `[map]` entry's `geoip` (OBS-902, T26.10, ADR-1122 section 4,
     /// CLU-010): `[map.geoip]` refuses unknown fields, so an older member refuses an entry that
     /// names the key, and the first stored value waits for every member.
-    GeoipDatabases,
+    GeoipDatabases: "geoip_databases", "the city and network-owner GeoIP databases";
     /// The update orders `update.step`, `update.commit`, `update.restore` and `update.extend` and the
     /// heartbeat fields of the helper, its job and the rollout record (CLU-902, OPS-903, T43.4,
     /// ADR-1124 point 11): nothing is replicated; a member that does not announce it is updated by
     /// hand, and the primary hands over only to members that announce it.
-    UiUpdates,
+    UiUpdates: "ui_updates", "updates from the web UI";
     /// The registry ID on `[[client]]` (`id`, DSC-919, T42.1, ADR-1118 point 3): `client` refuses
     /// unknown fields, so an older member refuses a shared configuration whose devices carry one.
     /// Until every member announces this, the primary publishes the devices without it and the IDs
     /// travel in the node-managed blob's `client_id` entries, which an older member skips.
-    RegistryIds,
+    RegistryIds: "registry_ids", "the device IDs of configured devices";
     /// The owner on `[[client]]` (`owner`, DSC-919, T31.10a, ADR-1118 point 2): `client` refuses
     /// unknown fields, so an older member refuses a shared configuration whose devices carry one.
     /// Until every member announces this, the primary publishes the devices without it and the API
     /// refuses to set one.
-    ClientOwners,
+    ClientOwners: "client_owners", "the owners of configured devices";
     /// REQ: CLU-903, CLU-010 (T51.6; ADR-1132) — DHCP lease replication (`Body::Dhcp` frames,
     /// serving record, generations, and the DHCP-first member removal gate). An older member skips
     /// tag 8 frames and cannot acknowledge leases or removals, so a cluster with any member that
     /// does not announce this refuses DHCP replication / serving.
-    DhcpReplication,
+    DhcpReplication: "dhcp_replication", "DHCP lease replication";
     /// REQ: OPS-008, CLU-010 (T51.8; ADR-1132 point 4; owner decision 2026-12-05) — `relay_agents`
     /// on `[[dhcp.pool]]`: `DhcpPoolConfig` has `deny_unknown_fields`, so an older replica refuses
     /// the whole pool entry if `relay_agents` is non-empty.
-    DhcpRelay,
+    DhcpRelay: "dhcp_relay", "relayed DHCP pools";
     /// REQ: OPS-906, CLU-010 (T52.2; ADR-1210) — `boot` on `[[dhcp.pool]]`: an older replica refuses
     /// the whole pool entry if it holds a boot entry.
-    DhcpBoot,
+    DhcpBoot: "dhcp_boot", "DHCP boot options";
     /// REQ: OPS-907, CLU-010 (T52.3; ADR-1210) — `vendor` on `[[dhcp.pool]]`, for the same reason.
-    DhcpVendor,
+    DhcpVendor: "dhcp_vendor", "DHCP vendor options";
     /// REQ: OPS-908, CLU-010 (T52.4; ADR-1210) — `[dhcp.v6]`, for the same reason.
-    DhcpV6,
+    DhcpV6: "dhcp_v6", "DHCPv6";
+    /// REQ: OPS-908, CLU-010 (T52.5; ADR-1210) — `dns`, `search` and `refresh_secs` in `[dhcp.v6]`: a
+    /// replica that only listens refuses the table if one is set.
+    DhcpV6Answers: "dhcp_v6_answers", "DHCPv6 answers";
     /// REQ: CLD-902 (T36.5, ADR-1120 point 5) — WrenDNS Cloud: `[cloud]` shared settings
     /// (`lan_networks`) and the replicated `cloud_binding` cluster-channel RPCs and heartbeat
     /// head. An older member refuses the unknown `[cloud]` section and ignores the binding RPCs,
     /// so linking and `[cloud]` changes wait until every member announces this.
-    Cloud,
+    Cloud: "cloud", "WrenDNS Cloud";
     /// REQ: API-906, CLU-010 (T31.20; ADR-1121 point 2) — the `[[companion]]` shared registry.
     /// An older member refuses the unknown `companion` key, so the first companion waits until
     /// every member announces this.
-    Companions,
+    Companions: "companions", "companion pages";
     /// REQ: API-004, CLU-010 (T36.3; ADR-1049 points 5, 6) — custom RBAC roles replicated with
     /// identities (`custom_roles` table) and carried as `role_name` on forwarded writes. An older
     /// member would drop custom roles and fall back on unknown role names, so creating or
     /// assigning a custom role waits until every member announces this.
-    CustomRoles,
+    CustomRoles: "custom_roles", "custom roles";
     /// REQ: FLT-005, OBS-903, CLU-010 (T58.3; ADR-1148 point 4) — a `match` on a quick rule other
     /// than the default, and `names` in the log exclusions (the match kinds `exact` and `regex`).
     /// `[[rule]]` and the exclusions refuse unknown fields, so an older member refuses the whole
     /// section, and would read a regular expression as a plain name were it lenient. The first
     /// entry that uses a kind waits for every member to announce this.
-    MatchKinds,
+    MatchKinds: "match_kinds", "exact and regular-expression matches in quick rules and log exclusions";
     /// REQ: CLD-919 (T36.10b, release) - the release action on a DNS-provider ownership ledger row:
     /// an older primary does not know the `release` action of the forwarded provider op, and would
     /// refuse it. The first release waits until every member announces this.
-    DnsProviderRelease,
+    DnsProviderRelease: "dns_provider_release", "releasing DNS-provider records from the ownership ledger";
     /// REQ: OBS-003, CLU-002, CLU-010 (#202) — forward query-log cursor and stable row IDs
     /// (`order=asc`, `after`): an older peer does not know `Read::QueriesForward`, so forward
     /// searches skip peers that do not announce this and list them in `missingNodes`.
-    QlogForward,
+    QlogForward: "qlog_forward", "forward query-log cursor and stable row IDs (order=asc, after)";
     /// REQ: OBS-902, CLU-010 (T26.11) — provider fields (`provider`, `account_id`,
     /// `license_key_ref`, `maxmind_editions`, `url`, `path`, `attribution`) in `[map.geoip]`:
     /// `[map.geoip]` refuses unknown fields, so an older member refuses an entry carrying any of
     /// them until every member announces this.
-    GeoipProviders,
+    GeoipProviders: "geoip_providers", "MaxMind, custom URL and file GeoIP providers";
     /// REQ: OBS-905, OBS-906, CLU-010 (T55.1, ADR-1139) — CEF/LEEF/ECS formats and `events` on
     /// `[[telemetry.sink]]`: older members refuse unknown `SinkFormat` variants and the `events`
     /// field.
-    SiemSinks,
+    SiemSinks: "siem_sinks", "SIEM formats (cef, leef, ecs) and event selection on event sinks";
     /// REQ: OBS-020, CLU-010 (T47.1, ADR-1161) — `[probe.network_dns]` settings and the `dns_down`,
     /// `dns_slow`, and `dns_local` alert rule conditions: older members refuse the unknown nested
     /// field and alert variants.
-    NetworkDnsChecks,
+    NetworkDnsChecks: "network_dns_checks", "network DNS checks and the dns_down/dns_slow/dns_local alert conditions";
     /// REQ: API-902, CLU-001, CLU-010 (T27.19; ADR-1163) — per-node guarded assertion keys
     /// (`assertion.key` + `NodeRecord.assertion_key`): distinguishes T27.19 nodes from N-1 builds
     /// during rolling upgrades.
-    PerNodeAssertionKeys,
+    PerNodeAssertionKeys: "per_node_assertion_keys", "per-node guarded assertion keys";
     /// REQ: DSC-004, CLU-010 (T45.1, ADR-1166) — opt-in SNMP health table variants
     /// (`if_counters`, `etherlike`, `host_resources`, `entity_sensor`) in
     /// `[[discovery.snmp_agent]].tables`: older members reject unknown `SnmpTable` variants.
-    SnmpHealthTables,
+    SnmpHealthTables: "snmp_health_tables", "opt-in SNMP health tables (if_counters, etherlike, host_resources, entity_sensor)";
     /// REQ: DSC-919, CLU-010 (T31.10b, ADR-1118 point 2) — the `device_quiet` alert rule
     /// condition and `quiet_after_hours` field: older members reject unknown `AlertWhen` variants
     /// and fields.
-    DeviceQuiet,
+    DeviceQuiet: "device_quiet", "the device_quiet alert condition and quiet_after_hours setting";
     /// REQ: DSC-919, CLU-010 (T46.1, ADR-1131 point 11) — the 10 M46 node alert rule conditions
     /// (`infra_offline`, `half_duplex`, `interface_errors`, `link_flapping`, `infra_cpu`,
     /// `infra_memory`, `infra_temperature`, `ip_conflict`, `new_devices_burst`, `dhcp_pool_full`):
     /// older members reject unknown `AlertWhen` variants.
-    NetworkAlertRules,
+    NetworkAlertRules: "network_alert_rules", "the network, health, inventory and DHCP pool alert conditions";
     /// REQ: CLD-923, CLU-010 (T36.8a, ADR-1177) — the keys of roaming devices (the node-managed kind
     /// `device_key`): an older member skips the kind, so it would refuse a key the others accept.
     /// The first key waits until every member announces this; a revocation never waits.
-    DeviceKeys,
+    DeviceKeys: "device_keys", "the DoH keys and DoT labels of roaming devices";
     /// REQ: CLU-901, CLU-010 (T42.2, ADR-1123) - device links: an older member answers 404 to a linked
     /// computer. The first link waits until every member announces this; ending one never waits.
-    DeviceLinks,
+    DeviceLinks: "device_links", "device links";
     /// REQ: DSC-915, CLU-010 (T36.10e, ADR-1230) - the `[[dynamic_dns]]` table and its forwarded actions:
     /// an older member refuses the unknown shared section.
-    DynamicDns,
+    DynamicDns: "dynamic_dns", "dynamic DNS";
     /// REQ: DNS-909, CLU-010 (T40.8, ADR-1201) — `local_root` in a `recursive://` upstream's
     /// options: older members refuse the unknown field, and with it the upstreams section.
-    LocalRoot,
+    LocalRoot: "local_root", "the local copy of the root zone";
     /// REQ: CLD-927, CLU-010 (T36.7a, ADR-1180 point 8) - `home_addresses` in `[cloud]`: the section
     /// refuses unknown fields, so an older member refuses the whole shared configuration. The first
     /// address waits until every member announces this.
-    CloudHomeAddresses,
+    CloudHomeAddresses: "cloud_home_addresses", "the home address of the DNS site";
     /// REQ: DNS-908, CLU-010 (T40.7, ADR-1202) — the `[edns]` section and its settings kind, and
     /// `cookies` in a `recursive://` upstream's options: older members refuse both.
-    EdnsOptions,
+    EdnsOptions: "edns_options", "DNS cookies, padding and keepalive";
     /// REQ: DNS-908, CLU-010 (T40.7, ADR-1204) — the cluster's DNS cookie secret, a stored secret
     /// with a name of its own. Each node uses its own secret until every member knows it.
-    SharedCookieSecret,
+    SharedCookieSecret: "shared_cookie_secret", "the cluster's shared DNS cookie secret";
     /// REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — the `cmdb_companion` alert rule
     /// condition: older members reject unknown `AlertWhen` variants.
-    CmdbCompanion,
-    /// REQ: CLD-922, CLU-010 (T36.16b, ADR-1176) — `[cloud.sync]`: the section refuses unknown fields, so an
-    /// older member refuses the whole shared configuration. The switch and the ticked lists wait
+    CmdbCompanion: "cmdb_companion", "the cmdb_companion alert rule condition";
+    /// REQ: CLD-922, CLU-010 (T36.16b, ADR-1176) — `[cloud.sync]`: the section refuses unknown fields, so
+    /// an older member refuses the whole shared configuration. The switch and the ticked lists wait
     /// until every member announces this.
-    CloudSync,
-}
-
-impl Feature {
-    /// Every gated feature.
-    pub const ALL: [Feature; 46] = [
-        Self::Locations,
-        Self::DnsProviders,
-        Self::PemSecrets,
-        Self::Access,
-        Self::Dnstap,
-        Self::RpzLists,
-        Self::Rfc5011,
-        Self::OtlpCompression,
-        Self::DnsProviderLedger,
-        Self::MemberApiAddress,
-        Self::OtlpOptions,
-        Self::DnsProviderDelegation,
-        Self::GuardedConfirmRelay,
-        Self::QlogAnswers,
-        Self::OwnFetchBypass,
-        Self::GeoipDatabases,
-        Self::UiUpdates,
-        Self::RegistryIds,
-        Self::ClientOwners,
-        Self::DhcpReplication,
-        Self::DhcpRelay,
-        Self::DhcpBoot,
-        Self::DhcpVendor,
-        Self::DhcpV6,
-        Self::Cloud,
-        Self::Companions,
-        Self::CustomRoles,
-        Self::MatchKinds,
-        Self::DnsProviderRelease,
-        Self::QlogForward,
-        Self::GeoipProviders,
-        Self::SiemSinks,
-        Self::NetworkDnsChecks,
-        Self::PerNodeAssertionKeys,
-        Self::SnmpHealthTables,
-        Self::DeviceQuiet,
-        Self::NetworkAlertRules,
-        Self::DeviceKeys,
-        Self::DeviceLinks,
-        Self::DynamicDns,
-        Self::LocalRoot,
-        Self::CloudHomeAddresses,
-        Self::EdnsOptions,
-        Self::SharedCookieSecret,
-        Self::CmdbCompanion,
-        Self::CloudSync,
-    ];
-
-    /// The name a build announces the feature under (wire: Hello `features`).
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Locations => "locations",
-            Self::DnsProviders => "dns_providers",
-            Self::PemSecrets => "pem_secrets",
-            Self::Access => "access",
-            Self::Dnstap => "dnstap",
-            Self::RpzLists => "rpz_lists",
-            Self::Rfc5011 => "rfc5011",
-            Self::OtlpCompression => "otlp_compression",
-            Self::DnsProviderLedger => "dns_provider_ledger",
-            Self::MemberApiAddress => "member_api_address",
-            Self::OtlpOptions => "otlp_options",
-            Self::DnsProviderDelegation => "dns_provider_delegation",
-            Self::GuardedConfirmRelay => "guarded_confirm_relay",
-            Self::QlogAnswers => "qlog_answers",
-            Self::OwnFetchBypass => "own_fetch_bypass",
-            Self::GeoipDatabases => "geoip_databases",
-            Self::UiUpdates => "ui_updates",
-            Self::RegistryIds => "registry_ids",
-            Self::ClientOwners => "client_owners",
-            Self::DhcpReplication => "dhcp_replication",
-            Self::DhcpRelay => "dhcp_relay",
-            Self::DhcpBoot => "dhcp_boot",
-            Self::DhcpVendor => "dhcp_vendor",
-            Self::DhcpV6 => "dhcp_v6",
-            Self::Cloud => "cloud",
-            Self::Companions => "companions",
-            Self::CustomRoles => "custom_roles",
-            Self::MatchKinds => "match_kinds",
-            Self::DnsProviderRelease => "dns_provider_release",
-            Self::QlogForward => "qlog_forward",
-            Self::GeoipProviders => "geoip_providers",
-            Self::SiemSinks => "siem_sinks",
-            Self::NetworkDnsChecks => "network_dns_checks",
-            Self::PerNodeAssertionKeys => "per_node_assertion_keys",
-            Self::SnmpHealthTables => "snmp_health_tables",
-            Self::DeviceQuiet => "device_quiet",
-            Self::NetworkAlertRules => "network_alert_rules",
-            Self::DeviceKeys => "device_keys",
-            Self::DeviceLinks => "device_links",
-            Self::DynamicDns => "dynamic_dns",
-            Self::LocalRoot => "local_root",
-            Self::CloudHomeAddresses => "cloud_home_addresses",
-            Self::EdnsOptions => "edns_options",
-            Self::SharedCookieSecret => "shared_cookie_secret",
-            Self::CmdbCompanion => "cmdb_companion",
-            Self::CloudSync => "cloud_sync",
-        }
-    }
-
-    /// How the refusal names it ("which does not know ...").
-    pub const fn what(self) -> &'static str {
-        match self {
-            Self::Locations => "locations",
-            Self::DnsProviders => "DNS providers",
-            Self::PemSecrets => "secrets of the `pem` kind",
-            Self::Access => "the allowed networks",
-            Self::Dnstap => "the dnstap settings",
-            Self::RpzLists => "lists in the RPZ format",
-            Self::Rfc5011 => "the trust anchor read",
-            Self::OtlpCompression => "gzip compression of the OpenTelemetry export",
-            Self::DnsProviderLedger => "the DNS-provider ownership ledger",
-            Self::MemberApiAddress => "the web UI and API address read",
-            Self::OtlpOptions => {
-                "the protobuf and gRPC encodings, resource attributes and private CA of the OpenTelemetry export"
-            }
-            Self::DnsProviderDelegation => "delegated DNS providers",
-            Self::GuardedConfirmRelay => "the confirm relayed by the primary",
-            Self::QlogAnswers => "answer addresses in the query log (segment version 2)",
-            Self::OwnFetchBypass => "the switch for the node's own downloads past its block lists",
-            Self::GeoipDatabases => "the city and network-owner GeoIP databases",
-            Self::UiUpdates => "updates from the web UI",
-            Self::RegistryIds => "the device IDs of configured devices",
-            Self::ClientOwners => "the owners of configured devices",
-            Self::DhcpReplication => "DHCP lease replication",
-            Self::DhcpRelay => "relayed DHCP pools",
-            Self::DhcpBoot => "DHCP boot options",
-            Self::DhcpVendor => "DHCP vendor options",
-            Self::DhcpV6 => "DHCPv6",
-            Self::Cloud => "WrenDNS Cloud",
-            Self::Companions => "companion pages",
-            Self::CustomRoles => "custom roles",
-            Self::MatchKinds => {
-                "exact and regular-expression matches in quick rules and log exclusions"
-            }
-            Self::DnsProviderRelease => "releasing DNS-provider records from the ownership ledger",
-            Self::QlogForward => "forward query-log cursor and stable row IDs (order=asc, after)",
-            Self::GeoipProviders => "MaxMind, custom URL and file GeoIP providers",
-            Self::SiemSinks => "SIEM formats (cef, leef, ecs) and event selection on event sinks",
-            Self::NetworkDnsChecks => {
-                "network DNS checks and the dns_down/dns_slow/dns_local alert conditions"
-            }
-            Self::PerNodeAssertionKeys => "per-node guarded assertion keys",
-            Self::SnmpHealthTables => {
-                "opt-in SNMP health tables (if_counters, etherlike, host_resources, entity_sensor)"
-            }
-            Self::DeviceQuiet => "the device_quiet alert condition and quiet_after_hours setting",
-            Self::NetworkAlertRules => {
-                "the network, health, inventory and DHCP pool alert conditions"
-            }
-            Self::DeviceKeys => "the DoH keys and DoT labels of roaming devices",
-            Self::DeviceLinks => "device links",
-            Self::DynamicDns => "dynamic DNS",
-            Self::LocalRoot => "the local copy of the root zone",
-            Self::CloudHomeAddresses => "the home address of the DNS site",
-            Self::EdnsOptions => "DNS cookies, padding and keepalive",
-            Self::SharedCookieSecret => "the cluster's shared DNS cookie secret",
-            Self::CmdbCompanion => "the cmdb_companion alert rule condition",
-            Self::CloudSync => "the policy sync of WrenDNS Cloud",
-        }
-    }
+    CloudSync: "cloud_sync", "the policy sync of WrenDNS Cloud";
 }
 
 /// The gated features this build knows, as it announces them in its Hello. A build from before
 /// this field announces none, so a development build of the same version number (`1.1.0-edge.N`,
 /// `-pr.N`, `-dev`), which refuses the feature, is refused here too.
 pub fn own_features() -> Vec<String> {
-    ANNOUNCED.iter().map(|f| f.name().to_owned()).collect()
+    Feature::ALL.iter().map(|f| f.name().to_owned()).collect()
 }
-
-/// The features this build handles end to end. `DnsProviders` joined the list in the commit that
-/// brought its table (T36.10b): a build cut before then does not know it, and announcing it would
-/// let the gate pass a section such a member refuses. `Locations` joined with T36.10a.
-const ANNOUNCED: [Feature; 46] = [
-    Feature::Locations,
-    Feature::DnsProviders,
-    Feature::PemSecrets,
-    Feature::Access,
-    Feature::Dnstap,
-    Feature::RpzLists,
-    Feature::Rfc5011,
-    Feature::OtlpCompression,
-    Feature::DnsProviderLedger,
-    Feature::MemberApiAddress,
-    Feature::OtlpOptions,
-    Feature::DnsProviderDelegation,
-    Feature::GuardedConfirmRelay,
-    Feature::QlogAnswers,
-    Feature::OwnFetchBypass,
-    Feature::GeoipDatabases,
-    Feature::UiUpdates,
-    Feature::RegistryIds,
-    Feature::ClientOwners,
-    Feature::DhcpReplication,
-    Feature::DhcpRelay,
-    Feature::DhcpBoot,
-    Feature::DhcpVendor,
-    Feature::DhcpV6,
-    Feature::Cloud,
-    Feature::Companions,
-    Feature::CustomRoles,
-    Feature::MatchKinds,
-    Feature::DnsProviderRelease,
-    Feature::QlogForward,
-    Feature::GeoipProviders,
-    Feature::SiemSinks,
-    Feature::NetworkDnsChecks,
-    Feature::PerNodeAssertionKeys,
-    Feature::SnmpHealthTables,
-    Feature::DeviceQuiet,
-    Feature::NetworkAlertRules,
-    Feature::DeviceKeys,
-    Feature::DeviceLinks,
-    Feature::DynamicDns,
-    Feature::LocalRoot,
-    Feature::CloudHomeAddresses,
-    Feature::EdnsOptions,
-    Feature::SharedCookieSecret,
-    Feature::CmdbCompanion,
-    Feature::CloudSync,
-];
 
 /// Whether a peer that announced `features` knows `f`. An empty list (a peer older than the
 /// field, or one that has not reported yet) knows none.
@@ -563,6 +383,7 @@ mod tests {
                 "dhcp_boot".to_owned(),
                 "dhcp_vendor".to_owned(),
                 "dhcp_v6".to_owned(),
+                "dhcp_v6_answers".to_owned(),
                 "cloud".to_owned(),
                 "companions".to_owned(),
                 "custom_roles".to_owned(),
@@ -591,6 +412,25 @@ mod tests {
         assert!(knows(&own, Feature::DnsProviders));
         assert!(knows(&own, Feature::CmdbCompanion));
         assert!(Feature::ALL.iter().all(|f| knows(&own, *f)));
+    }
+
+    // REQ: DSC-908, CLU-010 - every feature is in `ALL` once, in the order of the enum, and no two
+    // share a name: a peer that announced one would seem to know the other.
+    #[test]
+    fn dsc_908_every_feature_is_listed_once_under_a_name_of_its_own() {
+        let names: std::collections::BTreeSet<&str> =
+            Feature::ALL.iter().map(|f| f.name()).collect();
+        assert_eq!(names.len(), Feature::ALL.len());
+        for (i, f) in Feature::ALL.iter().enumerate() {
+            assert_eq!(*f as usize, i, "{f:?}");
+            assert!(
+                f.name()
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "{f:?}"
+            );
+            assert!(!f.what().is_empty(), "{f:?}");
+        }
     }
 
     // REQ: DSC-926, CLU-010 (T31.15, ADR-1118 note (d)) — a member without `cmdb_companion` blocks

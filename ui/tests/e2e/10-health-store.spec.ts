@@ -4,6 +4,7 @@
 // `cmdb:observe` scope (403 for session, 503 with feed off, 200 with feed on); Clients and Network
 // inventory show the health figures and their `?` help topic.
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
+import { reopen } from './reopen';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -205,8 +206,7 @@ test('t45_1 device and port health figures show with no companion and feed off',
   await page.route('**/api/v1/discovery/health', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mocked) }),
   );
-  await page.goto('/#/');
-  await page.goto('/#/network-inventory');
+  await reopen(page, '/#/network-inventory');
   const devTable = page.getByTestId('health-devices');
   await expect(devTable).toContainText('snmp:sw-core|device');
   await expect(devTable).toContainText('22.5%');

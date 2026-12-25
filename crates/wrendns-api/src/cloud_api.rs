@@ -443,6 +443,60 @@ pub struct CloudActionRequest {
     pub reason: Option<String>,
 }
 
+/// REQ: CLD-903 (T36.7, ADR-1186) — a device that used the names of the DNS site, as one node knows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudHostedDevice {
+    /// The device in the registry (`dev_...`, or `name:<name>` with no ID), or `mac:` or `ip:` and an
+    /// address for one that is not there.
+    pub key: String,
+    /// Its configured name, else the one its router or DHCP lease knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its address when it was last seen at home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// When it last connected at home, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_at_home: Option<u64>,
+    /// When it last connected through WrenDNS Cloud, Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_away: Option<u64>,
+}
+
+/// What one node, or all of them together, know of those devices.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostedUse {
+    /// `false`: the privacy level keeps no device apart, so nobody knows.
+    pub known: bool,
+    /// Since when they are noted, Unix seconds.
+    pub since: u64,
+    pub devices: Vec<CloudHostedDevice>,
+}
+
+/// The devices to move before (or after) an unlink (`GET /api/v1/cloud/hosted-devices`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudHostedDevices {
+    /// The DNS site they use, `<slug>-dns.<suffix>`; absent when this node has no certificate for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// When this node's certificate for it ends, Unix seconds. After an unlink the names work at home
+    /// until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub works_until: Option<u64>,
+    /// `false` at privacy level 1 and above: devices are not kept apart, so an empty list says nothing.
+    pub known: bool,
+    /// The list goes back to this time, at most 30 days, Unix seconds.
+    pub since: u64,
+    /// Newest first. One that connected without a break since before `since` can be missing.
+    pub devices: Vec<CloudHostedDevice>,
+    /// Members that did not answer, so that their devices can be missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_nodes: Vec<String>,
+}
+
 /// Response body for `POST /api/v1/cloud/unlink`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -571,6 +625,12 @@ pub trait CloudBackend: Send + Sync + 'static {
     /// Current WrenDNS Cloud status (`GET /api/v1/cloud/status` and MCP `cloud_status`).
     fn cloud_status(&self) -> BoxFuture<Result<CloudStatus, Problem>> {
         Box::pin(std::future::ready(Ok(CloudStatus::unlinked())))
+    }
+
+    /// REQ: CLD-903 — this node's DNS site and the end of its certificate, if it has one; also after an
+    /// unlink.
+    fn cloud_dns_site(&self) -> Option<(String, u64)> {
+        None
     }
 
     /// Whether node-local `allow_remote_guarded` opt-in permits guarded cloud routes over relay.
@@ -704,6 +764,7 @@ pub trait CloudBackend: Send + Sync + 'static {
 pub(crate) fn read_routes(backend: Arc<dyn Backend>) -> Router {
     Router::new()
         .route("/api/v1/cloud/status", get(cloud_status))
+        .route("/api/v1/cloud/hosted-devices", get(cloud_hosted_devices))
         .with_state(backend)
 }
 
@@ -818,6 +879,43 @@ pub async fn cloud_status(
         Some(cloud) => cloud.cloud_status().await.map(Json),
         None => Ok(Json(CloudStatus::unlinked())),
     }
+}
+
+/// List the devices that used this home's WrenDNS Cloud DNS names in the last 30 days.
+///
+/// For moving them to another DNS setting before the cluster is unlinked. Each device is listed once
+/// for the whole cluster, with when it last connected at home and through WrenDNS Cloud. Also answers
+/// after an unlink, while the names go on working at home until the certificate ends. At privacy
+/// level 1 and above `known` is `false` and the list is empty. Readable by viewers and by agents with
+/// the `cloud:read` scope (MCP `cloud_status`).
+#[utoipa::path(
+    get,
+    path = "/api/v1/cloud/hosted-devices",
+    tag = "cloud",
+    responses(
+        (status = 200, body = CloudHostedDevices, description = "The devices, newest first."),
+        (status = 401, body = Problem, description = "Authentication required."),
+        (status = 403, body = Problem, description = "Agent token lacks the `cloud:read` scope."),
+    )
+)]
+pub async fn cloud_hosted_devices(
+    State(backend): State<Arc<dyn Backend>>,
+) -> Result<Json<CloudHostedDevices>, Problem> {
+    let b = crate::request_backend(&backend);
+    tokio::task::spawn_blocking(move || {
+        let used = b.hosted_use();
+        let site = b.cloud_backend().and_then(CloudBackend::cloud_dns_site);
+        Json(CloudHostedDevices {
+            site: site.as_ref().map(|s| s.0.clone()),
+            works_until: site.map(|s| s.1),
+            known: used.known,
+            since: used.since,
+            devices: used.devices,
+            missing_nodes: b.missing_nodes(),
+        })
+    })
+    .await
+    .map_err(|e| Problem::internal(format!("the list of devices failed: {e}")))
 }
 
 /// Start an RFC 8628 device-code link attempt with WrenDNS Cloud.

@@ -28,6 +28,10 @@ jobs:
         env:
           WRENDNS_BIN: target/bench-fast/wrendns
         run: bash deploy/dhcp/e2e.sh
+      - name: "DHCPv6: listen-only, foreign server, Check now and a real client's DNS settings (T52.5 AC1, AC4, AC5)"
+        env:
+          WRENDNS_BIN: target/bench-fast/wrendns
+        run: bash deploy/dhcp/e2e6.sh
       - name: "Cluster DHCP kill tests (manual 3-voter + auto witness + old/deleted store Wl, T51.7 AC4)"
         env:
           WRENDNS_BIN: target/bench-fast/wrendns
@@ -44,5 +48,6 @@ jobs:
         run: |
           sh .github/scripts/apt-install.sh dnsperf
           python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25
+          python3 bench/dhcp_flood.py --v6 --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --flood-cpus 3 --dns-threads 1 --flood-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25
           python3 bench/dhcp_flood.py --check-10k-names --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --dns-cpus 2 --dns-threads 1 --rounds 3 --duration 5 --rate 10000 --max-regression 25
           python3 bench/dhcp_flood.py --cluster-flood --bin target/bench-fast/wrendns --workers 2 --server-cpus 0-1 --flood-cpus 3 --flood-threads 1 --duration 16

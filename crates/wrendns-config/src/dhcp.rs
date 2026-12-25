@@ -12,7 +12,7 @@
 //! Validation lives here so the file loader, the API and a replica's merge refuse the same tables
 //! with the same words.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -74,17 +74,103 @@ pub struct DhcpConfig {
     pub v6: DhcpV6Config,
 }
 
-/// REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. In this version a node only
-/// listens: it records other DHCPv6 servers and answers nothing. It gives no addresses.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+/// The refresh time a device gets when none is set: one day.
+pub const V6_REFRESH_DEFAULT_SECS: u32 = 86_400;
+/// The shortest refresh time (RFC 8415 section 21.23).
+pub const V6_REFRESH_MIN_SECS: u32 = 600;
+/// The longest refresh time: one week.
+pub const V6_REFRESH_MAX_SECS: u32 = 604_800;
+
+/// REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. A node listens and records
+/// other DHCPv6 servers; it answers with DNS settings only after the guarded switch-on
+/// (`[node] dhcp_v6_serve`). It never gives an address or a prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct DhcpV6Config {
     /// Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of
     /// `[dhcp] enabled`.
     pub enabled: bool,
+    /// REQ: OPS-908 (T52.5) — the DNS servers that devices get, at most 4 IPv6 addresses. Empty: the
+    /// answering node's own stable addresses on the device's network.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dns: Vec<Ipv6Addr>,
+    /// The search domains that devices get, at most 8.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub search: Vec<SafeString>,
+    /// After how many seconds a device asks again: 600 to 604800 (7 days). Default one day.
+    #[serde(skip_serializing_if = "is_default_refresh")]
+    pub refresh_secs: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_default_refresh(v: &u32) -> bool {
+    *v == V6_REFRESH_DEFAULT_SECS
+}
+
+impl Default for DhcpV6Config {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dns: Vec::new(),
+            search: Vec::new(),
+            refresh_secs: V6_REFRESH_DEFAULT_SECS,
+        }
+    }
 }
 
 impl DhcpV6Config {
+    /// True when a setting of the answers is set, which a member that only listens cannot read.
+    pub fn has_answer_settings(&self) -> bool {
+        *self
+            != Self {
+                enabled: self.enabled,
+                ..Self::default()
+            }
+    }
+
+    /// Every problem in the table, as `(path, message)`.
+    fn problems(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if self.dns.len() > 4 {
+            out.push(("dhcp.v6.dns".into(), "at most 4 DNS servers".into()));
+        }
+        for (i, a) in self.dns.iter().enumerate() {
+            let link_local = a.segments()[0] & 0xffc0 == 0xfe80;
+            if a.is_unspecified()
+                || a.is_loopback()
+                || a.is_multicast()
+                || link_local
+                || a.to_ipv4_mapped().is_some()
+            {
+                out.push((
+                    format!("dhcp.v6.dns[{i}]"),
+                    format!("{a} is not an address that a device can reach: use a unique-local or global IPv6 address"),
+                ));
+            }
+        }
+        if self.search.len() > 8 {
+            out.push(("dhcp.v6.search".into(), "at most 8 search domains".into()));
+        }
+        // The list goes in one packet with the rest of the answer.
+        if self.search.iter().map(|d| d.len() + 2).sum::<usize>() > 1000 {
+            out.push((
+                "dhcp.v6.search".into(),
+                "at most 1000 characters in all".into(),
+            ));
+        }
+        for (i, d) in self.search.iter().enumerate() {
+            if !domain_ok(d.trim()) {
+                out.push((format!("dhcp.v6.search[{i}]"), "not a domain name".into()));
+            }
+        }
+        if !(V6_REFRESH_MIN_SECS..=V6_REFRESH_MAX_SECS).contains(&self.refresh_secs) {
+            out.push((
+                "dhcp.v6.refresh_secs".into(),
+                format!("{V6_REFRESH_MIN_SECS} to {V6_REFRESH_MAX_SECS} seconds"),
+            ));
+        }
+        out
+    }
     /// True when nothing is set.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
@@ -930,6 +1016,9 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
                 );
             }
         }
+    }
+    for (p, m) in dhcp.v6.problems() {
+        err(p, m);
     }
     // Reservations.
     let mut macs: std::collections::HashSet<String> = std::collections::HashSet::new();

@@ -33,6 +33,7 @@ const GUARDED_IDS: &[&str] = &[
     "cluster-git",
     "restart-now",
     "dhcp-serve",
+    "dhcp-v6-serve",
     "dhcp-store-restored",
     "dhcp-wait-end",
     "dhcp-member-remove-statement",

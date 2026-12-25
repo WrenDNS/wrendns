@@ -107,6 +107,8 @@ pub struct Config {
     pub dev_token: Option<String>,
     /// The development-only sign-in for Operator role testing (debug + `dev-signin` builds only).
     pub dev_operator_token: Option<String>,
+    /// Override MACD learning period in seconds (debug + `dev-signin` builds only).
+    pub dev_learning_secs: Option<i64>,
     /// REQ: DSC-920 (T31.11b review, item 1) - start pulling without the first start's import of
     /// the node's CMDB (`--skip-node-import`, `WRENDNS_CMDB_SKIP_NODE_IMPORT=1`); the choice is
     /// recorded, as `wrendns-cmdb skip-node-import` records it.
@@ -133,6 +135,7 @@ impl std::fmt::Debug for Config {
                 "dev_operator_token",
                 &self.dev_operator_token.as_ref().map(|_| "set"),
             )
+            .field("dev_learning_secs", &self.dev_learning_secs)
             .field("skip_node_import", &self.skip_node_import)
             .field("tls_cert", &self.tls_cert)
             .field("transport", &self.transport)
@@ -191,7 +194,15 @@ impl Config {
         let dev_token = flag("--dev-token", "WRENDNS_CMDB_DEV_TOKEN").filter(|t| !t.is_empty());
         let dev_operator_token = flag("--dev-operator-token", "WRENDNS_CMDB_DEV_OPERATOR_TOKEN")
             .filter(|t| !t.is_empty());
-        if (dev_token.is_some() || dev_operator_token.is_some())
+        let dev_learning_secs = flag("--dev-learning-secs", "WRENDNS_CMDB_DEV_LEARNING_SECS")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| {
+                v.trim()
+                    .parse::<i64>()
+                    .map_err(|e| format!("--dev-learning-secs `{v}`: {e}"))
+            })
+            .transpose()?;
+        if (dev_token.is_some() || dev_operator_token.is_some() || dev_learning_secs.is_some())
             && !dev_signin_allowed(release_build)
         {
             return Err(
@@ -208,6 +219,11 @@ impl Config {
             && t.len() < 16
         {
             return Err("the development operator token is at least 16 characters".into());
+        }
+        if let Some(s) = dev_learning_secs
+            && !(0..=86_400).contains(&s)
+        {
+            return Err("--dev-learning-secs must be between 0 and 86400".into());
         }
         let skip_node_import = switch(
             args,
@@ -232,6 +248,7 @@ impl Config {
             max_disk_mib,
             dev_token,
             dev_operator_token,
+            dev_learning_secs,
             skip_node_import,
             tls_cert: https.cert,
             tls_key: https.key,

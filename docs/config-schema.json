@@ -377,6 +377,7 @@
       "default": {
         "data_dir": "/var/lib/wrendns",
         "dhcp_serve": false,
+        "dhcp_v6_serve": false,
         "drain_delay_secs": 0,
         "maintenance_default_secs": 3600,
         "name": "",
@@ -2724,13 +2725,35 @@
       ]
     },
     "DhcpV6Config": {
-      "description": "REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. In this version a node only\nlistens: it records other DHCPv6 servers and answers nothing. It gives no addresses.",
+      "description": "REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. A node listens and records\nother DHCPv6 servers; it answers with DNS settings only after the guarded switch-on\n(`[node] dhcp_v6_serve`). It never gives an address or a prefix.",
       "type": "object",
       "properties": {
+        "dns": {
+          "description": "REQ: OPS-908 (T52.5) — the DNS servers that devices get, at most 4 IPv6 addresses. Empty: the\nanswering node's own stable addresses on the device's network.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv6"
+          }
+        },
         "enabled": {
           "description": "Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of\n`[dhcp] enabled`.",
           "type": "boolean",
           "default": false
+        },
+        "refresh_secs": {
+          "description": "After how many seconds a device asks again: 600 to 604800 (7 days). Default one day.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "search": {
+          "description": "The search domains that devices get, at most 8.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
         }
       },
       "additionalProperties": false
@@ -4827,6 +4850,11 @@
         },
         "dhcp_serve": {
           "description": "REQ: OPS-905, API-901 (T51.3, ADR-1132; owner Q2 Option A) - this node's own intent to\nserve DHCP. Node-local, never shared. May be set in the config file or via the guarded\n`dhcp-serve` entry; the node still starts listen-only at every start and serves only after\nits switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi\noverlap), raising `DHCPServingHeldBack` until clear.",
+          "type": "boolean",
+          "default": false
+        },
+        "dhcp_v6_serve": {
+          "description": "REQ: OPS-908, API-902 (T52.5, ADR-1210) - this node's own intent to answer DHCPv6 (DNS\nsettings only, no addresses). Node-local, never shared, and separate from `dhcp_serve`. Set in\nthe config file or via the guarded `dhcp-v6-serve` entry; the node still starts listen-only at\nevery start and answers only after its own checks pass.",
           "type": "boolean",
           "default": false
         },

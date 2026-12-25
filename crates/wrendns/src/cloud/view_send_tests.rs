@@ -4,6 +4,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)] // test assertions
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,7 +80,7 @@ fn publish(p: &NodeHarness, seq: u64) {
     };
     let key = p.cluster.identity.reload_with_key().1.unwrap();
     let signed = Signed::sign(&m, &key).unwrap();
-    assert!(p.cluster.publish_as(epoch, signed, Default::default()));
+    assert!(p.cluster.publish_as(epoch, signed, HashMap::default()));
 }
 
 fn look(p: &NodeHarness) {
@@ -160,7 +161,7 @@ impl Home {
         }
     }
 
-    async fn end(self) {
+    fn end(self) {
         self.stop.send(true).ok();
         self.p.stop.send(true).ok();
     }
@@ -268,7 +269,7 @@ async fn cld_922_nothing_leaves_while_sync_is_off_and_no_word_of_home_ever() {
     for word in [&b"Annas phone"[..], b"192.0.2.1", doh.value.as_bytes()] {
         assert!(!contains(&wire, word), "{}", String::from_utf8_lossy(word));
     }
-    h.end().await;
+    h.end();
 }
 
 // AC 6 and 11: a view, "held", the statement with the view's hash, again until `view_accepted`; the
@@ -299,7 +300,7 @@ async fn cld_922_the_statement_names_the_view_and_goes_until_it_is_accepted() {
     h.until("in_use").await;
     h.clock.advance(view_sync::AGAIN_SECS);
     assert!(quiet(&mut ctrl, h.now).await, "accepted: silence");
-    h.end().await;
+    h.end();
 }
 
 // AC 6: a member without the version holds the statement back; its version lets it go.
@@ -323,7 +324,7 @@ async fn cld_922_a_member_that_is_behind_holds_the_statement_back() {
     m.cluster.set_local(|l| l.applied_seq = 4);
     accepted(&mut ctrl, h.now).await;
     m.stop.send(true).ok();
-    h.end().await;
+    h.end();
 }
 
 // ADR-1191: a configuration that has no version of its own yet makes no view, so one version never
@@ -347,7 +348,7 @@ async fn cld_922_a_change_waits_for_its_version() {
     publish(&h.p, 3);
     let n = h.view(&mut conn, &mut ctrl).await;
     assert!(n.view.seq == 3 && n.sha != g.sha && n.order() > g.order());
-    h.end().await;
+    h.end();
 }
 
 // AC 7 and 13: a new tunnel whose cloud holds nothing gets the same bytes again; one that says that
@@ -400,8 +401,8 @@ async fn cld_922_a_cloud_that_lost_the_view_gets_the_same_one_and_a_stale_one_st
     assert!(new.view.generation > g.view.generation && new.view.seq == g.view.seq);
     say(&mut ctrl, &new, view_sync::ACCEPTED, "").await;
     h.until("in_use").await;
-    assert!(codes(&h).is_empty());
-    h.end().await;
+    assert_eq!(codes(&h), [""; 0]);
+    h.end();
 }
 
 async fn send_again(
@@ -473,7 +474,7 @@ async fn cld_922_a_refused_view_is_shown_with_its_reason_and_goes_again_when_ask
     assert!(quiet(&mut ctrl, h.now).await);
     send_again(&h, false, None).await.unwrap();
     assert_eq!(h.view(&mut conn, &mut ctrl).await.sha, g.sha);
-    h.end().await;
+    h.end();
 }
 
 // AC 12: the node's clock is a year ahead, and the cloud refuses the generation; after the clock is
@@ -495,7 +496,7 @@ async fn cld_922_a_generation_from_a_wrong_clock_is_made_anew() {
     h.clock.set(h.now + 60);
     let n = h.view(&mut conn, &mut ctrl).await;
     assert_eq!(n.view.generation, h.now + 60);
-    h.end().await;
+    h.end();
 }
 
 // T36.8a AC 8: device keys that the cloud calls stale go again only after "Start again", also with the
@@ -538,7 +539,7 @@ async fn cld_923_after_a_restore_the_keys_go_again_only_when_an_admin_says_so() 
     assert!(second.generation > held && second.replace_all);
     assert_eq!(second.entries, first.entries);
     assert!(stored(&h.p).view.is_none(), "the sync is still off");
-    h.end().await;
+    h.end();
 }
 
 // AC 8: switched off, no view goes any more; the signed statement goes again on each tunnel until the
@@ -570,7 +571,7 @@ async fn cld_922_switching_off_is_told_until_the_cloud_answers() {
     .await;
     h.until("off").await;
     assert!(quiet(&mut ctrl, h.now).await);
-    h.end().await;
+    h.end();
 }
 
 // AC 10: a cloud that does not know the view keeps what it has and is not asked again; the next tunnel can
@@ -593,5 +594,5 @@ async fn cld_922_a_cloud_that_does_not_know_the_view_is_asked_again_on_a_new_tun
     assert_eq!(again.sha, g.sha);
     say(&mut ctrl, &again, view_sync::ACCEPTED, "").await;
     h.until("in_use").await;
-    h.end().await;
+    h.end();
 }
