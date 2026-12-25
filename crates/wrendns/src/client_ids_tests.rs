@@ -1202,6 +1202,16 @@ fn dsc_919_a_primary_that_fell_back_gives_no_new_id() {
         serde_json::to_vec(&m).unwrap(),
     )
     .unwrap();
+    // The CMDB's hints go by the ID too: one of the device, and one of a device that is gone.
+    let gone = "dev_0000000000000000000000000000000b";
+    for id in [KEPT, gone] {
+        st.put_managed("cmdb_hint", id, "{}", None, None, 1, "t")
+            .unwrap();
+    }
+    let hints = || -> Vec<String> {
+        let rows = st.managed("cmdb_hint").unwrap();
+        rows.into_iter().map(|m| m.name).collect()
+    };
     let builds_without_an_id = |why: &str| {
         let first = crate::replication::with_device_ids(&file, false);
         let first = crate::replication::ids_at_start(&file, first, true);
@@ -1211,6 +1221,7 @@ fn dsc_919_a_primary_that_fell_back_gives_no_new_id() {
             assert!(cfg.client.iter().all(|c| c.id.is_none()), "{why}");
         }
         assert!(st.managed(KIND).unwrap().is_empty(), "{why}");
+        assert_eq!(hints(), [KEPT, gone], "{why}");
     };
     builds_without_an_id("the version cannot be read");
     let store = BlobStore::open(dir.path()).unwrap();
@@ -1223,6 +1234,7 @@ fn dsc_919_a_primary_that_fell_back_gives_no_new_id() {
         cfg.client.iter().all(|c| c.id.is_some()),
         "the others get one now"
     );
+    assert_eq!(hints(), [KEPT]);
 }
 
 /// REQ: DSC-919 (ADR-1190) - stored IDs that cannot be read are not taken for none.
