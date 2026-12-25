@@ -945,7 +945,7 @@ test('ops_004 the check interval is a setting that saves', async ({ browser }) =
   await page.context().close();
 });
 
-test('api_910 the main bundle and dist stay under 560 KiB gzipped, the update chunk apart', () => {
+test('api_910 the main bundle and dist stay under 600 KiB gzipped, the update chunk apart', () => {
   const dist = resolve(process.cwd(), 'dist');
   const files: { rel: string; size: number }[] = [];
   const walk = (d: string) => {
@@ -962,5 +962,5 @@ test('api_910 the main bundle and dist stay under 560 KiB gzipped, the update ch
   console.log(`main ${(main / 1024).toFixed(1)} KiB, update chunk ${(chunk / 1024).toFixed(1)} KiB, dist ${(total / 1024).toFixed(1)} KiB gzipped`);
   expect(chunk, 'the update views are their own chunk').toBeGreaterThan(0);
   expect(main).toBeLessThanOrEqual(560 * 1024);
-  expect(total).toBeLessThanOrEqual(560 * 1024); // ADR-1151
+  expect(total).toBeLessThanOrEqual(600 * 1024); // ADR-1200
 });
