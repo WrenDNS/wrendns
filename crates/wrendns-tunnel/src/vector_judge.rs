@@ -15,6 +15,7 @@ use crate::cloud::{
     KeyStatement, ListBlobRequest, ListBlobResult, check_cloud_frame,
 };
 use crate::frame::Decoder;
+use crate::hosted::{CertChain, CertRequest};
 use crate::proto::{
     BlobDone, BlobOffer, Body, BrokerHello, CaRollover, CertIds, Close, Dir, Fault, Heartbeat,
     HeartbeatAck, Lease, LeaseSigned, NodeHello, TunnelFrame, check_blob_done, check_blob_offer,
@@ -334,6 +335,17 @@ fn cloud_body(frame: &str, f: &Value) -> Body {
                 })
                 .collect(),
         }),
+        "CertRequest" => Body::CertRequest(CertRequest {
+            request_id: h(f, "request_id"),
+            csr: h(f, "csr"),
+        }),
+        "CertChain" => Body::CertChain(CertChain {
+            request_id: h(f, "request_id"),
+            certificate_chain: hex_list(f, "certificate_chain"),
+            status: s(f, "status"),
+            retry_after_s: u32f(f, "retry_after_s"),
+            renew_at: u(f, "renew_at"),
+        }),
         "DeviceKeyRevoked" => Body::DeviceKeyRevoked(DeviceKeyRevoked {
             request_id: h(f, "request_id"),
             generation: u(f, "generation"),
@@ -445,6 +457,8 @@ pub(crate) fn payload_of(body: &Body, appended: &[u8]) -> Vec<u8> {
         Body::MoveSlugResult(m) => (24, m.encode_to_vec()),
         Body::NodeNames(m) => (25, m.encode_to_vec()),
         Body::NodeNamesResult(m) => (26, m.encode_to_vec()),
+        Body::CertRequest(m) => (32, m.encode_to_vec()),
+        Body::CertChain(m) => (33, m.encode_to_vec()),
         Body::DeviceKeyRegistered(m) => (36, m.encode_to_vec()),
         Body::DeviceKeyRevoked(m) => (37, m.encode_to_vec()),
         Body::DeviceKeyResult(m) => (38, m.encode_to_vec()),

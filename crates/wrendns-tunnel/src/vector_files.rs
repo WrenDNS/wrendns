@@ -20,6 +20,7 @@
 //! scalars of spec/14 §14.7. They are secrets of nothing.
 
 pub(crate) mod cloud;
+pub(crate) mod hosted;
 mod identity;
 
 use std::path::PathBuf;
@@ -2014,6 +2015,7 @@ pub(crate) fn all_files() -> Vec<(&'static str, Value)> {
     let mut files = base_files();
     files.extend(identity::files());
     files.extend(cloud::files());
+    files.extend(hosted::files());
     files
 }
 
