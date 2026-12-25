@@ -887,6 +887,24 @@ fn cluster_key_file() -> Value {
                 "accept",
             ),
             row(
+                "refused_not_primary",
+                "Refused because the register shows no majority: the node asks again soon.",
+                json!({"request_id": RID, "result": "key_refused", "reason": "not_primary"}),
+                "accept",
+            ),
+            row(
+                "refused_without_a_reason",
+                "Every other refusal has no reason.",
+                json!({"request_id": RID, "result": "key_refused"}),
+                "accept",
+            ),
+            row(
+                "reason_without_refusal",
+                "A reason comes only with key_refused.",
+                with(res.clone(), "reason", json!("not_primary")),
+                FAULT,
+            ),
+            row(
                 "hash_31_bytes",
                 "pinned_spki_sha256 is 32 bytes or empty.",
                 with(res.clone(), "pinned_spki_sha256", json!("11".repeat(31))),

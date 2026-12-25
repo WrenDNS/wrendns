@@ -53,12 +53,14 @@ fn everything(out: &SupportPackageOutput) -> String {
         .join("\n")
 }
 
+/// The client's address is one whose text no other private address contains: each package has a random
+/// key, and `192.168.1.20` can become `192.168.1.205`, in which a search still finds it.
 const TOML: &str = r#"
 [node]
 name = "home-pi"
 [[client]]
 name = "Living-TV"
-match = ["192.168.1.20"]
+match = ["10.23.45.167"]
 [[upstream]]
 name = "doh"
 url = "https://dns.acme-dns.net/dns-query/abc123secretprofile"
@@ -69,7 +71,7 @@ headers = { Authorization = "Bearer hunter2hunter2" }
 fn ops_011_a_strict_package_has_its_files_and_nothing_it_shouldnt() {
     let _s = serial();
     let b = backend(TOML);
-    support_log::global().push("2026-11-16T04:56:32.000Z  WARN upstream failed for 192.168.1.20 (Living-TV): Bearer hunter2hunter2".to_owned());
+    support_log::global().push("2026-11-16T04:56:32.000Z  WARN upstream failed for 10.23.45.167 (Living-TV): Bearer hunter2hunter2".to_owned());
     support_log::global().push(
         "2026-11-16T04:56:33.000Z  INFO chatter from home-pi that strict leaves out".to_owned(),
     );
@@ -106,7 +108,7 @@ fn ops_011_a_strict_package_has_its_files_and_nothing_it_shouldnt() {
     for gone in [
         "hunter2hunter2",
         "abc123secretprofile",
-        "192.168.1.20",
+        "10.23.45.167",
         "Living-TV",
         "home-pi",
         "acme-dns",
@@ -152,11 +154,11 @@ fn ops_011_standard_adds_info_lines_the_top_lists_and_the_query_sample() {
 fn ops_011_none_keeps_real_values_but_never_secrets() {
     let _s = serial();
     let b = backend(TOML);
-    support_log::global().push("2026-11-16T04:56:34.000Z  WARN none keeps Living-TV at 192.168.1.20 and drops hunter2hunter2".to_owned());
+    support_log::global().push("2026-11-16T04:56:34.000Z  WARN none keeps Living-TV at 10.23.45.167 and drops hunter2hunter2".to_owned());
     let out = build(&b, &req("none", 0, false), false).unwrap();
     let all = everything(&out);
     assert!(
-        all.contains("Living-TV") && all.contains("192.168.1.20"),
+        all.contains("Living-TV") && all.contains("10.23.45.167"),
         "{all}"
     );
     assert!(!all.contains("hunter2hunter2"), "{all}");
@@ -186,7 +188,7 @@ fn ops_011_the_map_is_held_for_one_download_of_that_package() {
     assert_eq!(take_map("not-the-id"), None, "a wrong ID takes nothing");
     let map = take_map(&id).expect("the right ID gets it");
     assert!(
-        map.contains("\tLiving-TV\n") && map.contains("\t192.168.1.20\n"),
+        map.contains("\tLiving-TV\n") && map.contains("\t10.23.45.167\n"),
         "{map}"
     );
     assert_eq!(take_map(&id), None, "once");
@@ -306,7 +308,7 @@ fn ops_012_the_newest_watchdog_dump_is_in_the_package_and_its_log_waits_for_stan
             utime: 1,
             stime: 1,
         }],
-        log: vec!["2026-11-16T13:36:00.000Z  INFO client 192.168.1.20 asked".to_owned()],
+        log: vec!["2026-11-16T13:36:00.000Z  INFO client 10.23.45.167 asked".to_owned()],
         ..crate::watchdog::Report::default()
     };
     crate::watchdog::write_dump(&wd, 1_800_000_600, &crate::watchdog::render_report(&report))
@@ -324,7 +326,7 @@ fn ops_012_the_newest_watchdog_dump_is_in_the_package_and_its_log_waits_for_stan
     assert!(text.contains("wrendns-rt"), "{text}");
     assert!(!text.contains("old dump"), "only the newest: {text}");
     assert!(
-        !text.contains("192.168.1.20") && !text.contains("asked"),
+        !text.contains("10.23.45.167") && !text.contains("asked"),
         "no log at strict: {text}"
     );
     assert!(text.contains("left out at the strict level"), "{text}");
@@ -341,7 +343,7 @@ fn ops_012_the_newest_watchdog_dump_is_in_the_package_and_its_log_waits_for_stan
         "standard keeps the log lines: {text}"
     );
     assert!(
-        !text.contains("192.168.1.20"),
+        !text.contains("10.23.45.167"),
         "redacted like the log: {text}"
     );
 

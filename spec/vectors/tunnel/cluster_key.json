@@ -418,6 +418,54 @@
     },
     {
       "adr": "ADR-1175",
+      "description": "Refused because the register shows no majority: the node asks again soon.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "reason": "not_primary",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "key_refused"
+      },
+      "frame": "ClusterKeyResult",
+      "framed_hex": "0000002fca042c0a100f0e0d0c0b0a09080706050403020100120b6b65795f72656675736564220b6e6f745f7072696d617279",
+      "id": "cluster_key/cluster_key_result_refused_not_primary",
+      "payload_hex": "ca042c0a100f0e0d0c0b0a09080706050403020100120b6b65795f72656675736564220b6e6f745f7072696d617279",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1175",
+      "description": "Every other refusal has no reason.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "key_refused"
+      },
+      "frame": "ClusterKeyResult",
+      "framed_hex": "00000022ca041f0a100f0e0d0c0b0a09080706050403020100120b6b65795f72656675736564",
+      "id": "cluster_key/cluster_key_result_refused_without_a_reason",
+      "payload_hex": "ca041f0a100f0e0d0c0b0a09080706050403020100120b6b65795f72656675736564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1175",
+      "description": "A reason comes only with key_refused.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "pinned_spki_sha256": "a554e4a7210ab8b50fdf9480a1abe5d638d73e981f113054a079676047a04a4f",
+        "reason": "not_primary",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "key_pinned"
+      },
+      "frame": "ClusterKeyResult",
+      "framed_hex": "00000050ca044d0a100f0e0d0c0b0a09080706050403020100120a6b65795f70696e6e65641a20a554e4a7210ab8b50fdf9480a1abe5d638d73e981f113054a079676047a04a4f220b6e6f745f7072696d617279",
+      "id": "cluster_key/cluster_key_result_reason_without_refusal",
+      "payload_hex": "ca044d0a100f0e0d0c0b0a09080706050403020100120a6b65795f70696e6e65641a20a554e4a7210ab8b50fdf9480a1abe5d638d73e981f113054a079676047a04a4f220b6e6f745f7072696d617279",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1175",
       "description": "pinned_spki_sha256 is 32 bytes or empty.",
       "direction": "down",
       "expect": "close:protocol_error",

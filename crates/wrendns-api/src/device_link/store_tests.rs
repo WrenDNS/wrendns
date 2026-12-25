@@ -32,6 +32,7 @@ fn row(t: TokenHash) -> Link {
         install_conflict: false,
         ended: None,
         changed: Stamp::default(),
+        line: 0,
     }
 }
 
@@ -175,12 +176,11 @@ fn clu_901_a_member_takes_only_later_rows() {
     .unwrap();
     let rows = &m.held().unwrap().rows;
     assert_eq!(rows.stamp, Stamp(2, 3));
-    // The first is from a node on its own (epoch 0) to the first primary.
-    let gaps: Vec<_> = rows.gaps.iter().map(|g| (g.after, g.from)).collect();
-    assert_eq!(
-        gaps,
-        [(Stamp(0, 0), Stamp(1, 1)), (Stamp(1, 2), Stamp(2, 3))]
-    );
+    // The primary's line, and this node's own, from the version it had.
+    let after: Vec<_> = rows.lines.iter().map(|l| l.after).collect();
+    assert_eq!(after, [Stamp(0, 0), Stamp(1, 2)]);
+    assert!(rows.has_seen(Stamp(1, 2), rows.lines[0].id));
+    assert!(!rows.has_seen(Stamp(1, 3), rows.lines[0].id));
     let late = m.change(&b, 1, |r| {
         r.links.clear();
         Ok(())
@@ -201,4 +201,54 @@ fn clu_901_the_rows_debug_shows_no_hash() {
         !shown.contains(&hash) && !shown.contains(&secret[20..]),
         "{shown}"
     );
+}
+
+// REQ: CLU-901 (ADR-1220 points 2 and 8) - a primary restored in the same epoch that writes before it has
+// heard any member: its write takes the stamp of the revoke that its backup lacks. The revoke is
+// still a lost write, and not a write that the primary has seen.
+#[test]
+fn clu_901_a_write_before_the_members_are_heard_hides_no_revoke() {
+    let (a, b) = (state(), state());
+    let before = LinkStore::load(&a);
+    add(&before, &a, "l1", row(token().1));
+    let backup = before.held().unwrap().text().to_owned();
+    before
+        .change(&a, 1, |r| {
+            r.links.get_mut("l1").unwrap().end(9, EndReason::Revoked);
+            Ok(())
+        })
+        .unwrap();
+    for i in 2..6 {
+        add(&before, &a, &format!("l{i}"), row(token().1));
+    }
+    let member = LinkStore::load(&b);
+    let latest = before.held().unwrap();
+    member
+        .take(&b, latest.text().to_owned(), |_, _| Ok(()))
+        .unwrap();
+
+    a.meta_set(KEY, Some(&backup)).unwrap();
+    let restored = LinkStore::load(&a);
+    add(&restored, &a, "new", row(token().1));
+    let seen = latest.version.stamp;
+    restored
+        .change(&a, 1, |r| {
+            r.raise_above(seen);
+            Ok(())
+        })
+        .unwrap();
+    let mut lost = Vec::new();
+    let text = restored.held().unwrap().text().to_owned();
+    member
+        .take(&b, text, |old, new| {
+            lost = new.lost_to(old);
+            Ok(())
+        })
+        .unwrap();
+    let ended: Vec<_> = lost
+        .iter()
+        .filter(|l| l.kind == super::super::rows::LostKind::Ended)
+        .map(|l| l.link.as_str())
+        .collect();
+    assert_eq!(ended, ["l1"], "the revoke was dropped without a word");
 }

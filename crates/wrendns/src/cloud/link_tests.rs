@@ -1229,6 +1229,8 @@ mod portal_exchange_tests {
             status_text.contains("not the production cloud"),
             "{status_text}"
         );
+        let site = "DNS site:    example-dns.wrendns.net (no certificate yet)";
+        assert!(status_text.contains(site), "{status_text}");
 
         let mut unlink_out = Vec::new();
         run_unlink(&cfg, &mut unlink_out).unwrap();

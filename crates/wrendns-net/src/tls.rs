@@ -107,7 +107,7 @@ impl HostedCert {
 /// node's [`HostedCert`].
 #[derive(Debug)]
 pub struct CertStore {
-    own: Option<Own>,
+    own: Option<Arc<Own>>,
     hosted: Option<Arc<HostedCert>>,
     provider: Arc<CryptoProvider>,
 }
@@ -173,6 +173,17 @@ impl CertStore {
         })
     }
 
+    /// REQ: CLD-927 — this store's own certificate, whose files are still re-read for both, and for the
+    /// names of `hosted` its certificate instead.
+    #[must_use]
+    pub fn beside(&self, hosted: Arc<HostedCert>) -> Arc<Self> {
+        Arc::new(Self {
+            own: self.own.clone(),
+            hosted: Some(hosted),
+            provider: Arc::clone(&self.provider),
+        })
+    }
+
     fn build(
         cert: PathBuf,
         key: PathBuf,
@@ -181,7 +192,7 @@ impl CertStore {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let current = RwLock::new(Arc::new(read(&cert, &key, &provider)?));
         Ok(Arc::new(Self {
-            own: Some(Own { cert, key, current }),
+            own: Some(Arc::new(Own { cert, key, current })),
             hosted,
             provider,
         }))
@@ -402,6 +413,19 @@ pub(crate) mod tests {
         assert_eq!(got(None), leaf_of("b.crt"));
         // The label below the wildcard is the client's ID here too.
         assert_eq!(store.client_id("phone.dns.test").unwrap().as_str(), "phone");
+        // The same beside a store that is there already.
+        let own = CertStore::load(fixture("b.crt"), fixture("b.key")).unwrap();
+        let both = own.beside(Arc::clone(&hosted));
+        let leaf = |s: &CertStore, sni| {
+            s.pick(Some(sni))
+                .unwrap()
+                .end_entity_cert()
+                .unwrap()
+                .to_vec()
+        };
+        assert_eq!(leaf(&both, "dns.test"), leaf_of("a.crt"));
+        assert_eq!(leaf(&both, "router.lan"), leaf_of("b.crt"));
+        assert_eq!(leaf(&own, "dns.test"), leaf_of("b.crt"));
         hosted.clear();
         assert_eq!(got(Some("dns.test")), leaf_of("b.crt"));
     }
