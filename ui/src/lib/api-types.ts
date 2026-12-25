@@ -12122,6 +12122,7 @@ export interface components {
              *     older member missing `dhcp_replication`), shown directly on the DHCP page (`T51.7 AC5`).
              */
             servingRefusedReason?: string | null;
+            v6?: components["schemas"]["DhcpV6Status"] | null;
         };
         /** @description One sub-option of option 43: a code (1 to 254) and exactly one typed value. */
         DhcpSubOptionBody: {
@@ -12149,6 +12150,52 @@ export interface components {
              * @description A number of one byte.
              */
             u8?: number | null;
+        };
+        /** @description One interface of the DHCPv6 listener. */
+        DhcpV6Link: {
+            /** @description Whether the node hears DHCPv6 messages on it. */
+            listening: boolean;
+            /** @description The interface's name. */
+            name: string;
+            /**
+             * @description Whether the router tells devices to ask for DHCPv6 settings: `set`, `not_set`, or `unknown`
+             *     (no advertisement was taken by this host).
+             */
+            routerFlag: string;
+        };
+        /** @description Another DHCPv6 server, known by its identifier. */
+        DhcpV6Server: {
+            /** @description The server's DHCP unique identifier, in hexadecimal. */
+            identifier: string;
+            /**
+             * Format: int64
+             * @description Seconds since a device last named it.
+             */
+            lastSeenSecsAgo: number;
+        };
+        /** @description REQ: OPS-908 (T52.4) - DHCPv6 on this node. It only listens: nothing is answered. */
+        DhcpV6Status: {
+            /** @description Why port 547 could not be opened. DNS and DHCPv4 are not affected. */
+            bindError?: string | null;
+            /** @description `[dhcp.v6] enabled`. */
+            enabled: boolean;
+            /** @description The LAN interfaces with IPv6. */
+            links: components["schemas"]["DhcpV6Link"][];
+            /**
+             * Format: int64
+             * @description How long the node has listened, in seconds.
+             */
+            listenOnlySecs?: number | null;
+            /** @description Messages heard since the start, by type (`unreadable` for those that do not parse). */
+            messages: {
+                [key: string]: number;
+            };
+            /** @description Those servers; empty at privacy level 2 and above. */
+            serversSeen: components["schemas"]["DhcpV6Server"][];
+            /** @description How many other DHCPv6 servers devices named in the last 24 hours. */
+            serversSeenCount: number;
+            /** @description `off` (not enabled, or not on this node), `listen_only`, or `bind_failed`. */
+            state: string;
         };
         /**
          * @description What devices of one vendor class are told: `controller` or `sub_options` (option 43),
