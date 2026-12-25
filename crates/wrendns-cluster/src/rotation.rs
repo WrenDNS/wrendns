@@ -263,9 +263,7 @@ pub fn step_with(cluster: &Cluster, both: &dyn Fn(&str, &str)) -> Option<String>
         return None;
     }
     let mut r = current(&id)?;
-    if let Some((old, new)) = both_keys(&id, &r) {
-        both(&old, &new);
-    }
+    both_keys(&id, &r).inspect(|(old, new)| both(old, new));
     let members = cluster.members();
     let seen = |node: &str, ok: &dyn Fn(&crate::net::Member) -> bool| {
         members.iter().any(|m| m.node_id == node && ok(m))
