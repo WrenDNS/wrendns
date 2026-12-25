@@ -4501,7 +4501,7 @@
           "config"
         ],
         "summary": "Set the `[clients]` setting this API changes (DNS-023, T24.13, ADR-914).",
-        "description": "Only `mdns` is here: when on, WrenDNS listens for mDNS announcements on every node, which\nnames devices that announce themselves (`[local] device_mdns` answers for them). `mdns_port`\nstays in the file. This is admin-only: an operator's change is 403 naming `mdns`, and no agent\ncan change it.",
+        "description": "`mdns`: when on, WrenDNS listens for mDNS announcements on every node, which names devices that\nannounce themselves (`[local] device_mdns` answers for them). `resolvers`: the addresses that a\nlinked computer is told to use for DNS (at most 16; empty: every member's DNS listeners).\n`mdns_port` stays in the file. This is admin-only: an operator's change is 403 naming the field, and\nno agent can change it.",
         "operationId": "put_clients_settings",
         "parameters": [
           {
@@ -4554,7 +4554,7 @@
             }
           },
           "403": {
-            "description": "Only an admin may change `mdns`; agents never.",
+            "description": "Only an admin may change these; agents never.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4564,7 +4564,7 @@
             }
           },
           "409": {
-            "description": "`set_by_file`: the config files set `mdns`, and they win.",
+            "description": "`set_by_file`: the config files set the field, and they win.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4633,7 +4633,7 @@
             }
           },
           "403": {
-            "description": "Only an admin may change `mdns`; agents never.",
+            "description": "Only an admin may change these; agents never.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21422,6 +21422,66 @@
       }
     },
     "/api/v1/self": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "This computer's own state (the app on the computer).",
+        "description": "API-908. With the link token, over HTTPS. The state of the link, the device as the node knows it, whether\nthe node knows this call's address as the computer's, whether the computer used WrenDNS in the last\n15 to 20 minutes, and where the node is reached. It names no other device, address or list. While the\nlink waits or is being removed the answer is short. At most 12 calls a minute for each token.",
+        "operationId": "read_self",
+        "responses": {
+          "200": {
+            "description": "The state of the link, and of the computer once the link is active.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfState"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is not accepted. The answer never says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a link token, or `insecure_transport`: over plain HTTP, and the link is ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "More than 12 calls in a minute; `Retry-After` says when.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`reason: identities_stale`: this node has not heard from the primary.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "auth"
@@ -29002,6 +29062,13 @@
             },
             "description": "The groups that actually apply, highest priority first: `groups` when set, else the\ngroup of the network its addresses are in (ADR-050), else the default group. Empty\nwhen it depends on the address it's seen at (a device known only by MAC)."
           },
+          "fixed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer."
+          },
           "groups": {
             "type": "array",
             "items": {
@@ -29126,6 +29193,19 @@
           "match"
         ],
         "properties": {
+          "fixed": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "REQ: API-908 (T42.5) - the addresses in `match` that always belong to this one computer (a DHCP\nreservation, say). Absent: the marks stay on the addresses that stay; an empty list removes them.",
+            "example": [
+              "192.168.1.42"
+            ]
+          },
           "groups": {
             "type": "array",
             "items": {
@@ -42813,6 +42893,13 @@
                   },
                   "description": "The groups that actually apply, highest priority first: `groups` when set, else the\ngroup of the network its addresses are in (ADR-050), else the default group. Empty\nwhen it depends on the address it's seen at (a device known only by MAC)."
                 },
+                "fixed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "REQ: API-908 (T42.5) - the addresses in `match` marked as fixed to this computer."
+                },
                 "groups": {
                   "type": "array",
                   "items": {
@@ -52660,6 +52747,44 @@
           }
         }
       },
+      "SelfAttribution": {
+        "type": "object",
+        "description": "Whether the node knows this call's address as this computer's.",
+        "required": [
+          "matched"
+        ],
+        "properties": {
+          "by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`client_id`, `mac`, `workload`, `address`, `network`, `router_name` or `default`; null when the\naddress is another device's. Left out on a managed link."
+          },
+          "matched": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SelfDevice": {
+        "type": "object",
+        "description": "The device as its linked computer sees it.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Left out until the link is active."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
       "SelfDeviceName": {
         "type": "object",
         "description": "The device's name, until the link is confirmed.",
@@ -52719,6 +52844,159 @@
               "null"
             ],
             "description": "Only on a managed link."
+          }
+        }
+      },
+      "SelfRead": {
+        "type": "object",
+        "description": "How the computer's blocked names are read.",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "string",
+            "description": "`shown` or `hidden`."
+          },
+          "namesReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`shared_computer` when hidden."
+          }
+        }
+      },
+      "SelfState": {
+        "type": "object",
+        "description": "`GET /api/v1/self`. While the link waits or is being removed, only `link`, `device.name`, `contracts`,\n`apiAddresses` and `apiPins` are here.",
+        "required": [
+          "link",
+          "device",
+          "contracts",
+          "apiAddresses",
+          "apiPins"
+        ],
+        "properties": {
+          "apiAddresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every member's API address, to try in order."
+          },
+          "apiPins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Every member's certificate key, `sha256/` and base64. Empty: the certificates are checked by chain."
+          },
+          "attribution": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfAttribution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contracts": {
+            "type": "object",
+            "description": "The versions this node serves of each contract, by its name.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "link": [
+                1
+              ]
+            }
+          },
+          "device": {
+            "$ref": "#/components/schemas/SelfDevice"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The display name of the device's group, or null. Left out until the link is active, as is all below."
+          },
+          "link": {
+            "$ref": "#/components/schemas/SelfLink"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The member that answered."
+          },
+          "read": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resolvers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses the devices here should use for DNS."
+          },
+          "usage": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "SelfUsage": {
+        "type": "object",
+        "description": "Whether this computer used WrenDNS lately.",
+        "required": [
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`privacy_level`, `querylog_off`, `unmatched`, `shared_attribution` or `incomplete`."
+          },
+          "recentQuery": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "A query in the current 5-minute step of the node's clock or the three before it. Only with\n`available: true`."
           }
         }
       },
