@@ -93,8 +93,11 @@ pub struct QueryEvent {
     pub ts_us: u64,
     /// Client address, IPv4 mapped into IPv6.
     pub client_ip: [u8; 16],
-    /// Configured client index + 1; 0 = unknown device.
+    /// Configured client index + 1; 0 = unknown device. The index is one of the configuration
+    /// `numbered`: see [`crate::numbered`].
     pub client_ref: u32,
+    /// The number of the configuration that answered the query.
+    pub numbered: u16,
     /// Primary group index.
     pub group: u16,
     pub qtype: u16,
@@ -475,6 +478,9 @@ pub fn question(msg: &[u8]) -> (&[u8], u16) {
     (&q[..n], if n == 0 { 0 } else { class })
 }
 
+/// The bits of a record's client field that hold `client_ref`; `numbered` has those above.
+const REF_BITS: u32 = 17;
+
 /// Encodes a query record into `buf`, lowercasing `name`, with the answer address (`answer`: 4 or
 /// 16 bytes, else none) after it. Returns the record length.
 pub fn encode_query(
@@ -494,7 +500,9 @@ pub fn encode_query(
     w.u8(KIND_QUERY);
     w.u64(ev.ts_us);
     w.bytes(&ev.client_ip);
-    w.u32(ev.client_ref);
+    // REQ: NFR-001 — a client index has 16 bits, so its place (from 1) leaves 15 free: the number
+    // of the configuration goes there and the record stays as long as it was.
+    w.u32(ev.client_ref | u32::from(ev.numbered) << REF_BITS);
     w.u16(ev.group);
     w.u16(ev.qtype);
     w.u16(ev.qclass);
@@ -561,7 +569,9 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
         KIND_QUERY => {
             let ts_us = r.u64()?;
             let client_ip: [u8; 16] = r.bytes(16)?.try_into().ok()?;
-            let client_ref = r.u32()?;
+            let place = r.u32()?;
+            let client_ref = place & ((1 << REF_BITS) - 1);
+            let numbered = (place >> REF_BITS) as u16;
             let group = r.u16()?;
             let qtype = r.u16()?;
             let qclass = r.u16()?;
@@ -603,6 +613,7 @@ pub(crate) fn decode(buf: &[u8]) -> Option<Record> {
                     ts_us,
                     client_ip,
                     client_ref,
+                    numbered,
                     group,
                     qtype,
                     qclass,
