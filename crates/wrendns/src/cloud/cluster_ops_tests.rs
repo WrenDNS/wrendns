@@ -39,7 +39,8 @@ use wrendns_tunnel::tls::{CaKey, KeyType, PinSet};
 
 use super::api;
 use super::binding::{
-    CloudState, LinkBinding, NameEntryResult, NamesCode, RemovalAnswer, UnlinkMarker, UnlinkReason,
+    BindingStore, CloudState, LinkBinding, NameEntryResult, NamesCode, RemovalAnswer, UnlinkMarker,
+    UnlinkReason,
 };
 use super::cluster_ops::{
     self, CertAcquireOutcome, CertRelayAns, CertRelayPurpose, CertRelayReq, CertRetryState,
@@ -1259,6 +1260,30 @@ async fn cld_902_three_node_cluster_key_query_countersign_enrolment_names_remova
     let _ = ephemeral.stop.send(true);
 }
 
+/// A cloud state as linking makes it.
+fn sample_state(linked_by: &str) -> CloudState {
+    CloudState {
+        binding: LinkBinding {
+            tenant_id: TENANT_HEX.into(),
+            slug: SLUG.into(),
+            suffix: SUFFIX.into(),
+            tunnel_host: format!("tunnel.{SUFFIX}"),
+            issuer_url: "https://issuer.wrendns.net/".into(),
+        },
+        portal_base: None,
+        linked_at: 1_800_000_000,
+        linked_by: linked_by.to_owned(),
+        needs_new_key: vec![],
+        removals: vec![],
+        names_seq: 0,
+        names_result: None,
+        unlink: None,
+        key_statements: Vec::new(),
+        cluster_key: None,
+        device_keys: None,
+    }
+}
+
 /// REQ: CLD-902 (ADR-1120 point 5) — the primary's store counts: a member that answers slowly holds
 /// back neither the primary nor another member, and a push that arrives after a newer one changes
 /// nothing.
@@ -1291,26 +1316,8 @@ async fn cld_902_a_slow_member_holds_back_nobody() {
     let quick = join_member(&p, &url, "pi-quick", false, false).await;
 
     let commit = |names_seq: u64| {
-        let state = CloudState {
-            binding: LinkBinding {
-                tenant_id: TENANT_HEX.into(),
-                slug: SLUG.into(),
-                suffix: SUFFIX.into(),
-                tunnel_host: format!("tunnel.{SUFFIX}"),
-                issuer_url: "https://issuer.wrendns.net/".into(),
-            },
-            portal_base: None,
-            linked_at: 1_800_000_000,
-            linked_by: p.id(),
-            needs_new_key: vec![],
-            removals: vec![],
-            names_seq,
-            names_result: None,
-            unlink: None,
-            key_statements: Vec::new(),
-            cluster_key: None,
-            device_keys: None,
-        };
+        let mut state = sample_state(&p.id());
+        state.names_seq = names_seq;
         let meta = CommitMeta {
             actor: Actor::system("test"),
             action: "cloud.link",
@@ -1349,4 +1356,80 @@ async fn cld_902_a_slow_member_holds_back_nobody() {
     for n in [&p, &slow, &quick] {
         n.stop.send(true).ok();
     }
+}
+
+/// REQ: CLD-902 (ADR-1120 point 5) — a member that missed the push gets the newest state with no other
+/// change: from the primary's next look, or by its own; and after its restart an older push still
+/// changes nothing, because what it compares with is on its disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cld_902_a_missed_push_is_made_up_for_and_a_restart_forgets_nothing() {
+    let (p, url) = start_primary("pi-a").await;
+    // Takes no push while `deaf`.
+    let deaf = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let serve_deaf = |src: &Arc<Sources>, deaf: Arc<std::sync::atomic::AtomicBool>| {
+        let cluster = src.cluster.clone().unwrap();
+        let local: wrendns_api::Shared = Arc::new(crate::api_backend::ApiBackend {
+            src: Arc::clone(src),
+        });
+        let real = crate::federated::rpc_handler(Arc::clone(src), local, Arc::clone(&cluster));
+        cluster.set_rpc_handler(Arc::new(move |peer, kind, body| {
+            if kind == CLOUD_BINDING_PUSH && deaf.load(std::sync::atomic::Ordering::SeqCst) {
+                return Box::pin(async { Err("away".to_owned()) });
+            }
+            real(peer, kind, body)
+        }));
+    };
+    let d = Arc::clone(&deaf);
+    let m = join_member_serving(&p, &url, "pi-b", false, false, |src| serve_deaf(src, d)).await;
+    let commit = |names_seq: u64| {
+        let mut state = sample_state(&p.id());
+        state.names_seq = names_seq;
+        let meta = CommitMeta {
+            actor: Actor::system("test"),
+            action: "cloud.link",
+            detail: serde_json::json!({}),
+            allow_emergency: false,
+        };
+        sync::commit_binding(&p.src, &p.cluster, meta, move |_| Ok(Some(state)))
+    };
+    let has = |seq: u64| {
+        let id = m.identity();
+        id.has_binding() && id.load_binding().unwrap().unwrap().state.names_seq == seq
+    };
+    let first = commit(1).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!m.identity().has_binding(), "the push was missed");
+
+    // By the member's own look: the primary's heartbeat names a state that it does not have.
+    let mut looks = sync::Progress::default();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !has_any(&m) && tokio::time::Instant::now() < deadline {
+        sync::run_once(&m.src, &m.cluster, &mut looks).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(has(1), "fetched");
+
+    // By the primary's: the member hears again, and nothing else changes.
+    commit(2).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(has(1), "missed again");
+    deaf.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut looks = sync::Progress::default();
+    sync::run_once(&p.src, &p.cluster, &mut looks).await;
+    wait_until("the newest state", Duration::from_secs(5), || has(2)).await;
+
+    // The member starts again: new objects on the same directory. The first push comes late.
+    let id = ClusterIdentity::load(m.dir.path()).unwrap().unwrap();
+    let again = Cluster::new(id, crate::build_info::VERSION);
+    let src = make_sources(m.dir.path(), "pi-b", Arc::clone(&again));
+    let kept = sync::identity_of(&src, &again).unwrap();
+    assert_eq!(kept.save_binding(&first).unwrap(), BindingStore::Stale);
+    assert!(has(2));
+    for n in [&p, &m] {
+        n.stop.send(true).ok();
+    }
+}
+
+fn has_any(n: &NodeHarness) -> bool {
+    n.identity().has_binding()
 }

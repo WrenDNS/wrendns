@@ -2282,10 +2282,10 @@ async fn on_cluster_key_result(
 
 /// REQ: CLD-921 (spec/14 §4.6, §3 "The broker's features") — the primary tells the cloud the cluster
 /// signing key: once on each tunnel (`tunnel`) also when it is the pin, because a cloud that was
-/// restored from a backup may have lost it; and while it is not the pin, on each lease that becomes `ok` (so on each new
-/// tunnel), when the key changes, and every 10 minutes while it is not the pin. After
-/// `not_primary` it asks sooner: when a member joins, leaves or can be reached again, and otherwise
-/// after 1 minute, doubling to 10.
+/// restored from a backup may have lost it. While it is not the pin, also on each lease that
+/// becomes `ok`, when the key changes, and every 10 minutes. After `not_primary` it asks sooner:
+/// when a member joins, leaves or can be reached again, and otherwise after 1 minute, doubling to
+/// 10.
 async fn send_cluster_key(
     active: &Arc<ActiveRuntime>,
     sources: &Arc<Sources>,
