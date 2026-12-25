@@ -75,6 +75,9 @@
                 <button type="button" class="link small" disabled={busy} aria-label={`${act} the ${label}`} onclick={() => (ask = { keyId: k.keyId, act })}>{act}</button>
               {/each}
             {/if}
+            {#if k.revokedInCloud}
+              <p class="notice warn small" data-testid="device-key-cloud">WrenDNS Cloud has this key as revoked. It was probably revoked after the backup that this node was restored from. This node still accepts it: <b>revoke it here too.</b></p>
+            {/if}
             {#if ask?.keyId === k.keyId}
               <div class="notice warn small" data-testid="device-key-confirm">
                 {#if ask.act === 'Rotate'}

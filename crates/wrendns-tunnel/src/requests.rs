@@ -14,6 +14,11 @@ pub const MAX_QUEUED: usize = 64;
 /// Maximum `identity-v1` up frames sent in any 60-second window across tunnels (§7.2, ADR-1117 p36).
 pub const MAX_UP_PER_MINUTE: usize = 20;
 
+/// REQ: CLD-921, CLD-923 (§7.2, ADR-1176 p16) — the node's own limit for the up frames of
+/// `device-keys-v1` and `cloud-view-v1` in any 60 seconds, counted apart from
+/// [`MAX_UP_PER_MINUTE`]. The broker closes the tunnel at 120.
+pub const MAX_CLOUD_UP_PER_MINUTE: usize = 60;
+
 /// Sliding rate-limit window (§7.2).
 pub const RATE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -36,15 +41,31 @@ pub(crate) enum UpKind {
     /// REQ: CLD-921 (§4.6) — so does this one, and it goes only to a broker that lists
     /// `cloud-view-v1` (§3 "The broker's features").
     ClusterKey,
-    /// REQ: CLD-926 (§4.7) — as [`UpKind::ClusterKey`], for the group `hosted-certs-v1`.
+    /// REQ: CLD-923 (§6.6, §7.2) — revoked device keys: before every other frame of its groups, and
+    /// never refused by a full queue. The newest names every key that an older one named.
+    KeysRevoked,
+    /// REQ: CLD-923 — the whole set of device keys: the newest replaces one that still waits.
+    KeySet,
+    /// REQ: CLD-926 (§4.7) — as [`UpKind::ClusterKey`], for the group `hosted-certs-v1`. It counts in
+    /// T36.5's limit.
     HostedCert,
 }
 
-/// Which feature groups of a request's own the broker of a new tunnel lists (§3).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct BrokerLists {
-    pub(crate) cloud_view: bool,
-    pub(crate) hosted_certs: bool,
+impl UpKind {
+    /// Whether the frame counts in the limit of the view and the device keys, not in T36.5's.
+    const fn cloud(self) -> bool {
+        matches!(self, Self::ClusterKey | Self::KeysRevoked | Self::KeySet)
+    }
+
+    /// The group that the broker must list to get it (§3 "The broker's features").
+    const fn group(self) -> Option<&'static str> {
+        match self {
+            Self::Plain | Self::NodeNames => None,
+            Self::ClusterKey => Some(crate::cloud::CLOUD_VIEW_V1),
+            Self::KeysRevoked | Self::KeySet => Some(crate::cloud::DEVICE_KEYS_V1),
+            Self::HostedCert => Some(crate::hosted::HOSTED_CERTS_V1),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +83,8 @@ pub(crate) struct UpQueue {
     entries: VecDeque<Entry>,
     /// Timestamps of every `identity-v1` up frame sent (including re-sends) across tunnels.
     sent_at: VecDeque<Instant>,
+    /// The same for the frames of the view and the device keys, which have a limit of their own.
+    cloud_sent_at: VecDeque<Instant>,
     /// Standing `Disconnect` request waiting for broker confirmation (`Close{removed}` or TLS
     /// `certificate_revoked`).
     disconnect: Option<(Disconnect, Option<Instant>)>,
@@ -76,6 +99,8 @@ pub(crate) fn up_request_id(body: &Body) -> Option<([u8; 16], UpKind)> {
         Body::MoveSlugConfirm(m) => (m.request_id.as_slice(), UpKind::Plain),
         Body::NodeNames(m) => (m.request_id.as_slice(), UpKind::NodeNames),
         Body::ClusterKey(m) => (m.request_id.as_slice(), UpKind::ClusterKey),
+        Body::DeviceKeyRevoked(m) => (m.request_id.as_slice(), UpKind::KeysRevoked),
+        Body::DeviceKeyRegistered(m) => (m.request_id.as_slice(), UpKind::KeySet),
         Body::CertRequest(m) => (m.request_id.as_slice(), UpKind::HostedCert),
         _ => return None,
     };
@@ -124,7 +149,7 @@ impl UpQueue {
             existing.last_sent = None;
             return Ok(request_id);
         }
-        if self.entries.len() >= MAX_QUEUED {
+        if self.entries.len() >= MAX_QUEUED && kind != UpKind::KeysRevoked {
             return Err(QueueError::Full);
         }
         self.entries.push_back(Entry {
@@ -151,13 +176,12 @@ impl UpQueue {
     }
 
     /// Marks every standing request (and any pending `Disconnect`) as due for immediate send on a
-    /// newly established full tunnel (§4.5). A request of a group that this tunnel's broker
-    /// does not list is dropped.
-    pub(crate) fn on_new_full_tunnel(&mut self, lists: BrokerLists) {
-        self.entries.retain(|e| match e.kind {
-            UpKind::ClusterKey => lists.cloud_view,
-            UpKind::HostedCert => lists.hosted_certs,
-            UpKind::Plain | UpKind::NodeNames => true,
+    /// newly established full tunnel (§4.5). A request of a group that this tunnel's broker does
+    /// not list among its `features` is dropped: its owner asks again on a tunnel that does.
+    pub(crate) fn on_new_full_tunnel(&mut self, features: &[String]) {
+        self.entries.retain(|e| {
+            let listed = |g: &str| features.iter().any(|f| f == g);
+            e.kind.group().is_none_or(listed)
         });
         for e in &mut self.entries {
             e.last_sent = None;
@@ -168,13 +192,27 @@ impl UpQueue {
     }
 
     fn prune_rate(&mut self, now: Instant) {
-        while let Some(&front) = self.sent_at.front() {
-            if now.saturating_duration_since(front) >= RATE_WINDOW {
-                self.sent_at.pop_front();
-            } else {
-                break;
+        for sent in [&mut self.sent_at, &mut self.cloud_sent_at] {
+            while let Some(&front) = sent.front() {
+                if now.saturating_duration_since(front) >= RATE_WINDOW {
+                    sent.pop_front();
+                } else {
+                    break;
+                }
             }
         }
+    }
+
+    /// When a frame of `kind` may go out again, if its limit is reached now.
+    fn held_until(&self, kind: UpKind) -> Option<Instant> {
+        let (sent, max) = if kind.cloud() {
+            (&self.cloud_sent_at, MAX_CLOUD_UP_PER_MINUTE)
+        } else {
+            (&self.sent_at, MAX_UP_PER_MINUTE)
+        };
+        (sent.len() >= max)
+            .then(|| sent.front().map(|&t| t + RATE_WINDOW))
+            .flatten()
     }
 
     /// Pops up to the current rate-limit allowance of frames that are due now (unsent on this
@@ -191,16 +229,25 @@ impl UpQueue {
             self.sent_at.push_back(now);
             out.push(frame(Body::Disconnect(d.clone())));
         }
-        for e in &mut self.entries {
-            if self.sent_at.len() >= MAX_UP_PER_MINUTE {
-                break;
+        // A revocation takes power away: it goes first.
+        let (first, rest): (Vec<usize>, Vec<usize>) =
+            (0..self.entries.len()).partition(|&i| self.entries[i].kind == UpKind::KeysRevoked);
+        for i in first.into_iter().chain(rest) {
+            let kind = self.entries[i].kind;
+            if self.held_until(kind).is_some() {
+                continue;
             }
+            let e = &mut self.entries[i];
             if e.last_sent
                 .is_none_or(|t| now.saturating_duration_since(t) >= resend_after)
             {
                 e.last_sent = Some(now);
-                self.sent_at.push_back(now);
                 out.push(e.frame.clone());
+                if kind.cloud() {
+                    self.cloud_sent_at.push_back(now);
+                } else {
+                    self.sent_at.push_back(now);
+                }
             }
         }
         out
@@ -213,18 +260,15 @@ impl UpQueue {
         let mut consider = |at: Instant| {
             earliest = Some(earliest.map_or(at, |e| e.min(at)));
         };
-        let rate_ready_at = if self.sent_at.len() >= MAX_UP_PER_MINUTE {
-            self.sent_at.front().map(|&t| t + RATE_WINDOW)
-        } else {
-            None
-        };
+        let rate_ready_at = self.held_until(UpKind::Plain);
         if let Some((_, last)) = &self.disconnect {
             let due = last.map_or(now, |t| t + resend_after);
             consider(rate_ready_at.map_or(due, |r| due.max(r)));
         }
         for e in &self.entries {
             let due = e.last_sent.map_or(now, |t| t + resend_after);
-            consider(rate_ready_at.map_or(due, |r| due.max(r)));
+            let held = self.held_until(e.kind);
+            consider(held.map_or(due, |r| due.max(r)));
         }
         earliest
     }

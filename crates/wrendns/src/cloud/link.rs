@@ -1530,6 +1530,8 @@ fn build_cloud_state(
             reason: None,
             pinned: Some(f.to_hex()),
         }),
+        // REQ: CLD-923 (spec/14 §6.6) — a new linking makes a new generation at the next look.
+        device_keys: None,
     }
 }
 
