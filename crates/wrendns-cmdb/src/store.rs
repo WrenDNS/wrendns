@@ -353,6 +353,106 @@ const MIGRATIONS: &[&str] = &[
         created_by TEXT NOT NULL
     );
     CREATE INDEX conflict_macd_by_uid ON conflict_macd_request (uid, attribute, state);",
+    // 5: MACD lifecycle, baselines, debounce queue, merged-value history, CI presence tracking,
+    // and companion alert state (T31.15; DSC-905, DSC-926).
+    "ALTER TABLE ci ADD COLUMN last_seen_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ci ADD COLUMN days_seen INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ci ADD COLUMN last_seen_day INTEGER NOT NULL DEFAULT -1;
+    ALTER TABLE ci ADD COLUMN has_presence_source INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE macd (
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        attribute TEXT,
+        from_value TEXT,
+        to_value TEXT,
+        origin TEXT NOT NULL,
+        source_key TEXT,
+        observed INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL DEFAULT 'requested',
+        closure_reason TEXT,
+        reason TEXT NOT NULL DEFAULT '',
+        requested_by TEXT NOT NULL DEFAULT '',
+        agent_token_id TEXT,
+        approver TEXT,
+        comment TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        approved_at INTEGER,
+        closed_at INTEGER
+    );
+    CREATE INDEX macd_by_state ON macd (state, created_at);
+    CREATE INDEX macd_by_uid ON macd (uid, attribute, state);
+    CREATE INDEX macd_by_agent ON macd (agent_token_id, created_at);
+    CREATE TABLE macd_event (
+        id INTEGER PRIMARY KEY,
+        macd_id INTEGER NOT NULL,
+        from_state TEXT,
+        to_state TEXT NOT NULL,
+        closure_reason TEXT,
+        actor TEXT NOT NULL,
+        comment TEXT,
+        at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX macd_event_by_macd ON macd_event (macd_id, id);
+    CREATE TABLE macd_baseline (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        norm_value TEXT NOT NULL,
+        flagged INTEGER NOT NULL DEFAULT 0,
+        flagged_macd_id INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (uid, attribute, source_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE macd_pending (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        source_key TEXT NOT NULL,
+        from_value TEXT,
+        to_value TEXT NOT NULL,
+        norm_value TEXT NOT NULL,
+        first_seen_ms INTEGER NOT NULL,
+        last_seen_ms INTEGER NOT NULL,
+        batches INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (uid, attribute, source_key)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_attr_history (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT,
+        deciding_source TEXT NOT NULL,
+        at_ms INTEGER NOT NULL
+    );
+    CREATE INDEX ci_attr_history_by_uid ON ci_attr_history (uid, at_ms DESC, id DESC);
+    CREATE TABLE companion_alert (
+        kind TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        summary TEXT,
+        count INTEGER,
+        link TEXT,
+        opened_ms INTEGER NOT NULL,
+        last_sent_ms INTEGER NOT NULL DEFAULT 0,
+        last_primary TEXT,
+        last_epoch TEXT,
+        needs_resend INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (kind, subject)
+    ) WITHOUT ROWID;
+    INSERT INTO macd (
+        kind, uid, attribute, from_value, to_value, origin, source_key,
+        observed, state, reason, requested_by, created_at, updated_at
+    )
+    SELECT
+        'change', uid, attribute, from_value, to_value, 'user:' || created_by, source,
+        0, state, reason, created_by, created_at, created_at
+    FROM conflict_macd_request;
+    INSERT INTO macd_event (macd_id, from_state, to_state, actor, comment, at_ms)
+    SELECT id, NULL, state, requested_by, 'migrated from conflict_macd_request', created_at
+    FROM macd;
+    DELETE FROM conflict_macd_request;",
 ];
 
 /// The primer of the stored bodies: the field names every record repeats (a raw-content
@@ -679,6 +779,7 @@ fn drop_orphan_bodies(tx: &Tx<'_>, used_before: i64) -> Result<u64> {
 pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintained> {
     let secs = now_ms / 1000;
     crate::review::expire(tx, now_ms)?;
+    crate::macd::tick(tx, now_ms)?;
     tx.c.execute(
         "DELETE FROM conflict_mute WHERE expires_at IS NOT NULL AND expires_at <= ?1",
         [now_ms],

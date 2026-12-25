@@ -260,6 +260,66 @@ impl HttpFeed {
             .map_err(|_| FeedError::Transport("the node did not answer in time".into()))?
     }
 
+    /// REQ: DSC-926 (T31.15) - sends a JSON POST to the primary node
+    /// (`POST /api/v1/alerts/companion`), returning `(status, body, retry_after_secs, node_name)`.
+    pub async fn post_json(
+        &self,
+        path_and_query: &str,
+        body: &[u8],
+    ) -> Result<(StatusCode, bytes::Bytes, Option<u64>, String), FeedError> {
+        let token = match &self.auth {
+            Auth::Token(t) => t.clone(),
+            Auth::Paired { signin, only } => {
+                return signin
+                    .node_post_primary(
+                        only.as_deref(),
+                        &format!("{}{}", self.base_path, path_and_query),
+                        body.to_vec(),
+                    )
+                    .await
+                    .map_err(|e| FeedError::Transport(e.to_string()));
+            }
+        };
+        let t = |e: &dyn std::fmt::Display| FeedError::Transport(e.to_string());
+        let body_bytes = bytes::Bytes::copy_from_slice(body);
+        let target = format!("{}:{}", self.host, self.port);
+        let work = async {
+            let tcp = TcpStream::connect((self.host.as_str(), self.port))
+                .await
+                .map_err(|e| t(&e))?;
+            let req = Request::builder()
+                .method("POST")
+                .uri(format!("{}{}", self.base_path, path_and_query))
+                .header(http::header::HOST, &self.host)
+                .header(
+                    http::header::AUTHORIZATION,
+                    format!("Bearer {}", token.as_str()),
+                )
+                .header(http::header::CONTENT_TYPE, "application/json")
+                .header(http::header::ACCEPT, "application/json")
+                .header(
+                    http::header::USER_AGENT,
+                    concat!("wrendns-cmdb/", env!("CARGO_PKG_VERSION")),
+                )
+                .body(http_body_util::Full::new(body_bytes))
+                .map_err(|e| t(&e))?;
+            if self.scheme_tls {
+                let name = ServerName::try_from(self.host.clone()).map_err(|e| t(&e))?;
+                let s = TlsConnector::from(self.tls.clone())
+                    .connect(name, tcp)
+                    .await
+                    .map_err(|e| t(&e))?;
+                send_full_with_retry(TokioIo::new(s), req).await
+            } else {
+                send_full_with_retry(TokioIo::new(tcp), req).await
+            }
+        };
+        let (status, bytes, retry_after) = tokio::time::timeout(TIMEOUT, work)
+            .await
+            .map_err(|_| FeedError::Transport("the node did not answer in time".into()))??;
+        Ok((status, bytes, retry_after, target))
+    }
+
     async fn get(&self, path_and_query: &str) -> Result<(StatusCode, bytes::Bytes), FeedError> {
         let token = match &self.auth {
             Auth::Token(t) => t.clone(),
@@ -340,6 +400,17 @@ async fn send_full<I>(
 where
     I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
+    let (s, b, _) = send_full_with_retry(io, req).await?;
+    Ok((s, b))
+}
+
+async fn send_full_with_retry<I>(
+    io: I,
+    req: Request<http_body_util::Full<bytes::Bytes>>,
+) -> Result<(StatusCode, bytes::Bytes, Option<u64>), FeedError>
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
     let t = |e: &dyn std::fmt::Display| FeedError::Transport(e.to_string());
     let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
@@ -347,13 +418,18 @@ where
     let driver = tokio::spawn(conn);
     let resp = sender.send_request(req).await.map_err(|e| t(&e))?;
     let status = resp.status();
+    let retry_after = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     let body = Limited::new(resp.into_body(), MAX_BODY)
         .collect()
         .await
         .map_err(|e| t(&e))?
         .to_bytes();
     driver.abort();
-    Ok((status, body))
+    Ok((status, body, retry_after))
 }
 
 async fn send<I>(

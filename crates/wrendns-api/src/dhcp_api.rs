@@ -121,14 +121,25 @@ pub struct DhcpStatusResponse {
     pub v6: Option<DhcpV6Status>,
 }
 
-/// REQ: OPS-908 (T52.4) - DHCPv6 on this node. It only listens: nothing is answered.
+/// REQ: OPS-908 (T52.4, T52.5) - DHCPv6 on this node: it listens, and when it was switched on the active
+/// node answers with DNS settings. It never gives an address.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DhcpV6Status {
     /// `[dhcp.v6] enabled`.
     pub enabled: bool,
-    /// `off` (not enabled, or not on this node), `listen_only`, or `bind_failed`.
+    /// `off` (not enabled, or not on this node), `listen_only`, `answering`, `standby` (ready, and
+    /// another node of the cluster answers), or `bind_failed`.
     pub state: String,
+    /// `[node] dhcp_v6_serve`: this node was switched on for answers.
+    pub serve: bool,
+    /// Why nothing is answered although the node was switched on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<String>,
+    /// Answers sent since the start.
+    pub answered: u64,
+    /// Messages that got no answer while this node answered, by reason.
+    pub unanswered: std::collections::BTreeMap<String, u64>,
     /// How long the node has listened, in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listen_only_secs: Option<u64>,
@@ -157,6 +168,8 @@ pub struct DhcpV6Link {
     /// Whether the router tells devices to ask for DHCPv6 settings: `set`, `not_set`, or `unknown`
     /// (no advertisement was taken by this host).
     pub router_flag: String,
+    /// The DNS servers that devices on it get when they ask. Empty: they get no answer.
+    pub dns: Vec<String>,
 }
 
 /// Another DHCPv6 server, known by its identifier.

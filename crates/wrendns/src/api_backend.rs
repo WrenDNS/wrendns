@@ -2966,6 +2966,11 @@ impl Backend for ApiBackend {
             .collect()
     }
 
+    // REQ: CLD-903 (T36.7, ADR-1186)
+    fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
+        self.src.cloud.hosted_use.read(&self.src)
+    }
+
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — strictly this node's own observations.
     fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
         self.src.device_last_seen.local_snapshot()
@@ -4342,6 +4347,22 @@ impl Backend for ApiBackend {
                 servers: reply.servers.into_iter().map(|s| s.to_string()).collect(),
                 probe_mac: reply.probe_mac,
             })
+        })
+    }
+    // REQ: OPS-908, ADR-1210 (T52.5) — the DHCPv6 "Check now", with the same proof of a press.
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpV6CheckResponse, wrendns_api::problem::Problem>,
+    > {
+        use wrendns_api::problem::Problem;
+        let press = crate::dhcp::probe::AdminPress::from_admin_route();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::dhcp6::global().check(press))
+                .await
+                .map_err(|_| Problem::unavailable("the DHCPv6 check stopped"))?
+                .map(|servers| wrendns_api::dhcp_actions_api::DhcpV6CheckResponse { servers })
+                .map_err(Problem::unavailable)
         })
     }
     // REQ: OPS-008 (T51.3 stage 3) — admin lease release (RESET) by MAC address.
@@ -7506,6 +7527,11 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_api::CloudStatus, Problem>> {
         let src = Arc::clone(&self.src);
         Box::pin(async move { crate::cloud::api::build_status(src).await })
+    }
+
+    fn cloud_dns_site(&self) -> Option<(String, u64)> {
+        let cfg = self.src.config.load();
+        crate::cloud::hosted_use::site(std::path::Path::new(cfg.node.data_dir.as_str()))
     }
 
     fn cloud_remote_guarded_allowed(&self) -> bool {

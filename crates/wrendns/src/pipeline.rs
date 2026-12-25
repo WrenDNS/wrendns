@@ -1273,6 +1273,24 @@ impl Pipeline {
         wrendns_verdict::identify(clients, &who, &self.neighbors, &self.workloads)
     }
 
+    /// REQ: CLD-903 (T36.7) — the `[[client]]` entry, by its index, that a query with these facts would
+    /// be logged for. Not on the query path.
+    pub(crate) fn client_of(
+        &self,
+        meta: &wrendns_net::RequestMeta,
+        relayed: bool,
+    ) -> Option<usize> {
+        let st = self.current();
+        let who = Who {
+            peer: meta.peer.ip(),
+            relayed,
+            mac: None,
+            client_id: crate::key_gate::presented(meta, &st.policy.clients),
+        };
+        let ident = self.identify_who(&st.policy.clients, who);
+        ident.client.map(usize::from)
+    }
+
     /// The policy in force, as `wrendns_verdict` reads it.
     #[inline]
     fn rules<'a>(&'a self, policy: &'a Policy, filter: Option<&'a Arc<FilterState>>) -> Rules<'a> {
@@ -2603,6 +2621,13 @@ impl QueryHandler for Handler {
         let clients = &st.policy.clients;
         let id = crate::key_gate::presented(meta, clients);
         self.0.keys.check(meta, id.as_ref(), clients) == crate::key_gate::Verdict::Known
+    }
+
+    /// REQ: CLD-903 (ADR-1186) — the listeners ask once for each gated connection.
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        let st = self.0.state.load();
+        let clients = &st.policy.clients;
+        crate::key_gate::known(crate::key_gate::presented(meta, clients).as_ref(), clients)
     }
 
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
@@ -7224,6 +7249,25 @@ mod key_gate_tests {
             "not gated"
         );
         assert_eq!(p.keys.counts().0, [3, 0, 0]);
+    }
+
+    /// REQ: CLD-903 (ADR-1186) — the question at the opening of a gated connection has the gate's own
+    /// answer and counts nothing: the queries that follow are counted.
+    #[tokio::test]
+    async fn cld_903_knows_is_the_gates_answer_and_counts_nothing() {
+        let (p, _) = node().await;
+        let h = Handler(Arc::clone(&p));
+        for (id, known) in [
+            (Some(KEY), true),
+            (Some(OTHER), false),
+            (Some("kids-tablet"), false),
+            (None, false),
+        ] {
+            for t in [Transport::Dot, Transport::Doq] {
+                assert_eq!(h.knows(&meta(PUBLIC, t, id, true)), known, "{id:?}");
+            }
+        }
+        assert_eq!(p.keys.counts(), ([0, 0, 0], 0));
     }
 
     /// Refusals past the per-address limit get no answer on DoT (and are counted); a known key

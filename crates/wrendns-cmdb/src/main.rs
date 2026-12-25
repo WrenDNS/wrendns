@@ -478,6 +478,11 @@ async fn serve(db: Db, cfg: Config) {
         ),
         None => {}
     }
+    if let Some(secs) = cfg.dev_learning_secs {
+        db.write(|tx| tx.set_meta("macd.dev_learning_secs", &secs.to_string()))
+            .unwrap_or_else(|e| fail(&format!("--dev-learning-secs: {e}")));
+    }
+    let alert_feed = feed.clone();
     if let Some(feed) = feed {
         tracing::info!(credential = ?feed.credential(), "the pull from the node is on");
         // REQ: DSC-920 (T31.11b; design section 2.4) - the first start against a node imports its
@@ -522,6 +527,7 @@ async fn serve(db: Db, cfg: Config) {
         tracing::info!("no node is configured: the companion takes records through its API only");
     }
     tokio::spawn(upkeep(db.clone(), cfg.max_disk_mib));
+    tokio::spawn(wrendns_cmdb::alerts::run(db.clone(), alert_feed));
     listen(app, &cfg, tls).await;
 }
 

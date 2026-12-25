@@ -728,6 +728,10 @@ impl Host for ProdHost {
         crate::dhcp::boot_now()
     }
 
+    fn dhcp6_guard(&self, cfg: &Config) -> crate::dhcp6_answer::GuardView {
+        crate::dhcp6::global().guard(cfg)
+    }
+
     fn dhcp_command(&self, cmd: wrendns_dhcp::control::Command) -> Result<(), Problem> {
         if crate::dhcp::runtime::global().try_send_command(cmd) {
             Ok(())

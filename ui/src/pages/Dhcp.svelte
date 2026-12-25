@@ -79,6 +79,7 @@
   let actionMsg = $state('');
   let busy = $state(false);
   let checkResult = $state<S['DhcpCheckResponse'] | null>(null);
+  let v6Check = $state<string[] | null>(null);
 
   const admin = $derived(can('admin'));
   const priv = $derived(status?.privacyLevel ?? 0);
@@ -231,7 +232,7 @@
     });
 
   // OPS-908
-  const V6_STATE: Record<string, string> = { off: 'off on this node', listen_only: 'listen-only', bind_failed: 'cannot listen' };
+  const V6_STATE: Record<string, string> = { off: 'off on this node', listen_only: 'listen-only', answering: 'answering', standby: 'standby', bind_failed: 'cannot listen' };
   const V6_FLAG: Record<string, string> = {
     set: 'the router tells devices to ask for DHCPv6 settings',
     not_set: 'the router does not tell devices to ask for DHCPv6 settings',
@@ -577,8 +578,11 @@
       {#if status?.v6}
         {@const v6 = status.v6}
         <section class="card" data-testid="dhcp-v6-card">
-          <h3>DHCPv6<HelpButton id="dhcp-v6" /> <span class="badge {v6.state === 'bind_failed' ? 'warn' : 'info'}" data-testid="dhcp-v6-state">{V6_STATE[v6.state] ?? v6.state}</span></h3>
+          <h3>DHCPv6<HelpButton id="dhcp-v6" /> <span class="badge {v6.state === 'bind_failed' || v6.heldBack ? 'warn' : v6.state === 'answering' ? 'ok' : 'info'}" data-testid="dhcp-v6-state">{V6_STATE[v6.state] ?? v6.state}</span></h3>
           {#if v6.bindError}<p class="notice warn small">Port 547 could not be opened: {v6.bindError}. DNS and DHCPv4 are not affected.</p>{/if}
+          {#if v6.heldBack}<p class="notice warn small" data-testid="dhcp-v6-held-back">Switched on, but nothing is answered: {v6.heldBack}.</p>{/if}
+          {#if v6.state === 'answering'}<p class="muted small" data-testid="dhcp-v6-answered">{v6.answered} device question{v6.answered === 1 ? '' : 's'} answered with DNS settings. No device gets an address.</p>
+          {:else if v6.state === 'standby'}<p class="muted small">Ready. The active node of the cluster answers.</p>{/if}
           {#if v6.serversSeenCount}
             <p class="notice warn small" data-testid="dhcp-v6-servers">
               {v6.serversSeenCount} other DHCPv6 server{v6.serversSeenCount === 1 ? '' : 's'} seen in the last 24 hours{v6.serversSeen.length ? ':' : '.'}
@@ -587,9 +591,18 @@
           {:else if v6.state === 'listen_only'}<p class="muted small">Listening for {fmtDur(v6.listenOnlySecs ?? 0)}. No other DHCPv6 server seen. Nothing is answered.</p>{/if}
           <ul class="small">
             {#each v6.links as l (l.name)}
-              <li data-testid="dhcp-v6-link"><span class="mono">{l.name}</span>: {l.listening ? 'listening' : 'not listening'}; {V6_FLAG[l.routerFlag] ?? l.routerFlag}</li>
+              <li data-testid="dhcp-v6-link"><span class="mono">{l.name}</span>: {l.listening ? 'listening' : 'not listening'}; {V6_FLAG[l.routerFlag] ?? l.routerFlag}; {#if l.dns.length}devices get DNS <span class="mono">{l.dns.join(', ')}</span>{:else}no DNS server to give{/if}</li>
             {/each}
           </ul>
+          {#if admin}
+            <div class="card-head">
+              <button type="button" disabled={busy || v6.state === 'off' || v6.state === 'bind_failed'} data-testid="dhcp-v6-check" onclick={() => void runAction(async () => { v6Check = (await api.dhcpV6CheckNow()).servers; await load(); })}>{busy ? 'Checking…' : 'Check for another DHCPv6 server'}</button>
+            </div>
+            {#if v6Check}
+              <p class="notice {v6Check.length ? 'warn' : 'ok'} small" role="status" data-testid="dhcp-v6-check-result">{#if v6Check.length}DHCPv6 server(s) answered: <strong class="mono">{v6Check.join(', ')}</strong>.{:else}No other DHCPv6 server answered.{/if}</p>
+            {/if}
+            <GuardedChange id="dhcp-v6-serve" label={v6.serve ? 'Switch DHCPv6 answers off' : 'Switch DHCPv6 answers on'} value={{ serve: !v6.serve }} startLabel={v6.serve ? 'Switch DHCPv6 answers off' : 'Switch DHCPv6 answers on'} disabled={v6.state === 'off'} onDone={load} />
+          {/if}
         </section>
       {/if}
     </section>

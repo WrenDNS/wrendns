@@ -25,6 +25,7 @@ pub(crate) mod hosted_loop;
 pub(crate) mod hosted_names;
 #[cfg(test)]
 mod hosted_tunnel_tests;
+pub(crate) mod hosted_use;
 #[allow(dead_code)]
 pub(crate) mod identity;
 #[allow(dead_code)]

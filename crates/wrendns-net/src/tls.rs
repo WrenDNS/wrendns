@@ -12,9 +12,11 @@
 //! REQ: CLD-926, CLD-927 (ADR-1180) — [`HostedCert`] is a second certificate, for the names of the
 //! node's DNS site: a store picks it by the client's SNI, and a listener without files uses it alone.
 
+use std::collections::HashMap;
 use std::io;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::SystemTime;
 
 use rustls::ServerConfig;
@@ -24,7 +26,7 @@ use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
-use crate::handler::ClientId;
+use crate::handler::{ClientId, RequestMeta, Transport};
 
 /// File identity used to notice changes: (modified time, length) of each file.
 /// What a reload check compares: per file its modification time, its length and a digest of its
@@ -45,7 +47,27 @@ struct Loaded {
 /// Cloud (REQ: CLD-926, CLD-927; ADR-1180), shared by every [`CertStore`] that is given it. Empty
 /// until the node has one; a listener that has nothing else then starts to answer, with no restart.
 #[derive(Debug, Default)]
-pub struct HostedCert(RwLock<Option<Arc<Hosted>>>);
+pub struct HostedCert {
+    current: RwLock<Option<Arc<Hosted>>>,
+    /// Who opened a connection under one of its names since the last [`Self::take_users`], and when
+    /// last, in Unix seconds. Written once for each connection, never for each query.
+    users: Mutex<HashMap<HostedUser, u64>>,
+}
+
+/// Devices kept until they are taken; more are not noted.
+const MAX_USERS: usize = 1024;
+
+/// What a connection under a name of the [`HostedCert`] says of the device that opened it (REQ:
+/// CLD-903): the facts that identify the device of a query on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HostedUser {
+    /// The peer's address; for a relayed connection only what the relay reported.
+    pub peer: IpAddr,
+    pub client_id: Option<ClientId>,
+    pub transport: Transport,
+    pub gated: bool,
+    pub relayed: bool,
+}
 
 #[derive(Debug)]
 struct Hosted {
@@ -80,14 +102,29 @@ impl HostedCert {
             .filter(|n| !n.starts_with("*."))
             .map(str::to_ascii_lowercase)
             .collect();
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) =
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) =
             Some(Arc::new(Hosted { loaded, names }));
         Ok(())
     }
 
     /// Takes the certificate out of use.
     pub fn clear(&self) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.current.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// REQ: CLD-903 — the devices noted since the last call, each with its last time.
+    pub fn take_users(&self) -> HashMap<HostedUser, u64> {
+        std::mem::take(&mut *self.users.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn note(&self, user: HostedUser) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let mut users = self.users.lock().unwrap_or_else(PoisonError::into_inner);
+        if users.len() < MAX_USERS || users.contains_key(&user) {
+            users.insert(user, now);
+        }
     }
 
     /// Whether there is one.
@@ -96,7 +133,7 @@ impl HostedCert {
     }
 
     fn get(&self) -> Option<Arc<Hosted>> {
-        self.0
+        self.current
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -240,6 +277,27 @@ impl CertStore {
             || hosted.is_some_and(|h| below(&h.loaded)))
         .then(|| ClientId::new(label))
         .flatten()
+    }
+
+    /// REQ: CLD-903 — whether `sni` is a name of the node's hosted certificate.
+    pub(crate) fn hosted_name(&self, sni: Option<&str>) -> bool {
+        let hosted = self.hosted.as_ref().and_then(|h| h.get());
+        hosted.is_some_and(|h| sni.is_some_and(|s| h.covers(s)))
+    }
+
+    /// REQ: CLD-903 — notes the device of a connection that was opened under such a name. The caller
+    /// has asked whether the key is known where one is needed: the notes of a minute are few, and
+    /// made-up keys from the internet would crowd the real devices out.
+    pub(crate) fn note_hosted(&self, meta: &RequestMeta, relayed: bool) {
+        if let Some(h) = &self.hosted {
+            h.note(HostedUser {
+                peer: meta.peer.ip().to_canonical(),
+                client_id: meta.client_id,
+                transport: meta.transport,
+                gated: meta.gated,
+                relayed,
+            });
+        }
     }
 
     /// The key and chain for a client that asks for `sni`.

@@ -328,6 +328,11 @@ pub struct NodeConfig {
     /// its switch-on guard passes (minimum listen-only elapsed, no foreign server, no known UniFi
     /// overlap), raising `DHCPServingHeldBack` until clear.
     pub dhcp_serve: bool,
+    /// REQ: OPS-908, API-902 (T52.5, ADR-1210) - this node's own intent to answer DHCPv6 (DNS
+    /// settings only, no addresses). Node-local, never shared, and separate from `dhcp_serve`. Set in
+    /// the config file or via the guarded `dhcp-v6-serve` entry; the node still starts listen-only at
+    /// every start and answers only after its own checks pass.
+    pub dhcp_v6_serve: bool,
 }
 
 /// REQ: API-014 — `[node] secret_file_dirs` when not set: where Docker, Kubernetes and the
@@ -355,6 +360,7 @@ impl Default for NodeConfig {
                 .map(|d| SafeString::from(*d))
                 .collect(),
             dhcp_serve: false,
+            dhcp_v6_serve: false,
         }
     }
 }
