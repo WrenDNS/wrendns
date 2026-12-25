@@ -7093,8 +7093,8 @@
         "tags": [
           "cloud"
         ],
-        "summary": "Update guarded WrenDNS Cloud settings (`[cloud] lan_networks` and node-local relay opt-ins).",
-        "description": "Updates the replicated `[cloud] lan_networks` list (stored as `cloud_settings` behind the\n`Feature::Cloud` upgrade gate; config files win when they set `cloud.lan_networks`) and/or\nthis node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin\ninteractive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the\ncloud relay (`403 remote_not_allowed`) unless opted in.",
+        "summary": "Update guarded WrenDNS Cloud settings (`[cloud]` and node-local relay opt-ins).",
+        "description": "Updates the replicated `[cloud] lan_networks` and `home_addresses` lists (stored as\n`cloud_settings` behind an upgrade gate each; config files win for a key that they set) and/or\nthis node's local relay opt-ins (`allow_remote_admin`, `allow_remote_guarded`). Admin\ninteractive LAN session only; refused for agent tokens (`403 agent_not_allowed`) and over the\ncloud relay (`403 remote_not_allowed`) unless opted in.",
         "operationId": "cloud_update_settings",
         "requestBody": {
           "content": {
@@ -7118,7 +7118,7 @@
             }
           },
           "400": {
-            "description": "Invalid CIDR or prefix shorter than IPv4 /8 or IPv6 /32.",
+            "description": "Invalid CIDR, prefix shorter than IPv4 /8 or IPv6 /32, or invalid home address.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7138,7 +7138,7 @@
             }
           },
           "409": {
-            "description": "Config files set `cloud.lan_networks`, node is not primary, or a cluster member lacks `Feature::Cloud`.",
+            "description": "Config files set the same key of `[cloud]`, node is not primary, or a cluster member lacks `Feature::Cloud`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29717,6 +29717,16 @@
             ],
             "description": "Optional guarded confirmation phrase (`<node> cloud-settings`)."
           },
+          "homeAddresses": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Replicated `[cloud] home_addresses`: the address that the names of the DNS site get at home, one\nIPv4 and one IPv6 address at most. An empty list takes the setting away; omit to leave unchanged."
+          },
           "lanNetworks": {
             "type": [
               "array",
@@ -29761,6 +29771,13 @@
               "type": "string"
             },
             "description": "Effective LAN CIDRs refused on relayed streams (host interfaces plus `lanNetworks`)."
+          },
+          "homeAddresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The cluster's setting for the address that the names of its DNS site get at home (`[cloud]\nhome_addresses`); empty: each node answers with its own address."
           },
           "lanNetworks": {
             "type": "array",
@@ -29838,6 +29855,13 @@
               "type": "string"
             },
             "description": "Active cloud health reason codes. All are degraded but `hosted_certificate_expiring`, which is\nsevere; plain DNS is not affected."
+          },
+          "homeAddresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The cluster's setting for the address that the names of its DNS site get at home (`[cloud]\nhome_addresses`); empty: each node answers with its own address."
           },
           "hostedCertificate": {
             "oneOf": [

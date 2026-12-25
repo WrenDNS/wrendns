@@ -163,6 +163,16 @@ impl Track {
         }
     }
 
+    /// What was decided no longer holds, and nothing was sent: an ordinary event, so it is no failure
+    /// and uses up no write. The next look starts from what is true then.
+    fn overtaken(&mut self) {
+        self.pending = None;
+        self.set(
+            "waiting",
+            Some("the address or the settings changed just before the write".to_owned()),
+        );
+    }
+
     /// Takes the outcome of a write in.
     fn wrote(&mut self, ip: IpAddr, r: &Result<Done, EngineError>, now: Instant, unix: u64) {
         match r {
@@ -223,6 +233,14 @@ enum Done {
     /// The record already held the address, and it is this node's.
     Unchanged,
     DryRun,
+}
+
+/// Why the task wrote nothing.
+#[derive(Debug)]
+enum NotWritten {
+    /// The entry, the writer or the router's word changed between the decision and the write.
+    Overtaken,
+    Failed(EngineError),
 }
 
 type Key = (String, RecordType);
@@ -424,7 +442,11 @@ impl Worker {
                 if let Some(ip) = due {
                     let r = self.write(src, d, rtype, ip).await;
                     if let Some(t) = self.tracks().get_mut(&(d.location.to_string(), rtype)) {
-                        t.wrote(ip, &r, now, unix_now());
+                        match r {
+                            Ok(done) => t.wrote(ip, &Ok(done), now, unix_now()),
+                            Err(NotWritten::Failed(e)) => t.wrote(ip, &Err(e), now, unix_now()),
+                            Err(NotWritten::Overtaken) => t.overtaken(),
+                        }
                     }
                 }
             }
@@ -463,24 +485,24 @@ impl Worker {
         d: &DynamicDnsConfig,
         rtype: RecordType,
         ip: IpAddr,
-    ) -> Result<Done, EngineError> {
+    ) -> Result<Done, NotWritten> {
         let _one = self.writing.lock().await;
         let cfg = src.config.load_full();
         if !cfg.dynamic_dns.iter().any(|x| x == d && x.enabled) {
-            return Err(EngineError::Refused(
-                "the entry changed before the write".to_owned(),
-            ));
+            return Err(NotWritten::Overtaken);
         }
-        writer(src).map_err(EngineError::Refused)?;
+        if writer(src).is_err() {
+            return Err(NotWritten::Overtaken);
+        }
         if wanted_now(self, &cfg, d, rtype, Some(ip)) != Wanted::Address(ip) {
-            return Err(EngineError::Refused(
-                "the router's address changed before the write".to_owned(),
-            ));
+            return Err(NotWritten::Overtaken);
         }
         let who = Who::System {
             cause: format!("dynamic DNS for {}", d.location),
         };
-        let o = send(src, d, rtype, ip, &who, false).await?;
+        let o = send(src, d, rtype, ip, &who, false)
+            .await
+            .map_err(NotWritten::Failed)?;
         Ok(match o {
             Outcome::Unchanged => Done::Unchanged,
             Outcome::DryRun(_) => Done::DryRun,

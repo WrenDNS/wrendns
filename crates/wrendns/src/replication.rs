@@ -125,6 +125,9 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }
+    if shared_uses_home_addresses(&v) {
+        out.push(Feature::CloudHomeAddresses);
+    }
     if shared_uses_companions(&v) {
         out.push(Feature::Companions);
     }
@@ -138,10 +141,14 @@ fn shared_uses_companions(v: &serde_json::Value) -> bool {
         .is_some_and(|a| !a.is_empty())
 }
 
-/// Whether a shared configuration (as JSON) has a non-empty `[cloud] lan_networks` list.
+/// Whether a shared configuration (as JSON) has a `[cloud]` section: it is left out at its defaults.
 fn shared_uses_cloud(v: &serde_json::Value) -> bool {
-    v.get("cloud")
-        .and_then(|c| c.get("lan_networks"))
+    v.get("cloud").is_some_and(|c| !c.is_null())
+}
+
+/// REQ: CLD-927 — whether it names the home address of the DNS site.
+fn shared_uses_home_addresses(v: &serde_json::Value) -> bool {
+    v.pointer("/cloud/home_addresses")
         .and_then(|a| a.as_array())
         .is_some_and(|a| !a.is_empty())
 }
