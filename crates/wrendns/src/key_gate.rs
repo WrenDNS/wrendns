@@ -117,6 +117,14 @@ pub(crate) fn doh_sha256(key: &str) -> [u8; 32] {
     out
 }
 
+/// Whether `id`, as [`presented`] made it, is the key of a device. Counts nothing.
+pub(crate) fn known(id: Option<&ClientId>, clients: &ClientTable) -> bool {
+    id.is_some_and(|id| {
+        (key_shape(id.as_str()) || id.as_str().starts_with("key:"))
+            && clients.has_client_id(id.as_str())
+    })
+}
+
 impl KeyGate {
     /// Decides a gated query. Call only when `meta.gated`; `id` is what [`presented`] made of it.
     pub(crate) fn check(
@@ -125,10 +133,7 @@ impl KeyGate {
         id: Option<&ClientId>,
         clients: &ClientTable,
     ) -> Verdict {
-        if let Some(id) = id
-            && (key_shape(id.as_str()) || id.as_str().starts_with("key:"))
-            && clients.has_client_id(id.as_str())
-        {
+        if known(id, clients) {
             return Verdict::Known;
         }
         let slot = match meta.transport {

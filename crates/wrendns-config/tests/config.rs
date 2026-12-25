@@ -3466,6 +3466,48 @@ fn ops_905_file_set_serving_flag_policy() {
     wrendns_config::validate_config(&guarded_overlay).unwrap();
 }
 
+/// REQ: OPS-908 (T52.5) — `[dhcp.v6]`: what devices get is checked, and left out at its defaults.
+#[test]
+fn ops_908_v6_answer_settings_are_validated() {
+    let v6 = |rest: &str| load_str(&format!("[dhcp.v6]\nenabled = true\n{rest}\n"));
+    let ok =
+        v6("dns = [\"fd00::53\", \"2001:db8::53\"]\nsearch = [\"home.arpa\"]\nrefresh_secs = 600")
+            .unwrap()
+            .config;
+    assert!(ok.dhcp.v6.has_answer_settings());
+    let listen = v6("").unwrap().config;
+    assert_eq!(listen.dhcp.v6.refresh_secs, 86_400);
+    assert!(!listen.dhcp.v6.has_answer_settings());
+    // A member that only listens still reads the table.
+    let text = serde_json::to_string(&listen.dhcp.v6).unwrap();
+    assert_eq!(text, "{\"enabled\":true}");
+
+    let five = "dns = [\"fd00::1\", \"fd00::2\", \"fd00::3\", \"fd00::4\", \"fd00::5\"]";
+    let long = format!(
+        "search = [{}]",
+        vec![format!("\"{}\"", ["a".repeat(60).as_str(); 3].join(".")); 6].join(", ")
+    );
+    for bad in [
+        "dns = [\"fe80::1\"]",
+        "dns = [\"::1\"]",
+        "dns = [\"::\"]",
+        "dns = [\"ff02::fb\"]",
+        "dns = [\"::ffff:192.0.2.1\"]",
+        "dns = [\"192.0.2.1\"]",
+        five,
+        "search = [\"not a name\"]",
+        long.as_str(),
+        "refresh_secs = 599",
+        "refresh_secs = 604801",
+        "prefix = \"fd00::/64\"",
+    ] {
+        assert!(v6(bad).is_err(), "{bad}");
+    }
+    // The switch is this node's own and separate from DHCPv4's.
+    let n = load_str("[node]\ndhcp_v6_serve = true\n").unwrap().config;
+    assert!(n.node.dhcp_v6_serve && !n.node.dhcp_serve);
+}
+
 #[test]
 fn dsc_919_unknown_client_link_is_a_warning_not_an_error() {
     let t = DHCP_TOML.replace(

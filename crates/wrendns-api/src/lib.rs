@@ -697,6 +697,11 @@ pub trait Backend: Send + Sync + 'static {
     fn device_last_seen(&self) -> Vec<model::DeviceLastSeenRecord> {
         Vec::new()
     }
+    /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the names of the DNS site (this node's on
+    /// `ApiBackend`; the cluster's on `Federated`).
+    fn hosted_use(&self) -> cloud_api::HostedUse {
+        cloud_api::HostedUse::default()
+    }
     /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot
     /// (`ip_conflict`, `new_devices_burst`) from the node `[discovery]` designates.
     fn inventory_alerts(&self, now: u64) -> model::InventoryAlertsSnapshot {
@@ -968,6 +973,15 @@ pub trait Backend: Send + Sync + 'static {
             "DHCP check is not available on this node",
         ))))
     }
+    /// REQ: OPS-908, ADR-1210 (T52.5) - "Check now" for DHCPv6: one Information-request (called ONLY
+    /// from `POST /api/v1/dhcp/v6/check`, admin session only).
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> BoxFuture<Result<dhcp_actions_api::DhcpV6CheckResponse, Problem>> {
+        Box::pin(std::future::ready(Err(Problem::unavailable(
+            "DHCPv6 check is not available on this node",
+        ))))
+    }
     /// REQ: OPS-008 (T51.3 stage 3) - admin lease release (RESET) for a MAC address.
     fn dhcp_release_lease(
         &self,
@@ -997,6 +1011,10 @@ pub trait Backend: Send + Sync + 'static {
     /// record comes from the primary, through [`Backend::dynamic_dns_op`].
     fn dynamic_dns(&self) -> model::DynamicDnsList {
         model::DynamicDnsList::default()
+    }
+    /// REQ: DSC-917 (T36.10f) - the published names, the same way.
+    fn public_names(&self) -> model::PublicNameList {
+        model::PublicNameList::default()
     }
     /// REQ: DSC-915 (T36.10e) - the state of dynamic DNS, an update now or a withdrawal, run on the
     /// primary (a replica forwards it).
@@ -2022,6 +2040,8 @@ pub enum ManagedKind {
     /// REQ: DSC-915 (T36.10e, ADR-1083, ADR-1230) - a location's dynamic DNS (`/dynamic-dns/{location}`):
     /// admin-only, never an agent, shared by the cluster; an entry the files define is read-only here.
     DynamicDns,
+    /// REQ: DSC-917 (T36.10f, ADR-1231) - a published local name (`/public-names/{name}`), as above.
+    PublicName,
     /// REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - a DHCP pool (`/dhcp/pools/{name}`): a `[[dhcp.pool]]`
     /// made through the API, shared by the cluster. Admin-only, no agent; a pool the files define is
     /// read-only here. The first one waits for every member to run a build that knows the section.
@@ -2309,9 +2329,42 @@ pub enum DynamicDnsAction {
     /// Every entry with the state of its records.
     Status,
     /// Write the current address now, without waiting for the debounce; `dry_run` only computes it.
-    Update { location: String, dry_run: bool },
+    Update {
+        location: String,
+        dry_run: bool,
+    },
     /// Delete the published records of an entry that is off.
-    Withdraw { location: String, dry_run: bool },
+    Withdraw {
+        location: String,
+        dry_run: bool,
+    },
+    /// REQ: DSC-917 (T36.10f) - the same three for the published names. Sent to a primary only when every
+    /// member's build knows them.
+    NameStatus,
+    NameUpdate {
+        name: String,
+        dry_run: bool,
+    },
+    NameWithdraw {
+        name: String,
+        dry_run: bool,
+    },
+}
+
+impl DynamicDnsAction {
+    /// Whether it only reads.
+    #[must_use]
+    pub const fn is_read(&self) -> bool {
+        matches!(self, Self::Status | Self::NameStatus)
+    }
+    /// Whether it is about a published name (else a location's dynamic DNS).
+    #[must_use]
+    pub const fn is_public_name(&self) -> bool {
+        matches!(
+            self,
+            Self::NameStatus | Self::NameUpdate { .. } | Self::NameWithdraw { .. }
+        )
+    }
 }
 
 /// REQ: OBS-014 — an acknowledge (`ack`) or unacknowledge of findings by ID.
@@ -3029,7 +3082,7 @@ async fn fallback(
         license(name = "AGPL-3.0-or-later", identifier = "AGPL-3.0-or-later")
     ),
     paths(
-        system_info, system_notice_dismiss, system_health, system_probes, system_network_dns, cloud_api::cloud_status, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, hosted_api::hosted_verify, hosted_api::self_totp_setup, hosted_api::self_totp_enable, hosted_api::self_passkey_begin, hosted_api::self_passkey_finish, hosted_api::get_hosted_state, hosted_api::approve_pending, hosted_api::reject_pending, hosted_api::upsert_subject, hosted_api::delete_subject, hosted_api::admin_subject_totp_setup, hosted_api::admin_subject_totp_enable, hosted_api::admin_subject_totp_disable, hosted_api::admin_subject_passkey_begin, hosted_api::admin_subject_passkey_finish, hosted_api::admin_subject_passkey_delete, hosted_api::update_hosted_settings, hosted_api::ack_ct_alert, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::upload_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, assistant_api::get_settings, assistant_api::put_settings, assistant_api::get_usage, assistant_api::list_conversations, assistant_api::create_conversation, assistant_api::get_conversation, assistant_api::delete_conversation, assistant_api::send_message, assistant_api::send_answer, assistant_api::get_sent, assistant_api::approve_proposal, assistant_api::reject_proposal, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries, match_preview::match_preview, queries_compare::queries_compare,
+        system_info, system_notice_dismiss, system_health, system_probes, system_network_dns, cloud_api::cloud_status, cloud_api::cloud_hosted_devices, cloud_api::cloud_link_start, cloud_api::cloud_link_poll, cloud_api::cloud_unlink, cloud_api::cloud_new_key, cloud_api::cloud_move_slug, cloud_api::cloud_retry, cloud_api::cloud_update_settings, hosted_api::hosted_verify, hosted_api::self_totp_setup, hosted_api::self_totp_enable, hosted_api::self_passkey_begin, hosted_api::self_passkey_finish, hosted_api::get_hosted_state, hosted_api::approve_pending, hosted_api::reject_pending, hosted_api::upsert_subject, hosted_api::delete_subject, hosted_api::admin_subject_totp_setup, hosted_api::admin_subject_totp_enable, hosted_api::admin_subject_totp_disable, hosted_api::admin_subject_passkey_begin, hosted_api::admin_subject_passkey_finish, hosted_api::admin_subject_passkey_delete, hosted_api::update_hosted_settings, hosted_api::ack_ct_alert, map_api::get_map, map_api::map_stream, map_api::get_world, map_api::get_geoip, map_api::update_geoip, map_api::delete_geoip, map_api::check_geoip, map_api::upload_geoip, map_api::get_health, map_api::get_settings, maintenance_api::start, maintenance_api::end, drill_api::start, drill_api::end, drill_api::active, drill_api::list, drill_api::report, drill_api::affinity, upstream_checks, shadow_lists, overblocking, update_check, updates_api::update_status, updates_api::update_plan, updates_api::update_start, updates_api::update_cancel, updates_api::update_retry, updates_api::update_skip, updates_api::update_proof_oidc, updates_api::update_proof_code, plans::list, plans::approve, plans::reject, cluster, compare::cluster_compare, rhythm_api::client_rhythm, policy_api::client_policy, categories_api::categories, categories_api::categories_budget, categories_api::get_group_content, categories_api::put_group_content, categories_api::put_group_sources, categories_api::profile_devices, timeline::client_timeline, config_api::cluster_promote, config_api::backup_download, config_api::backup_create, secrets_api::list_secrets, secrets_api::get_secret, secrets_api::put_secret, secrets_api::delete_secret, assistant_api::get_settings, assistant_api::put_settings, assistant_api::get_usage, assistant_api::list_conversations, assistant_api::create_conversation, assistant_api::get_conversation, assistant_api::delete_conversation, assistant_api::send_message, assistant_api::send_answer, assistant_api::get_sent, assistant_api::approve_proposal, assistant_api::reject_proposal, pihole_api::get_status, pihole_api::put_settings, pihole_api::issue_token, pihole_api::revoke_token, pihole_api::v6_login, pihole_api::v6_session, pihole_api::v6_logout, pihole_api::v6_summary, pihole_api::v6_top_domains, pihole_api::v6_top_clients, pihole_api::v6_upstreams, pihole_api::v6_version, pihole_api::v6_blocking, pihole_api::v6_set_blocking, pihole_api::v5, support_api::make, support_api::map, git_hook, stats_summary, stats_timeseries, stats_top, stats_latency, stats_slo, attribution::slo_attribution, heatmap::stats_heatmap, flow::stats_flow, latency_heatmap::latency_heatmap, latency_heatmap::latency_exemplars, queries, match_preview::match_preview, queries_compare::queries_compare,
         queries_stream,
         explain, lists, groups, services, clients, upstreams,
         auth::routes::status, auth::routes::setup, auth::routes::login, auth::routes::logout,
@@ -3049,7 +3102,7 @@ async fn fallback(
         device_link::api::patch_device_link, device_link::api::confirm_device_link, device_link::api::remove_device_link,
         device_link::api::revoke_device_link, device_link::api::clear_device_link_installs, device_link::api::settle_device_link_conflict,
         device_link::api::exchange_link_code, device_link::api::unlink_self,
-        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
+        local_names, zones, alerts_status, config_api::put_zone, config_api::delete_zone, locations_api::list_locations, locations_api::get_location, config_api::put_location, config_api::delete_location, dynamic_dns_api::list_dynamic_dns, dynamic_dns_api::update_dynamic_dns, dynamic_dns_api::withdraw_dynamic_dns, config_api::put_dynamic_dns, config_api::delete_dynamic_dns, dynamic_dns_api::list_public_names, dynamic_dns_api::update_public_name, dynamic_dns_api::withdraw_public_name, config_api::put_public_name, config_api::delete_public_name, dns_providers_api::list_dns_providers, dns_providers_api::get_dns_provider, config_api::put_dns_provider, config_api::delete_dns_provider, dhcp_config_api::list_dhcp_pools, dhcp_config_api::get_dhcp_pool, dhcp_config_api::list_dhcp_reservations, dhcp_config_api::get_dhcp_reservation, dhcp_api::dhcp_status, dhcp_api::dhcp_observations, dhcp_api::dhcp_cluster, dhcp_actions_api::dhcp_check_now, dhcp_actions_api::dhcp_v6_check_now, dhcp_actions_api::dhcp_release_lease, device_backups_api::list_router_config_backups, device_backups_api::diff_router_config_backups, device_backups_api::snapshot_router_config_backup, device_backups_api::delete_router_config_backups, config_api::put_dhcp_pool, config_api::delete_dhcp_pool, config_api::put_dhcp_reservation, config_api::delete_dhcp_reservation, dns_providers_api::test_dns_provider, dns_providers_api::dns_provider_records, dns_providers_api::adopt_dns_provider_record, dns_providers_api::release_dns_provider_record, dns_providers_api::verify_dns_provider, config_api::put_alert_destination,
         config_api::put_slo_settings, config_api::delete_slo_settings, config_api::put_probe_settings, config_api::delete_probe_settings,
         config_api::put_upstream_check_settings, config_api::delete_upstream_check_settings, config_api::put_edns_settings, config_api::delete_edns_settings, config_api::put_anomaly_settings, config_api::delete_anomaly_settings,
         config_api::put_qlog_settings, config_api::delete_qlog_settings, config_api::put_metrics_settings, config_api::delete_metrics_settings, config_api::put_dnstap_settings, config_api::delete_dnstap_settings,
@@ -3071,9 +3124,9 @@ async fn fallback(
     ),
     components(schemas(
         guarded::GuardedStatus, guarded::GuardedNodeApi, guarded::GuardedNodeStatus, guarded::GuardedSetting, guarded::GuardedPending, guarded::GuardedOutcome, guarded::Supervisor, guarded::GuardedPreviewRequest, guarded::GuardedPreview, guarded::GuardedCheck, guarded::GuardedApplyRequest, guarded::GuardedApplied, guarded::GuardedConfirmRequest, guarded::GuardedRelayRequest, guarded::GuardedResult, guarded::GuardedPendingView, guarded::GuardedProbeLine, guarded::GuardedListenerLine, guarded::ListenValue, guarded::ListenEntry, guarded::ListenTls,
-        cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudHostedCertificate, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
+        cloud_api::CloudStatus, cloud_api::CloudPlatformStatus, cloud_api::CloudPlatformEntitlement, cloud_api::CloudPendingMoveSlug, cloud_api::CloudHostedCertificate, cloud_api::CloudHostedDevices, cloud_api::CloudHostedDevice, cloud_api::CloudRemovalStatus, cloud_api::CloudNodeNameStatus, cloud_api::CloudMemberStatus, cloud_api::CloudLinkStartRequest, cloud_api::CloudLinkMemberPreview, cloud_api::CloudLinkStartResponse, cloud_api::CloudLinkPollResponse, cloud_api::CloudActionRequest, cloud_api::CloudUnlinkResponse, cloud_api::CloudNewKeyResponse, cloud_api::CloudMoveSlugRequestBody, cloud_api::CloudMoveSlugResponse, cloud_api::CloudRetryResponse, cloud_api::CloudSettingsRequest, cloud_api::CloudSettingsResponse,
         map::MapSnapshot, map::MapNode, map::MapEdge, map::MapHealth, map::MapNodeKind, map::MapReason, map::MapRecent, map::MapCounts, map::MapWorld, model::GeoipStatus, model::GeoipEditionStatus, map::WorldRegion, map::WorldCity, map::WorldOwner, map::WorldMarker, map::WorldUnlocated, map::NetworkHealth, map::HealthProblem, map::HealthFlow,
-        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpV6Status, dhcp_api::DhcpV6Link, dhcp_api::DhcpV6Server, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
+        dhcp_config_api::DhcpPoolBody, dhcp_config_api::DhcpPoolEntry, dhcp_config_api::DhcpPoolList, dhcp_config_api::DhcpReservationBody, dhcp_config_api::DhcpReservationEntry, dhcp_config_api::DhcpReservationList, dhcp_api::DhcpWaitInfo, dhcp_api::DhcpServerSeenInfo, dhcp_api::DhcpPoolStatusInfo, dhcp_api::DhcpStatusResponse, dhcp_api::DhcpV6Status, dhcp_api::DhcpV6Link, dhcp_api::DhcpV6Server, dhcp_api::DhcpConflictInfo, dhcp_api::DhcpClaimInfo, dhcp_api::DhcpWouldHaveDoneInfo, dhcp_api::DhcpRouterOverlapInfo, dhcp_api::DhcpObservationsResponse, dhcp_actions_api::DhcpCheckResponse, dhcp_actions_api::DhcpV6CheckResponse, dhcp_actions_api::DhcpReleaseResponse, device_backups_api::DeviceBackupDiffLine, device_backups_api::DeviceBackupVersionInfo, device_backups_api::DeviceBackupDeviceSummary, device_backups_api::DeviceBackupListResponse, device_backups_api::DeviceBackupDiffResponse, device_backups_api::DeviceBackupSnapshotResponse, device_backups_api::DeviceBackupDeleteResponse, model::NetworkDhcpPool, model::DnsProviderEntry, model::DnsProviderList, model::DnsProviderScope, model::DnsProviderTestResult, model::DnsProviderRecord, model::DnsProviderRecords, model::DnsProviderAdoptRequest, model::DnsProviderAdopted, model::DnsProviderReleased, model::DnsProviderDelegation, model::DnsProviderDelegationRecord, model::DnsProviderVerifyResult, model::LocationInput, model::LocationInfo, model::LocationList, model::LocationDevice, model::LocationNetworkInfo, model::LocationCollision, model::RouterEntry, model::RouterCredential, model::RouterStatus, model::RouterList, model::RouterCheck, model::RouterCertificate, model::OidcProviderEntry, model::OidcRoleRuleInfo, model::OidcProviderList, model::SinkEntry, model::SinkList, model::OtlpEntry, model::OtlpHeader, model::OtlpCa,
         Problem, problem::Code, UnboundFiles, UnboundFile, SystemInfo, MaskedClients, ClusterInfo, ClusterPeer, ClusterView, ClusterNode, ClusterEvent, ClusterCheck, ClusterConflict, ClusterFailover, ClusterSource, ClusterGitCredential, HostReport, HostInfo, HostPoint, model::RuleInput, model::RuleInfo, match_preview::MatchPreview, match_preview::MatchedName, model::CacheNodeStats, model::RecursorTrace, model::TrustAnchorKey, model::TrustAnchorStatus, model::RecursorTraceStep, model::CacheEntry, model::CacheLookup, model::CacheFlushRequest, model::CacheFlushNode, model::CacheFlushResult, model::ListsRefreshRequest, model::ListsRefreshResult, model::ListRefreshSkip, model::ListCover, model::ListOverlapRow, model::ListPruneCandidate, model::ListPruneKept, model::ListPrunePlan, model::ListsPruneRequest, model::ListsPruneResult, model::CacheSettings, model::CacheWarmStart, model::CachePoint, model::CacheSizing, model::CacheSizingStep, model::CacheMakeup, model::CacheTopEntry, model::CacheNodeEntries, model::BlockingRequest, model::BlockingNode, model::PauseInfo, model::ConfigEntry, model::CredentialIssue, plans::Plan, model::ServiceInfo, PromoteRequest, model::PromotePlan, config_api::BackupRequest, Summary, TimeBucket, TopItem, model::ClientStatusCounts, LatencyRow, QueryPage, QueryRow, model::QueryLocation, model::QueryOrder,
         TailDropped, model::UpdateHelperStatus, model::UpdateHelperSwitches, model::UpdateHelperJob, updates_api::Secret, updates_api::UpdateStartRequest, updates_api::UpdateProofRequest, updates_api::UpdateTargetInfo, updates_api::UpdateNodeInfo, updates_api::UpdateStepInfo, updates_api::UpdateRolloutInfo, updates_api::UpdateOverview, updates_api::UpdatePlanStep, updates_api::UpdatePlanSkip, updates_api::UpdatePlan, updates_api::UpdateOidcBeginRequest, updates_api::UpdateOidcBegun, updates_api::UpdateCodeRequest,
         ScanStats, Explanation, ExplainClient, ExplainBlock, ExplainFilter, ExplainRule,

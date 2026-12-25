@@ -553,5 +553,14 @@ pub(crate) fn run_unlink(cfg: &Config, out: &mut dyn Write) -> Result<(), String
         cur.state.binding.slug
     )
     .map_err(|e| e.to_string())?;
+    // REQ: CLD-903 (T36.7, ADR-1186) — the list needs the running node, so it is named here.
+    if let Some((site, until)) = super::hosted_use::site(data_dir) {
+        let day = wrendns_api::time::format_us(until.saturating_mul(1_000_000));
+        writeln!(
+            out,
+            "Phones and laptops set to {site} have no DNS away from home from now on, and none at home from {day}. GET /api/v1/cloud/hosted-devices lists them: move each to another DNS setting."
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }

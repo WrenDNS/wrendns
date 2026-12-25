@@ -11,6 +11,7 @@
   import { num } from '../lib/format';
   import { labelOf, loadLocations } from '../lib/locations.svelte';
   import DynamicDns from '../lib/components/DynamicDns.svelte';
+  import PublicNames from '../lib/components/PublicNames.svelte';
   import Drawer from '../lib/components/Drawer.svelte';
   import ErrorNote from '../lib/components/ErrorNote.svelte';
   import HelpButton from '../lib/components/HelpButton.svelte';
@@ -210,6 +211,8 @@
       {@render collisions(list.collisions, 'unplaced-collisions')}
     </section>
   {/if}
+
+  <PublicNames />
 
   {#if shown}
     {@const l = shown}

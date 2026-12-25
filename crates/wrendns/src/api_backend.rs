@@ -462,7 +462,11 @@ impl ApiBackend {
         ));
         // REQ: DSC-915, CLU-004 (T36.10e) - a public address record that could not be written.
         out.extend(crate::health::dynamic_dns_reasons(
-            &crate::dynamic_dns::worker().failures(&cfg),
+            &crate::dynamic_dns::worker().failures(&cfg, crate::dynamic_dns::Kind::Wan),
+        ));
+        // REQ: DSC-917, CLU-004 (T36.10f) - and a published name.
+        out.extend(crate::health::public_name_reasons(
+            &crate::dynamic_dns::worker().failures(&cfg, crate::dynamic_dns::Kind::Name),
         ));
         out
     }
@@ -2962,6 +2966,11 @@ impl Backend for ApiBackend {
             .collect()
     }
 
+    // REQ: CLD-903 (T36.7, ADR-1186)
+    fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
+        self.src.cloud.hosted_use.read(&self.src)
+    }
+
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — strictly this node's own observations.
     fn device_last_seen(&self) -> Vec<wrendns_api::model::DeviceLastSeenRecord> {
         self.src.device_last_seen.local_snapshot()
@@ -4202,6 +4211,9 @@ impl Backend for ApiBackend {
     fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
         crate::dynamic_dns::settings::list(&self.src)
     }
+    fn public_names(&self) -> wrendns_api::model::PublicNameList {
+        crate::dynamic_dns::settings::list_names(&self.src)
+    }
 
     // REQ: CLD-904 (T36.10b) - the DNS providers in effect, and whether the start-up hold keeps them
     // out of what this node serves.
@@ -4335,6 +4347,22 @@ impl Backend for ApiBackend {
                 servers: reply.servers.into_iter().map(|s| s.to_string()).collect(),
                 probe_mac: reply.probe_mac,
             })
+        })
+    }
+    // REQ: OPS-908, ADR-1210 (T52.5) — the DHCPv6 "Check now", with the same proof of a press.
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpV6CheckResponse, wrendns_api::problem::Problem>,
+    > {
+        use wrendns_api::problem::Problem;
+        let press = crate::dhcp::probe::AdminPress::from_admin_route();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::dhcp6::global().check(press))
+                .await
+                .map_err(|_| Problem::unavailable("the DHCPv6 check stopped"))?
+                .map(|servers| wrendns_api::dhcp_actions_api::DhcpV6CheckResponse { servers })
+                .map_err(Problem::unavailable)
         })
     }
     // REQ: OPS-008 (T51.3 stage 3) — admin lease release (RESET) by MAC address.
@@ -7501,6 +7529,11 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
         Box::pin(async move { crate::cloud::api::build_status(src).await })
     }
 
+    fn cloud_dns_site(&self) -> Option<(String, u64)> {
+        let cfg = self.src.config.load();
+        crate::cloud::hosted_use::site(std::path::Path::new(cfg.node.data_dir.as_str()))
+    }
+
     fn cloud_remote_guarded_allowed(&self) -> bool {
         let cfg = self.src.config.load();
         self.src
@@ -7595,6 +7628,7 @@ fn kind_name(k: ManagedKind) -> &'static str {
         ManagedKind::Location => crate::managed::LOCATION,
         ManagedKind::DnsProvider => crate::managed::DNS_PROVIDER,
         ManagedKind::DynamicDns => crate::managed::DYNAMIC_DNS,
+        ManagedKind::PublicName => crate::managed::PUBLIC_NAME,
         ManagedKind::DhcpPool => crate::managed::DHCP_POOL,
         ManagedKind::DhcpReservation => crate::managed::DHCP_RESERVATION,
         ManagedKind::Rule => crate::managed::RULE,
@@ -8349,7 +8383,7 @@ pub(crate) fn managed_impact(
             "Within 10 seconds on every node its devices go back to the names they had without it; the names under it stop being answered here.".into()
         }
         // The plans of the kinds added by T27.2 and T27.11 (ADR-1006) write their own impact.
-        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill | ManagedKind::DynamicDns, _) => String::new(), // rule_impact says it better
+        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill | ManagedKind::DynamicDns | ManagedKind::PublicName, _) => String::new(), // rule_impact says it better
         (ManagedKind::Sink, _) => {
             "Started, changed or stopped on every node within seconds, without a restart: a removed sink sends what it holds and ends, and the batches it kept on disk go.".into()
         }
@@ -8495,6 +8529,10 @@ fn plan_managed(
     // REQ: DSC-915 (T36.10e) - dynamic DNS: admin-only, shared, files win.
     if w.kind == ManagedKind::DynamicDns {
         return crate::dynamic_dns::settings::plan(src, state, w);
+    }
+    // REQ: DSC-917 (T36.10f) - a published name: the same.
+    if w.kind == ManagedKind::PublicName {
+        return crate::dynamic_dns::settings::plan_name(src, state, w);
     }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools and reservations: admin-only, shared, files win.
     if w.kind == ManagedKind::DhcpPool {
@@ -11147,6 +11185,7 @@ fn keep_in_git(
         ManagedKind::Location => "location",
         ManagedKind::DnsProvider => "dns_provider",
         ManagedKind::DynamicDns => "dynamic_dns",
+        ManagedKind::PublicName => "public_name",
         ManagedKind::DhcpPool => "dhcp.pool",
         ManagedKind::DhcpReservation => "dhcp.reservation",
         ManagedKind::Rule => "rule",

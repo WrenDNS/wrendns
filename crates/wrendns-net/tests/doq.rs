@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use quinn::crypto::rustls::QuicClientConfig;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
-use wrendns_net::{CertStore, DoqConfig, DoqServer, RequestMeta, Response, Transport};
+use wrendns_net::{CertStore, DoqConfig, DoqServer, HostedCert, RequestMeta, Response, Transport};
 
 mod support;
 
@@ -232,6 +232,10 @@ impl wrendns_net::QueryHandler for Gate {
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
         self.handled.lock().unwrap().push(meta.gated);
         handler(Arc::default())(req, meta, out)
+    }
+
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        meta.client_id.is_some_and(|c| c.as_str() == "knownkey")
     }
 }
 
@@ -534,5 +538,51 @@ async fn dns_004_doq_one_address_cannot_fill_the_pending_places() {
     for t in stuck {
         t.abort();
     }
+    s.shutdown().await;
+}
+
+/// A store whose only certificate is the node's hosted one, for `dns.test` and the names below it.
+fn hosted_store(dir: &Path) -> (Arc<HostedCert>, Arc<CertStore>) {
+    let read = |x: &str| std::fs::read_to_string(fixture(x)).unwrap();
+    let both = dir.join("hosted.pem");
+    std::fs::write(&both, format!("{}{}", read("a.crt"), read("a.key"))).unwrap();
+    let hosted = Arc::new(HostedCert::default());
+    hosted.load(&both).unwrap();
+    (Arc::clone(&hosted), CertStore::hosted_only(hosted))
+}
+
+/// REQ: CLD-903 (ADR-1186) — a DoQ connection under a hosted name is noted once, and one under another
+/// name of the listener is not.
+#[tokio::test]
+async fn cld_903_a_doq_connection_under_a_hosted_name_is_noted_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hosted, store) = hosted_store(dir.path());
+    // A gated listener notes only a key that is known.
+    let mut cfg = DoqConfig::new("127.0.0.1:0".parse().unwrap(), Arc::clone(&store));
+    cfg.require_client_id = true;
+    let handled = Arc::default();
+    let s = DoqServer::bind(&cfg, Arc::new(Gate { handled })).unwrap();
+    for (name, noted) in [("otherkey.dns.test", 0), ("knownkey.dns.test", 1)] {
+        let conn = client().connect(s.local_addr(), name).unwrap().await;
+        assert!(ask(&conn.unwrap(), 0).await.is_ok());
+        assert_eq!(hosted.take_users().len(), noted, "{name}");
+    }
+    s.shutdown().await;
+
+    let s = DoqServer::bind(
+        &DoqConfig::new("127.0.0.1:0".parse().unwrap(), store),
+        Arc::new(handler(Seen::default())),
+    )
+    .unwrap();
+    let conn = client()
+        .connect(s.local_addr(), "phone.dns.test")
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(ask(&conn, 0).await.is_ok() && ask(&conn, 0).await.is_ok());
+    let noted: Vec<_> = hosted.take_users().into_keys().collect();
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted[0].client_id.unwrap().as_str(), "phone");
+    assert_eq!(noted[0].transport, Transport::Doq);
     s.shutdown().await;
 }

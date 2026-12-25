@@ -394,7 +394,17 @@
       "summary": "A public name in your own domain follows the WAN address your router reports, through one of your DNS providers. The address comes from the router integration (UniFi or OPNsense); no outside service is asked what your address is. A new address must stand for two minutes before it is published, and a record is written at most once a minute.",
       "when": "Your internet address changes and you want one name, for a VPN for example, that always leads home.",
       "example": "wan.example.net through the Cloudflare provider: the router gets a new address, and two minutes later the A record holds it, with an entry in the audit log.",
-      "caution": "The name and address are public: anyone can look them up. An address behind carrier-grade NAT, or a private or reserved one, is never published, and the card says so. A record WrenDNS did not make, or that someone changed since, is left alone until an admin adopts it (Settings, DNS providers, Records). Turning it off, or an address that can no longer be published, leaves the old record at the DNS host: turn it off and use Remove the record to delete it. The name can't be inside a location's own names. Only an admin can set this up, never an agent. In a cluster the primary does the writing. How the address is read has not been confirmed on real UniFi and OPNsense routers yet, so compare the address shown here with the one your router shows before you rely on it. UniFi gives the gateway read to administrators only, and OPNsense needs the Status: Interfaces privilege.",
+      "caution": "The name and address are public: anyone can look them up. An address behind carrier-grade NAT, or a private or reserved one, is never published, and the card says so. A record WrenDNS did not make, or that someone changed since, is left alone until an admin adopts it (Settings, DNS providers, Records). Turning it off, or an address that can no longer be published, leaves the old record at the DNS host: turn it off and use Remove the record to delete it. The name can't be inside a private location's names. Only an admin can set this up, never an agent. In a cluster the primary does the writing. How the address is read has not been confirmed on real UniFi and OPNsense routers yet, so compare the address shown here with the one your router shows before you rely on it. UniFi gives the gateway read to administrators only, and OPNsense needs the Status: Interfaces privilege.",
+      "docs": "locations"
+    },
+    {
+      "id": "public-names",
+      "title": "Publish a chosen local name in public DNS",
+      "term": "Published names",
+      "summary": "One local name at a time gets an A or AAAA record in your own public domain, through one of your DNS providers. It stands for a device you configured, whose address is followed as your router reports it, or for a record you configured, at the address you confirmed.",
+      "when": "A device at home has a public IPv6 address and people outside should reach it by name.",
+      "example": "nas.example.net for the device nas: the AAAA record holds its public address, and follows when the router reports a new one that has stood for two minutes.",
+      "caution": "A published name and its address are visible to everyone on the internet; publishing opens nothing in your firewall. A private, carrier-grade NAT, link-local or reserved address is never published, and neither is anything of a private location. When someone changes the device's MAC address or the record, WrenDNS stops, keeps the old record and waits until an admin confirms with Change or confirm. A device with several public addresses needs you to pick one, and nothing takes its place when it is gone. Turning a name off leaves the record in public DNS: use Remove the record to delete it. Only an admin can do this, never an agent.",
       "docs": "locations"
     },
     {
@@ -3347,12 +3357,12 @@
     },
     {
       "id": "dhcp-v6",
-      "title": "DHCPv6, listening only",
+      "title": "DHCPv6",
       "term": "v6",
-      "summary": "With `[dhcp.v6] enabled = true` in the configuration file the node listens for DHCPv6 messages on UDP port 547. It answers nothing and gives no addresses. The page shows other DHCPv6 servers that devices use, and whether your router tells devices to ask for DHCPv6 settings.",
-      "when": "Finding out who answers DHCPv6 on your network.",
-      "example": "A line with an identifier under DHCPv6 means that a device chose another DHCPv6 server, often the router.",
-      "caution": "A server that only hands out settings, without addresses, is not named by devices and stays unseen. \"Not known\" means that this host took no router advertisement. In a cluster every member must run a build that knows DHCPv6 first.",
+      "summary": "With `[dhcp.v6] enabled = true` in the configuration file the node listens for DHCPv6 messages on UDP port 547. After the guarded switch-on it also tells devices that ask which DNS servers and search domains to use. It never gives an address: devices keep the addresses they get from your router.",
+      "when": "Devices use IPv6 and should get your DNS servers over IPv6, or you want to know who answers DHCPv6 on your network.",
+      "example": "`eth0: devices get DNS fd00::53` shows what a device on that interface receives. A line with an identifier means that a device chose another DHCPv6 server, often the router.",
+      "caution": "An answer changes the DNS servers of every device that asks, so listen for at least 10 minutes and use Check for another DHCPv6 server first. Devices ask only when the router tells them to. After you remove another server, restart the node to clear it. In a cluster every member must run a build that knows DHCPv6 answers first.",
       "docs": "running"
     },
     {

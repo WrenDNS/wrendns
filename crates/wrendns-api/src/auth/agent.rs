@@ -514,6 +514,8 @@ pub fn required(method: &Method, path: &str) -> Need {
             | "/api/v1/dns-providers"
             // REQ: DSC-915 (T36.10e) - dynamic DNS status, without an address that was not published.
             | "/api/v1/dynamic-dns"
+            // REQ: DSC-917 (T36.10f) - and the published names, the same way.
+            | "/api/v1/public-names"
             // REQ: API-906 (T31.20, ADR-1121) - registered companion pages (no tokens). Every
             // write and discovery route is refused (`never_for_agents`).
             | "/api/v1/companions"
@@ -547,8 +549,9 @@ pub fn required(method: &Method, path: &str) -> Need {
                 return Need::Scope("config:read");
             }
             // REQ: CLD-901, CLD-902 (T36.4, T36.5; `spec/13` §3.1) — WrenDNS Cloud status read
-            // (MCP `cloud_status`). Every other `/api/v1/cloud/*` route is refused (`never_for_agents`).
-            "/api/v1/cloud/status" => {
+            // and the devices that use the hosted names (MCP `cloud_status`). Every other
+            // `/api/v1/cloud/*` route is refused (`never_for_agents`).
+            "/api/v1/cloud/status" | "/api/v1/cloud/hosted-devices" => {
                 return Need::Scope("cloud:read");
             }
             // REQ: DSC-918 (T31.9b, T38.11, ADR-1118) - the observation feed (no default or wildcard grant).
@@ -674,7 +677,10 @@ pub fn required(method: &Method, path: &str) -> Need {
         // REQ: CLD-904 (T36.10b, ADR-1084 point 4) - DNS providers are admin-only and have no agent
         // scope: no token writes one, and there is no plan tool for the table.
         // REQ: DSC-915 (T36.10e, ADR-1083 point 6) - nor a public address record.
-        if under("/api/v1/dns-providers") || under("/api/v1/dynamic-dns") {
+        if under("/api/v1/dns-providers")
+            || under("/api/v1/dynamic-dns")
+            || under("/api/v1/public-names")
+        {
             return Need::Forbidden;
         }
         // REQ: API-016 (T23.7, ADR-903 §5) — routers are admin-only and have no agent scope.
@@ -753,7 +759,10 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
         || p.starts_with("/api/v1/dns-providers/")
         // REQ: DSC-915 (T36.10e) - dynamic DNS entries and their actions.
         || p == "/api/v1/dynamic-dns"
-        || p.starts_with("/api/v1/dynamic-dns/");
+        || p.starts_with("/api/v1/dynamic-dns/")
+        // REQ: DSC-917 (T36.10f) - publishing a local name is never an agent's.
+        || p == "/api/v1/public-names"
+        || p.starts_with("/api/v1/public-names/");
     let write = *method == Method::PUT || *method == Method::DELETE || *method == Method::POST;
     // REQ: API-005 (T24.10, ADR-961) — the Pi-hole compatible API's settings and token.
     let pihole = p == "/api/v1/pihole-api" || p == "/api/v1/pihole-api/token";
@@ -778,6 +787,7 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: OPS-905, OPS-008 (T51.3 stage 3, T51.9) — active DHCP Check now probe, lease release,
     // and pool writes: admin only, never agent tokens whatever their scopes.
     let dhcp_actions = p == "/api/v1/dhcp/check"
+        || p == "/api/v1/dhcp/v6/check"
         || (p.starts_with("/api/v1/dhcp/leases/") && p.ends_with("/release"))
         || ((p == "/api/v1/dhcp/pools" || p.starts_with("/api/v1/dhcp/pools/")) && write);
     // REQ: DSC-001, OPS-014 (T50.1, ADR-1135) — encrypted device configuration backups hold
@@ -786,10 +796,10 @@ pub fn never_for_agents(method: &Method, path: &str) -> bool {
     // REQ: CLD-901, CLD-902 (T36.5; ADR-1048 point 5, `spec/13` §3.2) — WrenDNS Cloud Link,
     // Unlink, Make a new cloud key, MoveSlugConfirm, Retry, and `[cloud]` guarded settings are
     // admin-only, LAN-only, and never for agent tokens whatever their scopes; only
-    // `GET /api/v1/cloud/status` is readable with `cloud:read`.
+    // `GET /api/v1/cloud/status` and `/hosted-devices` are readable with `cloud:read`.
     let cloud_non_status = p == "/api/v1/cloud"
         || (p.starts_with("/api/v1/cloud/")
-            && !(p == "/api/v1/cloud/status"
+            && !(matches!(p, "/api/v1/cloud/status" | "/api/v1/cloud/hosted-devices")
                 && (*method == Method::GET || *method == Method::HEAD)))
         || p.starts_with("/api/v1/auth/hosted/");
     // REQ: API-906 (T31.20, ADR-1121) — companion discovery, edits and removal: admin sessions
@@ -1959,6 +1969,7 @@ mod tests {
         // even for a token holding every scope.
         let forbidden_for_agents: &[(Method, &str)] = &[
             (Method::POST, "/api/v1/dhcp/check"),
+            (Method::POST, "/api/v1/dhcp/v6/check"),
             (
                 Method::POST,
                 "/api/v1/dhcp/leases/aa:bb:cc:dd:ee:01/release",
@@ -1967,6 +1978,8 @@ mod tests {
             (Method::DELETE, "/api/v1/dhcp/pools/lan"),
             (Method::POST, "/api/v1/guarded/dhcp-serve/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-serve"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve/preview"),
+            (Method::POST, "/api/v1/guarded/dhcp-v6-serve"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored/preview"),
             (Method::POST, "/api/v1/guarded/dhcp-store-restored"),
             (Method::POST, "/api/v1/guarded/dhcp-wait-end/preview"),

@@ -222,6 +222,12 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "Another DHCPv6 server was seen from {{ "{{" }} $labels.instance {{ "}}" }}; check DHCPv6 on the DHCP page."
+        - alert: DHCPv6AnswersHeldBack
+          expr: wrendns_dhcp6_held_back{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "DHCPv6 answers are switched on for {{ "{{" }} $labels.instance {{ "}}" }} and its checks hold them back; check DHCPv6 on the DHCP page for the reason."
         - alert: DHCPServingHeldBack
           expr: wrendns_dhcp_serving_held_back{job=~"{{ include "wrendns.fullname" . }}(-resolver)?-metrics"} > 0
           for: 5m

@@ -37,8 +37,14 @@ pub(crate) struct AdminPress {
 }
 
 impl AdminPress {
-    /// Mints an admin-press proof. Only `ApiBackend::dhcp_check_now` may call this (T51.3 AC14).
+    /// Mints an admin-press proof. Only `ApiBackend::dhcp_check_now` and
+    /// `dhcp_v6_check_now` may call this (T51.3 AC14, T52.5).
     pub(crate) const fn from_admin_route() -> Self {
+        Self { _priv: () }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_tests() -> Self {
         Self { _priv: () }
     }
 }

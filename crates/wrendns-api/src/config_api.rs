@@ -176,6 +176,10 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             "/api/v1/dynamic-dns/{location}",
             put(put_dynamic_dns).delete(delete_dynamic_dns),
         )
+        .route(
+            "/api/v1/public-names/{name}",
+            put(put_public_name).delete(delete_public_name),
+        )
         // REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools and reservations (admin-only, shared; no agent).
         .route(
             "/api/v1/dhcp/pools/{name}",
@@ -1398,6 +1402,94 @@ pub(crate) async fn delete_dynamic_dns(
         request,
         location,
         Op::Managed(ManagedKind::DynamicDns, None),
+    )
+    .await
+}
+
+/// Publish a local name in a public zone, or change how it is published.
+///
+/// DSC-917 (T36.10f, ADR-1097, ADR-1231). The name and the address become public: anyone can look them
+/// up. The body has the fields of `[[public_name]]` (the public name comes from the path):
+/// `provider`, one of `device` (a configured device, whose address the routers report) and `record`
+/// (a configured A or AAAA record), `enabled`, `ipv4`, `ipv6`, `address4`, `address6`, `mac`, `ttl`,
+/// `debounce_secs` and `min_interval_secs`. Saving confirms what the entry stands for: without
+/// `mac`, `address4` or `address6` the node fills in the device's MAC and the record's address as they
+/// are now. So that an admin confirms only what they saw, check with `dryRun` first and send the
+/// `mac`, `address4` and `address6` of its `after` back with the write: when the device or record
+/// changed in between, the write is refused (422). Leave out a field that `after` does not have: a
+/// device without a picked address is followed. When someone changes them later, nothing more is
+/// written until an admin saves the entry again. An address that is private, carrier-grade NAT, link-local or reserved, and anything of a
+/// private location, is refused (422). Saving it writes nothing by itself: the record follows after the
+/// debounce, through the provider's write engine (dry run, ownership ledger, rate limits, audit). Admins only,
+/// never agents (403). An entry the config files define is read-only here (409 `set_by_file`). The
+/// first entry waits until every cluster member's build knows the table (409 `upgrade_required`;
+/// dry runs too).
+#[utoipa::path(put, path = "/api/v1/public-names/{name}", tag = "config",
+    params(("name" = String, Path, description = "The public name, such as `nas.example.net`."), DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can publish a name."),
+        (status = 409, body = Problem, description = "`set_by_file`, or `upgrade_required`."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong, or the name or address may not be published; the message says why."),
+    ))]
+pub(crate) async fn put_public_name(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /public-names/{name} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::PublicName, Some(input)),
+    )
+    .await
+}
+
+/// Stop publishing a local name that the API added.
+///
+/// DSC-917 (T36.10f). The record already published stays at the DNS host: to take it away, turn the
+/// entry off and use `POST .../withdraw` first. Admins only.
+#[utoipa::path(delete, path = "/api/v1/public-names/{name}", tag = "config",
+    params(("name" = String, Path, description = "The public name."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove a published name."),
+        (status = 404, body = Problem, description = "The name is not published."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+    ))]
+pub(crate) async fn delete_public_name(
+    State((backend, auth)): State<Ctx>,
+    Path(name): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /public-names/{name}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        name,
+        Op::Managed(ManagedKind::PublicName, None),
     )
     .await
 }
@@ -4356,6 +4448,7 @@ impl Op {
             Self::Managed(ManagedKind::Location, _) => "location",
             Self::Managed(ManagedKind::DnsProvider, _) => "dns_provider",
             Self::Managed(ManagedKind::DynamicDns, _) => "dynamic_dns",
+            Self::Managed(ManagedKind::PublicName, _) => "public_name",
             // REQ: OPS-008 (T51.3) - the action is `dhcp.pool.create`, `.update` or `.delete`.
             Self::Managed(ManagedKind::DhcpPool, _) => "dhcp.pool",
             Self::Managed(ManagedKind::DhcpReservation, _) => "dhcp.reservation",

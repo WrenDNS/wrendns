@@ -366,6 +366,14 @@ impl LocalData {
         d
     }
 
+    /// REQ: DSC-917 (T36.10f) - whether `name` itself has a record, and one of type `qtype`. Allocation-free.
+    #[must_use]
+    pub fn holds(&self, name: &NameBuf, qtype: u16) -> (bool, bool) {
+        self.lookup(name).map_or((false, false), |rrs| {
+            (true, rrs.iter().any(|r| r.rtype == qtype))
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.count
     }

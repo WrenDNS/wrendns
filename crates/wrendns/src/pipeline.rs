@@ -287,6 +287,9 @@ pub(crate) struct Pipeline {
     /// REQ: DNS-023 (T22.1) — the device names answered in DNS, built off the query path by
     /// `device_dns::run`; empty while `[local] device_domain` is unset.
     pub(crate) device_names: arc_swap::ArcSwap<crate::device_dns::DeviceNames>,
+    /// REQ: DSC-917 (T36.10f) - the public names of the configured entries with the addresses last written,
+    /// for `device_dns::run`; never read on the query path.
+    pub(crate) published_names: arc_swap::ArcSwap<Vec<(String, IpAddr)>>,
     /// REQ: CLD-927 (ADR-1180 point 8) — the names of this node's DNS site at home, kept up to date off
     /// the query path by `cloud::hosted_names::run`; one branch while there is none.
     pub(crate) hosted_names: crate::cloud::hosted_names::HostedNames,
@@ -427,6 +430,7 @@ impl Pipeline {
             mdns_names: Arc::default(),
             router_networks: Arc::default(),
             device_names: arc_swap::ArcSwap::default(),
+            published_names: arc_swap::ArcSwap::default(),
             hosted_names: crate::cloud::hosted_names::HostedNames::default(),
             peer_names: arc_swap::ArcSwap::default(),
             filter_pin: ArcSwapOption::empty(),
@@ -978,7 +982,10 @@ impl Pipeline {
         }) {
             return Some(len);
         }
-        let exists = q.qname == z.apex || z.data.has_below(&q.qname);
+        // REQ: DSC-917 (T36.10f) - a published name exists, whatever the type asked for.
+        let exists = q.qname == z.apex
+            || z.data.has_below(&q.qname)
+            || devices.is_some_and(|(d, _)| d.published.holds(&q.qname, q.qtype).0);
         let rc = if exists {
             rcode::NOERROR
         } else {
@@ -1264,6 +1271,24 @@ impl Pipeline {
     #[inline]
     fn identify_who(&self, clients: &ClientTable, who: Who) -> Identity {
         wrendns_verdict::identify(clients, &who, &self.neighbors, &self.workloads)
+    }
+
+    /// REQ: CLD-903 (T36.7) — the `[[client]]` entry, by its index, that a query with these facts would
+    /// be logged for. Not on the query path.
+    pub(crate) fn client_of(
+        &self,
+        meta: &wrendns_net::RequestMeta,
+        relayed: bool,
+    ) -> Option<usize> {
+        let st = self.current();
+        let who = Who {
+            peer: meta.peer.ip(),
+            relayed,
+            mac: None,
+            client_id: crate::key_gate::presented(meta, &st.policy.clients),
+        };
+        let ident = self.identify_who(&st.policy.clients, who);
+        ident.client.map(usize::from)
     }
 
     /// The policy in force, as `wrendns_verdict` reads it.
@@ -2596,6 +2621,13 @@ impl QueryHandler for Handler {
         let clients = &st.policy.clients;
         let id = crate::key_gate::presented(meta, clients);
         self.0.keys.check(meta, id.as_ref(), clients) == crate::key_gate::Verdict::Known
+    }
+
+    /// REQ: CLD-903 (ADR-1186) — the listeners ask once for each gated connection.
+    fn knows(&self, meta: &RequestMeta) -> bool {
+        let st = self.0.state.load();
+        let clients = &st.policy.clients;
+        crate::key_gate::known(crate::key_gate::presented(meta, clients).as_ref(), clients)
     }
 
     fn handle(&self, req: &[u8], meta: &RequestMeta, out: &mut [u8]) -> Response {
@@ -7217,6 +7249,25 @@ mod key_gate_tests {
             "not gated"
         );
         assert_eq!(p.keys.counts().0, [3, 0, 0]);
+    }
+
+    /// REQ: CLD-903 (ADR-1186) — the question at the opening of a gated connection has the gate's own
+    /// answer and counts nothing: the queries that follow are counted.
+    #[tokio::test]
+    async fn cld_903_knows_is_the_gates_answer_and_counts_nothing() {
+        let (p, _) = node().await;
+        let h = Handler(Arc::clone(&p));
+        for (id, known) in [
+            (Some(KEY), true),
+            (Some(OTHER), false),
+            (Some("kids-tablet"), false),
+            (None, false),
+        ] {
+            for t in [Transport::Dot, Transport::Doq] {
+                assert_eq!(h.knows(&meta(PUBLIC, t, id, true)), known, "{id:?}");
+            }
+        }
+        assert_eq!(p.keys.counts(), ([0, 0, 0], 0));
     }
 
     /// Refusals past the per-address limit get no answer on DoT (and are counted); a known key

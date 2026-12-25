@@ -372,6 +372,8 @@ enum Read {
     /// REQ: DSC-919 (T31.10b, ADR-1118 point 2) — the peer's own per-device/matcher last-seen
     /// timestamps (empty at privacy level 1 and above).
     DeviceLastSeen,
+    /// REQ: CLD-903 (T36.7, ADR-1186) — the devices that used the DNS site's names at the peer.
+    HostedUse,
     /// REQ: DSC-919 (T46.1, ADR-1131 point 11) — privacy-filtered inventory alert snapshot read
     /// from the designated node.
     InventoryAlerts {
@@ -623,6 +625,7 @@ fn answer(b: &dyn Backend, r: Read) -> Result<Vec<u8>, String> {
         }
         // REQ: DSC-919 (T31.10b, ADR-1118 point 2) - this node's own device last-seen snapshot.
         Read::DeviceLastSeen => serde_json::to_vec(&b.device_last_seen()),
+        Read::HostedUse => serde_json::to_vec(&b.hosted_use()),
         // REQ: DSC-919 (T46.1, ADR-1131 point 11) - this node's privacy-filtered inventory alerts.
         Read::InventoryAlerts { min_level, now } => {
             serde_json::to_vec(&b.inventory_alerts_at(min_level, now))
@@ -3099,9 +3102,7 @@ impl Backend for Federated {
         op: wrendns_api::DynamicDnsOp,
     ) -> BoxFuture<Result<serde_json::Value, Problem>> {
         if self.cluster.is_primary() {
-            if !self.cluster.may_publish()
-                && !matches!(op.action, wrendns_api::DynamicDnsAction::Status)
-            {
+            if !self.cluster.may_publish() && !op.action.is_read() {
                 return Box::pin(async { Err(no_lease()) });
             }
             return self.local.dynamic_dns_op(op);
@@ -3122,6 +3123,9 @@ impl Backend for Federated {
     }
     fn dynamic_dns(&self) -> wrendns_api::model::DynamicDnsList {
         self.local.dynamic_dns()
+    }
+    fn public_names(&self) -> wrendns_api::model::PublicNameList {
+        self.local.public_names()
     }
     // REQ: DSC-004 (ADR-1002) - the SNMP poller runs on the designated node: this one when it runs
     // the inventory; else, with no `[discovery] node` named, the primary (a replica forwards). A
@@ -3742,6 +3746,13 @@ impl Backend for Federated {
     > {
         self.local.dhcp_check_now()
     }
+    fn dhcp_v6_check_now(
+        &self,
+    ) -> wrendns_api::BoxFuture<
+        Result<wrendns_api::dhcp_actions_api::DhcpV6CheckResponse, wrendns_api::problem::Problem>,
+    > {
+        self.local.dhcp_v6_check_now()
+    }
     fn dhcp_release_lease(
         &self,
         mac: [u8; 6],
@@ -3995,6 +4006,21 @@ impl Backend for Federated {
             }));
         }
         rows
+    }
+    // REQ: CLD-903 (T36.7, ADR-1186) — a phone uses whichever member holds the address, so every one is
+    // asked. A member with an older build does not know the question and is named as missing.
+    fn hosted_use(&self) -> wrendns_api::cloud_api::HostedUse {
+        let asked = self.peers();
+        let told = self.everyone_labelled::<wrendns_api::cloud_api::HostedUse>(|| Read::HostedUse);
+        let mut missing = self.missing_nodes();
+        for label in asked.iter().map(|p| self.label_of(p)) {
+            if !told.iter().any(|(l, _)| *l == label) && !missing.contains(&label) {
+                missing.push(label);
+            }
+        }
+        self.record_missing(missing);
+        let own = self.with_me().then(|| self.local.hosted_use());
+        crate::cloud::hosted_use::merge(own.into_iter().chain(told.into_iter().map(|(_, u)| u)))
     }
     // REQ: DSC-919 (T31.10b, ADR-1118 point 2) — per-device/matcher last seen merged from every
     // reachable cluster member. Older peers that do not know `Read::DeviceLastSeen` are skipped.

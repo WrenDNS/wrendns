@@ -31,6 +31,10 @@ impl CloudBackend for Fake {
         Box::pin(std::future::ready(Ok(st)))
     }
 
+    fn cloud_dns_site(&self) -> Option<(String, u64)> {
+        Some(("example-dns.wrendns.net".into(), 1_900_000_000))
+    }
+
     fn cloud_remote_guarded_allowed(&self) -> bool {
         self.cloud_state
             .lock()
@@ -490,6 +494,56 @@ async fn cld_902_api_mcp_cloud_status_requires_cloud_read_and_has_no_write_tools
     assert_eq!(parsed["cloud"]["linked"], true);
     assert_eq!(parsed["cloud"]["slug"], "example");
     assert_eq!(parsed["cloud"]["leaseStatus"], "ok");
+    assert_eq!(parsed["hostedDevices"]["site"], "example-dns.wrendns.net");
+}
+
+// REQ: CLD-903, AGT-006 (T36.7 AC 7, ADR-1186) — the devices to move before an unlink: read by a viewer
+// and with `cloud:read`, refused without it, and an unknown list says so.
+#[tokio::test]
+async fn cld_903_api_hosted_devices_lists_who_has_to_move() {
+    use crate::cloud_api::{CloudHostedDevice, HostedUse};
+    let (app, fake) = app();
+    let get = |token: &str| {
+        Request::get("/api/v1/cloud/hosted-devices")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _, v) = send(&app, get(&app.bearer)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!((&v["known"], &v["devices"]), (&json!(false), &json!([])));
+
+    let phone = CloudHostedDevice {
+        key: "name:phone".into(),
+        name: Some("phone".into()),
+        last_away: Some(1_764_000_000),
+        ..CloudHostedDevice::default()
+    };
+    *fake.hosted_use.lock().unwrap() = (
+        HostedUse {
+            known: true,
+            since: 1_763_000_000,
+            devices: vec![phone],
+        },
+        vec!["pi-b".into()],
+    );
+    let reader = mint_agent_token(&app, "reader", &["cloud:read"]).await;
+    let (status, _, v) = send(&app, get(&reader)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        v,
+        json!({
+            "site": "example-dns.wrendns.net", "worksUntil": 1_900_000_000, "known": true,
+            "since": 1_763_000_000, "missingNodes": ["pi-b"],
+            "devices": [{"key": "name:phone", "name": "phone", "lastAway": 1_764_000_000}],
+        })
+    );
+    let other = mint_agent_token(&app, "other", &["analytics:read"]).await;
+    assert_eq!(send(&app, get(&other)).await.0, StatusCode::FORBIDDEN);
+    let bare = Request::get("/api/v1/cloud/hosted-devices")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, bare).await.0, StatusCode::UNAUTHORIZED);
 }
 
 // REQ: CLD-902 (T36.5 B5) — LAN interactive admin session succeeds on all guarded cloud actions

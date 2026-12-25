@@ -847,6 +847,12 @@ export const api = {
   deleteDynamicDns: (location: string) => delCfg(`/dynamic-dns/${enc(location)}`),
   dynamicDnsAct: (location: string, op: 'update' | 'withdraw', dryRun: boolean) =>
     call<S['DynamicDnsResult']>('POST', `/dynamic-dns/${enc(location)}/${op}`, { query: { dryRun: dryRun || undefined } }),
+  // REQ: DSC-917 (T36.10f) — the local names an admin chose to publish, the same way.
+  publicNames: () => get<S['PublicNameList']>('/public-names'),
+  putPublicName: (name: string, b: Record<string, unknown>, dryRun = false) => putCfg(`/public-names/${enc(name)}`, b, dryRun),
+  deletePublicName: (name: string) => delCfg(`/public-names/${enc(name)}`),
+  publicNameAct: (name: string, op: 'update' | 'withdraw', dryRun: boolean) =>
+    call<S['DynamicDnsResult']>('POST', `/public-names/${enc(name)}/${op}`, { query: { dryRun: dryRun || undefined } }),
   // REQ: DSC-914 (T36.10c) — the locations with the names each composes, and a location's create, replace and
   // delete (the writes with a dry run; a reason goes in the audit record).
   locations: () => get<S['LocationList']>('/locations'),
@@ -867,11 +873,13 @@ export const api = {
   deleteDhcpReservation: (mac: string, dryRun = false) => delCfg(`/dhcp/reservations/${enc(mac)}`, dryRun),
   // REQ: OPS-905, OPS-008, ADR-907 (T51.3 stage 3) — admin Check now probe and lease release (RESET).
   dhcpCheckNow: () => post<S['DhcpCheckResponse']>('/dhcp/check'),
+  dhcpV6CheckNow: () => post<S['DhcpV6CheckResponse']>('/dhcp/v6/check'),
   dhcpReleaseLease: (mac: string) => post<S['DhcpReleaseResponse']>(`/dhcp/leases/${enc(mac)}/release`),
   // REQ: CLD-901, CLD-902 (T36.5; spec/14 §4.4, §4.5, §9, §12.2, §13) — WrenDNS Cloud status and guarded LAN-only admin actions.
   cloudStatus: () => get<S['CloudStatus']>('/cloud/status'),
   cloudLinkStart: (b: S['CloudLinkStartRequest'] = {}) => post<S['CloudLinkStartResponse']>('/cloud/link/start', b),
   cloudLinkPoll: (attemptId: string) => get<S['CloudLinkPollResponse']>(`/cloud/link/poll/${enc(attemptId)}`),
+  cloudHostedDevices: () => get<S['CloudHostedDevices']>('/cloud/hosted-devices'),
   cloudUnlink: (b: S['CloudActionRequest'] = {}) => post<S['CloudUnlinkResponse']>('/cloud/unlink', b),
   cloudNewKey: (b: S['CloudActionRequest'] = {}) => post<S['CloudNewKeyResponse']>('/cloud/key/new', b),
   cloudMoveSlug: (b: S['CloudMoveSlugRequestBody']) => post<S['CloudMoveSlugResponse']>('/cloud/move-slug', b),

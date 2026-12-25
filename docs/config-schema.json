@@ -377,6 +377,7 @@
       "default": {
         "data_dir": "/var/lib/wrendns",
         "dhcp_serve": false,
+        "dhcp_v6_serve": false,
         "drain_delay_secs": 0,
         "maintenance_default_secs": 3600,
         "name": "",
@@ -400,6 +401,14 @@
         "enabled": true,
         "interval_secs": 30,
         "timeout_ms": 2000
+      }
+    },
+    "public_name": {
+      "description": "REQ: DSC-917 (T36.10f, ADR-1097, ADR-1231) - the local names an admin chose to publish in a public\nzone, one entry each, written through a DNS provider. Shared by the cluster, admin only,\nempty by default; the first entry waits for every member's build to know the table.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PublicNameConfig"
       }
     },
     "ratelimit": {
@@ -2680,13 +2689,35 @@
       ]
     },
     "DhcpV6Config": {
-      "description": "REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. In this version a node only\nlistens: it records other DHCPv6 servers and answers nothing. It gives no addresses.",
+      "description": "REQ: OPS-908 — `[dhcp.v6]`: DHCPv6 on the nodes of `eligible_nodes`. A node listens and records\nother DHCPv6 servers; it answers with DNS settings only after the guarded switch-on\n(`[node] dhcp_v6_serve`). It never gives an address or a prefix.",
       "type": "object",
       "properties": {
+        "dns": {
+          "description": "REQ: OPS-908 (T52.5) — the DNS servers that devices get, at most 4 IPv6 addresses. Empty: the\nanswering node's own stable addresses on the device's network.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv6"
+          }
+        },
         "enabled": {
           "description": "Listen for DHCPv6 messages on UDP 547. Off by default: no socket opens. Independent of\n`[dhcp] enabled`.",
           "type": "boolean",
           "default": false
+        },
+        "refresh_secs": {
+          "description": "After how many seconds a device asks again: 600 to 604800 (7 days). Default one day.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "search": {
+          "description": "The search domains that devices get, at most 8.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+          }
         }
       },
       "additionalProperties": false
@@ -3236,7 +3267,7 @@
           "minimum": 0
         },
         "name": {
-          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside a location's own names, which this node answers itself.",
+          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside the names of a private location.",
           "type": "string",
           "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
         },
@@ -4786,6 +4817,11 @@
           "type": "boolean",
           "default": false
         },
+        "dhcp_v6_serve": {
+          "description": "REQ: OPS-908, API-902 (T52.5, ADR-1210) - this node's own intent to answer DHCPv6 (DNS\nsettings only, no addresses). Node-local, never shared, and separate from `dhcp_serve`. Set in\nthe config file or via the guarded `dhcp-v6-serve` entry; the node still starts listen-only at\nevery start and answers only after its own checks pass.",
+          "type": "boolean",
+          "default": false
+        },
         "drain_delay_secs": {
           "description": "REQ: OPS-007 — on shutdown, keep answering this many seconds after reporting not ready,\nso load balancers and Kubernetes Services stop sending queries first (the Helm charts\nset 5). 0 stops as soon as in-flight lookups finish. At most 60.",
           "type": "integer",
@@ -5193,6 +5229,103 @@
         }
       },
       "additionalProperties": false
+    },
+    "PublicNameConfig": {
+      "description": "A local name published in a public zone.",
+      "type": "object",
+      "properties": {
+        "address4": {
+          "description": "The IPv4 address the admin confirmed. Needed with `record`; with `device` it is the one address\nto publish, and without it the device's only public one is.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "address6": {
+          "description": "The IPv6 address the admin confirmed, as `address4`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv6"
+        },
+        "debounce_secs": {
+          "description": "Seconds a new address must stand before it is written (30 to 3600; default 120).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 120,
+          "minimum": 0
+        },
+        "device": {
+          "description": "The `[[client]]` whose address is published, as the routers report it. Set this or `record`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "enabled": {
+          "description": "Off: nothing is written, and the record already published stays until an admin removes it.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv4": {
+          "description": "Publish an IPv4 address as an A record. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "ipv6": {
+          "description": "Publish an IPv6 address as an AAAA record. On by default.",
+          "type": "boolean",
+          "default": true
+        },
+        "mac": {
+          "description": "With `device`: the MAC address the admin confirmed. When the device no longer has it, nothing\nmore is published until an admin confirms the device again.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_interval_secs": {
+          "description": "The least seconds between two writes of one record (60 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The public name, inside the provider's zone and outside a private location's names: lowercase,\nno trailing dot. Anyone can look it up.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "provider": {
+          "description": "The `[[dns_provider]]` that writes the record (not a `delegated` one).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "record": {
+          "description": "The name of the `[[record]]` (A or AAAA) whose address is published. Set this or `device`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ttl": {
+          "description": "The record's TTL in seconds (30 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider"
+      ]
     },
     "QlogConfig": {
       "description": "Query-log store (`spec/06` §4).",
