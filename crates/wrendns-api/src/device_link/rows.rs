@@ -41,6 +41,16 @@ pub struct Line {
     pub after: Stamp,
 }
 
+/// How long an administrator has to confirm a link, from its first exchange.
+pub const LAPSE_SECS: u64 = 24 * 3600;
+/// How long the computer has to finish a removal.
+pub const REMOVAL_SECS: u64 = 14 * 24 * 3600;
+/// Links and unused codes a device may have.
+pub const MAX_LINKS: usize = 8;
+pub const MAX_CODES: usize = 5;
+/// Uses of a code kept for the administrator to see.
+pub const MAX_SOURCES: usize = 16;
+
 /// Where a link is in its life (ADR-1123 point 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +95,7 @@ pub struct Ended {
 
 /// One link. Times are Unix seconds. The hashes are in hexadecimal.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent facts about a link
 pub struct Link {
     /// The device's registry ID (`[[client]] id`), never its name.
     pub device: String,
@@ -100,6 +111,40 @@ pub struct Link {
     /// The token's public part, and the hash of its secret part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<TokenHash>,
+    /// The one-time code, by its hash. It stays until it runs out, so that a late repeat is seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<CodeHash>,
+    /// The SHA-256 of the install ID that used the code: the fingerprint is made from it, and the ID
+    /// itself is kept nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
+    /// What the app said about its computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed: Option<Claimed>,
+    /// Where the code was used from, each time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Redeemed>,
+    /// The first exchange; 0: none yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub linked: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub confirmed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_by: Option<String>,
+    /// When its removal began.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub removing: u64,
+    /// The end an administrator set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_may_stop_dns: bool,
+    /// The code was used again after the link was confirmed: the computer may not have its token.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub late_repeat: bool,
+    /// The last call with its token, as the nodes passed it on (at most once a minute).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<LastUse>,
     /// Two installs used the token: its reports are refused until an administrator clears this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub install_conflict: bool,
@@ -110,6 +155,59 @@ pub struct Link {
     pub changed: Stamp,
     #[serde(default)]
     pub line: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+const fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A one-time code, by the hash of its text, and when it runs out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodeHash {
+    pub hash: String,
+    pub until: u64,
+}
+
+impl std::fmt::Debug for CodeHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeHash")
+            .field("until", &self.until)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the app claimed at the exchange, cleaned. None of it is ever a matcher.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Claimed {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_account: Option<String>,
+    pub os_family: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    pub app_version: String,
+}
+
+/// The last call made with a link's token. It never proves that the app runs: any program that holds a
+/// copy of the token makes such a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastUse {
+    pub at: u64,
+    pub from: String,
+    /// Whether the address was this device's.
+    pub attributed: bool,
+}
+
+/// One use of a code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redeemed {
+    pub from: String,
+    pub at: u64,
+    pub node: String,
+    /// Whether the address was this device's, by the node's own identification.
+    pub attributed: bool,
 }
 
 /// What a link's token is checked against.
@@ -138,6 +236,36 @@ impl std::fmt::Debug for TokenHash {
 }
 
 impl Link {
+    /// A link that was just made: its code is not used yet.
+    #[must_use]
+    pub fn offered(device: String, label: String, by: String, now: u64, code: CodeHash) -> Self {
+        Self {
+            device,
+            label,
+            managed: false,
+            state: LinkState::Offered,
+            created: now,
+            created_by: by,
+            token: None,
+            code: Some(code),
+            install: None,
+            claimed: None,
+            sources: Vec::new(),
+            linked: 0,
+            confirmed: 0,
+            confirmed_by: None,
+            removing: 0,
+            ends_at: None,
+            user_may_stop_dns: false,
+            late_repeat: false,
+            used: None,
+            install_conflict: false,
+            ended: None,
+            changed: Stamp::default(),
+            line: 0,
+        }
+    }
+
     /// Its token still counts (what the token may do depends on the state).
     #[must_use]
     pub const fn live(&self) -> bool {
@@ -147,10 +275,35 @@ impl Link {
         )
     }
 
-    /// Ends it and drops everything a token could be checked against.
+    /// Why it is over at `now` by itself, whether or not the primary has written that down: nobody
+    /// confirmed it in time, it reached its end date, or its removal took too long. Every node
+    /// judges this by its own clock, so a link does not live on where a write is late.
+    #[must_use]
+    pub fn over(&self, now: u64) -> Option<EndReason> {
+        let past = |from: u64, secs: u64| now >= from.saturating_add(secs);
+        if !self.live() {
+            return None;
+        }
+        if self.ends_at.is_some_and(|e| now >= e) {
+            return Some(EndReason::Ended);
+        }
+        match self.state {
+            LinkState::Pending if past(self.linked, LAPSE_SECS) => Some(EndReason::Unconfirmed),
+            LinkState::Removing if past(self.removing, REMOVAL_SECS) => Some(EndReason::Removed),
+            _ => None,
+        }
+    }
+
+    /// Ends it and drops everything a token or a code could be checked against, and all that was
+    /// claimed or seen of the computer.
     pub fn end(&mut self, at: u64, reason: EndReason) {
         self.state = LinkState::Ended;
         self.token = None;
+        self.code = None;
+        self.install = None;
+        self.claimed = None;
+        self.sources.clear();
+        self.used = None;
         self.ended = Some(Ended { at, reason });
     }
 }
@@ -246,6 +399,13 @@ impl Rows {
             .iter()
             .any(|(o, x)| o != id && x.device == l.device && x.managed && x.live())
             .then_some(ManagedReason::OtherLinkManaged)
+    }
+
+    /// The links of `device` whose token counts.
+    pub fn live_of<'a>(&'a self, device: &'a str) -> impl Iterator<Item = &'a Link> {
+        self.links
+            .values()
+            .filter(move |l| l.device == device && l.live())
     }
 
     /// Moves above `seen`, the highest version of any member, so that every member takes the next write.

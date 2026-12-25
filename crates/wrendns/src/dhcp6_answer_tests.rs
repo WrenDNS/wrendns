@@ -283,7 +283,7 @@ fn ops_908_every_member_computes_the_same_identifiers() {
 /// A member of a real cluster whose other members (`others`: eligible, witness) are not reachable.
 fn member(dir: &Path, others: &[(bool, bool)], failover: &str) -> Member {
     let urls = vec!["https://127.0.0.1:18443".to_owned()];
-    let mut id = wrendns_cluster::node::Identity::init(dir, "v6", urls, "site-a").unwrap();
+    let id = wrendns_cluster::node::Identity::init(dir, "v6", urls, "site-a").unwrap();
     let mut reg = id.registry();
     for (i, (eligible, witness)) in others.iter().enumerate() {
         reg.push(wrendns_cluster::node::NodeRecord {

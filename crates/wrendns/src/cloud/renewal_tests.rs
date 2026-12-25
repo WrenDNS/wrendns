@@ -56,7 +56,7 @@ impl ManualClock {
         Arc::new(Self(AtomicU64::new(now)))
     }
 
-    fn set(&self, now: u64) {
+    pub(super) fn set(&self, now: u64) {
         self.0.store(now, Ordering::SeqCst);
     }
 
@@ -188,6 +188,7 @@ fn seed_identity_with_cert(
             unlink: None,
             key_statements: Vec::new(),
             cluster_key: None,
+            device_keys: None,
         },
     );
     identity.save_binding(&binding).unwrap();

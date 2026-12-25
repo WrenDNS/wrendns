@@ -136,6 +136,15 @@ impl Wire {
     }
 }
 
+/// REQ: OPS-908 (T52.4) - whether `from` is a device on one of the links with the indexes `lan`. A
+/// DHCPv6 client sends from its link-local address (RFC 9915), and the kernel names the link such a
+/// message came in on. The socket is open to every address of the host, so without this one packet
+/// from outside could report another server.
+fn from_lan(from: &SocketAddr, mut lan: impl Iterator<Item = u32>) -> bool {
+    matches!(from, SocketAddr::V6(a) if a.ip().is_unicast_link_local()
+        && lan.any(|index| index == a.scope_id()))
+}
+
 /// One message, who sent it and where it arrived.
 type Heard<'a> = (&'a [u8], SocketAddr, Option<LocalAddr>);
 
@@ -241,9 +250,13 @@ impl Snapshot {
             self.note_server(id.to_vec(), now);
         }
         let kind = read.as_ref().map_or("unreadable", |m| m.msg_type.name());
+        self.count(kind);
+        read
+    }
+
+    fn count(&mut self, kind: &'static str) {
         let n = self.messages.entry(kind).or_insert(0);
         *n = n.saturating_add(1);
-        read
     }
 
     fn note_server(&mut self, id: Vec<u8>, now: BootMs) {
@@ -714,6 +727,11 @@ impl Worker {
                 return;
             }
         };
+        let mut lan = self.s.links.iter().map(|l| l.addrs.index);
+        if !self.wire.is_loopback() && !from_lan(&from, &mut lan) {
+            self.s.count("not_local");
+            return;
+        }
         let Some(m) = self.s.hear(bytes, &p.known, boot_now()) else {
             return;
         };

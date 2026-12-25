@@ -675,6 +675,7 @@ async fn cld_902_three_node_cluster_key_query_countersign_enrolment_names_remova
         unlink: None,
         key_statements: Vec::new(),
         cluster_key: None,
+        device_keys: None,
     };
     let meta = CommitMeta {
         actor: Actor::system("test"),
@@ -1279,6 +1280,7 @@ fn sample_state(linked_by: &str) -> CloudState {
         unlink: None,
         key_statements: Vec::new(),
         cluster_key: None,
+        device_keys: None,
     }
 }
 

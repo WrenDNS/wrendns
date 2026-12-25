@@ -668,6 +668,74 @@ async fn dsc_915_a_new_primary_never_takes_over_what_its_ledger_does_not_vouch_f
     assert!(healed.wrote.is_some());
 }
 
+/// A new primary whose ledger is behind (the record moved on after its copy was made) refuses, says
+/// why, and sends nothing.
+#[tokio::test]
+async fn dsc_915_a_new_primary_with_an_older_digest_refuses_and_says_why() {
+    use crate::dns_provider::ledger::Ledger;
+    let old = rig("fake-ddns-behind", "").await;
+    old.wan(ONE);
+    old.at(0).await;
+    old.at(120).await;
+    let copy = Ledger(old.h.auth.state())
+        .get("fake-ddns-behind", RecordType::A, NAME)
+        .unwrap();
+    old.wan(TWO);
+    old.at(1000).await;
+    old.at(1120).await;
+    assert_eq!(old.zone(), Some(vec![TWO.to_owned()]));
+    let writes = old.fake.writes();
+    let new = rig("fake-ddns-behind", "").await;
+    Ledger(new.h.auth.state()).put(&copy).unwrap();
+    new.wan(THREE);
+    new.at(0).await;
+    new.at(120).await;
+    let s = new.status().await;
+    assert_eq!(s["state"], "not_owned", "{s}");
+    assert!(
+        s["reason"]
+            .as_str()
+            .unwrap()
+            .contains("changed at the provider"),
+        "{s}"
+    );
+    assert_eq!(new.zone(), Some(vec![TWO.to_owned()]));
+    assert_eq!(new.fake.writes(), writes);
+}
+
+/// The address, the entry or the writer changed between the decision and the write: nothing is sent,
+/// and it is neither a failure nor a use of the interval between writes.
+#[tokio::test]
+async fn dsc_915_a_write_that_was_overtaken_is_not_a_failure() {
+    use super::NotWritten;
+    let r = rig("fake-ddns-race", "min_interval_secs = 3600").await;
+    let d = r.h.src.config.load().dynamic_dns[0].clone();
+    let ip = ONE.parse().unwrap();
+    r.wan(TWO);
+    let moved = r.w.write(&r.h.src, &d, RecordType::A, ip).await;
+    assert!(matches!(moved, Err(NotWritten::Overtaken)), "{moved:?}");
+    r.wan(ONE);
+    let edited = wrendns_config::DynamicDnsConfig {
+        ttl: 300,
+        ..d.clone()
+    };
+    let stale = r.w.write(&r.h.src, &edited, RecordType::A, ip).await;
+    assert!(matches!(stale, Err(NotWritten::Overtaken)), "{stale:?}");
+    assert_eq!(r.fake.calls().len(), 0);
+    // The record's track after it: waiting, no health reason, and free to write at once.
+    r.at(0).await;
+    super::lock(&r.w.tracks)
+        .get_mut(&("home".to_owned(), RecordType::A))
+        .unwrap()
+        .overtaken();
+    assert_eq!(r.status().await["state"], "waiting");
+    let cfg = r.h.src.config.load_full();
+    assert_eq!(r.w.failures(&cfg).len(), 0);
+    r.at(10).await;
+    r.at(130).await;
+    assert_eq!(r.zone(), Some(vec![ONE.to_owned()]));
+}
+
 /// A read that fails or comes back empty changes nothing that is already public.
 #[tokio::test]
 async fn dsc_915_a_lost_read_leaves_the_public_record_as_it_is() {

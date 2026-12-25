@@ -142,6 +142,40 @@ fn ops_908_listening_sends_nothing_and_records_another_server() {
 }
 
 #[test]
+fn ops_908_only_a_link_local_source_on_a_lan_link_counts() {
+    let counts = |from: &str| from_lan(&from.parse().unwrap(), [2].into_iter());
+    assert!(counts("[fe80::9%2]:546"));
+    assert!(!counts("[fe80::9%7]:546"), "a link that is not a LAN link");
+    assert!(!counts("[fe80::9]:546"), "no link named");
+    for from in [
+        "[2001:db8::9]:546",
+        "[fd00::9%2]:546",
+        "[::1]:546",
+        "192.0.2.9:546",
+    ] {
+        assert!(!counts(from), "{from}");
+    }
+}
+
+/// REQ: OPS-908 (T52.4, review) - with the check that a real build has, a message that does not come
+/// from the LAN is counted, the server it names is not recorded, and a question gets no answer.
+#[test]
+fn ops_908_a_message_from_elsewhere_records_no_server_and_gets_no_answer() {
+    let mut n = Node::new(0);
+    n.wire.loopback = false;
+    n.apply();
+    let names_a_server = message(3, &[(1, &[0, 3, 1]), (2, &SERVER)]);
+    assert!(n.ask(&names_a_server).is_none());
+    assert!(n.ask(&message(11, &QUESTION)).is_none());
+    wait(&n.rt, "the messages", |s| !s.messages.is_empty());
+    let s = n.rt.snap.load();
+    assert_eq!(s.messages, BTreeMap::from([("not_local", 2)]));
+    assert!(s.servers.is_empty());
+    assert_eq!(s.answered, 0);
+    n.rt.stop();
+}
+
+#[test]
 fn ops_908_a_failed_bind_is_reported_and_stops_cleanly() {
     let rt = Runtime::default();
     let holder = loopback();

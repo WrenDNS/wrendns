@@ -63,7 +63,7 @@ Each file is a JSON object `{"format": 1, "spdx_license_identifier": "Apache-2.0
 | `direction` | `up`: node to cloud, read by the broker; `down`: cloud to node, read by the node |
 | `frame` | the message name (`NodeHello`, `BrokerHello`, `Heartbeat`, `HeartbeatAck`, `Close`, `BlobOffer`, `BlobDone`, and for T36.5 `MemberCertRequest`, `CloudCertRenew`, `CloudCert`, `MemberRemoved`, `MemberRemovedResult`, `Disconnect`, `MoveSlugRequest`, `MoveSlugConfirm`, `MoveSlugResult`, `NodeNames`, `NodeNamesResult`, and the frames of the seven files above), `(object)` for a signed object judged alone, `TunnelFrame` for raw bytes, `(opaque)` for a payload that is only framed, `PROXY v2 header`, `PROXY v2 source address` |
 | `description` | what the vector shows |
-| `fields` | the frame's fields as a JSON object, named as in Appendix A, bytes as hex; a key left out is the proto3 default; `null` for raw bytes |
+| `fields` | the frame's fields as a JSON object, named as in Appendix A, bytes as hex; a number of 2^53 or more is a string of its decimal digits; a key left out is the proto3 default; `null` for raw bytes |
 | `unknown_field_appended_hex` | present when bytes were appended to the end of the message: a field no version-1 frame defines, which must be skipped |
 | `context` | present when the receiver's state differs from the defaults below |
 | `payload_hex` | the prost bytes of the `TunnelFrame` alone (what follows the length prefix) |

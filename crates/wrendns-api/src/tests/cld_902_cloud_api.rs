@@ -176,6 +176,7 @@ impl CloudBackend for Fake {
         let resp = CloudSettingsResponse {
             lan_networks: st.lan_networks.clone(),
             effective_lan_networks: st.effective_lan_networks.clone(),
+            home_addresses: st.home_addresses.clone(),
             allow_remote_admin: st.allow_remote_admin,
             allow_remote_guarded: st.allow_remote_guarded,
         };
@@ -212,6 +213,7 @@ fn sample_linked_status() -> CloudStatus {
         ),
         signing_key_fingerprint: None,
         signing_key_state: None,
+        device_keys_state: None,
         cert_not_before: Some(1_800_000_000),
         cert_not_after: Some(1_802_592_000),
         renew_at: Some(1_801_728_000),
@@ -240,6 +242,7 @@ fn sample_linked_status() -> CloudStatus {
         }],
         lan_networks: vec!["203.0.113.0/24".into()],
         effective_lan_networks: vec!["203.0.113.0/24".into()],
+        home_addresses: vec!["192.0.2.10".into()],
         allow_remote_admin: false,
         allow_remote_guarded: false,
         last_error: None,
