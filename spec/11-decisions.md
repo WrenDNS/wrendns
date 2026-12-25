@@ -8275,7 +8275,7 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 1. **At linking** the node sends the public key in `link_request`, and the confirmation page shows its fingerprint. A portal that does not know the field ignores it, and the frame of point 2 follows.
 2. **A linked cluster** sends it by `ClusterKey`, and a tenant admin confirms the fingerprint once. Without the confirmation, whoever holds a member's cloud key could name the key that decides the roaming policy.
 3. **A rotation** is proved by a statement that both keys sign, made in the phase in which the primary holds both. Statements are chained by the old key's hash, so no counter can go backwards after a restore.
-4. **Linking again starts a new chain,** and a replaced key never comes back.
+4. **Linking again starts a new chain,** and no chain leads back to a replaced key. A replaced key that comes without a chain, as after a restore, waits for a tenant admin, who is told when it was replaced.
 5. **No chain, no move:** a lost key, or a restore from before a rotation, needs the tenant admin's confirmation again.
 
 **Consequences.** Linking stays one step for a new cluster. An already linked cluster needs one confirmation before sync works. Rejected: signing the new key with the primary's cloud key (a stolen cloud key would then decide the policy), and pinning on first use without a confirmation.
