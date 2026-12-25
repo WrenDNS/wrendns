@@ -644,6 +644,19 @@ async fn cld_922_only_an_admin_on_the_lan_turns_the_sync_on() {
         "{v}"
     );
 
+    // An operator on the LAN, who may write lists.
+    let op = (app.auth.state())
+        .create_user("op", "unused", "operator", false, 1)
+        .unwrap();
+    let lan = "127.0.0.1".parse().unwrap();
+    let op = app.auth.start_session(&op, lan, super::auth_now()).unwrap();
+    let cookie = format!("{}={}", crate::auth::routes::COOKIE, op.cookie);
+    for (method, uri, body) in [("PUT", sync, on.clone()), ("POST", preview, json!({}))] {
+        let req = with_session(&cookie, &op.csrf, method, uri, body);
+        let (s, _, v) = send(&app, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}: {v}");
+    }
+
     // An admin's session of 11 minutes ago, on the LAN.
     let user = app.auth.state().user_by_name("root").unwrap().unwrap();
     let then = super::auth_now() - 660;

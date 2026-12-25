@@ -1670,7 +1670,10 @@ url = \"{PRO}\"
             cloud_settings: Some(wrendns_config::CloudConfig {
                 sync: wrendns_config::CloudSync {
                     enabled: true,
-                    lists: vec![wrendns_config::SafeString::new("mine").unwrap()],
+                    lists: vec![wrendns_config::CloudSyncTick {
+                        name: wrendns_config::SafeString::new("mine").unwrap(),
+                        source: wrendns_config::SafeString::new("0a".repeat(32)).unwrap(),
+                    }],
                 },
                 ..Default::default()
             }),
@@ -1678,7 +1681,7 @@ url = \"{PRO}\"
         };
         let sync = |own: &Config, e: &Entries| {
             let s = merge(own, e).unwrap().cloud.sync;
-            let lists: Vec<String> = s.lists.iter().map(ToString::to_string).collect();
+            let lists: Vec<String> = s.lists.iter().map(|t| t.name.to_string()).collect();
             (s.enabled, lists)
         };
         assert_eq!(sync(&file(""), &Entries::default()), (false, vec![]));

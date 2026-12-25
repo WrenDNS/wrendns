@@ -10196,6 +10196,20 @@ export interface components {
              */
             state: string;
         };
+        /** @description What helps an admin to read the preview, and never leaves the node. */
+        CloudSyncLocal: {
+            /** @description The devices of the preview by ID, with the names that they have here. */
+            deviceNames: {
+                [key: string]: string;
+            };
+            /**
+             * @description The allowed lists of the request by name, with the fingerprint of the source of each: what
+             *     `[cloud.sync] lists` holds.
+             */
+            listSources: {
+                [key: string]: string;
+            };
+        };
         /** @description What the cloud is not told, counted. It never says the name or address itself. */
         CloudSyncOmitted: {
             /**
@@ -10237,6 +10251,8 @@ export interface components {
             privacyLevel: number;
             /** @description The safe search engines whose table is in the view. */
             safeSearch: string[];
+            /** @description For this page only: nothing of it is sent. */
+            staysHome: components["schemas"]["CloudSyncLocal"];
             /** @description The time zone of schedules that name none. */
             timezone: string;
         };
@@ -10261,7 +10277,10 @@ export interface components {
         CloudSyncRequest: {
             /** @description Whether the policy is sent. Omit to leave unchanged. */
             enabled?: boolean | null;
-            /** @description The ticked lists, whole. Omit to leave unchanged. */
+            /**
+             * @description The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave
+             *     unchanged.
+             */
             lists?: string[] | null;
             /**
              * @description The `fingerprint` of the preview that the admin saw, for a change that lets more leave the
@@ -10284,7 +10303,7 @@ export interface components {
             omitted: components["schemas"]["CloudSyncOmitted"][];
             /** @description Why no view can be made on this node, in words. */
             problem?: string | null;
-            /** @description The ticked lists, as they are stored. */
+            /** @description The lists that an admin allowed and that still have the source they were allowed for. */
             ticked: string[];
         };
         /** @description Response body for `POST /api/v1/cloud/unlink`. */

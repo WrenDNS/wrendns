@@ -8,16 +8,17 @@ use std::sync::Arc;
 
 use wrendns_api::cloud_api::CloudCaller;
 use wrendns_api::cloud_sync_api::{
-    CloudSyncDevice, CloudSyncEntry, CloudSyncList, CloudSyncOmitted, CloudSyncPreview,
-    CloudSyncPreviewList, CloudSyncPreviewRequest, CloudSyncRequest, CloudSyncStatus,
+    CloudSyncDevice, CloudSyncEntry, CloudSyncList, CloudSyncLocal, CloudSyncOmitted,
+    CloudSyncPreview, CloudSyncPreviewList, CloudSyncPreviewRequest, CloudSyncRequest,
+    CloudSyncStatus,
 };
 use wrendns_api::problem::{Code, Problem};
-use wrendns_config::{Config, SafeString};
+use wrendns_config::{CloudSyncTick, Config, SafeString};
 use wrendns_tunnel::cloud::{CloudViewSigned, Owner, privacy_level, view_bytes};
 
 use super::identity::Fingerprint;
 use super::runtime::hex_bytes;
-use super::view::{Built, code};
+use super::view::{Built, Internal, code, shared_by_itself, source_digest, ticked};
 use super::{sync, view_source};
 use crate::http::Sources;
 use crate::managed::{CLOUD_SETTINGS, cloud_file_sets, stored_cloud};
@@ -34,8 +35,19 @@ fn plain_view(cfg: &Config, file: &Config, now: u64) -> Result<Built, String> {
     Ok(b)
 }
 
-fn fingerprint(v: &CloudViewSigned) -> String {
-    Fingerprint::of_spki(&view_bytes(v)).to_hex()
+/// Of the view and of what the ticks are for: an address that changed since the preview is another
+/// one, also while the text of the old one is still here.
+fn fingerprint(cfg: &Config, v: &CloudViewSigned) -> String {
+    let mut b = view_bytes(v);
+    let mut ticks: Vec<_> = cfg.cloud.sync.lists.iter().collect();
+    ticks.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    for t in ticks {
+        b.push(0);
+        b.extend_from_slice(t.name.as_bytes());
+        b.push(0);
+        b.extend_from_slice(t.source.as_bytes());
+    }
+    Fingerprint::of_spki(&b).to_hex()
 }
 
 fn omitted(v: &CloudViewSigned) -> Vec<CloudSyncOmitted> {
@@ -52,20 +64,20 @@ fn omitted(v: &CloudViewSigned) -> Vec<CloudSyncOmitted> {
 
 /// The policy's lists, by name: those that go and those that stay.
 fn lists(cfg: &Config, b: &Built) -> Vec<CloudSyncList> {
-    let ticked = |n: &str| cfg.cloud.sync.lists.iter().any(|l| l.as_str() == n);
     let known = wrendns_config::categories::expand_lists(cfg).list;
+    let internal = Internal::of(cfg);
     let by_itself =
-        |n: &str| (known.iter()).any(|l| l.name.as_str() == n && super::view::shared_by_itself(l));
+        |n: &str| (known.iter()).any(|l| l.name.as_str() == n && shared_by_itself(l, &internal));
     let mut out: Vec<CloudSyncList> = b
         .view
         .lists
         .iter()
         .map(|l| CloudSyncList {
             name: l.name.clone(),
-            state: if ticked(&l.name) && !by_itself(&l.name) {
-                "ticked"
-            } else {
+            state: if by_itself(&l.name) {
                 "public"
+            } else {
+                "ticked"
             }
             .to_owned(),
             bytes: Some(l.size),
@@ -87,10 +99,10 @@ fn lists(cfg: &Config, b: &Built) -> Vec<CloudSyncList> {
     out
 }
 
-fn shown(v: &CloudViewSigned) -> CloudSyncPreview {
+fn shown(cfg: &Config, v: &CloudViewSigned) -> CloudSyncPreview {
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     CloudSyncPreview {
-        fingerprint: fingerprint(v),
+        fingerprint: fingerprint(cfg, v),
         bytes: view_bytes(v).len() as u64,
         list_bytes: v.lists.iter().map(|l| l.size).sum(),
         node_version: v.node_version.clone(),
@@ -131,6 +143,22 @@ fn shown(v: &CloudViewSigned) -> CloudSyncPreview {
             .collect(),
         safe_search: v.safe_search.iter().map(|e| e.name.clone()).collect(),
         omitted: omitted(v),
+        stays_home: CloudSyncLocal {
+            device_names: v
+                .devices
+                .iter()
+                .filter_map(|d| {
+                    let c = cfg
+                        .client
+                        .iter()
+                        .find(|c| c.id.as_deref() == Some(&d.device_id))?;
+                    Some((d.device_id.clone(), c.name.to_string()))
+                })
+                .collect(),
+            list_sources: (cfg.cloud.sync.lists.iter())
+                .map(|t| (t.name.to_string(), t.source.to_string()))
+                .collect(),
+        },
     }
 }
 
@@ -140,7 +168,7 @@ fn linked(src: &Sources) -> bool {
         return false;
     };
     let id = sync::identity_of(src, c).ok();
-    id.filter(|i| i.has_binding())
+    id.filter(super::identity::Identity::has_binding)
         .and_then(|i| i.load_binding().ok().flatten())
         .is_some_and(|f| f.state.unlink.is_none())
 }
@@ -152,12 +180,9 @@ fn status_now(src: &Sources) -> CloudSyncStatus {
         enabled: cfg.cloud.sync.enabled,
         enabled_by_file: cloud_file_sets(&file, "cloud.sync.enabled"),
         lists_by_file: cloud_file_sets(&file, "cloud.sync.lists"),
-        ticked: cfg
-            .cloud
-            .sync
-            .lists
-            .iter()
-            .map(ToString::to_string)
+        ticked: (cfg.list.iter())
+            .filter(|l| ticked(&cfg, l))
+            .map(|l| l.name.to_string())
             .collect(),
         ..CloudSyncStatus::default()
     };
@@ -202,20 +227,38 @@ fn names(lists: &[String]) -> Result<Vec<SafeString>, Problem> {
     Ok(out)
 }
 
+/// The ticks for `names`, each for the source that its list has in `cfg`.
+fn ticks(cfg: &Config, names: &[SafeString]) -> Result<Vec<CloudSyncTick>, Problem> {
+    let tick = |n: &SafeString| {
+        let l = cfg.list.iter().find(|l| l.name == *n);
+        let source = l.and_then(|l| SafeString::new(source_digest(l)).ok());
+        source.map_or_else(
+            || Err(Problem::invalid(format!("`lists`: there is no list `{n}`"))),
+            |source| {
+                Ok(CloudSyncTick {
+                    name: n.clone(),
+                    source,
+                })
+            },
+        )
+    };
+    names.iter().map(tick).collect()
+}
+
 pub(crate) async fn preview(
     src: Arc<Sources>,
     req: CloudSyncPreviewRequest,
 ) -> Result<CloudSyncPreview, Problem> {
-    let ticked = req.lists.as_deref().map(names).transpose()?;
+    let wanted = req.lists.as_deref().map(names).transpose()?;
     blocking(move || {
         let mut cfg = (*src.config.load_full()).clone();
-        if let Some(l) = ticked {
-            cfg.cloud.sync.lists = l;
+        if let Some(l) = &wanted {
+            cfg.cloud.sync.lists = ticks(&cfg, l)?;
         }
         let file = src.file_config.load_full();
         let b = plain_view(&cfg, &file, crate::pipeline::unix_now())
             .map_err(|why| Problem::new(Code::Conflict, why))?;
-        Ok(shown(&b.view))
+        Ok(shown(&cfg, &b.view))
     })
     .await
 }
@@ -224,13 +267,15 @@ pub(crate) async fn update(
     src: Arc<Sources>,
     caller: CloudCaller,
     req: CloudSyncRequest,
+    recent: bool,
 ) -> Result<CloudSyncStatus, Problem> {
-    let ticked = req.lists.as_deref().map(names).transpose()?;
+    let wanted = req.lists.as_deref().map(names).transpose()?;
+    let lists_by_file = cloud_file_sets(&src.file_config.load(), "cloud.sync.lists");
     {
         let file = src.file_config.load();
         for (key, asked) in [
             ("enabled", req.enabled.is_some()),
-            ("lists", ticked.is_some()),
+            ("lists", wanted.is_some()),
         ] {
             if asked && cloud_file_sets(&file, &format!("cloud.sync.{key}")) {
                 let why = format!(
@@ -260,8 +305,14 @@ pub(crate) async fn update(
             if let Some(on) = req.enabled {
                 after.cloud.sync.enabled = on;
             }
-            if let Some(l) = &ticked {
-                after.cloud.sync.lists.clone_from(l);
+            if let Some(l) = &wanted {
+                after.cloud.sync.lists = ticks(&before, l)?;
+            } else {
+                // One that is not for its list any more goes with the next change.
+                after.cloud.sync.lists.retain(|t| {
+                    let of_name = before.list.iter().find(|l| l.name == t.name);
+                    of_name.is_some_and(|l| ticked(&before, l))
+                });
             }
             if req.enabled == Some(true) && !linked(&s) {
                 return Err(Problem::new(
@@ -276,10 +327,16 @@ pub(crate) async fn update(
                         "`preview`: this lets more leave the house; send the fingerprint of the preview that you looked at",
                     ));
                 };
+                if !recent {
+                    return Err(Problem::new(
+                        Code::ReauthRequired,
+                        "this lets more leave the house and needs a new sign-in",
+                    ));
+                }
                 let file = s.file_config.load_full();
                 let now = plain_view(&after, &file, crate::pipeline::unix_now())
                     .map_err(|why| Problem::new(Code::Conflict, why))?;
-                if fingerprint(&now.view) != *seen {
+                if fingerprint(&after, &now.view) != *seen {
                     return Err(Problem::new(
                         Code::PreviewStale,
                         "the policy is not the one of the preview any more; nothing was changed",
@@ -293,8 +350,8 @@ pub(crate) async fn update(
             if let Some(on) = req.enabled {
                 next.sync.enabled = on;
             }
-            if let Some(l) = ticked {
-                next.sync.lists = l;
+            if !lists_by_file {
+                next.sync.lists.clone_from(&after.cloud.sync.lists);
             }
             let val = serde_json::to_string(&next).map_err(|e| Problem::internal(e.to_string()))?;
             let now = crate::pipeline::unix_now();

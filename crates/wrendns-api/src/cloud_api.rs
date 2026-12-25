@@ -673,11 +673,13 @@ pub trait CloudBackend: Send + Sync + 'static {
         ))))
     }
 
-    /// Updates `[cloud.sync]`. The caller's session and its age are checked already.
+    /// Updates `[cloud.sync]`. The caller's session is checked already; `recent`: also that it is of the
+    /// last minutes.
     fn cloud_sync_update(
         &self,
         _caller: CloudCaller,
         _req: CloudSyncRequest,
+        _recent: bool,
     ) -> BoxFuture<Result<CloudSyncStatus, Problem>> {
         Box::pin(std::future::ready(Err(Problem::unavailable(
             "the WrenDNS Cloud policy sync isn't available on this node",

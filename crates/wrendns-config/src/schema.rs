@@ -4255,9 +4255,21 @@ pub struct CloudSync {
     /// Whether the policy is sent. An admin turns it on, on the LAN.
     pub enabled: bool,
     /// The lists that may be sent although they are not public (typed in, from a file, or from an
-    /// address with a token), by name. Their text goes word for word.
+    /// address with a token). Their text goes word for word.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lists: Vec<SafeString>,
+    pub lists: Vec<CloudSyncTick>,
+}
+
+/// REQ: CLD-922 (ADR-1191 point 10) — one list that an admin allowed, and what it was allowed for: a name
+/// alone would let whoever may change lists put another text behind it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CloudSyncTick {
+    /// The list's name.
+    pub name: SafeString,
+    /// The SHA-256 of the list's source, in hexadecimal: its address, its file, or its typed rules.
+    /// The policy sync page shows it. When the list has another source, it stays home again.
+    pub source: SafeString,
 }
 
 impl CloudSync {

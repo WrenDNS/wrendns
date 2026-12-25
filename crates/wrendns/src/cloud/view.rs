@@ -56,8 +56,6 @@ pub(crate) struct Inputs<'a> {
     pub(crate) privacy_level: u8,
     /// By list name, as the compiler names them (`svc-` and `cat-` lists too).
     pub(crate) sources: &'a HashMap<String, Source>,
-    /// The lists that an admin has ticked for the cloud.
-    pub(crate) shared: &'a BTreeSet<String>,
     /// The entries that came through the API, as (`kind`, `name`); every other one is a file's.
     pub(crate) from_api: &'a HashSet<(&'static str, String)>,
 }
@@ -80,7 +78,7 @@ impl Left {
 }
 
 /// Which names are the owner's own: they mean nothing away from home, and stay there.
-struct Internal(Vec<String>);
+pub(crate) struct Internal(Vec<String>);
 
 /// Local-only domains (RFC 6762, RFC 6761, RFC 8375, RFC 7686 and ICANN's `internal`), and those that
 /// home routers use.
@@ -117,7 +115,7 @@ fn under(name: &str, zone: &str) -> bool {
 }
 
 impl Internal {
-    fn of(cfg: &Config) -> Self {
+    pub(crate) fn of(cfg: &Config) -> Self {
         let mut v: Vec<String> = cfg.local.device_domain.iter().map(|d| plain(d)).collect();
         v.extend(cfg.record.iter().map(|r| plain(&r.name)));
         v.extend(cfg.zone.iter().map(|z| plain(&z.name)));
@@ -160,9 +158,37 @@ impl Internal {
     }
 }
 
+/// REQ: CLD-922 (ADR-1191 point 10) — what an admin's tick is bound to, in hexadecimal. A list that is
+/// fetched is its address or its file, whatever the text there is. A typed list is its rules,
+/// because nothing else tells it from another one of the same name.
+pub(crate) fn source_digest(l: &FilterList) -> String {
+    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut part = |kind: &str, text: &str| {
+        h.update(kind.as_bytes());
+        h.update(&(text.len() as u64).to_be_bytes());
+        h.update(text.as_bytes());
+    };
+    if let Some(u) = &l.url {
+        part("url", u);
+    }
+    if let Some(p) = &l.path {
+        part("path", p);
+    }
+    for r in &l.rules {
+        part("rule", r);
+    }
+    super::runtime::hex_bytes(h.finish().as_ref())
+}
+
+/// Whether an admin's tick is for `l` as it is now.
+pub(crate) fn ticked(cfg: &Config, l: &FilterList) -> bool {
+    let of_name = cfg.cloud.sync.lists.iter().find(|t| t.name == l.name);
+    of_name.is_some_and(|t| *t.source == *source_digest(l))
+}
+
 /// Whether a list's text may leave without an admin's tick: from a public `https` address that holds
-/// no secret, or made from this build's presets.
-pub(crate) fn shared_by_itself(l: &FilterList) -> bool {
+/// no secret and is not one of the home's own names, or made from this build's presets.
+pub(crate) fn shared_by_itself(l: &FilterList, internal: &Internal) -> bool {
     let name = l.name.as_str();
     if services::of_list(name).is_some() || categories::source_of_list(name).is_some() {
         return true;
@@ -186,7 +212,8 @@ pub(crate) fn shared_by_itself(l: &FilterList) -> bool {
         return false;
     }
     let host = plain(authority.split(':').next().unwrap_or_default());
-    host.parse::<IpAddr>().is_err() && host.contains('.') && !LOCAL.iter().any(|z| under(&host, z))
+    // `name` is also true for a single label.
+    host.parse::<IpAddr>().is_err() && !internal.name(&host)
 }
 
 struct Builder<'a> {
@@ -273,7 +300,7 @@ impl Builder<'_> {
         let Some(l) = self.known.get(list) else {
             return false;
         };
-        let why = if !shared_by_itself(l) && !self.inp.shared.contains(list) {
+        let why = if !shared_by_itself(l, &self.internal) && !ticked(self.cfg, l) {
             code::LIST_NOT_SHARED
         } else if let Some(s) = self.inp.sources.get(list) {
             if s.client_rules {

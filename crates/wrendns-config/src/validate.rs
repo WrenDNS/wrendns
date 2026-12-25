@@ -195,11 +195,18 @@ fn cloud(cfg: &Config, r: &mut Report<'_>) {
         );
     }
     let mut seen = HashSet::new();
-    for (i, name) in lists.iter().enumerate() {
-        if name.trim().is_empty() || !seen.insert(name.as_str()) {
+    for (i, t) in lists.iter().enumerate() {
+        if t.name.trim().is_empty() || !seen.insert(t.name.as_str()) {
             r.err(
-                format!("cloud.sync.lists[{i}]"),
+                format!("cloud.sync.lists[{i}].name"),
                 "a list's name, each one once",
+            );
+        }
+        let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+        if t.source.len() != 64 || !t.source.bytes().all(hex) {
+            r.err(
+                format!("cloud.sync.lists[{i}].source"),
+                "the list's fingerprint from the policy sync page: 64 characters of 0-9 and a-f",
             );
         }
     }
@@ -4301,16 +4308,29 @@ mod tests {
     #[test]
     fn cld_922_the_sync_section_is_checked() {
         let load = |t: &str| crate::Loader::new().toml_str("t", t.to_owned()).load();
+        let tick = |n: &str| format!("{{ name = \"{n}\", source = \"{}\" }}", "0a".repeat(32));
         let none = load("").unwrap().config;
         assert!(!none.cloud.sync.enabled);
         assert!(none.cloud.is_default());
-        let on = load("[cloud.sync]\nenabled = true\nlists = [\"mine\"]\n").unwrap();
+        let on = load(&format!(
+            "[cloud.sync]\nenabled = true\nlists = [{}]\n",
+            tick("mine")
+        ))
+        .unwrap();
         assert!(on.config.cloud.sync.enabled);
         assert!(on.config.file_set.iter().any(|k| k == "cloud.sync.enabled"));
-        for bad in ["lists = [\"a\", \"a\"]", "lists = [\" \"]", "on = true"] {
+        for bad in [
+            format!("lists = [{0}, {0}]", tick("a")),
+            format!("lists = [{}]", tick(" ")),
+            // A name alone would be a tick for whatever stands behind it.
+            "lists = [\"mine\"]".to_owned(),
+            "lists = [{ name = \"mine\" }]".to_owned(),
+            "lists = [{ name = \"mine\", source = \"abc\" }]".to_owned(),
+            "on = true".to_owned(),
+        ] {
             assert!(load(&format!("[cloud.sync]\n{bad}\n")).is_err(), "{bad}");
         }
-        let many: Vec<String> = (0..1025).map(|i| format!("\"l{i}\"")).collect();
+        let many: Vec<String> = (0..1025).map(|i| tick(&format!("l{i}"))).collect();
         let e = load(&format!("[cloud.sync]\nlists = [{}]\n", many.join(", ")));
         assert!(format!("{:?}", e.unwrap_err()).contains("at most 1024 lists"));
     }

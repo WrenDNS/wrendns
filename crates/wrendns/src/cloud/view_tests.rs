@@ -8,11 +8,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{Value, json};
 use wrendns_config::device_key::{DeviceKey, KeySecret};
-use wrendns_config::{Config, categories};
+use wrendns_config::{Config, SafeString, categories};
 use wrendns_tunnel::cloud::{CloudViewSigned, Owner, check_view, view_bytes};
 use wrendns_tunnel::view_policy::judge;
 
-use super::view::{Inputs, Source, build, shared_by_itself};
+use super::view::{Inputs, Internal, Source, build, shared_by_itself, source_digest, ticked};
 
 const NOW: u64 = 1_800_000_000;
 const PHONE: &str = "dev_00000000000000000000000000000001";
@@ -51,7 +51,6 @@ fn sources(cfg: &Config) -> HashMap<String, Source> {
 struct Case {
     cfg: Config,
     sources: HashMap<String, Source>,
-    shared: BTreeSet<String>,
     from_api: HashSet<(&'static str, String)>,
 }
 
@@ -61,9 +60,18 @@ impl Case {
         Self {
             sources: sources(&cfg),
             cfg,
-            shared: BTreeSet::new(),
             from_api: HashSet::new(),
         }
+    }
+
+    /// An admin allows the list as it is now.
+    fn tick(&mut self, name: &str) {
+        let l = self.cfg.list.iter().find(|l| l.name.as_str() == name);
+        let t = wrendns_config::CloudSyncTick {
+            name: SafeString::new(name).unwrap(),
+            source: SafeString::new(source_digest(l.unwrap())).unwrap(),
+        };
+        self.cfg.cloud.sync.lists.push(t);
     }
 
     fn view(&self) -> CloudViewSigned {
@@ -81,7 +89,6 @@ impl Case {
                 timezone: "Europe/Berlin",
                 privacy_level: 1,
                 sources: &self.sources,
-                shared: &self.shared,
                 from_api: &self.from_api,
             },
         )
@@ -345,7 +352,7 @@ fn cld_922_a_list_that_stays_home_is_named_nowhere() {
     );
 
     // Ticked, it goes; without its text, a list stays and says so.
-    c.shared.insert("typed".into());
+    c.tick("typed");
     c.sources.get_mut("typed").unwrap().client_rules = true;
     c.sources.remove("svc-tiktok");
     let v = c.view();
@@ -380,7 +387,11 @@ fn cld_922_only_a_public_https_list_goes_without_a_tick() {
         ("rules = [\"a.example\"]", false),
     ] {
         let c = config(&format!("[[list]]\nname = \"a\"\n{from}\n"));
-        assert_eq!(shared_by_itself(&c.list[0]), ok, "{from}");
+        assert_eq!(
+            shared_by_itself(&c.list[0], &Internal::of(&c)),
+            ok,
+            "{from}"
+        );
     }
 }
 
@@ -418,4 +429,62 @@ fn cld_922_two_members_make_the_same_bytes() {
     c.cfg.device_key.reverse();
     let second = c.view();
     assert_eq!(view_bytes(&first), view_bytes(&second));
+}
+
+// "Lists": an address under a name of the home's own is no public one, whichever section names it.
+#[test]
+fn cld_922_a_list_from_the_homes_own_name_needs_a_tick() {
+    let list = "[[list]]\nname = \"a\"\nurl = \"https://lists.home.example.net/mine.txt\"\n";
+    let alone = |own: &str| {
+        let c = config(&format!("{own}{list}"));
+        let i = c.list.iter().position(|l| l.name.as_str() == "a").unwrap();
+        shared_by_itself(&c.list[i], &Internal::of(&c))
+    };
+    assert!(alone(""));
+    for own in [
+        "[local]\ndevice_domain = \"home.example.net\"\n",
+        "[[record]]\nname = \"lists.home.example.net\"\ntype = \"A\"\nvalue = \"192.0.2.1\"\n",
+        "[[zone]]\nname = \"home.example.net\"\n",
+        "[[route]]\nmatch_suffix = [\"home.example.net\"]\nupstream_group = \"g\"\n",
+        "[[location]]\nslug = \"home\"\nnetworks = [\"192.0.2.0/24\"]\ndomain = \"home.example.net\"\n",
+    ] {
+        assert!(!alone(own), "{own}");
+    }
+    // Another name of the same parent is no name of the home.
+    assert!(alone("[[zone]]\nname = \"other.example.net\"\n"));
+}
+
+// ADR-1191 point 10: a tick is for the source that the admin saw, and never follows the name.
+#[test]
+fn cld_922_a_tick_ends_with_another_source() {
+    let url = "url = \"https://lists.example.org/a.txt?key=1\"";
+    let mut c = Case::new(&format!("[[list]]\nname = \"mine\"\n{url}\n"));
+    assert_eq!(lists(&c.view()).len(), 0);
+    c.tick("mine");
+    assert_eq!(lists(&c.view()), ["mine"]);
+    // The text there may change: the same source.
+    c.sources.get_mut("mine").unwrap().sha256 = [8; 32];
+    assert_eq!(lists(&c.view()), ["mine"]);
+    let was = c.cfg.list[0].clone();
+    for other in [
+        "url = \"https://lists.example.org/a.txt?key=2\"",
+        "path = \"/etc/wrendns/private.txt\"",
+        "rules = [\"||a.example^\"]",
+    ] {
+        let l = config(&format!("[[list]]\nname = \"mine\"\n{other}\n")).list;
+        c.cfg.list = l;
+        assert!(!ticked(&c.cfg, &c.cfg.list[0]), "{other}");
+        assert_eq!(lists(&c.view()).len(), 0, "{other}");
+    }
+    // Typed lists of one name differ by their rules only, however these are cut.
+    let typed = |rules: &str| {
+        source_digest(&config(&format!("[[list]]\nname = \"m\"\nrules = {rules}\n")).list[0])
+    };
+    assert_ne!(typed("[\"ab\", \"c\"]"), typed("[\"a\", \"bc\"]"));
+    c.cfg.list = vec![was];
+    assert_eq!(
+        lists(&c.view()),
+        ["mine"],
+        "the same source is the same list"
+    );
 }

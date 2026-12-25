@@ -69,7 +69,7 @@ pub struct CloudSyncStatus {
     pub enabled_by_file: bool,
     /// A configuration file sets the ticked lists, and wins.
     pub lists_by_file: bool,
-    /// The ticked lists, as they are stored.
+    /// The lists that an admin allowed and that still have the source they were allowed for.
     pub ticked: Vec<String>,
     /// The lists that the policy uses.
     pub lists: Vec<CloudSyncList>,
@@ -151,6 +151,19 @@ pub struct CloudSyncPreview {
     /// The safe search engines whose table is in the view.
     pub safe_search: Vec<String>,
     pub omitted: Vec<CloudSyncOmitted>,
+    /// For this page only: nothing of it is sent.
+    pub stays_home: CloudSyncLocal,
+}
+
+/// What helps an admin to read the preview, and never leaves the node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncLocal {
+    /// The devices of the preview by ID, with the names that they have here.
+    pub device_names: std::collections::BTreeMap<String, String>,
+    /// The allowed lists of the request by name, with the fingerprint of the source of each: what
+    /// `[cloud.sync] lists` holds.
+    pub list_sources: std::collections::BTreeMap<String, String>,
 }
 
 /// Request body for `PUT /api/v1/cloud/sync`.
@@ -160,7 +173,8 @@ pub struct CloudSyncRequest {
     /// Whether the policy is sent. Omit to leave unchanged.
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// The ticked lists, whole. Omit to leave unchanged.
+    /// The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave
+    /// unchanged.
     #[serde(default)]
     pub lists: Option<Vec<String>>,
     /// The `fingerprint` of the preview that the admin saw, for a change that lets more leave the
@@ -281,14 +295,17 @@ pub async fn cloud_sync_update(
             )
             .hint("Sign in to the node's own web UI on your local network."));
         }
-        if req.widens(&cloud.cloud_sync_status().await?) {
+        // A preview is named exactly when more leaves the house. Decided here once, and the backend
+        // refuses a change that widens without it: the status can be another one by then.
+        let recent = req.preview.is_some();
+        if recent {
             let (a, p) = (Arc::clone(&auth), principal(&ext)?);
             tokio::task::spawn_blocking(move || a.recent_sign_in(&p, now()))
                 .await
                 .map_err(|e| Problem::internal(e.to_string()))??;
         }
         let actor = caller.actor.clone();
-        let done = cloud.cloud_sync_update(caller, req).await;
+        let done = cloud.cloud_sync_update(caller, req, recent).await;
         let detail = match &done {
             Ok(s) => serde_json::json!({"enabled": s.enabled, "lists": s.ticked}),
             Err(e) => serde_json::json!({"error": e.detail}),

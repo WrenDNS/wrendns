@@ -425,9 +425,11 @@ pub const CLOUD_SYNC: &str = "cloud-sync";
 /// house.
 pub fn cloud_sync_widened(old: &Value, new: &Value) -> bool {
     let on = |v: &Value| v.get("enabled").and_then(Value::as_bool) == Some(true);
-    let before = old.get("lists").map(strings).unwrap_or_default();
-    let after = new.get("lists").map(strings).unwrap_or_default();
-    (on(new) && !on(old)) || after.into_iter().any(|l| !before.contains(&l))
+    // Name and source together: the same name for another source is another tick.
+    let lists = |v: &Value| v.get("lists").and_then(Value::as_array).cloned();
+    let before = lists(old).unwrap_or_default();
+    let after = lists(new).unwrap_or_default();
+    (on(new) && !on(old)) || after.iter().any(|l| !before.contains(l))
 }
 
 /// REQ: CLD-901, CLD-902 (ADR-1047, ADR-1120) — turning remote admin/guarded opt-ins on or
@@ -1495,7 +1497,13 @@ addr = \"127.0.0.1:5\"
     // REQ: CLD-922, API-902 (T36.16b) — more leaving the house needs a recent sign-in, less does not.
     #[test]
     fn cld_922_only_more_sync_weakens() {
-        let v = |on: bool, lists: &[&str]| json!({"enabled": on, "lists": lists});
+        let v = |on: bool, lists: &[&str]| {
+            let l: Vec<Value> = lists
+                .iter()
+                .map(|s| json!({"name": "a", "source": s}))
+                .collect();
+            json!({"enabled": on, "lists": l})
+        };
         let weakens = row(CLOUD_SYNC).unwrap().weakens;
         for (old, new, want) in [
             (v(false, &[]), v(true, &[]), true),

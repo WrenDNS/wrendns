@@ -8473,6 +8473,8 @@ The other half is there: `raise_ct_alert` blocks relayed sign-in and ends relaye
 7. **A device key that has ended** is not in the view.
 8. **An admin agrees to what was shown.** The preview is the whole view without its order and time, and has a fingerprint. Turning the sync on, or allowing another list, names that fingerprint; the node makes the view again under the lock that writes the setting, and refuses with `preview_stale` when it is another one. These two changes also need a sign-in of the last 10 minutes. Turning the sync off, or taking a list back, needs neither. The change is refused through the remote connection whatever the node's opt-ins say.
 9. **The page also names what goes with the sync off:** the public signing key, and since ADR-1179 the ID and DoT label of each device key.
+10. **A tick is bound to the source that the admin saw,** by its SHA-256 in `[cloud.sync] lists`: the address or the file of a list that is fetched, whatever its text is later, and the rules of a typed one. A typed list has nothing else that tells it from another one of the same name, so a change of its rules ends the tick too. A name alone would let an operator, an agent, a file or a replica put another text behind an admin's agreement. Rejected: taking ticks away at each write of a list, which a file or a replica passes by.
+11. **What helps the admin to read the preview stays home:** the local names of the devices, beside their IDs, in a part of the answer of its own (`staysHome`).
 
 **Consequences.** The view is one pure function of the configuration in force, so two members make the same bytes. Rejected: a list of forbidden fields, which a new field would pass unseen.
 

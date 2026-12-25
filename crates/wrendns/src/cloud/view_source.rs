@@ -133,7 +133,6 @@ pub(crate) fn view_of(
     now: u64,
 ) -> Result<Built, String> {
     let timezone = wrendns_config::schedule::own_zone_name()?;
-    let shared = cfg.cloud.sync.lists.iter().map(ToString::to_string);
     Ok(build(
         cfg,
         &Inputs {
@@ -144,7 +143,6 @@ pub(crate) fn view_of(
             timezone: &timezone,
             privacy_level: cfg.telemetry.qlog.privacy_level,
             sources: &sources(cfg),
-            shared: &shared.collect(),
             from_api: &from_api(cfg, file),
         },
     ))

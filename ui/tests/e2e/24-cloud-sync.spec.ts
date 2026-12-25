@@ -55,6 +55,9 @@ test('cld_922 the sync is off, says what leaves the house, and shows the exact c
   await expect(card().getByTestId('cloud-sync-badge')).toHaveText('Off');
   await expect(card().getByTestId('cloud-sync-sent')).toContainText('The whole text of each filter list');
   await expect(card().getByTestId('cloud-sync-sent')).toContainText('sees the names they ask for');
+  await expect(card().getByTestId('cloud-sync-does')).toContainText('keeps that for 30 days');
+  await expect(card().getByTestId('cloud-sync-does')).toContainText('up to 35 more days');
+  await expect(card().getByTestId('cloud-sync-sent')).toContainText('with the names that you gave them');
   await expect(card().getByTestId('cloud-sync-kept')).toContainText('Names and addresses of your devices');
   await expect(card().getByTestId('cloud-sync-off-text')).toContainText('only its public signing key');
   // This node is not linked: the switch waits for that, the copy can be looked at.
@@ -70,6 +73,11 @@ test('cld_922 the sync is off, says what leaves the house, and shows the exact c
 });
 
 test('cld_922 the sync goes on only after the copy was shown, and off without a question', async () => {
+  // A list that is really there: the preview below is the node's own.
+  const csrf = (await (await page.request.get('/api/v1/auth/status')).json()).csrfToken as string;
+  const headers = { 'x-csrf-token': csrf };
+  const made = await page.request.put('/api/v1/lists/mine', { headers, data: { rules: ['||mine.example^'] } });
+  expect(made.ok(), await made.text()).toBe(true);
   const sent: { enabled?: boolean; lists?: string[]; preview?: string }[] = [];
   const now = { linked: true, enabled: false, enabledByFile: false, listsByFile: false, ticked: [] as string[], lists: [{ name: 'mine', state: 'private' }], omitted: [{ kind: 'list', code: 'list_not_shared', count: 1, groups: ['kids'] }] };
   let stale = true;
@@ -117,4 +125,5 @@ test('cld_922 the sync goes on only after the copy was shown, and off without a 
   await expect(card().getByTestId('cloud-sync-badge')).toHaveText('Off');
   expect(sent.slice(3)).toEqual([{ lists: [] }, { enabled: false }]);
   await page.unroute(path);
+  await page.request.delete('/api/v1/lists/mine', { headers });
 });

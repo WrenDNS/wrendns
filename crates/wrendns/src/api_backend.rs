@@ -7475,9 +7475,10 @@ impl wrendns_api::cloud_api::CloudBackend for ApiBackend {
         &self,
         caller: wrendns_api::cloud_api::CloudCaller,
         req: wrendns_api::cloud_sync_api::CloudSyncRequest,
+        recent: bool,
     ) -> wrendns_api::BoxFuture<Result<wrendns_api::cloud_sync_api::CloudSyncStatus, Problem>> {
         let src = Arc::clone(&self.src);
-        Box::pin(async move { crate::cloud::sync_ops::update(src, caller, req).await })
+        Box::pin(async move { crate::cloud::sync_ops::update(src, caller, req, recent).await })
     }
 }
 

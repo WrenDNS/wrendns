@@ -118,13 +118,19 @@
     <div data-testid="cloud-sync-sent">
       <h3>What leaves the house</h3>
       <ul>
-        <li>Your groups with their names and settings, schedules, and rewrites to public addresses.</li>
+        <li>Your groups, schedules and lists <b>with the names that you gave them</b> (also when that is a person's name), and rewrites to public addresses.</li>
         <li>Your quick rules, with the domain names in them. Notes and authors stay.</li>
         <li><b>The whole text</b> of each filter list that your policy uses, but not where it comes from.</li>
         <li>For each device with a key: an ID, its groups, its DoT labels, and a fingerprint of each DoH key.</li>
         <li>The version, time zone and privacy level of this node.</li>
       </ul>
-      <p>While your home cannot be reached, the cloud answers these devices itself, so it sees the names they ask for. It keeps no log of them.</p>
+      <h3>What the cloud does with it</h3>
+      <ul data-testid="cloud-sync-does">
+        <li>While your home cannot be reached, it answers these devices itself, so it sees the names they ask for. It keeps no log of them.</li>
+        <li>What it reports to your node waits there encrypted for your home, in memory only, for 24 hours at most.</li>
+        <li>It counts for each device key and day how many queries it answered, blocked and refused, and keeps that for 30 days. Only the owner and admins see it. At privacy level 2 and above it counts nothing and deletes the old counts.</li>
+        <li>When you turn the sync off, it deletes the copy. Encrypted backups can hold it for up to 35 more days.</li>
+      </ul>
     </div>
     <div data-testid="cloud-sync-kept">
       <h3>What stays home</h3>
@@ -132,7 +138,7 @@
         <li>Names and addresses of your devices, and who they belong to.</li>
         <li>Local records, zones, routes, upstreams, networks and locations.</li>
         <li>Users, passwords, tokens and every DoH key itself.</li>
-        <li>Lists that are not public, unless you allow one below.</li>
+        <li>Lists that are not public, unless you allow one below. When an allowed list gets another address, file or typed rules, it stays home again.</li>
         <li>A pause of blocking: away from home, blocking goes on.</li>
       </ul>
       <p data-testid="cloud-sync-off-text">With the sync off, none of this is sent. A linked cluster then sends only its public signing key, and the ID and DoT label of each device key.</p>
@@ -200,7 +206,7 @@
         <div class="small">list: <b>{l.name}</b>, {l.kind}, {bytes(l.bytes)}, SHA-256 <code class="mono break-all">{l.sha256}</code></div>
       {/each}
       {#each v.devices as d (d.deviceId)}
-        <div class="small">device: <code class="mono break-all">{d.deviceId}</code>, groups {d.groups.join(', ') || 'default'}, {d.dotLabels} DoT labels, {d.dohKeys} DoH keys</div>
+        <div class="small">device: <code class="mono break-all">{d.deviceId}</code>{#if v.staysHome.deviceNames[d.deviceId]} <span class="badge" data-testid="cloud-sync-local-name">{v.staysHome.deviceNames[d.deviceId]} (this name stays home)</span>{/if}, groups {d.groups.join(', ') || 'default'}, {d.dotLabels} DoT labels, {d.dohKeys} DoH keys</div>
       {/each}
       {#if shown.change}
         {@const c = shown.change}

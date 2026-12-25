@@ -30442,6 +30442,36 @@
           }
         }
       },
+      "CloudSyncLocal": {
+        "type": "object",
+        "description": "What helps an admin to read the preview, and never leaves the node.",
+        "required": [
+          "deviceNames",
+          "listSources"
+        ],
+        "properties": {
+          "deviceNames": {
+            "type": "object",
+            "description": "The devices of the preview by ID, with the names that they have here.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "listSources": {
+            "type": "object",
+            "description": "The allowed lists of the request by name, with the fingerprint of the source of each: what\n`[cloud.sync] lists` holds.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "CloudSyncOmitted": {
         "type": "object",
         "description": "What the cloud is not told, counted. It never says the name or address itself.",
@@ -30488,7 +30518,8 @@
           "lists",
           "devices",
           "safeSearch",
-          "omitted"
+          "omitted",
+          "staysHome"
         ],
         "properties": {
           "bytes": {
@@ -30547,6 +30578,10 @@
               "type": "string"
             },
             "description": "The safe search engines whose table is in the view."
+          },
+          "staysHome": {
+            "$ref": "#/components/schemas/CloudSyncLocal",
+            "description": "For this page only: nothing of it is sent."
           },
           "timezone": {
             "type": "string",
@@ -30629,7 +30664,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The ticked lists, whole. Omit to leave unchanged."
+            "description": "The allowed lists by name, whole. Each is allowed with the source that it has now. Omit to leave\nunchanged."
           },
           "preview": {
             "type": [
@@ -30695,7 +30730,7 @@
             "items": {
               "type": "string"
             },
-            "description": "The ticked lists, as they are stored."
+            "description": "The lists that an admin allowed and that still have the source they were allowed for."
           }
         }
       },
