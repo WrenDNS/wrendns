@@ -885,7 +885,7 @@ pub async fn authenticate(
         && auth.links().knows(t)
     {
         if !relayed && !crate::device_link::gate::encrypted(&auth, req.extensions(), &headers) {
-            auth.links().expose(t);
+            let _ = crate::device_link::gate::expose(&auth, t.clone()).await;
         }
         if req.uri().path().trim_end_matches('/') == "/api/v1/alerts/companion" {
             let ip_s = ip.map(|a| a.to_string());

@@ -4200,6 +4200,12 @@ pub struct CloudConfig {
     /// built-in non-global ranges: IPv4 `/8` to `/32` and IPv6 `/32` to `/128`, at most 64.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lan_networks: Vec<String>,
+    /// REQ: CLD-927 (ADR-1180 point 8) — the address that the names of the cluster's DNS site get at
+    /// home, one IPv4 and one IPv6 address at most: the shared address (VIP) of a cluster, or the
+    /// address of a load balancer or a container's host. Without it a node answers a client on one of
+    /// its own networks with its own address there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home_addresses: Vec<String>,
 }
 
 impl CloudConfig {

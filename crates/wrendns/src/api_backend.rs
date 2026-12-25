@@ -6876,12 +6876,32 @@ impl Backend for ApiBackend {
         )
     }
 
+    fn device_link_device(
+        &self,
+        segment: &str,
+    ) -> Option<wrendns_api::device_link::api::LinkDevice> {
+        crate::device_links::device(&self.src, segment)
+    }
+
+    fn device_link_source(
+        &self,
+        id: &str,
+        ip: std::net::IpAddr,
+    ) -> wrendns_api::device_link::api::SourceView {
+        crate::device_links::source(&self.src, id, ip)
+    }
+
+    fn device_link_addresses(&self) -> BoxFuture<wrendns_api::device_link::api::Addresses> {
+        let src = Arc::clone(&self.src);
+        Box::pin(async move { crate::device_links::addresses(&src).await })
+    }
+
     // REQ: CLU-901 (T42.2, ADR-1123 point 16) - no configuration, so neither a GitOps authority nor a pin
     // refuses it.
     fn device_link_write(
         &self,
         w: wrendns_api::device_link::ops::LinkWrite,
-    ) -> BoxFuture<Result<(), Problem>> {
+    ) -> BoxFuture<Result<Option<wrendns_api::device_link::ops::LinkNow>, Problem>> {
         let src = Arc::clone(&self.src);
         detach_write(
             false,
