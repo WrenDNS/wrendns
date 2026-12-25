@@ -110,6 +110,10 @@ cat >"$WORK/kea-dhcp6.conf" <<'EOF'
 }
 EOF
 
+# Run inside a container before anything that binds the link-local address: a new container's is
+# `tentative` for a second or more, and nothing can bind it until then.
+LINK_READY='until ip -6 -o addr show dev eth0 scope link -tentative | grep -q fe80; do sleep 0.2; done'
+
 curl_in() { docker run --rm --network "$NET" --entrypoint curl "$CLIENTS_IMG" -s "$@"; }
 
 start_node() {
@@ -138,6 +142,14 @@ start_node() {
   COOKIE=$(sed -n 's/^[Ss]et-[Cc]ookie: \(wrendns_session=[^;]*\).*/\1/p' <<<"$out" | tr -d '\r' | head -n 1)
   CSRF=$(sed -n 's/.*"csrfToken":"\([^"]*\)".*/\1/p' <<<"$out" | head -n 1)
   [ -n "$COOKIE" ] && [ -n "$CSRF" ] || bad "admin login failed"
+  # The node reads its interfaces every 30 seconds, so one whose link-local address was not ready at
+  # the start listens on it a little later.
+  for i in $(seq 1 80); do
+    status=$(api GET /api/v1/dhcp/status)
+    if jq -e '.v6.links | any(.listening)' <<<"$status" >/dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  bad "the node listens on no interface: $status"
 }
 
 # Prints the body; the status code goes to $WORK/code.
@@ -150,10 +162,13 @@ api() { # method path [body]
 }
 code() { cat "$WORK/code"; }
 
+# dhcpcd 10 writes under /proc/sys when it starts, which Docker mounts read-only, so the throwaway
+# client containers are privileged (as in e2e.sh). The node keeps NET_BIND_SERVICE only.
 # dhcpcd asks for settings only (Information-request) and prints what it got; then the addresses.
 inform() {
-  docker run --rm --network "$NET" --cap-add NET_ADMIN --cap-add NET_RAW \
-    --entrypoint sh "$CLIENTS_IMG" -c '
+  docker run --rm --network "$NET" --privileged \
+    -e LINK_READY="$LINK_READY" --entrypoint sh "$CLIENTS_IMG" -c '
+      eval "$LINK_READY"
       cat >/tmp/hook <<"H"
 #!/bin/sh
 echo "REASON=$reason DNS=${new_dhcp6_name_servers:-} SEARCH=${new_dhcp6_domain_search:-} REFRESH=${new_dhcp6_info_refresh_time:-}"
@@ -183,10 +198,15 @@ step "AC1, AC5: a quiet Kea server is found by Check now, and holds the switch-o
 docker run -d --name "$KEA_CTR" --network "$NET" --ip6 "$KEA_IP" \
   --cap-add NET_BIND_SERVICE --cap-add NET_RAW \
   -v "$WORK/kea-dhcp6.conf:/etc/kea/kea-dhcp6.conf:ro" \
-  --entrypoint kea-dhcp6 "$CLIENTS_IMG" -c /etc/kea/kea-dhcp6.conf >/dev/null
+  --entrypoint sh "$CLIENTS_IMG" -c "$LINK_READY; exec kea-dhcp6 -c /etc/kea/kea-dhcp6.conf" >/dev/null
 docker run -d --name "$CAP_CTR" --network "container:$NODE_CTR" --cap-add NET_ADMIN --cap-add NET_RAW \
   --entrypoint tcpdump "$CLIENTS_IMG" -i eth0 -nn -l "udp src port 546" >/dev/null
-sleep 4
+for i in $(seq 1 60); do
+  if docker logs "$KEA_CTR" 2>&1 | grep -q DHCP6_STARTED && docker logs "$CAP_CTR" 2>&1 | grep -q "listening on"; then break; fi
+  [ "$i" -lt 60 ] || bad "Kea or the capture did not start"
+  sleep 0.5
+done
+if docker logs "$KEA_CTR" 2>&1 | grep -q DHCPSRV_OPEN_SOCKET_FAIL; then bad "Kea could not listen"; fi
 found=$(api POST /api/v1/dhcp/v6/check)
 [ "$(code)" = 200 ] || bad "Check now failed: $(code) $found"
 [ "$(jq '.servers | length' <<<"$found")" = 1 ] || bad "Check now did not find Kea: $found"
@@ -201,7 +221,7 @@ pass "one packet for one press; switch-on refused"
 step "The guarded switch-on, without the other server"
 docker rm -f "$KEA_CTR" "$CAP_CTR" >/dev/null
 start_node
-sleep 3
+sleep 3 # the shortened listen-only time
 preview=$(api POST /api/v1/guarded/dhcp-v6-serve/preview '{"value":{"serve":true}}')
 [ "$(code)" = 200 ] || bad "preview failed: $(code) $preview"
 apply=$(api POST /api/v1/guarded/dhcp-v6-serve \
@@ -221,7 +241,8 @@ if sed -n '/---ADDR---/,$p' <<<"$out" | grep -q "dynamic"; then bad "the client 
 pass
 
 step "AC2: a client that wants an address gets no answer"
-out=$(docker run --rm --network "$NET" --cap-add NET_ADMIN --cap-add NET_RAW --entrypoint sh "$CLIENTS_IMG" -c '
+out=$(docker run --rm --network "$NET" --privileged -e LINK_READY="$LINK_READY" --entrypoint sh "$CLIENTS_IMG" -c '
+  eval "$LINK_READY"
   printf "noipv6rs\ninterface eth0\nia_na 1\n" >/tmp/conf
   tcpdump -i eth0 -nn -l "udp port 546 or udp port 547" >/tmp/cap 2>/dev/null &
   sleep 1
