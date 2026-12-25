@@ -143,6 +143,146 @@ pub struct DhcpPoolConfig {
     /// Empty: no boot fields are sent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boot: Vec<DhcpBootEntry>,
+    /// REQ: OPS-907 (T52.3, ADR-1210) — options for devices of a named vendor class (option 60),
+    /// such as access points and phones. No other device's reply changes. Empty: none are sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vendor: Vec<DhcpVendorEntry>,
+}
+
+/// Most vendor entries in a pool.
+pub const MAX_VENDOR_ENTRIES: usize = 16;
+/// Most sub-options in a vendor entry.
+pub const MAX_SUB_OPTIONS: usize = 16;
+
+/// REQ: OPS-907 — what devices of one vendor class are told, as typed values: `controller` or
+/// `sub_options` (option 43), `tftp_name` (66) and `tftp_servers` (150); at least one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpVendorEntry {
+    /// The vendor class: matches a device whose option 60 starts with it (case matters; the longest
+    /// match wins). 1 to 64 printable ASCII characters. `PXEClient` and `HTTPClient` belong to
+    /// `boot`.
+    pub class: SafeString,
+    /// A UniFi controller's IPv4 address: option 43, sub-option 1. Not with `sub_options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<Ipv4Addr>,
+    /// The sub-options of option 43, in order: at most 16, 255 bytes in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_options: Vec<DhcpSubOption>,
+    /// The TFTP server name (option 66): a host name or an IPv4 address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tftp_name: Option<SafeString>,
+    /// The TFTP server addresses (option 150): at most 4.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tftp_servers: Vec<Ipv4Addr>,
+}
+
+/// REQ: OPS-907 — one sub-option of option 43: a code and exactly one typed value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DhcpSubOption {
+    /// The sub-option's code, 1 to 254. Each at most once in an entry.
+    pub code: u8,
+    /// IPv4 addresses, 1 to 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ipv4: Vec<Ipv4Addr>,
+    /// Text, 1 to 64 printable ASCII characters (spaces allowed inside).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<SafeString>,
+    /// A number of one byte.
+    #[serde(default, rename = "u8", skip_serializing_if = "Option::is_none")]
+    pub u8_value: Option<u8>,
+    /// A number of two bytes.
+    #[serde(default, rename = "u16", skip_serializing_if = "Option::is_none")]
+    pub u16_value: Option<u16>,
+    /// A number of four bytes.
+    #[serde(default, rename = "u32", skip_serializing_if = "Option::is_none")]
+    pub u32_value: Option<u32>,
+}
+
+impl DhcpSubOption {
+    /// The bytes the value takes on the wire; `None` unless there is exactly one value.
+    fn value_len(&self) -> Option<usize> {
+        let mut lens = [
+            (!self.ipv4.is_empty()).then_some(self.ipv4.len() * 4),
+            self.text.as_ref().map(|t| t.as_str().len()),
+            self.u8_value.map(|_| 1),
+            self.u16_value.map(|_| 2),
+            self.u32_value.map(|_| 4),
+        ]
+        .into_iter()
+        .flatten();
+        let one = lens.next()?;
+        lens.next().is_none().then_some(one)
+    }
+}
+
+impl DhcpVendorEntry {
+    /// Every problem with the entry, as `(field, message)`.
+    fn problems(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut err = |f: &str, m: &str| out.push((f.to_owned(), m.to_owned()));
+        let printable = |s: &str| s.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+        let class = self.class.as_str();
+        if class.trim().is_empty() || class.len() > 64 || !printable(class) {
+            err("class", "1 to 64 printable ASCII characters");
+        } else if class.starts_with("PXEClient") || class.starts_with("HTTPClient") {
+            err("class", "network boot clients have their own list, `boot`");
+        }
+        let unusable = |a: &Ipv4Addr| a.is_unspecified() || a.is_broadcast() || a.is_multicast();
+        if self.controller.as_ref().is_some_and(unusable) {
+            err("controller", "not a server's address");
+        }
+        if self.controller.is_some() && !self.sub_options.is_empty() {
+            err(
+                "sub_options",
+                "write `controller` or `sub_options`, not both",
+            );
+        }
+        if self.controller.is_none()
+            && self.sub_options.is_empty()
+            && self.tftp_name.is_none()
+            && self.tftp_servers.is_empty()
+        {
+            err("class", "the entry gives no option");
+        }
+        if let Some(name) = &self.tftp_name
+            && !domain_ok(name.as_str())
+        {
+            err("tftp_name", "a host name or an IPv4 address");
+        }
+        if self.tftp_servers.len() > 4 || self.tftp_servers.iter().any(unusable) {
+            err("tftp_servers", "at most 4 server addresses");
+        }
+        if self.sub_options.len() > MAX_SUB_OPTIONS {
+            err("sub_options", "at most 16 sub-options");
+        }
+        let mut codes = std::collections::HashSet::new();
+        let mut total = 0;
+        for (k, o) in self.sub_options.iter().enumerate() {
+            let at = format!("sub_options[{k}]");
+            if !(1..=254).contains(&o.code) || !codes.insert(o.code) {
+                err(&format!("{at}.code"), "1 to 254, each code once");
+            }
+            let Some(len) = o.value_len() else {
+                err(&at, "exactly one of `ipv4`, `text`, `u8`, `u16` and `u32`");
+                continue;
+            };
+            total += len + 2;
+            if o.ipv4.len() > 8 {
+                err(&format!("{at}.ipv4"), "at most 8 addresses");
+            }
+            if o.text.as_ref().is_some_and(|t| {
+                t.as_str().is_empty() || t.as_str().len() > 64 || !printable(t.as_str())
+            }) {
+                err(&format!("{at}.text"), "1 to 64 printable ASCII characters");
+            }
+        }
+        if total > 255 {
+            err("sub_options", "more than 255 bytes in all");
+        }
+        out
+    }
 }
 
 /// REQ: OPS-906 — the kinds of network boot client an entry can answer.
@@ -720,6 +860,28 @@ pub fn problems(cfg: &Config) -> (Vec<(String, String)>, Vec<String>) {
             }
         }
     }
+    // REQ: OPS-907 - each class once; the longest match wins, so the order has no meaning either.
+    for (i, p) in dhcp.pool.iter().enumerate() {
+        if p.vendor.len() > MAX_VENDOR_ENTRIES {
+            err(
+                format!("dhcp.pool[{i}].vendor"),
+                format!("at most {MAX_VENDOR_ENTRIES} vendor entries per pool"),
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (j, v) in p.vendor.iter().enumerate() {
+            let at = format!("dhcp.pool[{i}].vendor[{j}]");
+            if !seen.insert(v.class.as_str()) {
+                err(
+                    format!("{at}.class"),
+                    "this class is listed twice in the pool".into(),
+                );
+            }
+            for (field, m) in v.problems() {
+                err(format!("{at}.{field}"), m);
+            }
+        }
+    }
     // No two pools share or overlap relay_agents (giaddr must identify a single pool).
     for (idx, (i, _, a)) in relays.iter().enumerate() {
         for (j, rj, b) in &relays[idx + 1..] {
@@ -1038,5 +1200,109 @@ relay_agents = ["10.20.0.1"]
         assert!(
             boot_pool(r#"{ client = "ipxe", url = "http://192.0.2.20/a", option = 6 }"#).is_err()
         );
+    }
+
+    fn vendor_pool(entries: &str) -> Result<Config, Vec<crate::ConfigError>> {
+        load(&format!("{POOL}vendor = [{entries}]\n"))
+    }
+
+    #[test]
+    fn ops_907_vendor_entries_load_and_default_to_none() {
+        let text = serde_json::to_string(&load(POOL).unwrap().dhcp.pool[0]).unwrap();
+        assert!(!text.contains("vendor"));
+        let c = vendor_pool(
+            r#"{ class = "ubnt", controller = "192.0.2.30" },
+               { class = "examplephone", tftp_name = "provision.example.com", tftp_servers = ["192.0.2.31"] },
+               { class = "exampleap", sub_options = [
+                 { code = 1, ipv4 = ["192.0.2.31"] }, { code = 2, text = "site a" },
+                 { code = 3, u8 = 1 }, { code = 4, u16 = 2 }, { code = 254, u32 = 3 } ] }"#,
+        )
+        .unwrap();
+        assert_eq!(c.dhcp.pool[0].vendor[2].sub_options.len(), 5);
+    }
+
+    #[test]
+    fn ops_907_bad_vendor_entries_are_refused_with_the_field() {
+        let long = "a".repeat(65);
+        let full = (1..=4)
+            .map(|c| format!(r#"{{ code = {c}, text = "{}" }}"#, &long[..64]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for (entry, field) in [
+            (r#"class = "ubnt""#.to_owned(), "class"),
+            (r#"class = "", controller = "192.0.2.30""#.into(), "class"),
+            (
+                format!(r#"class = "{long}", controller = "192.0.2.30""#),
+                "class",
+            ),
+            (
+                r#"class = "PXEClient", controller = "192.0.2.30""#.into(),
+                "class",
+            ),
+            (
+                r#"class = "HTTPClient:Arch", controller = "192.0.2.30""#.into(),
+                "class",
+            ),
+            (
+                r#"class = "x", controller = "255.255.255.255""#.into(),
+                "controller",
+            ),
+            (
+                r#"class = "x", tftp_name = "two words""#.into(),
+                "tftp_name",
+            ),
+            (
+                r#"class = "x", controller = "192.0.2.30", sub_options = [{ code = 1, u8 = 1 }]"#
+                    .into(),
+                "sub_options",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 0, u8 = 1 }]"#.into(),
+                "sub_options[0].code",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 255, u8 = 1 }]"#.into(),
+                "sub_options[0].code",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 1, u8 = 1 }, { code = 1, u8 = 2 }]"#.into(),
+                "sub_options[1].code",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 1 }]"#.into(),
+                "sub_options[0]",
+            ),
+            (
+                r#"class = "x", sub_options = [{ code = 1, u8 = 1, u16 = 1 }]"#.into(),
+                "sub_options[0]",
+            ),
+            (
+                format!(r#"class = "x", sub_options = [{{ code = 1, text = "{long}" }}]"#),
+                "sub_options[0].text",
+            ),
+            (
+                format!(r#"class = "x", sub_options = [{full}]"#),
+                "sub_options",
+            ),
+        ] {
+            let errs = vendor_pool(&format!("{{ {entry} }}")).unwrap_err();
+            let want = format!("dhcp.pool[0].vendor[0].{field}");
+            assert!(errs.iter().any(|e| e.path == want), "{entry}: {errs:?}");
+        }
+        let twice =
+            r#"{ class = "x", controller = "192.0.2.30" }, { class = "x", tftp_name = "a" }"#;
+        let errs = vendor_pool(twice).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|e| e.path == "dhcp.pool[0].vendor[1].class")
+        );
+        // No raw bytes and no option number outside the list.
+        for raw in [
+            r#"hex = "0104""#,
+            "option = 6",
+            r#"sub_options = [{ code = 1, hex = "01" }]"#,
+        ] {
+            assert!(vendor_pool(&format!(r#"{{ class = "x", {raw} }}"#)).is_err());
+        }
     }
 }

@@ -265,6 +265,18 @@ fn strip_tuning(cfg: &mut Config, e: &Entry, own: &Config) {
             }
             return;
         }
+        // REQ: DSC-915 (T36.10e) - a dynamic DNS entry by its location, as above.
+        managed::DYNAMIC_DNS => {
+            cfg.dynamic_dns.retain(|d| d.location.as_str() != e.name);
+            if let Some(o) = own
+                .dynamic_dns
+                .iter()
+                .find(|d| d.location.as_str() == e.name)
+            {
+                cfg.dynamic_dns.push(o.clone());
+            }
+            return;
+        }
         // REQ: OPS-008, DSC-919 (T51.3) - a DHCP pool by name, and a reservation by MAC, go back to
         // the files' entry of that name (or go).
         managed::DHCP_POOL => {
@@ -334,6 +346,7 @@ pub(crate) const ADOPTED_KINDS: &[&str] = &[
     managed::ZONE,
     managed::LOCATION,
     managed::DNS_PROVIDER,
+    managed::DYNAMIC_DNS,
     managed::DHCP_POOL,
     managed::DHCP_RESERVATION,
     managed::SLO,
@@ -769,6 +782,15 @@ pub(crate) fn derive(served: &Config, own: &Config) -> Vec<Entry> {
             push(&mut out, managed::DNS_PROVIDER, p.name.as_str(), b);
         }
     }
+    // REQ: DSC-915 (T36.10e) - dynamic DNS by location; the files' win.
+    for d in &served.dynamic_dns {
+        if own.dynamic_dns.iter().any(|o| o.location == d.location) {
+            continue;
+        }
+        if let Ok(b) = serde_json::to_value(d) {
+            push(&mut out, managed::DYNAMIC_DNS, d.location.as_str(), b);
+        }
+    }
     // REQ: OPS-008, DSC-919 (T51.3) - DHCP pools by name and reservations by MAC; the files' win.
     for p in &served.dhcp.pool {
         if own.dhcp.pool.iter().any(|o| o.name == p.name) {
@@ -945,6 +967,7 @@ pub(crate) fn strip(cfg: &mut Config, entries: &[Entry], own: &Config) {
             managed::ZONE
             | managed::LOCATION
             | managed::DNS_PROVIDER
+            | managed::DYNAMIC_DNS
             | managed::DHCP_POOL
             | managed::DHCP_RESERVATION
             | managed::DNSSEC

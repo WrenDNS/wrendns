@@ -225,6 +225,14 @@
         "schedule": "off"
       }
     },
+    "dynamic_dns": {
+      "description": "REQ: DSC-915 (T36.10e, ADR-1083, ADR-1230) - dynamic DNS: a location's public name that follows\nthe router's WAN address, written through a DNS provider. Shared by the cluster, admin only,\nempty by default; the first entry waits for every member's build to know the table.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/DynamicDnsConfig"
+      }
+    },
     "exclusions": {
       "description": "REQ: OBS-022 (T12.1) — names and devices kept out of the query log and analytics.\nAlways serialized, like every top-level section: a replica merges the primary's shared\nsections into its own by key (`shared::with_shared`).",
       "$ref": "#/$defs/ExclusionsConfig",
@@ -2543,6 +2551,13 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "vendor": {
+          "description": "REQ: OPS-907 (T52.3, ADR-1210) — options for devices of a named vendor class (option 60),\nsuch as access points and phones. No other device's reply changes. Empty: none are sent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpVendorEntry"
+          }
         }
       },
       "additionalProperties": false,
@@ -2596,6 +2611,114 @@
       "required": [
         "mac",
         "ip"
+      ]
+    },
+    "DhcpSubOption": {
+      "description": "REQ: OPS-907 — one sub-option of option 43: a code and exactly one typed value.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "The sub-option's code, 1 to 254. Each at most once in an entry.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "ipv4": {
+          "description": "IPv4 addresses, 1 to 8.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        },
+        "text": {
+          "description": "Text, 1 to 64 printable ASCII characters (spaces allowed inside).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "u16": {
+          "description": "A number of two bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "u32": {
+          "description": "A number of four bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "u8": {
+          "description": "A number of one byte.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ]
+    },
+    "DhcpVendorEntry": {
+      "description": "REQ: OPS-907 — what devices of one vendor class are told, as typed values: `controller` or\n`sub_options` (option 43), `tftp_name` (66) and `tftp_servers` (150); at least one of them.",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "The vendor class: matches a device whose option 60 starts with it (case matters; the longest\nmatch wins). 1 to 64 printable ASCII characters. `PXEClient` and `HTTPClient` belong to\n`boot`.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "controller": {
+          "description": "A UniFi controller's IPv4 address: option 43, sub-option 1. Not with `sub_options`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "sub_options": {
+          "description": "The sub-options of option 43, in order: at most 16, 255 bytes in all.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DhcpSubOption"
+          }
+        },
+        "tftp_name": {
+          "description": "The TFTP server name (option 66): a host name or an IPv4 address.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "tftp_servers": {
+          "description": "The TFTP server addresses (option 150): at most 4.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "ipv4"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "class"
       ]
     },
     "DiscoveryConfig": {
@@ -3056,6 +3179,85 @@
           "type": "string",
           "const": "monthly"
         }
+      ]
+    },
+    "DynamicDnsConfig": {
+      "description": "Dynamic DNS for one location: a public name that follows the router's WAN address.",
+      "type": "object",
+      "properties": {
+        "debounce_secs": {
+          "description": "Seconds a new address must stand before it is written (30 to 3600; default 120).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 120,
+          "minimum": 0
+        },
+        "enabled": {
+          "description": "Off: nothing is written, and the record already published stays until an admin removes it.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv4": {
+          "description": "Publish the IPv4 address as an A record. On by default.",
+          "type": "boolean",
+          "default": true
+        },
+        "ipv6": {
+          "description": "Publish the IPv6 address as an AAAA record. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "location": {
+          "description": "The location's slug. One entry for each location.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "min_interval_secs": {
+          "description": "The least seconds between two writes of one record (60 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "name": {
+          "description": "The public name to keep up to date, inside the provider's zone: lowercase, no trailing dot.\nIt may not be inside a location's own names, which this node answers itself.",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "provider": {
+          "description": "The `[[dns_provider]]` that writes the record (not a `delegated` one).",
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "router": {
+          "description": "The `[[router]]` whose WAN address is used (UniFi or OPNsense). Needed when more than one\nrouter could answer; without it the only one is used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        },
+        "ttl": {
+          "description": "The record's TTL in seconds (30 to 86400; default 60).",
+          "type": "integer",
+          "format": "uint32",
+          "default": 60,
+          "minimum": 0
+        },
+        "wan": {
+          "description": "The router's WAN interface, as the router names it (UniFi `wan1`, `wan2`; OPNsense `wan`,\n`opt1`). Without it the interface the router says is active is used.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "location",
+        "name",
+        "provider"
       ]
     },
     "EdeKind": {
@@ -5106,6 +5308,10 @@
           "description": "Ask servers over IPv6 too (needs an IPv6 route to the Internet).",
           "type": "boolean",
           "default": false
+        },
+        "local_root": {
+          "description": "REQ: DNS-909 — keep a local copy of the root zone (RFC 8806) and answer the root's part\nof each lookup from it, so the root servers see no question. The copy is fetched from\nroot servers that allow it, checked (ZONEMD and DNSSEC) before it is used, and refreshed.\nWithout a good copy the root servers are asked as usual. Off by default.",
+          "type": "boolean"
         },
         "qname_minimization": {
           "description": "RFC 9156: each server sees only as much of the name as it needs.",

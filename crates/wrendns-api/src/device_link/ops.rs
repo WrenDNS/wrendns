@@ -611,7 +611,9 @@ fn only_managed() -> Problem {
 }
 
 fn full() -> Problem {
-    conflict("this device has 8 links, the most it may have")
+    conflict(
+        "this device has 8 links, the most it may have; a code that nobody has used yet counts as one",
+    )
 }
 
 /// REQ: API-909 - a new link with its code.
@@ -628,12 +630,14 @@ fn make(
             && l.state == LinkState::Offered
             && l.code.as_ref().is_some_and(|c| now < c.until)
     };
-    if rows.links.values().filter(codes).count() >= MAX_CODES {
+    let unused = rows.links.values().filter(codes).count();
+    if unused >= MAX_CODES {
         return Err(conflict(
             "this device has 5 codes that nobody has used, the most it may have",
         ));
     }
-    if rows.live_of(device).count() >= MAX_LINKS {
+    // A code counts as the link it will open, or codes made before the last link could pass the limit.
+    if rows.live_of(device).count() + unused >= MAX_LINKS {
         return Err(full());
     }
     if rows.links.contains_key(id) {

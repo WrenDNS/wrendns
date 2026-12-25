@@ -99,6 +99,53 @@ test.describe('ops_008 DHCP config UI', () => {
     }
   });
 
+  // REQ: OPS-907 (T52.3) — vendor entries: the UniFi preset, typed sub-options, edit and removal.
+  test('ops_907 DHCP pool vendor options', async ({ browser }) => {
+    const page = await signedIn(browser, 'dhcp');
+    try {
+      await page.getByTestId('dhcp-add-pool').click();
+      const form = page.getByTestId('dhcp-pool-form');
+      await form.getByLabel('Pool name').fill('e2e-vendor');
+      await form.getByLabel('Network CIDR').fill('203.0.113.0/24');
+      await form.getByLabel('Range start').fill('203.0.113.100');
+      await form.getByLabel('Range end').fill('203.0.113.199');
+      const box = page.getByTestId('dhcp-pool-vendor');
+      await box.locator('summary').click();
+      await box.getByRole('button', { name: 'Add UniFi controller' }).click();
+      const rows = page.getByTestId('dhcp-vendor-entry');
+      await rows.nth(0).getByLabel('UniFi controller').fill('203.0.113.30');
+      await box.getByRole('button', { name: 'Add vendor entry' }).click();
+      await rows.nth(1).getByLabel('Vendor class').fill('exampleap');
+      const subs = rows.nth(1).getByLabel('Other sub-options');
+      await subs.fill('1 hex 0104');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByText('write a code, a type')).toBeVisible();
+      await subs.fill('1 ipv4 203.0.113.31\n2 text site a\n3 u16 7');
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('ubnt, exampleap');
+      await form.getByRole('button', { name: 'Apply' }).click();
+
+      const card = page.getByTestId('dhcp-pool-card').filter({ hasText: 'e2e-vendor' });
+      await expect(card.getByTestId('dhcp-pool-vendor-row')).toContainText('ubnt, exampleap');
+      await card.getByRole('button', { name: 'Edit' }).click();
+      await expect(rows.nth(0).getByLabel('UniFi controller')).toHaveValue('203.0.113.30');
+      await expect(subs).toHaveValue('1 ipv4 203.0.113.31\n2 text site a\n3 u16 7');
+      await rows.nth(0).getByRole('button', { name: 'Remove entry' }).click();
+      await expect(rows).toHaveCount(1);
+      await form.getByRole('button', { name: 'Check' }).click();
+      await expect(page.getByTestId('dhcp-pool-preview')).toContainText('Check passed.');
+      await form.getByRole('button', { name: 'Apply' }).click();
+      await expect(card.getByTestId('dhcp-pool-vendor-row')).toHaveText(/exampleap/);
+      await expect(card.getByTestId('dhcp-pool-vendor-row')).not.toContainText('ubnt');
+
+      await card.getByRole('button', { name: 'Delete' }).click();
+      await card.getByRole('button', { name: 'Confirm delete' }).click();
+      await expect(card).toHaveCount(0);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   test('ops_008 DHCP reservations tab', async ({ browser }) => {
     const page = await signedIn(browser, 'dhcp');
     try {

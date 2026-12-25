@@ -865,7 +865,7 @@ fn no_store(status: StatusCode, v: impl IntoResponse) -> Response {
 /// API-909. Makes a link and its one-time code. Give `linkString` to the person at the computer, who
 /// pastes it into the Wren app; then confirm the link here with the fingerprint that the app shows. A
 /// device's first link needs the answers `sharedUse` and `childUse`. The code works once and for 15
-/// minutes unless `expiresInMinutes` says otherwise. A device has at most 8 links and 5 unused codes.
+/// minutes unless `expiresInMinutes` says otherwise. A device has at most 8 links, unused codes included, and 5 unused codes.
 /// Needs a signed-in admin session. Audited as `device.link.create`.
 #[utoipa::path(post, path = "/api/v1/clients/{id}/links", tag = "config",
     params(("id" = String, Path, description = "The device's registry ID, or its configured name.")),

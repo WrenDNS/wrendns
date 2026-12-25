@@ -168,6 +168,10 @@ pub(crate) fn routes(backend: Arc<dyn Backend>, auth: Arc<Auth>) -> Router {
             "/api/v1/dns-providers/{name}",
             put(put_dns_provider).delete(delete_dns_provider),
         )
+        .route(
+            "/api/v1/dynamic-dns/{location}",
+            put(put_dynamic_dns).delete(delete_dynamic_dns),
+        )
         // REQ: OPS-008, CLU-903 (T51.3, ADR-1132) - DHCP pools and reservations (admin-only, shared; no agent).
         .route(
             "/api/v1/dhcp/pools/{name}",
@@ -1309,6 +1313,87 @@ pub(crate) async fn delete_dns_provider(
         request,
         name,
         Op::Managed(ManagedKind::DnsProvider, None),
+    )
+    .await
+}
+
+/// Add or change a location's dynamic DNS.
+///
+/// DSC-915 (T36.10e, ADR-1083, ADR-1230). The body has the fields of `[[dynamic_dns]]` (the location's
+/// slug comes from the path): `name` (the public name, inside the provider's zone and outside every
+/// location's own names), `provider`, `router`, `wan`, `enabled`, `ipv4`, `ipv6`, `ttl`,
+/// `debounce_secs` and `min_interval_secs`. The address is the WAN address the router reports; no
+/// outside service is asked. Saving it writes nothing by itself: the record follows once the address
+/// has stood for the debounce, through the provider's write engine (dry run, ownership ledger, rate
+/// limits, audit). Admins only, never agents (403). An entry the config files define is read-only
+/// here (409 `set_by_file`). The first entry waits until every cluster member's build knows the
+/// table (409 `upgrade_required`; dry runs too).
+#[utoipa::path(put, path = "/api/v1/dynamic-dns/{location}", tag = "config",
+    params(("location" = String, Path, description = "The location's slug."), DryRun),
+    request_body = Object,
+    responses(
+        (status = 200, body = ConfigChange, description = "Applied (or, with dryRun, what would change)."),
+        (status = 403, body = Problem, description = "Only an admin can change dynamic DNS."),
+        (status = 409, body = Problem, description = "`set_by_file`, or `upgrade_required`."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+        (status = 422, body = Problem, description = "A field is wrong; the message names it."),
+    ))]
+pub(crate) async fn put_dynamic_dns(
+    State((backend, auth)): State<Ctx>,
+    Path(location): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+    b: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let input = match body(b) {
+        Ok(i) => i,
+        Err(p) => return p.into_response(),
+    };
+    let request = format!("PUT /dynamic-dns/{location} {}", json_of(&input));
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        location,
+        Op::Managed(ManagedKind::DynamicDns, Some(input)),
+    )
+    .await
+}
+
+/// Remove a location's dynamic DNS that the API added.
+///
+/// DSC-915 (T36.10e). The node stops following the address. The record already published stays at the
+/// DNS host: to take it away, turn the entry off and use `POST .../withdraw` first. Admins only.
+#[utoipa::path(delete, path = "/api/v1/dynamic-dns/{location}", tag = "config",
+    params(("location" = String, Path, description = "The location's slug."), DryRun),
+    responses(
+        (status = 200, body = ConfigChange, description = "The result."),
+        (status = 403, body = Problem, description = "Only an admin can remove dynamic DNS."),
+        (status = 404, body = Problem, description = "The location has no dynamic DNS."),
+        (status = 409, body = Problem, description = "`set_by_file`: the config files define it."),
+        (status = 412, body = Problem, description = "The configuration changed since the If-Match version: re-read it and retry."),
+    ))]
+pub(crate) async fn delete_dynamic_dns(
+    State((backend, auth)): State<Ctx>,
+    Path(location): Path<String>,
+    Query(q): Query<DryRun>,
+    headers: HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let request = format!("DELETE /dynamic-dns/{location}");
+    write(
+        backend,
+        auth,
+        headers,
+        ext,
+        dry(&q),
+        request,
+        location,
+        Op::Managed(ManagedKind::DynamicDns, None),
     )
     .await
 }
@@ -4206,6 +4291,7 @@ impl Op {
             Self::Managed(ManagedKind::Zone, _) => "zone",
             Self::Managed(ManagedKind::Location, _) => "location",
             Self::Managed(ManagedKind::DnsProvider, _) => "dns_provider",
+            Self::Managed(ManagedKind::DynamicDns, _) => "dynamic_dns",
             // REQ: OPS-008 (T51.3) - the action is `dhcp.pool.create`, `.update` or `.delete`.
             Self::Managed(ManagedKind::DhcpPool, _) => "dhcp.pool",
             Self::Managed(ManagedKind::DhcpReservation, _) => "dhcp.reservation",

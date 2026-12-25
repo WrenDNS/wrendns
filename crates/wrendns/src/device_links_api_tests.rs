@@ -38,9 +38,20 @@ fn rig() -> Rig {
     let h = harness_from(&toml, None, allowed.to_vec());
     let mut cfg = (**h.src.config.load()).clone();
     cfg.api.public_url = Some(wrendns_config::SafeString::new("https://dns.example").unwrap());
-    h.src.config.store(Arc::new(cfg));
+    in_force(&h.src, cfg);
     let (cookie, csrf) = session(&h, "root");
     Rig { h, cookie, csrf }
+}
+
+/// Takes `cfg` as a reload does.
+fn in_force(src: &Sources, cfg: wrendns_config::Config) {
+    let (local, _) = wrendns_policy::LocalData::from_config(&cfg);
+    src.pipeline.reload(
+        Arc::new(wrendns_upstream::Router::from_config(&cfg).unwrap()),
+        crate::pipeline::Policy::from_config(&cfg, local),
+    );
+    src.link_seen.reconfigure(&cfg);
+    src.config.store(Arc::new(cfg));
 }
 
 fn session(h: &Harness, user: &str) -> (String, String) {
@@ -530,6 +541,7 @@ async fn api_909_the_matcher_comes_from_the_node() {
     let set = |m: &str| {
         let mut cfg = (**r.h.src.config.load()).clone();
         cfg.client[0].match_keys = vec![wrendns_config::SafeString::new(m).unwrap()];
+        cfg.client[0].fixed.retain(|_| m.ends_with("/32"));
         r.h.src.config.store(Arc::new(cfg));
     };
     set("192.0.2.70/32");
@@ -619,8 +631,7 @@ impl Rig {
     fn configure(&self, f: impl FnOnce(&mut wrendns_config::Config)) {
         let mut cfg = (**self.h.src.config.load()).clone();
         f(&mut cfg);
-        self.h.src.link_seen.reconfigure(&cfg);
-        self.h.src.config.store(Arc::new(cfg));
+        in_force(&self.h.src, cfg);
     }
 }
 
@@ -780,6 +791,27 @@ async fn api_908_settings_reach_the_computer() {
     });
     let (_, v) = r.me(&token, PC_IP).await;
     assert_eq!(v["resolvers"], json!(["192.0.2.53", "2001:db8::53"]));
+    let group = |shown: Option<&str>| {
+        let toml = shown.map_or(String::new(), |d| format!("display_name = \"{d}\"\n"));
+        let l = wrendns_config::Loader::new().toml_str(
+            "t.toml",
+            &format!("[[group]]\nname = \"secret-kids\"\n{toml}"),
+        );
+        l.env(Vec::<(String, String)>::new())
+            .load()
+            .unwrap()
+            .config
+            .group
+    };
+    for (shown, want) in [(None, Value::Null), (Some("Family"), json!("Family"))] {
+        r.configure(|c| {
+            c.group = group(shown);
+            c.client[0].groups = vec![wrendns_config::SafeString::new("secret-kids").unwrap()];
+        });
+        let (_, v) = r.me(&token, PC_IP).await;
+        assert_eq!(v["group"], want);
+        assert!(!v.to_string().contains("secret-kids"), "{v}");
+    }
 }
 
 // REQ: API-908 (AC 8) - the thirteenth call in a minute is refused, with the wait; every answer counts but a 401, and

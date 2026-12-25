@@ -116,6 +116,12 @@ pub(crate) fn published_features(cfg: &Config) -> Vec<Feature> {
     if shared_uses_dns_delegation(&v) {
         out.push(Feature::DnsProviderDelegation);
     }
+    if v.get("dynamic_dns")
+        .and_then(|a| a.as_array())
+        .is_some_and(|a| !a.is_empty())
+    {
+        out.push(Feature::DynamicDns);
+    }
     if shared_uses_cloud(&v) {
         out.push(Feature::Cloud);
     }

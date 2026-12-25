@@ -526,6 +526,9 @@ impl Pipeline {
 
     pub(crate) fn set_dnssec(&self, cfg: &wrendns_config::Config) {
         use wrendns_config::DnssecMode;
+        // REQ: DNS-909 — the root zone copy is checked against these with validation off too.
+        self.rollover
+            .use_file(cfg.dnssec.trust_anchors_file.as_deref());
         let permissive = match cfg.dnssec.mode {
             DnssecMode::Off => {
                 self.rollover.set_mode(wrendns_upstream::rfc5011::Mode::Off);

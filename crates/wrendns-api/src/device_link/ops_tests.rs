@@ -355,6 +355,23 @@ fn api_909_limits_per_device() {
         act(&mut r, &open(&id, INSTALL, &id), T0).unwrap();
     }
     assert_eq!(status(act(&mut r, &make("l9", false, None), T0)).0, 409);
+
+    // Codes made while there was room can't open more links than the limit.
+    let mut r = Rows::default();
+    for i in 0..MAX_LINKS {
+        let id = format!("l{i}");
+        let answers = (i == 0).then_some((false, false));
+        act(&mut r, &make(&id, false, answers), T0).unwrap();
+        if i < MAX_LINKS - 2 {
+            act(&mut r, &open(&id, INSTALL, &id), T0).unwrap();
+        }
+    }
+    assert_eq!(r.live_of("dev_1").count(), MAX_LINKS - 2);
+    assert_eq!(status(act(&mut r, &make("l9", false, None), T0)).0, 409);
+    assert_eq!(
+        status(act(&mut r, &make("l9", false, None), T0 + 900)).0,
+        200
+    );
 }
 
 // REQ: API-909 (AC 3) - the same code and install while the link waits: a new token, the old one ends, and the
