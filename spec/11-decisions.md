@@ -8430,3 +8430,20 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 **Consequences.** Zero new runtime crates, zero node or hot-path changes, zero `ui/dist` changes, full ADR-910 default parity for `device.name` and `interface.addresses`, and deterministic five-step resolution, silence fallback/hold, conflict workflows, and admin-only `protected` and precedence enforcement.
 
 REQ: DSC-904, ADR-1004, ADR-1118.
+
+## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
+
+**Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.
+
+**Decision (Proposed).**
+1. **One document in `state.db`, not rows of the `tokens` table.** That table needs an owning user and travels in the identities blob, which waits for a rollout bake (ADR-045); a link token has no owner and may not wait. The token keeps the form `tt_…`, and only its hash is stored. An older member never receives a link token, so it can't mistake one for an agent's. The document is at most 900 KiB, so that it always fits one cluster message; a write that would pass that is refused.
+2. **The version is a stamp and a digest.** `(epoch, seq)` orders the versions. The digest tells two documents with one stamp apart, which a restore from a backup can make. The text travels as the primary wrote it, so an older member keeps, compares and hands on fields it does not know.
+3. **Members read; the primary does not push.** The heartbeat goes out at once when the version changes, and a member reads the rows when they differ from its own (every 500 ms it looks at what it heard).
+4. **After a restart a member accepts no link token until it is current.** Otherwise each restart would start the 15 minutes of ADR-1123 point 5 again, and a revoked link would live on a member that is cut off. The times are kept on the clock of the elections, which never steps.
+5. **A primary without its lease is not current.** ADR-1123 says that the primary is always current. An isolated old primary in automatic failover would then accept links that the new one revoked, without end; so it is judged as a member that is cut off: from that moment an unknown token gets 503, and 15 minutes later every token does. In manual failover a primary has no lease to lose, and stays current until it hears of a higher epoch.
+6. **An unreadable document is not an empty one.** The node then names no version and answers 503, and its own writes are refused, so a damaged row neither ends a link nor lets anyone in. On a member the primary's document replaces it.
+7. **A lost write is handed to the new primary, and an administrator decides there.** Two kinds are kept: a link that was made, and a link that ended. They are part of the rows, so every node shows the same Conflicts. A link that ended since is not brought back.
+8. **A backup that is older than a revoke brings the link back, and the administrator must revoke it again.** The rows are in the backup as they were. In a cluster a restored primary goes above its members, which still hold the end of the link and hand it in: it waits under Conflicts, and re-applying it ends the link. A node of its own has nobody to ask: after a restore, look at the links of each device and revoke what should not be there. The guide says so (T42.9). Ending every link at a restore was rejected: each computer of the house would need a new link after a disk change.
+9. **`wrendns_cluster::gate` gains `device_links`:** the first link waits until every member knows them (T42.4); ending one never waits.
+
+**Consequences.** Nothing is stored or sent before the first link is made, except the empty version in the heartbeat (some 20 octets). A node with `[api] enabled = false` holds no link rows; as the primary it names no version, so no member is current.

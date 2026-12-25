@@ -35,6 +35,10 @@ pub const CLOUD_CERT_RELAY: &str = "cloud.cert.relay";
 /// full member named in `needs_new_key` to generate a new cloud key and request `first`.
 pub const CLOUD_NEEDS_NEW_KEY: &str = "cloud.needs_new_key";
 
+/// REQ: CLU-901 (T42.2, ADR-1123 point 5) - cluster RPC kind for a full member reading the primary's
+/// device-link rows, outside the configuration manifest.
+pub const DEVICE_LINKS_FETCH: &str = "device.links.fetch";
+
 /// The first message on a stream, both ways.
 #[derive(Clone, PartialEq, Message)]
 pub struct Hello {
@@ -304,6 +308,22 @@ pub struct Heartbeat {
     /// own index, as before.
     #[prost(message, optional, tag = "52")]
     pub update_latest: Option<UpdateLatestMsg>,
+    /// REQ: CLU-901 (T42.2, ADR-1123 point 5) - the version of the device-link rows this node has
+    /// applied; the primary's says which is the latest. Absent from older nodes (which ignore tag
+    /// 53) and from a node that can't read its rows.
+    #[prost(message, optional, tag = "53")]
+    pub links_head: Option<LinksHeadMsg>,
+}
+
+/// REQ: CLU-901 (T42.2) - [`crate::links::LinksHead`]: no row and no secret.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct LinksHeadMsg {
+    #[prost(uint64, tag = "1")]
+    pub epoch: u64,
+    #[prost(uint64, tag = "2")]
+    pub seq: u64,
+    #[prost(bytes = "vec", tag = "3")]
+    pub digest: Vec<u8>,
 }
 
 /// REQ: CLU-902, OPS-004 (ADR-1125 point 31) - the newest verified release as a node's heartbeat

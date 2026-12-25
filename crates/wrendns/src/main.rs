@@ -60,6 +60,7 @@ mod device_dns;
 mod device_key_ops;
 mod device_keys;
 mod device_last_seen;
+mod device_links;
 mod devices;
 mod dhcp;
 mod discovery;

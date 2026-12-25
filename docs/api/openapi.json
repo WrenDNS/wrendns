@@ -30627,6 +30627,8 @@
           "secret_missing",
           "secret_in_use",
           "insecure_transport",
+          "link_not_active",
+          "managed_link",
           "agent_not_allowed",
           "map_disabled",
           "map_streams_busy",
