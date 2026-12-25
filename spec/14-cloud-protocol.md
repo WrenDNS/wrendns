@@ -746,6 +746,12 @@ The cloud view is what the primary tells the cloud about the cluster's filtering
 
 A field that a later build adds to one of these entries stays out until this table names it. A body field that the cloud does not know makes it refuse the view (`view_unsupported`), because ignoring it would give a different verdict from home's.
 
+**A node that is newer than the cloud** [ADR-1176 p14]. The fields of this table are **view revision 1**. A later change of the table raises the revision and says which fields came with it. `BrokerHello.view_revision` is the highest revision that the cloud can serve. The primary works out the revision that its policy needs, which counts only fields that the policy uses, because defaults are left out. When that is above the cloud's, it does not offer the view. Then, and also when the cloud answers `view_unsupported`:
+- the cloud goes on with the last Accepted view, so roaming devices keep the older policy;
+- the node raises the health reason **`cloud_view_unsupported`** (degraded; DNS at home is unaffected), and the panel names each entry kind and field, the version of the policy that roaming devices still have, and since when: "Roaming devices use the policy of <time>. The cloud does not know `group.<field>` yet.";
+- `cloud_sync_status` says the same, and the reason ends when a view is accepted again. The node looks again at each new policy version and on each new tunnel, since a cloud that was updated sends another hello.
+A policy change that does not reach the roaming devices is therefore never silent. The node does not leave the field out to get the view through.
+
 **What it never carries:** local records, zones, routes, upstreams, a group's networks and router names, DNS64, locations, discovery and CMDB data, device display names, MAC, IP and hostname matchers, a rule's note and author, users, tokens, stored secrets, any credential, and any file path.
 
 **What is left out, and how it is said.** When the policy needs something that the view may not carry, the primary leaves it out and counts it in `omitted`, by kind and code, with the names of the groups it touches, never with the name or address itself:
@@ -769,7 +775,7 @@ A field that a later build adds to one of these entries stays out until this tab
 
 **The privacy level** travels in the view, and the cloud resolver applies it before it ships an event (§6.7). A missing or unknown value means the strictest level.
 
-**Public answers only.** The cloud resolver runs the shared verdict with its public-only mode always on: a rewrite to an address that is not public is not given, and the name goes on to the next step, whatever the transport. The view leaves out such rewrites too, and those that name something internal, so neither depends on the other. On the node the same mode is on for a key that is sent in clear, and a DoH key inside TLS gets the full policy, also through the home relay (ADR-1090 point 3, accepted; T36.8 AC 3). So a DoH device can get an internal answer from home that it does not get from the cloud; `omitted` shows it. `verdict.json` (§14.10) has cases for both settings.
+**Public answers only.** The cloud resolver runs the shared verdict with its public-only mode always on: a rewrite to an address that is not public is not given, and the name goes on to the next step, whatever the transport. The view leaves out such rewrites too, and those that name something internal, so neither depends on the other. On the node the same mode is on for a key that is sent in clear, and a DoH key inside TLS gets the full policy, also through the home relay (ADR-1090 point 3, accepted; T36.8 AC 3). **The two differ on purpose:** home may give an internal answer to a device that proved itself with a secret key, and the cloud never holds an internal answer to give. `omitted` shows what is missing. `verdict.json` (§14.10) has cases for both settings, for a rewrite to a private address and for a rewrite to a name that exists only at home: the first is skipped by the mode, the second is never in the view.
 
 **Order, and no way back.** Views are ordered by (`generation`, `epoch`, `seq`), compared in that order. The cloud keeps the highest it has verified, durably, and the resolver keeps its own mark apart (ADR-1064 p3); a lower one is refused as `view_stale`, with the held mark in the status. The same three values with a different `view_sha256` are refused as `view_conflict`, except when only the signing key changed (§4.6).
 - **`generation`** is a Unix time in seconds, kept in the cluster's cloud state. The primary makes a new one, the greatest of now, its last one plus 1, and the cloud's held one plus 1, when an admin turns sync on, and when an admin uses **Start again from this cluster's policy** (below). A held value that is more than a day ahead of the node's clock is not followed: the panel says so.
@@ -987,6 +993,7 @@ The relayed streams carry the node's own TLS sessions with users and devices; th
 | `key_pinned`, `key_pending`, `key_refused` | `ClusterKeyResult.result` | the cluster signing key is the pin; waits for a tenant admin to confirm its fingerprint; was not accepted from this sender or did not verify (§4.6). `store_unavailable` may answer too | ADR-1175 |
 | `view_received`, `view_held`, `view_refused` | `CloudViewStatus.result` | what the cloud did with a view (§6.4) | ADR-1176 |
 | `view_malformed`, `view_unsupported`, `bad_signature`, `key_not_pinned`, `not_primary`, `view_stale`, `view_conflict`, `view_limit`, `not_entitled`, `suspended` | `CloudViewStatus.reason`; `not_primary` also `DeviceKeyResult.reason` | why a view was refused (§6.4); the node shows it. `view_stale` raises `cloud_view_stale` | ADR-1176 |
+| `cloud_view_unsupported` | node health | the policy uses a field that the cloud does not know yet, so roaming devices keep the last Accepted policy; degraded; the panel names the field (§6.4) | ADR-1176 p14 |
 | `cloud_view_stale` | node health | the cloud holds a later view than this cluster's, as after a restore; degraded; an admin may start again (§6.4) | ADR-1176 p6 |
 | `sync_off_recorded`, `sync_off_stale`, `sync_off_refused` | `CloudSyncOffResult.result` | the cloud deleted its copy; the statement is older than what it holds; the signature or sender failed (§6.4). `store_unavailable` may answer too | ADR-1176 p8 |
 | `list_offered`, `list_unknown`, `list_changed`, `list_unavailable`, `list_limit`, `sync_off` | `ListBlobResult.result` | the answer to a request for a list's source (§6.5) | ADR-1174 |
@@ -1481,6 +1488,7 @@ The fields of T36.4's frames and of the signed objects this document defines, in
 | 4 | `ca_rollover` | `CaRollover`, optional | a signed rollover announcement (§2.1.1) |
 | 5 | `renew_only` | bool | this tunnel is renew-only (§4.1) |
 | 6 | `features` | repeated string, at most 64 entries of at most 32 bytes | the feature groups that the broker serves (§3) [ADR-1176 p1]; none from a broker older than this field |
+| 7 | `view_revision` | uint32 | with `cloud-view-v1`: the highest view revision that the cloud can serve (§6.4) [ADR-1176 p14]; 0 without the group. 0 with the group is read as 1 |
 
 **`CaRollover`**: 1 `signed` (bytes, the exact prost bytes of `CaRolloverSigned`), 2 `sig` (bytes (64), a signature by the current CA key in the algorithm of that key, Ed25519 or ECDSA P-256 with SHA-256 as `r || s`, over `wrendns-tunnel-ca-rollover-v1 || 0x00 || signed`; §2.1.1 [ADR-1117 p38]).
 

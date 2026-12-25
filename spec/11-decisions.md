@@ -8251,18 +8251,19 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 
 **Consequences.** Until T36.15 there is no edit from the cloud: the portal can show the policy, not change it. The view has no signer set and no revisions yet; the formats leave free numbers for them.
 
-## ADR-1174 — Lists go to the cloud as source text, by the hash that the signed view names (point 1: Accepted 2026-12-25, owner decision; points 2 to 7: Proposed 2026-12-25; amends ADR-1064 point 4; CLD-924; T36.16c)
+## ADR-1174 — Lists go to the cloud as source text, by the hash that the signed view names (points 1 and 2: Accepted 2026-12-25, owner decision; points 3 to 8: Proposed 2026-12-25; amends ADR-1064 point 4; CLD-924; T36.16c)
 
 **Context.** ADR-1064 point 4 let the cloud compile public lists itself and fetch the **compiled** blob from home when the hashes differed. A compiled file from a node that may be modified is a complex binary input to a process that serves many tenants, it depends on the compiler's version and thread count, and it is one snapshot of all lists rather than one per list.
 
 **Decision.**
 1. **Source text, never compiled files (owner decision).** The signed view names each list by the hash of its source text (SHA-256), and the text travels by that hash.
-2. **The cloud compiles it** with this repository's compiler, so home and away read a list the same way (with ADR-1172). **It downloads no list itself**, which ends the "compiles public sources itself" of ADR-1064 point 4: every text comes from home, and the view does not say where a list comes from, because a URL can hold a token.
+2. **Home sends the text; the cloud downloads no list (owner decision).** This ends the "compiles public sources itself" of ADR-1064 point 4: every text comes from home.
 3. **Only on request, and bounded:** a hash that the current view names, one transfer at a time, 64 MiB a list, 512 MiB a day, the same hash once in 10 minutes, streamed from disk.
 4. **A list is shared without asking only when it is public:** an `https` URL with a public host and no user information, query or fragment. Any other list waits for an admin's tick, because its text goes out word for word and may hold private names or a paid list.
 5. **The hash is computed when the list is stored** and kept in the snapshot's manifest, so a promoted primary, which holds no source text, can still name it.
 6. **A changed text is said.** A refresh replaces the stored text before the new snapshot is published, so a request can meet newer text; it is answered `list_changed`.
 7. **One zstd frame per list.** An offer lives 5 minutes, so 64 MiB uncompressed would never arrive on a slow uplink. The view's hash and size stay those of the text, the blob's those of the frame, and the receiver stops unpacking at the stated size.
+8. **The cloud compiles the text** with this repository's compiler, so home and away read a list the same way (with ADR-1172). The view does not say where a list comes from: the cloud has no use for it, and a URL can hold a token.
 
 **Consequences.** The cloud needs CPU for the compile, and a compile there is bounded by its own limits, which a view may exceed (`view_limit`, ADR-1176). A home with many lists sends each once, and again when it changes. **Open, not decided here:** the licence side of a node sending the text of copyleft catalog lists to the cloud, and of the cloud holding it (ADR-1087, `docs/design/curated-category-lists.md` open question 19). Rejected: compiled blobs (above), and the list's URL alone (a list changes between two fetches, so home and away would differ).
 
@@ -8295,7 +8296,8 @@ REQ: DSC-919, DSC-920, DSC-921, ADR-1118.
 10. **A pause of blocking is not in the view.** Blocking goes on away from home, and the page says so.
 11. **Presets are resolved at home.** Service and category lists travel as lists, a group names its category lists, and the safe-search table is in the view, so two versions of the presets cannot give two verdicts.
 12. **The privacy level is in the view,** and a missing or unknown one means the strictest.
-13. **The cloud resolver is always public-only,** for every transport. The node keeps ADR-1090 point 3: public-only for a key in clear, the full policy for a DoH key, also through the home relay. Making the node public-only for relayed DoH too would change an accepted record and T36.8's criterion 3, so it is the owner's to decide.
+13. **The cloud resolver is always public-only,** for every transport. The node keeps ADR-1090 point 3: public-only for a key in clear, the full policy for a DoH key, also through the home relay. Making the node public-only for relayed DoH too would change an accepted record and T36.8's criterion 3, so it is not done here. The two differ on purpose.
+14. **A cloud that is older than the node is named, not worked around.** The fields of the bodies have a revision, and `BrokerHello` says the highest one that the cloud serves. A policy that needs more is not sent; roaming devices keep the last Accepted policy, and a health reason and the panel name the field. Leaving the field out would give another verdict without a word.
 
 **Consequences.** Each change to the policy sends up to a few hundred kilobytes, at most once in 10 s. A node with an unusual configuration sees what its roaming devices will not have. A member that is off for days holds back the roaming policy. Rejected: deltas in version 1, a generation raised without an admin (a node that is wrong about being current would overrule the others), and shrinking a view to the cloud's limits.
 
