@@ -35,6 +35,10 @@
 //!   referral that goes nowhere has its smoothed RTT worsened like a timeout, so a fast lame
 //!   server stops coming first.
 //!
+//! - **A local copy of the root zone** (DNS-909, RFC 8806, off by default): while a verified
+//!   copy is in its [`rootzone::RootSlot`], it answers in the root servers' place, and no root
+//!   server is asked. Without one, or once it has expired, the root servers are asked as always.
+//!
 //! DNSSEC: with DO set, signatures, DS sets, and NSEC/NSEC3 proofs are passed through, so the
 //! validator above (DNS-011) checks the chain from the root's trust anchor. When the validator
 //! passes an [`NxDomainProver`], minimised queries also ask with DO=1 so a DNSSEC-proven NXDOMAIN
@@ -47,6 +51,7 @@ mod cache;
 pub mod msg;
 mod net;
 mod observe;
+pub mod rootzone;
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -185,6 +190,8 @@ pub struct Settings {
     /// REQ: DNS-904, OBS-007 — shown every exchange with an authoritative server (dnstap's
     /// resolver messages); without one, the process-wide observer (`set_exchange_observer`).
     pub tap: Option<ExchangeTap>,
+    /// REQ: DNS-909 — where the local copy of the root zone is, when this resolver uses one.
+    pub root_copy: Option<std::sync::Arc<rootzone::RootSlot>>,
 }
 
 /// REQ: DNS-903, UPS-013 — where the recursor's sockets are bound: an address this node holds,
@@ -230,6 +237,7 @@ impl Default for Settings {
             infra_max_hosts: 20_000,
             source: None,
             tap: None,
+            root_copy: None,
         }
     }
 }
@@ -384,6 +392,49 @@ impl Recursor {
         self.stats.snapshot(self.caches.zones())
     }
 
+    /// REQ: DNS-909 — the local copy of the root zone, while it may be used. A stub zone at the
+    /// root has its own servers, so the copy is not for it.
+    fn root_copy(&self) -> Option<std::sync::Arc<rootzone::RootCopy>> {
+        let slot = self.settings.root_copy.as_ref()?;
+        if self.settings.stubs.iter().any(|s| s.zone.is_root()) {
+            return None;
+        }
+        slot.usable()
+    }
+
+    /// REQ: DNS-909 — what the local copy answers to a question for the root's servers.
+    fn ask_copy(
+        &self,
+        qn: &NameBuf,
+        qt: u16,
+        dnssec_ok: bool,
+        trace: Option<&TraceLog>,
+    ) -> Option<Outcome> {
+        let t0 = Instant::now();
+        let o = self.root_copy()?.outcome(qn, qt, dnssec_ok)?;
+        if let Some(slot) = &self.settings.root_copy {
+            slot.count();
+        }
+        if trace.is_some() {
+            let (outcome, detail) = describe(None, Some(&o));
+            observe::push(
+                trace,
+                TraceStep {
+                    kind: "query",
+                    zone: NameBuf::default().display().to_string(),
+                    server: None,
+                    qname: qn.display().to_string(),
+                    qtype: qt,
+                    outcome,
+                    detail,
+                    transport: "local",
+                    micros: u64::try_from(t0.elapsed().as_micros()).unwrap_or(u64::MAX),
+                },
+            );
+        }
+        Some(o)
+    }
+
     /// How a query to `server` is sent: its transport and EDNS notes, the source address.
     fn how(&self, dnssec_ok: bool, mix_case: bool, server: &cache::Server) -> net::How<'_> {
         net::How {
@@ -413,7 +464,11 @@ impl Recursor {
     /// the root zone cut. Quiet on failure: the hints keep working.
     async fn prime(&self, work: &mut Work) {
         let root = NameBuf::default();
-        if !self.settings.prime || self.caches.closest(&root, false).is_some() {
+        if !self.settings.prime
+            || self.caches.closest(&root, false).is_some()
+            // REQ: DNS-909 — the local copy answers for the root: no server to look for.
+            || self.root_copy().is_some()
+        {
             return;
         }
         {
@@ -895,6 +950,9 @@ impl Recursor {
                 {
                     break;
                 }
+                // REQ: DNS-909 — the local copy answers for the root (its servers stay the
+                // fallback, should the copy expire on the way).
+                Some((zone, _)) if zone.is_root() && self.root_copy().is_some() => break,
                 Some((zone, d)) => {
                     if !d.addrs.is_empty() {
                         let a = self.usable(&d.addrs, &zone, work);
@@ -1040,6 +1098,12 @@ impl Recursor {
         zone: &NameBuf,
         work: &mut Work,
     ) -> Result<(Outcome, IpAddr), Error> {
+        // REQ: DNS-909 — the root's part of a lookup comes from the local copy.
+        if zone.is_root()
+            && let Some(o) = self.ask_copy(qn, qt, dnssec_ok, work.trace.as_ref())
+        {
+            return Ok((o, IpAddr::from([0, 0, 0, 0])));
+        }
         let servers = self.permit(servers, zone, work);
         let Some(servers) = self.reachable(servers) else {
             return Err(Error::NoServer(zone.display().to_string()));

@@ -15,6 +15,15 @@
   import LatencyHeatmap from '../lib/components/LatencyHeatmap.svelte';
   import UpstreamPicker from '../lib/components/UpstreamPicker.svelte';
   import { ensureUiData, patchFields, uiData } from '../lib/ui-data.svelte';
+
+  // REQ: DNS-909 (T40.8) — the local copy of the root zone in words; anything but `active` means
+  // the root servers are asked as usual.
+  function rootCopyText(c: S['RootCopyStatus']): string {
+    if (c.state === 'active') return `Root zone copy in use (serial ${c.serial}), ${num(c.answers)} answered from it`;
+    if (c.state === 'loading') return 'Fetching the root zone copy';
+    const what = c.state === 'expired' ? 'The root zone copy is too old' : 'No root zone copy';
+    return `${what}: the root servers are asked as usual${c.lastError ? ` (${c.lastError})` : ''}`;
+  }
   $effect(() => { ensureUiData(); });
 
   let upstreams = $state<S['UpstreamInfo'][]>([]);
@@ -202,7 +211,9 @@
               <td><strong>{u.name}</strong>{#if advanced}<div class="muted small mono">{u.endpoint}</div>{/if}
                 {#if origins.get(u.name)}<div class="muted small" data-testid="upstream-origin">defined in: {originLabel[origins.get(u.name) ?? ''] ?? origins.get(u.name)}</div>{/if}
                 {#if u.source}<div class="muted small" data-testid="upstream-source">from {u.source}</div>{/if}
-                {#if u.sourceProblem}<div class="small bad-text" data-testid="upstream-source-problem">{u.sourceProblem}</div>{/if}</td>
+                {#if u.sourceProblem}<div class="small bad-text" data-testid="upstream-source-problem">{u.sourceProblem}</div>{/if}
+                <!-- REQ: DNS-909 (T40.8) — this node's local copy of the root zone. -->
+                {#if u.rootCopy}<div class="small {u.rootCopy.state === 'active' || u.rootCopy.state === 'loading' ? 'muted' : 'warn'}" data-testid="upstream-root-copy" data-state={u.rootCopy.state}>{rootCopyText(u.rootCopy)}<HelpButton id="root-copy" /></div>{/if}</td>
               <td>{u.groups.join(', ')}</td>
               <td><BreakerBadge value={u.breaker} />{#if u.routeProblem}<div class="small warn" data-testid="route-problem">{u.routeProblem}<HelpButton id="upstream-route" /></div>{/if}</td>
               <td class="num">{num(u.requests)}<ShareBar value={totalRequests ? (u.requests / totalRequests) * 100 : 0} color="--s-forwarded" label="share of all upstream requests" /></td>

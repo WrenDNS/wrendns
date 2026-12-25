@@ -378,6 +378,16 @@
       "docs": "locations"
     },
     {
+      "id": "dynamic-dns",
+      "title": "Keep a public name on this location's changing address",
+      "term": "Dynamic DNS",
+      "summary": "A public name in your own domain follows the WAN address your router reports, through one of your DNS providers. The address comes from the router integration (UniFi or OPNsense); no outside service is asked what your address is. A new address must stand for two minutes before it is published, and a record is written at most once a minute.",
+      "when": "Your internet address changes and you want one name, for a VPN for example, that always leads home.",
+      "example": "wan.example.net through the Cloudflare provider: the router gets a new address, and two minutes later the A record holds it, with an entry in the audit log.",
+      "caution": "The name and address are public: anyone can look them up. An address behind carrier-grade NAT, or a private or reserved one, is never published, and the card says so. A record WrenDNS did not make, or that someone changed since, is left alone until an admin adopts it (Settings, DNS providers, Records). Turning it off, or an address that can no longer be published, leaves the old record at the DNS host: turn it off and use Remove the record to delete it. The name can't be inside a location's own names. Only an admin can set this up, never an agent. In a cluster the primary does the writing. How the address is read has not been confirmed on real UniFi and OPNsense routers yet, so compare the address shown here with the one your router shows before you rely on it. UniFi gives the gateway read to administrators only, and OPNsense needs the Status: Interfaces privilege.",
+      "docs": "locations"
+    },
+    {
       "id": "network-group",
       "title": "Make a group from a network",
       "term": "Group",
@@ -2587,6 +2597,16 @@
       "example": "A key marked 'new, in hold-down' with a date: from that day the node trusts it. Until then the old key keeps validating, so nothing changes for your devices.",
       "caution": "A node that uses trust_anchors_file follows nothing: only the file's keys are trusted. A node on an older build can't report its anchors.",
       "docs": "dnssec-validation"
+    },
+    {
+      "id": "root-copy",
+      "title": "A local copy of the root zone",
+      "term": "Local root zone (RFC 8806)",
+      "summary": "Every lookup of a new name starts at the root of DNS. With this on, each node keeps its own copy of the root zone and answers that first step itself, so the root servers see none of your lookups. The copy comes from the root servers that offer it, and it is used only when its checksum (ZONEMD) and its DNSSEC signatures are good.",
+      "when": "You use a recursive:// upstream and want no question to reach the root servers, or a health reason says the copy is not available.",
+      "example": "A device asks for a mistyped name such as printer.lan-old. Without the copy a root server sees lan-old; with it, the node answers that the name does not exist.",
+      "caution": "Off by default. The node fetches about 2 MB when it starts and each time the root changes (about twice a day), over TCP port 53. If a firewall blocks that, or the copy is bad or too old, the root servers are asked as usual and DNS keeps working.",
+      "docs": "recursive-resolution-no-forwarder"
     },
     {
       "id": "recursive-options",

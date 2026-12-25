@@ -239,6 +239,26 @@
       "diagram": "rfc4033"
     },
     {
+      "rfc": "8806",
+      "title": "Running a root server local to a resolver",
+      "status": "supported",
+      "reqs": [
+        "DNS-909"
+      ],
+      "summary": "A recursive:// upstream can keep a verified copy of the root zone and answer the root's part of each lookup from it (off by default). The copy is refreshed by its SOA record and never used after it expires; then the root servers are asked as usual.",
+      "diagram": "rfc9156"
+    },
+    {
+      "rfc": "8976",
+      "title": "Message digest for DNS zones (ZONEMD)",
+      "status": "supported",
+      "reqs": [
+        "DNS-909"
+      ],
+      "summary": "The copy of the root zone is used only when its ZONEMD digest (SIMPLE scheme, SHA-384 or SHA-512) matches and the ZONEMD record is signed by a chain that ends at this node's root trust anchor.",
+      "diagram": "rfc4033"
+    },
+    {
       "rfc": "8198",
       "title": "Aggressive use of DNSSEC-validated cache",
       "status": "partial",
