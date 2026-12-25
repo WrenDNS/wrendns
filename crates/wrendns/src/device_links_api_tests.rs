@@ -838,3 +838,52 @@ async fn api_908_read_limit() {
         "not a read"
     );
 }
+
+// REQ: API-908 (T42.5 AC 9, ADR-1224 point 7) - only a signed-in administrator changes the API's key: no operator, no API
+// token, no linked computer. The change is audited with the pin, and linked computers read it.
+#[tokio::test]
+async fn api_908_only_a_signed_in_administrator_changes_the_key() {
+    let r = rig();
+    r.configure(|c| {
+        c.node.data_dir =
+            wrendns_config::SafeString::new(r.h.dir_path().to_str().unwrap()).unwrap();
+        c.api.tls = Some(wrendns_config::ApiTls {
+            self_signed: true,
+            ..wrendns_config::ApiTls::default()
+        });
+    });
+    let cfg = r.h.src.config.load_full();
+    crate::api_tls::setup(&cfg, cfg.api.tls.as_ref().unwrap()).unwrap();
+    let (_, token) = r.linked(false, true).await;
+    r.h.auth
+        .create_user("olive", "an operator's pass", Role::Operator, false, 1)
+        .unwrap();
+    let (cookie, csrf) = session(&r.h, "olive");
+    for (m, path, b) in [
+        ("POST", "/api-key/next", None),
+        ("DELETE", "/api-key/next", None),
+        ("PUT", "/api-key/announced", Some(json!({ "keys": [] }))),
+        ("DELETE", "/api-key/unannounced", None),
+    ] {
+        let (s, _) = r.as_user(&cookie, &csrf, m, path, b.clone()).await;
+        assert_eq!(s, 403, "an operator: {m} {path}");
+        let mut own = r.h.request(m, &format!("/api/v1{path}"), b.as_ref());
+        own.extensions_mut().insert(TlsConnection);
+        assert_eq!(r.send(own).await.0, 403, "an API token: {m} {path}");
+        let me = Some((token.as_str(), Some(INSTALL)));
+        let s = r.app(m, path, PC_IP, me, b.clone()).await.0;
+        assert_eq!(s, 403, "the computer: {m} {path}");
+        assert_eq!(r.app(m, path, PC_IP, None, b).await.0, 401, "nobody");
+    }
+    let (_, before) = r.me(&token, PC_IP).await;
+    assert_eq!(before["apiPins"].as_array().unwrap().len(), 1);
+    let (s, v) = r.admin("POST", "/api-key/next", None).await;
+    assert_eq!((s, v["next"]["servedFrom"].is_null()), (200, true), "{v}");
+    let (_, after) = r.me(&token, PC_IP).await;
+    assert_eq!(after["apiPins"], json!([v["pin"], v["next"]["pin"]]));
+    let log = r.audit();
+    assert!(
+        log.contains("api_key.next.create") && log.contains(v["next"]["pin"].as_str().unwrap())
+    );
+    assert!(!v.to_string().contains("PRIVATE") && !log.contains("PRIVATE"));
+}

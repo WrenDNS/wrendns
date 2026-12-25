@@ -367,6 +367,7 @@ mod tests {
             ts_us,
             client_ip,
             client_ref: 0,
+            numbered: 0,
             group: 0,
             qtype: 1,
             qclass: 1,
