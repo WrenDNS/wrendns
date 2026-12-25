@@ -62,8 +62,10 @@ compile_error!("the wrendns-tunnel fake-broker feature must never be enabled in 
 
 pub mod backoff;
 pub mod client;
+pub mod cloud;
 pub mod conn;
 pub mod frame;
+pub mod hosted;
 mod pipe_body;
 pub mod proto;
 pub mod relay;
@@ -82,6 +84,8 @@ mod rollover_vectors;
 mod tests_blob;
 #[cfg(test)]
 mod tests_close;
+#[cfg(test)]
+mod tests_cloud;
 #[cfg(test)]
 mod tests_fix;
 #[cfg(test)]

@@ -25,6 +25,7 @@ wrendns run --role=controller   # control plane only (API, UI, compiler, analyti
 | `wrendns-cache` | Sharded S3-FIFO cache of wire responses; serve-stale; prefetch queue; persistence | |
 | `wrendns-filter` | List parsers, rule compiler, snapshot format (FST + regex DFA), matcher | Compiler runs in the controller (or locally in `all`). |
 | `wrendns-policy` | Client identification, group resolution, schedules, rate limiting, rewrites, safe search | |
+| `wrendns-verdict` | The order of the filtering verdict (quick rules, schedules, list rewrites, lists, no-IPv6, group rewrites, safe search), the check of an answer's CNAME targets and addresses, and the answers they give (ADR-1172) | `forbid(unsafe)`; on the hot path, no I/O and no allocation (`03 §3` step 6). The node's pipeline has no second copy of the order. |
 | `wrendns-upstream` | Upstream transports, pools, strategies, health, breakers, bootstrap, proxies, plugin upstreams | |
 | `wrendns-recursor` | Iterative resolver + DNSSEC validator | P1; may build on `hickory-resolver`/`hickory-recursor` components where mature. |
 | `wrendns-telemetry` | QueryEvent, ring buffers, aggregator, rollups, histograms, top-K, Prometheus/OTLP/dnstap exporters | |
@@ -37,7 +38,7 @@ wrendns run --role=controller   # control plane only (API, UI, compiler, analyti
 | `wrendns-sqlite` | The SQLite base the node's stores and the CMDB companion share: the private file (0600), WAL and `secure_delete`, migrations and the compressed-column helper of ADR-1023 (DSC-918, ADR-1118 note (a)) | `forbid(unsafe)`; off the hot path. Depends on no other WrenDNS crate. |
 | `wrendns-cmdb` (bin) | The CMDB companion: the pull loop, the store of observations, the crosswalk and uids, `rebuild` (DSC-918, DSC-920, ADR-1118) | `forbid(unsafe)`; off the DNS path. Never linked into `wrendns`, and links none of `wrendns-net`, `wrendns-proto`, `wrendns-filter`, `wrendns-api` or `wrendns-store` (`tests/deps.rs`). |
 | `wrendns` (bin) | CLI, role wiring, signal handling, `ctl` subcommands | |
-| `ui/` | SPA (Svelte 5 + Vite + uPlot); built output embedded with `rust-embed` | Target ≤ 560 KiB gzipped (ADR-1020, ADR-1137, ADR-1147, ADR-1151). |
+| `ui/` | SPA (Svelte 5 + Vite + uPlot); built output embedded with `rust-embed` | Target ≤ 600 KiB gzipped (ADR-1020, ADR-1137, ADR-1147, ADR-1151, ADR-1200). |
 
 ## 3. Threading and I/O model
 - **Runtime:** tokio multi-thread runtime for control, upstream, TLS, and HTTP work. The UDP fast path runs on **N dedicated worker threads** (N = available cores, configurable). Each worker owns its own SO_REUSEPORT UDP socket per listen address and loops `recvmmsg → process batch → sendmmsg`. That gives no cross-thread contention for the common case.

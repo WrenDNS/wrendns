@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// REQ: DSC-904 (T31.14; ADR-1004 §§5–6; Proposed ADR-1172) - Playwright E2E coverage for definitive
+// REQ: DSC-904 (T31.14; ADR-1004 §§5–6; Proposed ADR-1181) - Playwright E2E coverage for definitive
 // source precedence settings, CI detail merged attributes (manual values, pins, override list),
 // help topics, and real Operator RBAC enforcement (admin-only controls hidden in DOM and 403 on API).
 import { expect, test } from '@playwright/test';

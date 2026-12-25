@@ -36,6 +36,15 @@
       "reqs": ["FLT-005", "FLT-006", "DNS-010", "DNS-014"],
       "code": "crates/wrendns-policy/src"
     },
+    "wrendns-verdict": {
+      "layer": "data",
+      "summary": "The order of the verdict: what decides first, and the answer it gives.",
+      "detail": "One function decides each query: quick rules, then a schedule that blocks everything, a list's own rewrite, the lists, no IPv6, the group's rewrites, and safe search. It also checks the CNAME targets and addresses in an answer, and builds the block and rewrite answers. It does no I/O and doesn't allocate for a query it lets through or blocks.",
+      "types": ["Rules", "Verdict", "Cause", "FilterState", "ScheduleNow"],
+      "adrs": ["ADR-1172"],
+      "reqs": ["FLT-003", "FLT-005", "FLT-010", "FLT-011", "FLT-014"],
+      "code": "crates/wrendns-verdict/src"
+    },
     "wrendns-filter": {
       "layer": "data",
       "summary": "Blocklists: fetch, parse, compile into a snapshot, and match.",

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! REQ: DSC-904 (T31.14; ADR-1004 §§5–6, ADR-1118; Proposed ADR-1172) — tests for the attribute
+//! REQ: DSC-904 (T31.14; ADR-1004 §§5–6, ADR-1118; Proposed ADR-1181) — tests for the attribute
 //! catalog, five-step definitive-source resolution, silence handling (`next` fallback, `hold`,
 //! stale hold with no fresh next, `source_silent` > 24 h), conflict detection/Accept/Keep/MACD,
 //! ADR-910 default parity, admin-only `protected` and precedence, caps, backup/rebuild survival,

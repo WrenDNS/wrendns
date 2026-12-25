@@ -10,6 +10,8 @@ FROM ${WRENDNS_HUB}/library/rust:${RUST_VERSION}-slim-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
+# An example is built with the dev-dependencies, and wrendns-config compiles these files in.
+COPY presets/ presets/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo build --locked -p wrendns-tunnel --features fake-broker --example e2e_fake_cloud
 

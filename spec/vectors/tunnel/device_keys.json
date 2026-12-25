@@ -1,0 +1,618 @@
+{
+  "description": "Tags 36 to 38 (spec/14 6.6): device keys at the broker. No vector holds a DoH key or its hash, because no frame does.",
+  "format": 1,
+  "frame": "DeviceKeyRegistered, DeviceKeyRevoked, DeviceKeyResult",
+  "note": "Test data for the WrenDNS cloud tunnel protocol (spec/14-cloud-protocol.md, the binding form). Licensed under Apache-2.0 (see LICENSE in this directory); the code that generates and checks it is AGPL-3.0-or-later. Every key is a fixed test-only key.",
+  "spdx_license_identifier": "Apache-2.0",
+  "vectors": [
+    {
+      "adr": "ADR-1177",
+      "description": "A well-formed DeviceKeyRegistered: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000004da2024a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_accepted",
+      "payload_hex": "a2024a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "DeviceKeyRegistered with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "00000053a202500a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a9a0603010203",
+      "id": "device_keys/device_key_registered_unknown_field_appended",
+      "payload_hex": "a202500a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a9a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "The whole set, which may be empty.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "generation": 1800000000,
+        "replace_all": true,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 5
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000001fa2021c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618052001",
+      "id": "device_keys/device_key_registered_replace_all_empty",
+      "payload_hex": "a2021c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618052001",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "Without replace_all at least one entry is needed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000001da2021a0a100f0e0d0c0b0a090807060504030201001080a4a7da061804",
+      "id": "device_keys/device_key_registered_without_entries",
+      "payload_hex": "a2021a0a100f0e0d0c0b0a090807060504030201001080a4a7da061804",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A DoH key: its ID, no label, and never its hash.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "entries": [
+          {
+            "key_id": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "00000031a2022e0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a120a10b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "id": "device_keys/device_key_registered_doh_key",
+      "payload_hex": "a2022e0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a120a10b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A key ID twice is malformed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          },
+          {
+            "dot_label": "234567abcdefghijklmnopqrst",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000007da2027a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a2a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a3233343536376162636465666768696a6b6c6d6e6f7071727374",
+      "id": "device_keys/device_key_registered_key_id_twice",
+      "payload_hex": "a2027a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a2a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a3233343536376162636465666768696a6b6c6d6e6f7071727374",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A label twice is malformed.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          },
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000007da2027a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a2a2e0a10b0b1b2b3b4b5b6b7b8b9babbbcbdbebf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_label_twice",
+      "payload_hex": "a2027a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a2a2e0a10b0b1b2b3b4b5b6b7b8b9babbbcbdbebf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A label has exactly 26 characters.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "bcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000004ca202490a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2d0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121962636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_label_25_characters",
+      "payload_hex": "a202490a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2d0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121962636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A label is a-z and 2-7 only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000004da2024a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a4142434445464748494a4b4c4d4e4f505152535455565758595a",
+      "id": "device_keys/device_key_registered_label_upper_case",
+      "payload_hex": "a2024a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a4142434445464748494a4b4c4d4e4f505152535455565758595a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A key ID is not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "key_id": "00000000000000000000000000000000"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "00000031a2022e0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a120a1000000000000000000000000000000000",
+      "id": "device_keys/device_key_registered_key_id_zero",
+      "payload_hex": "a2022e0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a120a1000000000000000000000000000000000",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "generation is at least 1.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "00000047a202440a100f0e0d0c0b0a0908070605040302010018042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_generation_zero",
+      "payload_hex": "a202440a100f0e0d0c0b0a0908070605040302010018042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "seq is at least 1.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000004ba202480a100f0e0d0c0b0a090807060504030201001080a4a7da062a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_seq_zero",
+      "payload_hex": "a202480a100f0e0d0c0b0a090807060504030201001080a4a7da062a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "request_id is 16 bytes and not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "00000000000000000000000000000000",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000004da2024a0a10000000000000000000000000000000001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_request_id_zero",
+      "payload_hex": "a2024a0a10000000000000000000000000000000001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "DeviceKeyRegistered in the wrong direction (§2.4 \"Framing faults\"): DeviceKeyRegistered is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "entries": [
+          {
+            "dot_label": "abcdefghijklmnopqrstuvwxyz",
+            "key_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          }
+        ],
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 4
+      },
+      "frame": "DeviceKeyRegistered",
+      "framed_hex": "0000004da2024a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "id": "device_keys/device_key_registered_wrong_direction",
+      "payload_hex": "a2024a0a100f0e0d0c0b0a090807060504030201001080a4a7da0618042a2e0a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf121a6162636465666768696a6b6c6d6e6f707172737475767778797a",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A well-formed DeviceKeyRevoked: the node sends it.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "generation": 1800000000,
+        "key_ids": [
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 6
+      },
+      "frame": "DeviceKeyRevoked",
+      "framed_hex": "0000002faa022c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "device_keys/device_key_revoked_accepted",
+      "payload_hex": "aa022c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "DeviceKeyRevoked with an unknown field number appended: skipped.",
+      "direction": "up",
+      "expect": "accept",
+      "fields": {
+        "generation": 1800000000,
+        "key_ids": [
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 6
+      },
+      "frame": "DeviceKeyRevoked",
+      "framed_hex": "00000035aa02320a100f0e0d0c0b0a090807060504030201001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf9a0603010203",
+      "id": "device_keys/device_key_revoked_unknown_field_appended",
+      "payload_hex": "aa02320a100f0e0d0c0b0a090807060504030201001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf9a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "At least one key ID.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "generation": 1800000000,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 6
+      },
+      "frame": "DeviceKeyRevoked",
+      "framed_hex": "0000001daa021a0a100f0e0d0c0b0a090807060504030201001080a4a7da061806",
+      "id": "device_keys/device_key_revoked_no_key_ids",
+      "payload_hex": "aa021a0a100f0e0d0c0b0a090807060504030201001080a4a7da061806",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A key ID is exactly 16 bytes.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "generation": 1800000000,
+        "key_ids": [
+          "a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 6
+      },
+      "frame": "DeviceKeyRevoked",
+      "framed_hex": "0000002eaa022b0a100f0e0d0c0b0a090807060504030201001080a4a7da061806220fa1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "device_keys/device_key_revoked_key_id_15_bytes",
+      "payload_hex": "aa022b0a100f0e0d0c0b0a090807060504030201001080a4a7da061806220fa1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "seq is at least 1.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "generation": 1800000000,
+        "key_ids": [
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "DeviceKeyRevoked",
+      "framed_hex": "0000002daa022a0a100f0e0d0c0b0a090807060504030201001080a4a7da062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "device_keys/device_key_revoked_seq_zero",
+      "payload_hex": "aa022a0a100f0e0d0c0b0a090807060504030201001080a4a7da062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "request_id is 16 bytes and not all zero.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "generation": 1800000000,
+        "key_ids": [
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ],
+        "request_id": "00000000000000000000000000000000",
+        "seq": 6
+      },
+      "frame": "DeviceKeyRevoked",
+      "framed_hex": "0000002faa022c0a10000000000000000000000000000000001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "device_keys/device_key_revoked_request_id_zero",
+      "payload_hex": "aa022c0a10000000000000000000000000000000001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "DeviceKeyRevoked in the wrong direction (§2.4 \"Framing faults\"): DeviceKeyRevoked is a node-to-broker or broker-to-node frame only.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "generation": 1800000000,
+        "key_ids": [
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ],
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "seq": 6
+      },
+      "frame": "DeviceKeyRevoked",
+      "framed_hex": "0000002faa022c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "device_keys/device_key_revoked_wrong_direction",
+      "payload_hex": "aa022c0a100f0e0d0c0b0a090807060504030201001080a4a7da0618062210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A well-formed DeviceKeyResult: the broker sends it.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_recorded"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000024b202210a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f72646564",
+      "id": "device_keys/device_key_result_accepted",
+      "payload_hex": "b202210a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f72646564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "DeviceKeyResult with an unknown field number appended: skipped.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_recorded"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "0000002ab202270a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465649a0603010203",
+      "id": "device_keys/device_key_result_unknown_field_appended",
+      "payload_hex": "b202270a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465649a0603010203",
+      "spec": "A",
+      "unknown_field_appended_hex": "9a0603010203"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "Older than what is held: the answer gives the cloud's mark.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "held_generation": 1800000000,
+        "held_seq": 9,
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_stale"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000029b202260a100f0e0d0c0b0a09080706050403020100120a6b6579735f7374616c652880a4a7da063009",
+      "id": "device_keys/device_key_result_stale",
+      "payload_hex": "b202260a100f0e0d0c0b0a09080706050403020100120a6b6579735f7374616c652880a4a7da063009",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "Too many keys for this cloud.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "limit_value": 64,
+        "reason": "key_limit",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_refused"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000030b2022d0a100f0e0d0c0b0a09080706050403020100120c6b6579735f726566757365641a096b65795f6c696d69742040",
+      "id": "device_keys/device_key_result_limit",
+      "payload_hex": "b2022d0a100f0e0d0c0b0a09080706050403020100120c6b6579735f726566757365641a096b65795f6c696d69742040",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A set after a restore named a revoked key: it is left out and named.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_recorded",
+        "revoked_key_ids": [
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ]
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000036b202330a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465643a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "device_keys/device_key_result_revoked_left_out",
+      "payload_hex": "b202330a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465643a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "An unknown code is shown and not acted on.",
+      "direction": "down",
+      "expect": "accept",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_new"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "0000001fb2021c0a100f0e0d0c0b0a0908070605040302010012086b6579735f6e6577",
+      "id": "device_keys/device_key_result_unknown_result",
+      "payload_hex": "b2021c0a100f0e0d0c0b0a0908070605040302010012086b6579735f6e6577",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A reason comes only with keys_refused.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "reason": "key_limit",
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_recorded"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "0000002fb2022c0a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465641a096b65795f6c696d6974",
+      "id": "device_keys/device_key_result_reason_without_refusal",
+      "payload_hex": "b2022c0a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465641a096b65795f6c696d6974",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "A key ID twice is malformed.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_recorded",
+        "revoked_key_ids": [
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+          "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        ]
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000048b202450a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465643a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf3a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "id": "device_keys/device_key_result_revoked_key_id_twice",
+      "payload_hex": "b202450a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f726465643a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf3a10a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "result is a code.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000015b202120a100f0e0d0c0b0a09080706050403020100",
+      "id": "device_keys/device_key_result_result_empty",
+      "payload_hex": "b202120a100f0e0d0c0b0a09080706050403020100",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "request_id is 16 bytes and not all zero.",
+      "direction": "down",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "00000000000000000000000000000000",
+        "result": "keys_recorded"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000024b202210a1000000000000000000000000000000000120d6b6579735f7265636f72646564",
+      "id": "device_keys/device_key_result_request_id_zero",
+      "payload_hex": "b202210a1000000000000000000000000000000000120d6b6579735f7265636f72646564",
+      "spec": "A"
+    },
+    {
+      "adr": "ADR-1177",
+      "description": "DeviceKeyResult in the wrong direction (§2.4 \"Framing faults\"): DeviceKeyResult is a node-to-broker or broker-to-node frame only.",
+      "direction": "up",
+      "expect": "close:protocol_error",
+      "fields": {
+        "request_id": "0f0e0d0c0b0a09080706050403020100",
+        "result": "keys_recorded"
+      },
+      "frame": "DeviceKeyResult",
+      "framed_hex": "00000024b202210a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f72646564",
+      "id": "device_keys/device_key_result_wrong_direction",
+      "payload_hex": "b202210a100f0e0d0c0b0a09080706050403020100120d6b6579735f7265636f72646564",
+      "spec": "A"
+    }
+  ]
+}

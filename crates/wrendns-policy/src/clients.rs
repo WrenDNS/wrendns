@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use arc_swap::ArcSwap;
+use wrendns_config::device_key::KeySecret;
 use wrendns_config::{BlockMode, Cidr, Config, EdeKind, GroupConfig, MatchKey};
 
 /// A client group (FLT-005).
@@ -35,8 +36,9 @@ pub struct Group {
     /// REQ: FLT-901 (T24.29) — the lists this group wants because of its categories and ad
     /// block: `cat-<source>` names, or the name of a list that provides the source already.
     pub cat_lists: Vec<Box<str>>,
-    /// REQ: FLT-901 - for each provider list in `cat_lists` (not a `cat-` name), the category names
-    /// it stands for, so a block reason names the category.
+    /// REQ: FLT-901 - the category names a list in `cat_lists` stands for, so a block reason names the
+    /// category: for the provider lists (not a `cat-` name, which the catalog names), or for every
+    /// list that a caller gave with its category ([`ClientTable::with_category_lists`]).
     pub cat_labels: Vec<(Box<str>, Box<str>)>,
     /// REQ: FLT-902 — what the group filters by category, in words ("Off", "Basic",
     /// "Enhanced (3 of 20), Ad block"), for the device policy panel.
@@ -422,12 +424,31 @@ pub fn is_router_key(s: &str) -> bool {
         .is_some_and(|b| b.eq_ignore_ascii_case(b"hostname:"))
 }
 
+/// A device key's ID, and the Unix second it ends at (0: no end).
+#[derive(Debug, Clone, Copy)]
+struct KeyRef {
+    key_id: [u8; 16],
+    until: u64,
+}
+
+impl KeyRef {
+    /// The clock is read only for a key that was rotated and is in its grace.
+    fn valid(self, now: impl FnOnce() -> u64) -> Option<[u8; 16]> {
+        (self.until == 0 || now() < self.until).then_some(self.key_id)
+    }
+}
+
 /// Every configured group and client, indexed for identification.
 #[derive(Debug, Clone)]
 pub struct ClientTable {
     groups: Vec<Group>,
     clients: Vec<Client>,
     by_id: HashMap<Box<str>, u16>,
+    /// REQ: CLD-923 (T36.8a, ADR-1177) — the DoT labels and the SHA-256 of the DoH keys of the
+    /// configured devices. Apart from each other: a label is sent in clear, so it must not open
+    /// the DoH path. A device's key IDs are in `by_id` as `key:<hex>`, which no client can send.
+    by_label: HashMap<Box<str>, KeyRef>,
+    by_doh: HashMap<[u8; 32], KeyRef>,
     by_mac: HashMap<[u8; 6], u16>,
     by_ip: HashMap<IpAddr, u16>,
     /// Most specific first.
@@ -547,23 +568,65 @@ impl Group {
     }
 }
 
+/// REQ: CLD-922 (spec/14 §6.4) — a list that a group uses because of its categories, already resolved:
+/// a cloud view's `category_lists` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryList {
+    pub list: Box<str>,
+    /// The category names it stands for; `None` for a list that is no category's (ad block).
+    pub category: Option<Box<str>>,
+}
+
+/// A group's category lists: the lists' names, and what some of them stand for.
+type CatLists = (Vec<Box<str>>, Vec<(Box<str>, Box<str>)>);
+
+/// REQ: FLT-901 — the category lists of `c` by this build's own catalog (a provider list's name where
+/// a file already defines the source's URL).
+fn catalog_lists(cfg: &Config, c: &GroupConfig) -> CatLists {
+    (
+        wrendns_config::categories::group_lists(cfg, c)
+            .into_iter()
+            .map(String::into_boxed_str)
+            .collect(),
+        wrendns_config::categories::provider_labels(cfg, c)
+            .into_iter()
+            .map(|(n, l)| (n.into_boxed_str(), l.into_boxed_str()))
+            .collect(),
+    )
+}
+
 impl ClientTable {
     /// Builds the table. The config is assumed validated (`wrendns config check` rules);
     /// unparseable keys and unknown groups are skipped.
-    #[allow(clippy::too_many_lines)] // one pass over the config into the table's indexes
     pub fn from_config(cfg: &Config) -> Self {
+        Self::build(cfg, |c| catalog_lists(cfg, c))
+    }
+
+    /// REQ: FLT-901, CLD-922 (spec/14 §6.4) — [`Self::from_config`] with each group's category lists given
+    /// by the caller (by group name; a group without an entry has none). This build's catalog is
+    /// not asked, so a caller with an older or a newer one decides as the giver of the lists does.
+    pub fn with_category_lists<S: std::hash::BuildHasher>(
+        cfg: &Config,
+        given: &HashMap<Box<str>, Vec<CategoryList>, S>,
+    ) -> Self {
+        Self::build(cfg, |c| {
+            let lists = given.get(c.name.as_str()).map_or(&[][..], Vec::as_slice);
+            (
+                lists.iter().map(|l| l.list.clone()).collect(),
+                lists
+                    .iter()
+                    .filter_map(|l| Some((l.list.clone(), l.category.clone()?)))
+                    .collect(),
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // one pass over the config into the table's indexes
+    fn build(cfg: &Config, category_lists: impl Fn(&GroupConfig) -> CatLists) -> Self {
         let mut groups: Vec<Group> = cfg.group.iter().map(Group::from_config).collect();
-        // REQ: FLT-901 — each group's category lists (a provider list's name where a file already
-        // defines the source's URL).
+        // REQ: FLT-901 — each group's category lists.
         for (g, c) in groups.iter_mut().zip(&cfg.group) {
-            g.cat_lists = wrendns_config::categories::group_lists(cfg, c)
-                .into_iter()
-                .map(String::into_boxed_str)
-                .collect();
-            g.cat_labels = wrendns_config::categories::provider_labels(cfg, c)
-                .into_iter()
-                .map(|(n, l)| (n.into_boxed_str(), l.into_boxed_str()))
-                .collect();
+            (g.cat_lists, g.cat_labels) = category_lists(c);
         }
         let default_idx = if let Some(i) = groups.iter().position(|g| &*g.name == "default") {
             i
@@ -599,6 +662,8 @@ impl ClientTable {
         let any_dns64 = groups.iter().any(|g| g.dns64.is_some());
         let mut t = Self {
             by_id: HashMap::new(),
+            by_label: HashMap::new(),
+            by_doh: HashMap::new(),
             by_mac: HashMap::new(),
             by_ip: HashMap::new(),
             cidrs: Vec::new(),
@@ -665,6 +730,7 @@ impl ClientTable {
                 }
             }
         }
+        t.index_device_keys(cfg);
         t.cidrs.sort_by_key(|(n, _)| std::cmp::Reverse(n.prefix));
         for (i, g) in groups.iter().enumerate() {
             let Ok(gi) = u16::try_from(i) else { break };
@@ -774,6 +840,60 @@ impl ClientTable {
     /// log's `hostname:` filter).
     pub fn router_name_addresses(&self, label: &str) -> Vec<IpAddr> {
         self.router_names.addresses(label)
+    }
+
+    /// REQ: CLD-923 (T36.8a) — the device keys of the devices in this table. A key whose device is
+    /// gone identifies nobody.
+    fn index_device_keys(&mut self, cfg: &Config) {
+        if cfg.device_key.is_empty() {
+            return;
+        }
+        let owners: HashMap<&str, u16> = cfg
+            .client
+            .iter()
+            .zip(0u16..)
+            .filter_map(|(c, i)| Some((c.id.as_ref()?.as_str(), i)))
+            .collect();
+        for k in &cfg.device_key {
+            let Some(&ci) = owners.get(&*k.device) else {
+                continue;
+            };
+            let r = KeyRef {
+                key_id: k.key_id,
+                until: k.until,
+            };
+            match &k.secret {
+                KeySecret::Label(l) => {
+                    self.by_label.insert(l.clone(), r);
+                }
+                KeySecret::DohSha256(h) => {
+                    self.by_doh.insert(*h, r);
+                }
+            }
+            let id = format!("key:{:032x}", u128::from_be_bytes(k.key_id));
+            self.by_id.insert(id.into(), ci);
+        }
+    }
+
+    /// REQ: CLD-923, NFR-001 — whether any device key is in force.
+    #[inline]
+    pub fn has_device_keys(&self) -> bool {
+        !(self.by_label.is_empty() && self.by_doh.is_empty())
+    }
+
+    /// REQ: CLD-923 (ADR-1177) — the key ID of a DoT label in force.
+    pub fn key_of_label(&self, label: &str, now: impl FnOnce() -> u64) -> Option<[u8; 16]> {
+        self.by_label.get(label)?.valid(now)
+    }
+
+    /// REQ: CLD-923 (ADR-1177) — whether any DoH key is in force, so whether a path is worth hashing.
+    pub fn has_doh_keys(&self) -> bool {
+        !self.by_doh.is_empty()
+    }
+
+    /// REQ: CLD-923 (ADR-1177) — the key ID of a DoH key in force, by the key's SHA-256.
+    pub fn key_of_doh(&self, sha256: &[u8; 32], now: impl FnOnce() -> u64) -> Option<[u8; 16]> {
+        self.by_doh.get(sha256)?.valid(now)
     }
 
     /// REQ: DNS-901 (T36.2) — whether a device is configured with the match key `id:<id>`

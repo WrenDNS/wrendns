@@ -15,7 +15,7 @@ use wrendns_policy::{ClientTable, IdSource, Neighbors, Pause, RewriteTarget, Spe
 use wrendns_proto::{NameBuf, Query, build_query, class, parse_query, rcode};
 use wrendns_upstream::Question;
 
-use crate::pipeline::{Dynamic, FilterState, Pipeline, ScheduleNow, unix_now};
+use crate::pipeline::{Dynamic, FilterState, ScheduleNow, unix_now};
 
 /// What to explain.
 #[derive(Debug, Clone)]
@@ -614,7 +614,7 @@ fn list_rewrite_step(
 
 /// REQ: FLT-014 (T7.20), FLT-011 (T7.11), FLT-013 — the group's rewrite for the name, else
 /// its safe-search target: the pipeline's own functions (`Group::rewrite_for`,
-/// `Pipeline::safe_search_target`). True if the query is answered by one of them.
+/// `wrendns_verdict::safe_search_target`). True if the query is answered by one of them.
 fn rewrite_step(e: &mut Explanation, q: &Query<'_>, group: &wrendns_policy::Group) -> bool {
     match group.rewrite_for(&q.qname) {
         Some(RewriteTarget::Addr(ip)) => {
@@ -636,7 +636,9 @@ fn rewrite_step(e: &mut Explanation, q: &Query<'_>, group: &wrendns_policy::Grou
         }
         None => {}
     }
-    if let Some(target) = Pipeline::safe_search_target(q, group) {
+    if let Some(target) =
+        wrendns_verdict::safe_search_target(q, group, wrendns_verdict::SafeSearch::builtin())
+    {
         e.outcome = Outcome::Resolved;
         e.summary = format!(
             "safe search for group {}: answered as CNAME {}, which is resolved like any name (HTTPS and SVCB get no data)",

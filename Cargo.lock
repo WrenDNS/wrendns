@@ -3422,6 +3422,7 @@ dependencies = [
  "wrendns-telemetry",
  "wrendns-tunnel",
  "wrendns-upstream",
+ "wrendns-verdict",
  "x509-parser",
  "zeroize",
  "zstd",
@@ -3789,7 +3790,9 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "toml",
  "tracing",
+ "wrendns-config",
  "x509-parser",
 ]
 
@@ -3829,6 +3832,20 @@ dependencies = [
  "wrendns-recursor",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "wrendns-verdict"
+version = "1.1.0"
+dependencies = [
+ "allocation-counter",
+ "arc-swap",
+ "tempfile",
+ "wrendns-config",
+ "wrendns-filter",
+ "wrendns-net",
+ "wrendns-policy",
+ "wrendns-proto",
 ]
 
 [[package]]
