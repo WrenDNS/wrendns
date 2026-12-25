@@ -426,17 +426,47 @@ pub(crate) fn with_keys_of(pinned: Option<Vec<u8>>, now: &[u8]) -> Option<Vec<u8
     Some(crate::node_managed::with_kind_of(&base, now, KIND))
 }
 
-/// REQ: CLD-923 - on the node that takes the writes: ends the keys whose grace is over and those of
-/// devices that are gone, and drops the oldest rows of revoked keys past [`MAX_REVOKED`]. The
+/// REQ: CLD-923 (ADR-1179) - the registry IDs that a stored row still holds although `cfg` may not
+/// show them: every device made through the API, also one whose row does not read, and the kept ID
+/// of a device that a file still names. `None` when the store cannot tell.
+fn still_stored(state: &State, cfg: &Config) -> Option<Vec<String>> {
+    let mut bodies: Vec<String> = state
+        .managed(crate::managed::CLIENT)
+        .ok()?
+        .into_iter()
+        .map(|m| m.body)
+        .collect();
+    let kept = state.managed(crate::client_ids::KIND).ok()?;
+    let named = |n: &str| cfg.client.iter().any(|c| c.name.as_str() == n);
+    bodies.extend(kept.into_iter().filter(|m| named(&m.name)).map(|m| m.body));
+    Some(bodies)
+}
+
+/// REQ: CLD-923 (ADR-1179) - on the node that takes the writes: ends the keys whose grace is over and
+/// those of removed devices, and drops the oldest rows of revoked keys past [`MAX_REVOKED`]. The
 /// lookup refuses such keys already, so nothing waits for this. Returns whether it wrote.
-pub(crate) fn tidy(state: &State, cfg: &Config, now: u64) -> bool {
+///
+/// Ending a key cannot be undone, and its value was shown only once. So a device is removed only
+/// when `cfg` is the `whole` configuration, not a fallback, and no stored row holds its ID.
+pub(crate) fn tidy(state: &State, cfg: &Config, whole: bool, now: u64) -> bool {
     let Ok(all) = rows(state) else {
         return false;
     };
     let ids = registry(cfg);
+    let stored = if whole {
+        still_stored(state, cfg)
+    } else {
+        None
+    };
+    let gone = |device: &str| {
+        !ids.contains(device)
+            && stored
+                .as_ref()
+                .is_some_and(|b| !b.iter().any(|b| b.contains(device)))
+    };
     let ended: Vec<(&str, String)> = all
         .iter()
-        .filter(|(_, r)| r.revoked == 0 && !(r.live(now) && ids.contains(r.device.as_str())))
+        .filter(|(_, r)| r.revoked == 0 && (!r.live(now) || gone(&r.device)))
         .map(|(id, r)| (id.as_str(), r.ended(now).body()))
         .collect();
     let mut revoked: Vec<(u64, &str)> = all
@@ -468,13 +498,13 @@ pub(crate) fn tidy(state: &State, cfg: &Config, now: u64) -> bool {
 }
 
 /// [`tidy`] on the `state.db` of `cfg`'s node, if it has one.
-pub(crate) fn tidy_at(cfg: &Config) -> bool {
+pub(crate) fn tidy_at(cfg: &Config, whole: bool) -> bool {
     let path = Path::new(cfg.node.data_dir.as_str()).join("state.db");
     if !path.is_file() {
         return false;
     }
     match State::open(&path) {
-        Ok(state) => tidy(&state, cfg, wrendns_verdict::unix_now()),
+        Ok(state) => tidy(&state, cfg, whole, wrendns_verdict::unix_now()),
         Err(e) => {
             warn!("ended device keys can't be recorded now: {e}");
             false
