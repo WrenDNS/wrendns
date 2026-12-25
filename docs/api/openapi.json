@@ -4892,6 +4892,274 @@
         }
       }
     },
+    "/api/v1/clients/{id}/keys": {
+      "get": {
+        "tags": [
+          "config"
+        ],
+        "summary": "The keys of a device.",
+        "description": "CLD-923. Each key's ID, which value it is, when it was made and, after a rotation, when the old\nvalue ends. Neither a value nor its hash is in the answer. A revoked key is not listed.",
+        "operationId": "list_device_keys",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID (`ci_…` or `dev_…`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The device's keys in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceKeys"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured device has this registry ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Make a DoH key or a DoT label for a device.",
+        "description": "CLD-923, FLT-006. The answer holds the value, 26 random characters, **once**: the node keeps the\nSHA-256 of a DoH key, and no later call returns either value. The key identifies the device on a\nlistener that asks for a key and through the home relay, from any network. A device has at most 8\nkeys and a cluster 1,024. The first key waits until every cluster member's build knows device\nkeys. Admin only; an agent may send `dryRun: true` for a plan. Audited as `device_key.create`.",
+        "operationId": "create_device_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID (`ci_…` or `dev_…`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceKeyInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The key with its value, or the plan of a dry run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceKeyChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can make a key (an agent gets a plan with `dryRun`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured device has this registry ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The device or the cluster has its most keys, or `upgrade_required`: a member's build does not know device keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/keys/{key_id}": {
+      "delete": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Revoke a device key.",
+        "description": "CLD-923. The key is refused from the next query on, on every node that has the new configuration\nversion. It cannot be taken back: make a new key instead. It works while the cluster is pinned to\na version, too. Admin only, never for agents. Audited as `device_key.revoke`.",
+        "operationId": "revoke_device_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID (`ci_…` or `dev_…`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key_id",
+            "in": "path",
+            "description": "The key's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key that was revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceKeyChange"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can revoke a key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device, or no such key in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/clients/{id}/keys/{key_id}/rotate": {
+      "post": {
+        "tags": [
+          "config"
+        ],
+        "summary": "Rotate a device key: make a new value, and let the old one end after a grace.",
+        "description": "CLD-923 (ADR-1177 point 4). Both values work until `graceSecs` is over (24 hours when absent), so\nthat the device can be changed in between; 0 ends the old value at once. The answer holds the new\nvalue once. A key that is in its grace already cannot be rotated again. Admin only; an agent may\nsend `dryRun: true` for a plan. Audited as `device_key.rotate`.",
+        "operationId": "rotate_device_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's registry ID (`ci_…` or `dev_…`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key_id",
+            "in": "path",
+            "description": "The key's ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceKeyRotateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new key with its value, or the plan of a dry run.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceKeyChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A grace of more than 30 days.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an admin can rotate a key (an agent gets a plan with `dryRun`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such device, or no such key in force.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The key is in its grace already, or the device or the cluster has its most keys.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/clients/{id}/policy": {
       "get": {
         "tags": [
@@ -32901,6 +33169,165 @@
               "null"
             ],
             "description": "The MAC's registered vendor."
+          }
+        }
+      },
+      "DeviceKeyChange": {
+        "type": "object",
+        "description": "What a call did, or with `dryRun` would do.",
+        "required": [
+          "id",
+          "applied",
+          "summary"
+        ],
+        "properties": {
+          "applied": {
+            "type": "boolean",
+            "description": "`false` for a dry run."
+          },
+          "configVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The configuration version after the call.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The device's registry ID."
+          },
+          "key": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DeviceKeyInfo",
+                "description": "The new key, or the one revoked. Absent for a dry run."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "description": "What happens, in one sentence."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new key's value: 26 characters. **Shown only here**: the node keeps a DoH key's hash\nalone, and no other call returns either value."
+          }
+        }
+      },
+      "DeviceKeyInfo": {
+        "type": "object",
+        "description": "A device key as every answer but the first shows it: never its value.",
+        "required": [
+          "keyId",
+          "transport",
+          "created"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was made (Unix seconds).",
+            "example": 1800000000,
+            "minimum": 0
+          },
+          "keyId": {
+            "type": "string",
+            "description": "The key's ID: 32 hexadecimal characters that mean nothing else.",
+            "example": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/DeviceKeyTransport"
+          },
+          "until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "After a rotation: when the old value ends (Unix seconds). Absent: it has no end.",
+            "minimum": 0
+          }
+        }
+      },
+      "DeviceKeyInput": {
+        "type": "object",
+        "description": "`POST /api/v1/clients/{id}/keys`.",
+        "required": [
+          "transport"
+        ],
+        "properties": {
+          "dryRun": {
+            "type": "boolean",
+            "description": "Say what would be made, and make nothing. The only form that an agent may send."
+          },
+          "transport": {
+            "$ref": "#/components/schemas/DeviceKeyTransport"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceKeyRotateInput": {
+        "type": "object",
+        "description": "`POST /api/v1/clients/{id}/keys/{keyId}/rotate`.",
+        "properties": {
+          "dryRun": {
+            "type": "boolean",
+            "description": "Say what would be made, and make nothing. The only form that an agent may send."
+          },
+          "graceSecs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How long the old value still works, in seconds: 0 to 2592000 (30 days). Absent: 86400.",
+            "example": 86400,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeviceKeyTransport": {
+        "type": "string",
+        "description": "Which of the two values a key is.",
+        "enum": [
+          "dot",
+          "doh"
+        ]
+      },
+      "DeviceKeys": {
+        "type": "object",
+        "description": "The keys of one device.",
+        "required": [
+          "id",
+          "keys",
+          "max"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The device's registry ID.",
+            "example": "dev_6f1c2a9e0b7d4c3f8a5e1d2c3b4a5f60"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceKeyInfo"
+            }
+          },
+          "max": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most keys that a device may have.",
+            "minimum": 0
           }
         }
       },

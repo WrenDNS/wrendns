@@ -8321,6 +8321,7 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 13. **The cloud resolver is always public-only,** for every transport. The node keeps ADR-1090 point 3: public-only for a key in clear, the full policy for a DoH key, also through the home relay. Making the node public-only for relayed DoH too would change an accepted record and T36.8's criterion 3, so it is not done here. The two differ on purpose. The cloud also blocks a private address in the upstream answer to a public name, for every group.
 14. **A cloud that is older than the node is named, not worked around.** The fields of the bodies have a revision, and `BrokerHello` says the highest one that the cloud serves. A view is written at the lowest revision that says all of the policy, and the service is updated before the nodes. A policy that needs more is not sent; roaming devices keep the last Accepted policy, and a health reason and the panel name the field. Leaving the field out would give another verdict without a word.
 15. **The cloud says what it serves** on each new tunnel, so a cloud restored from a backup is found and gets the current view.
+16. **A frame rate of their own** (added 2026-12-25). The up frames of the view and of the device keys are counted apart from the 20 request frames in 60 s, at most 120 together, and the node keeps to 60. Within the 20 a home that is doing nothing wrong could be cut off, for example one that answers for many lists.
 
 **Consequences.** Each change to the policy sends up to a few hundred kilobytes, at most once in 10 s. A node with an unusual configuration sees what its roaming devices will not have. A member that is off for days holds back the roaming policy. Rejected: deltas in version 1, a generation raised without an admin (a node that is wrong about being current would overrule the others), and shrinking a view to the cloud's limits.
 
@@ -8350,3 +8351,19 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 5. **Home is back** when the broker acknowledges the first ready heartbeat of a member it may route to. The cloud closes a held connection when it is idle, at the latest 110 s after that. The node counts its 120 s from the moment it receives that acknowledgement, on the broker's clock.
 
 **Consequences.** Devices return home in under 2 minutes, and a busy connection is cut once. The alert finds a routing fault, not a broker that also withholds the events; ADR-1064 point 8 is to be read with that limit. Rejected: 110 s from the node's own readiness (a false alert after each restart), and keeping 5 minutes with a longer grace (it would double the time in which a wrong route goes unseen).
+
+## ADR-1179 — Device keys on the node: where the rows live, what a revoked key leaves, and why a pinned version does not carry keys (Proposed 2026-12-25; completes ADR-1177; CLD-923, CLU-010, CLU-013; T36.8a)
+
+**Context.** ADR-1177 fixes what a key is and what leaves the node. It leaves open how the node stores keys, how a query with a key is recognised, and what a pinned or restored cluster does with them.
+
+**Decision.**
+1. **Storage.** A key is a row of the node-managed kind `device_key`, named by its key ID, so it travels to the members in the manifest's node-managed blob. It is never part of `[[client]]`, a configuration file or a support package.
+2. **Recognition.** The gate turns a key into the ID `key:<key ID>`, which no client can send, and everything after it goes by that ID. A label counts on DoT and DoQ only. A DoH path is hashed only on a gated or relayed stream, and only when a DoH key exists.
+3. **The end of a grace** is a time in the row, checked at each use, so it needs no write and holds on a member that is cut off from the primary.
+4. **A revoked key leaves a row** with its key ID and the time and no value, at most 1,024 of them, the oldest dropped first. A promoted primary inherits it.
+5. **A pinned version is served with the keys of now.** Otherwise a pin to an older version would make a revoked key valid again, and a lost phone would have to wait for the pin to end.
+6. **The gate of ADR-1096** (`device_keys`) holds back a new key and a rotation while a member does not know them. A revocation never waits.
+7. **Who.** Making, rotating and revoking need the admin role, and on a hosted name the setting that allows an admin there. An agent may list the keys and ask for a dry run.
+8. **When the node ends a key itself.** A key whose grace is over ends always. A key of a removed device ends only when the configuration just built is the whole one of the node's own source, and no stored row holds the device's ID any more: no `client` row, also none that does not read, and no kept ID of a device that a file still names. A build that fell back (the UI's entries do not merge, the store or the Git commit cannot be used, a promoted primary has not taken over its rows yet) has devices missing that nobody removed; it ends no key for them. Ending a key cannot be undone and its value was shown only once, and nothing waits for it, because the lookup already refuses a key without a device. A removed device that is added again gets no old key back once the removal was in force.
+
+**Consequences.** A cluster restored from a backup that is older than a revocation accepts that key at home until it is revoked again; the user guide says so, and T36.8a's panel offers it once the broker names such keys (ADR-1177 point 5).

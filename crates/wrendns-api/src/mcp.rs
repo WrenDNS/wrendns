@@ -522,6 +522,23 @@ pub fn tools() -> Vec<Tool> {
                 )])
             },
         },
+        // REQ: CLD-923, AGT-001 (T36.8a, ADR-1177)
+        Tool {
+            name: "list_device_keys",
+            description: "Read-only. The keys with which one device is recognised away from home: each key's ID, whether it is a DoH key or a DoT label, when it was made, and when an old value ends after a rotation. Never a key's value or its hash: a value is shown once, to the admin who made it. Give the device's registry ID (dev_... or ci_..., from get_config with section devices). Needs config:read.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "The device's registry ID (dev_... or ci_...)."}
+            }, "required": ["id"], "additionalProperties": false})
+            },
+            calls: |a| {
+                let id = s(a, "id").ok_or("`id` is required")?;
+                Ok(vec![(
+                    "keys".into(),
+                    format!("/api/v1/clients/{}/keys", enc(&id)),
+                )])
+            },
+        },
         // REQ: FLT-901, FLT-902, AGT-001 (T24.29): the category catalog and a group's content.
         Tool {
             name: "categories_list",
@@ -2448,6 +2465,43 @@ pub fn write_tools() -> Vec<WriteTool> {
                     path: "/api/v1/checks/upstream".into(),
                     summary: format!("Check the upstream {url}"),
                     body: Some(u),
+                    merge: None,
+                })
+            },
+        },
+        // REQ: CLD-923 (T36.8a, ADR-1177) - all that an agent can do about a key: say what an admin
+        // would get. The call is the API's dry run, whatever the arguments.
+        WriteTool {
+            name: "preview_device_key",
+            description: "Changes nothing. Says what making a key for a device, or rotating one, would do, so that you can propose it to an admin: only an admin can make, rotate or revoke a key, because its value is shown once and would sit in your transcript. Fails as the real call would (no such device or key, 8 keys already, a cluster member that is too old). Give the device's registry ID, and transport (doh or dot) for a new key or key_id for a rotation. Needs the config:write:clients scope.",
+            input_schema: || {
+                json!({"type": "object", "properties": {
+                "id": {"type": "string", "description": "The device's registry ID (dev_... or ci_...)."},
+                "transport": {"type": "string", "enum": ["doh", "dot"], "description": "For a new key: a DoH key, or a DoT label (Private DNS on a phone)."},
+                "key_id": {"type": "string", "description": "For a rotation: the ID of the key to replace (list_device_keys)."},
+                "reason": reason_schema()
+            }, "required": ["id", "reason"], "additionalProperties": false})
+            },
+            effect: Effect::Immediate,
+            destructive: false,
+            write: |a| {
+                let id = enc(&s(a, "id").ok_or("`id` is required")?);
+                let (path, body) = match (s(a, "transport"), s(a, "key_id")) {
+                    (Some(t), None) => (
+                        format!("/api/v1/clients/{id}/keys"),
+                        json!({"transport": t, "dryRun": true}),
+                    ),
+                    (None, Some(k)) => (
+                        format!("/api/v1/clients/{id}/keys/{}/rotate", enc(&k)),
+                        json!({"dryRun": true}),
+                    ),
+                    _ => return Err("give `transport` or `key_id`, and not both".into()),
+                };
+                Ok(Write {
+                    method: "POST",
+                    path,
+                    summary: "Preview a device key".into(),
+                    body: Some(body),
                     merge: None,
                 })
             },

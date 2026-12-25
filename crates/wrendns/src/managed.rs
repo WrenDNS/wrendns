@@ -341,6 +341,8 @@ pub(crate) struct Entries {
     /// REQ: DSC-919 (T42.1) - the node's name-to-ID map (`client_id`): a device's name and the
     /// registry ID the node minted for it.
     pub(crate) client_ids: Vec<(String, String)>,
+    /// REQ: CLD-923 (T36.8a) - the keys of roaming devices this node keeps.
+    pub(crate) device_keys: Vec<wrendns_config::device_key::DeviceKey>,
 }
 
 impl Entries {
@@ -608,6 +610,7 @@ pub(crate) fn entries(state: &State) -> Entries {
         telemetry_metrics: single(state, METRICS_SETTINGS),
         guarded: crate::guarded::store::all(state),
         client_ids: crate::client_ids::map_of(state),
+        device_keys: crate::device_keys::keys_of(state),
     }
 }
 
@@ -823,6 +826,8 @@ pub(crate) fn merge_on(file: &Config, own: &Config, e: &Entries) -> Result<Confi
     // REQ: DSC-919 (T42.1, ADR-1118 point 3) - a file's device with no `id` takes the one the node
     // keeps for its name.
     crate::client_ids::overlay(&mut cfg, &e.client_ids);
+    // REQ: CLD-923 (T36.8a) - the device keys go by those IDs.
+    cfg.device_key.clone_from(&e.device_keys);
     // A rule ID the files use wins (ADR-067).
     for r in &e.rules {
         if !cfg.rule.iter().any(|f| f.id == r.id) {
@@ -1094,21 +1099,22 @@ pub(crate) fn merge_clients(
 /// The effective config: `file` plus what the API stored. Opens `state.db` briefly; any
 /// problem falls back to `file`.
 pub(crate) fn effective(file: &Config) -> Config {
-    effective_on(file, file)
+    effective_whole(file, file).0
 }
 
 /// [`effective`] over `file`, a cluster version built on this node's own files `own` (see
-/// [`merge_on`]).
-pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
+/// [`merge_on`]), and whether it is the whole configuration: `false` when what the API stored
+/// could not be used, so entries are missing that nobody removed.
+pub(crate) fn effective_whole(file: &Config, own: &Config) -> (Config, bool) {
     let path = state_path(file);
     if !path.exists() {
-        return file.clone();
+        return (file.clone(), true);
     }
     let state = match State::open(&path) {
         Ok(s) => s,
         Err(e) => {
             warn!("config made in the UI is unavailable ({e}); using the config files only");
-            return file.clone();
+            return (file.clone(), false);
         }
     };
     let e = entries(&state);
@@ -1116,7 +1122,7 @@ pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
         warn!(kind = i.kind, name = %i.name, field = i.field, "a path set through the UI or API: {}", i.reason);
     }
     match merge_on(file, own, &e) {
-        Ok(c) => c,
+        Ok(c) => (c, true),
         Err(errs) => {
             for e in &errs {
                 error!("config made in the UI/API: {e}");
@@ -1124,7 +1130,7 @@ pub(crate) fn effective_on(file: &Config, own: &Config) -> Config {
             error!(
                 "ignoring config made in the UI until this is fixed; using the config files only"
             );
-            file.clone()
+            (file.clone(), false)
         }
     }
 }

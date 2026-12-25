@@ -604,6 +604,29 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read-only. The keys with which one device is recognised away from home: each key's ID, whether it is a DoH key or a DoT label, when it was made, and when an old value ends after a rotation. Never a key's value or its hash: a value is shown once, to the admin who made it. Give the device's registry ID (dev_... or ci_..., from get_config with section devices). Needs config:read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The device's registry ID (dev_... or ci_...).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "list_device_keys"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read-only. The content categories this node offers (adult content, gambling, malware, ad block, ...), grouped as the picker shows them, each with its description, tiers, entries and whether it is heavy; every source with its maintainer, licence (SPDX), format, size and what this node has downloaded; the presets (basic); the categories not offered and why; what each group selects now; and what all of them cost together against the node's memory limit. Use it before plan_set_group_content. Needs config:read.",
     "inputSchema": {
       "additionalProperties": false,
@@ -3052,6 +3075,46 @@
       "type": "object"
     },
     "name": "check_upstream"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Changes nothing. Says what making a key for a device, or rotating one, would do, so that you can propose it to an admin: only an admin can make, rotate or revoke a key, because its value is shown once and would sit in your transcript. Fails as the real call would (no such device or key, 8 keys already, a cluster member that is too old). Give the device's registry ID, and transport (doh or dot) for a new key or key_id for a rotation. Needs the config:write:clients scope.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The device's registry ID (dev_... or ci_...).",
+          "type": "string"
+        },
+        "key_id": {
+          "description": "For a rotation: the ID of the key to replace (list_device_keys).",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why (required): goes into the audit log and is shown to whoever approves the plan.",
+          "type": "string"
+        },
+        "transport": {
+          "description": "For a new key: a DoH key, or a DoT label (Private DNS on a phone).",
+          "enum": [
+            "doh",
+            "dot"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "preview_device_key"
   },
   {
     "annotations": {
