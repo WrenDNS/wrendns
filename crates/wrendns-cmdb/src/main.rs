@@ -449,6 +449,7 @@ async fn serve(db: Db, cfg: Config) {
     let app = App {
         db: db.clone(),
         dev_token: cfg.dev_token.as_deref().map(Arc::from),
+        dev_operator_token: cfg.dev_operator_token.as_deref().map(Arc::from),
         max_disk_mib: cfg.max_disk_mib,
         signin: signin.clone(),
         settings: Arc::new(settings),

@@ -5,7 +5,18 @@
   // the same as `wrendns-cmdb skip-node-import [--undo]`; Operator). Below it, what the companion
   // runs with: each value is set where the companion starts (environment or flag) and is shown
   // with that name; it changes at the next start.
-  import { ApiError, postJson, putJson, type Status } from './api';
+  import {
+    ApiError,
+    getJson,
+    newIdemKey,
+    postJson,
+    putJson,
+    type CatalogAttr,
+    type CatalogResponse,
+    type PrecedenceResponse,
+    type PrecedenceRule,
+    type Status,
+  } from './api';
   import HelpButton from './HelpButton.svelte';
 
   let { status, onchange }: { status: Status; onchange: () => void } = $props();
@@ -26,6 +37,112 @@
   let matchBusy = $state(false);
   let matchMsg = $state('');
   let matchFailed = $state(false);
+
+  interface DraftRule {
+    ci_type: string;
+    attribute: string;
+    scope: string;
+    sourcesText: string;
+    silent: 'next' | 'hold';
+    hold_days: number;
+  }
+
+  let catalog = $state<CatalogAttr[]>([]);
+  let precCap = $state(256);
+  let precRules = $state<DraftRule[]>([]);
+  let precBusy = $state(false);
+  let precMsg = $state('');
+  let precFailed = $state(false);
+
+  function editableAttrsFor(ciType: string): CatalogAttr[] {
+    return catalog.filter((a) => a.ci_type === ciType && a.cardinality === 'single' && !a.manual_only);
+  }
+
+  async function loadPrecedence() {
+    try {
+      const [cat, prec] = await Promise.all([
+        getJson<CatalogResponse>('/api/v1/catalog'),
+        getJson<PrecedenceResponse>('/api/v1/precedence'),
+      ]);
+      catalog = cat.attributes;
+      precCap = prec.cap;
+      precRules = prec.rules.map((r) => ({
+        ci_type: r.ci_type,
+        attribute: r.attribute,
+        scope: r.scope,
+        sourcesText: r.sources.join(', '),
+        silent: r.silent,
+        hold_days: r.hold_days,
+      }));
+    } catch (e) {
+      precFailed = true;
+      precMsg = e instanceof ApiError ? e.message : String(e);
+    }
+  }
+
+  $effect(() => {
+    void status.precedence_rules;
+    loadPrecedence();
+  });
+
+  function addRule() {
+    const first = catalog.find((a) => a.ci_type === 'device' && a.cardinality === 'single' && !a.manual_only);
+    precRules = [
+      ...precRules,
+      {
+        ci_type: first?.ci_type ?? 'device',
+        attribute: first?.name ?? 'name',
+        scope: '',
+        sourcesText: (first?.default_precedence ?? ['manual', 'unifi']).slice(0, 3).join(', '),
+        silent: 'next',
+        hold_days: 7,
+      },
+    ];
+  }
+
+  function removeRule(idx: number) {
+    precRules = precRules.filter((_, i) => i !== idx);
+  }
+
+  function moveRule(idx: number, delta: -1 | 1) {
+    const target = idx + delta;
+    if (target < 0 || target >= precRules.length) return;
+    const copy = [...precRules];
+    const tmp = copy[idx];
+    copy[idx] = copy[target];
+    copy[target] = tmp;
+    precRules = copy;
+  }
+
+  async function savePrecedence(ev: SubmitEvent) {
+    ev.preventDefault();
+    precBusy = true;
+    precMsg = '';
+    precFailed = false;
+    const payload: PrecedenceRule[] = precRules.map((r, position) => ({
+      position,
+      ci_type: r.ci_type,
+      attribute: r.attribute,
+      scope: r.scope.trim(),
+      sources: r.sourcesText
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean),
+      silent: r.silent,
+      hold_days: Number(r.hold_days) || 7,
+    }));
+    try {
+      await putJson('/api/v1/precedence', { rules: payload, reason: 'updated in Settings UI' }, newIdemKey());
+      precMsg = `Saved ${payload.length} precedence rule(s).`;
+      await loadPrecedence();
+      onchange();
+    } catch (e) {
+      precFailed = true;
+      precMsg = e instanceof ApiError ? e.message : String(e);
+    } finally {
+      precBusy = false;
+    }
+  }
 
   $effect(() => {
     const m = status.matching;
@@ -243,6 +360,138 @@
     {#if matchMsg}
       <p class={matchFailed ? 'notice bad' : 'notice ok'} role={matchFailed ? 'alert' : 'status'} data-testid="cmdb-setting-result">{matchMsg}</p>
     {/if}
+  </div>
+
+  <div class="card" data-testid="cmdb-precedence-settings">
+    <div class="title-row">
+      <h2>Definitive source precedence</h2>
+      <HelpButton id="cmdb-companion-precedence" />
+    </div>
+    <p class="muted small">Order per CI type and attribute (cap {precCap} rules). Scoped rules (<code>group:&lt;id&gt;</code>, <code>network:&lt;id&gt;</code>, <code>location:&lt;slug&gt;</code>) beat type rules, which beat the built-in defaults. <code>wren_app</code> is never allowed.</p>
+    <form onsubmit={savePrecedence}>
+      {#if !precRules.length}
+        <p class="muted">No custom precedence rules configured (built-in catalog defaults apply).</p>
+      {:else}
+        <div class="ci-list" style="margin-bottom: var(--space-3);">
+          {#each precRules as rule, idx}
+            {@const opts = editableAttrsFor(rule.ci_type)}
+            <div class="list-card" data-testid="cmdb-precedence-row">
+              <div class="filters">
+                <div class="field">
+                  <label for={`prec-type-${idx}`}>CI type</label>
+                  <select
+                    id={`prec-type-${idx}`}
+                    bind:value={rule.ci_type}
+                    onchange={() => {
+                      const next = editableAttrsFor(rule.ci_type)[0];
+                      if (next) rule.attribute = next.name;
+                    }}
+                    disabled={!isAdmin || precBusy}
+                    data-testid="cmdb-precedence-type"
+                  >
+                    <option value="device">device</option>
+                    <option value="interface">interface</option>
+                    <option value="network">network</option>
+                    <option value="node">node</option>
+                    <option value="service">service</option>
+                    <option value="upstream">upstream</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for={`prec-attr-${idx}`}>Attribute</label>
+                  <select
+                    id={`prec-attr-${idx}`}
+                    bind:value={rule.attribute}
+                    disabled={!isAdmin || precBusy}
+                    data-testid="cmdb-precedence-attr"
+                  >
+                    {#each opts as a}<option value={a.name}>{a.name}</option>{/each}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for={`prec-scope-${idx}`}>Scope (optional)</label>
+                  <input
+                    id={`prec-scope-${idx}`}
+                    type="text"
+                    bind:value={rule.scope}
+                    placeholder="location:site-a"
+                    disabled={!isAdmin || precBusy}
+                    data-testid="cmdb-precedence-scope"
+                  />
+                </div>
+                <div class="field">
+                  <label for={`prec-sources-${idx}`}>Sources (comma-separated)</label>
+                  <input
+                    id={`prec-sources-${idx}`}
+                    type="text"
+                    bind:value={rule.sourcesText}
+                    placeholder="manual, snmp, unifi"
+                    disabled={!isAdmin || precBusy}
+                    data-testid="cmdb-precedence-sources"
+                  />
+                </div>
+                <div class="field">
+                  <label for={`prec-silent-${idx}`}>When silent</label>
+                  <select
+                    id={`prec-silent-${idx}`}
+                    bind:value={rule.silent}
+                    disabled={!isAdmin || precBusy}
+                    data-testid="cmdb-precedence-silent"
+                  >
+                    <option value="next">Fallback to next fresh</option>
+                    <option value="hold">Hold last value</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for={`prec-hold-${idx}`}>Hold days (1–365)</label>
+                  <input
+                    id={`prec-hold-${idx}`}
+                    type="number"
+                    min="1"
+                    max="365"
+                    bind:value={rule.hold_days}
+                    disabled={!isAdmin || precBusy}
+                    data-testid="cmdb-precedence-hold-days"
+                  />
+                </div>
+              </div>
+              {#if isAdmin}
+                <div class="actions" style="margin-bottom: 0;">
+                  <button type="button" class="small" disabled={precBusy || idx === 0} onclick={() => moveRule(idx, -1)}>Move up</button>
+                  <button type="button" class="small" disabled={precBusy || idx === precRules.length - 1} onclick={() => moveRule(idx, 1)}>Move down</button>
+                  <button type="button" class="small danger" disabled={precBusy} onclick={() => removeRule(idx)}>Remove</button>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+      <div class="actions">
+        {#if isAdmin}
+          <button type="button" disabled={precBusy || precRules.length >= precCap} onclick={addRule} data-testid="cmdb-precedence-add">Add rule</button>
+          <button type="submit" class="primary" disabled={precBusy} data-testid="cmdb-precedence-save">Save precedence rules</button>
+        {:else}
+          <span class="muted">This needs the admin role.</span>
+        {/if}
+      </div>
+    </form>
+    {#if precMsg}
+      <p class={precFailed ? 'notice bad' : 'notice ok'} role={precFailed ? 'alert' : 'status'} data-testid="cmdb-precedence-result">{precMsg}</p>
+    {/if}
+    <details style="margin-top: var(--space-3);">
+      <summary>Built-in attribute catalog defaults ({catalog.length})</summary>
+      <div class="timeline" style="margin-top: var(--space-2);">
+        {#each catalog as c}
+          <div class="timeline-row">
+            <strong>{c.ci_type}.{c.name}</strong>
+            <span class="badge">{c.cardinality}</span>
+            {#if c.manual_only}<span class="badge">manual only</span>{/if}
+            {#if c.admin_only}<span class="badge warn">admin only</span>{/if}
+            <span class="muted">{c.default_precedence.join(' → ')}</span>
+          </div>
+        {/each}
+      </div>
+    </details>
   </div>
 
   <div class="card">
