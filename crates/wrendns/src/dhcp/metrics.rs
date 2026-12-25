@@ -89,13 +89,8 @@ pub(crate) fn is_serving_held_back(pool: &str) -> bool {
     held_back_slot().load().contains(pool)
 }
 
-/// Renders the DHCP metrics into `/metrics`.
-pub(crate) fn render(w: &mut PromWriter) {
-    let status = crate::api_backend::dhcp_handle().status();
-    if status.pools.is_empty() {
-        return;
-    }
-
+/// Replies whose boot or vendor options did not fit (OPS-906, OPS-907).
+fn render_left_out(w: &mut PromWriter) {
     w.family(
         "wrendns_dhcp_boot_left_out_total",
         "counter",
@@ -116,6 +111,16 @@ pub(crate) fn render(w: &mut PromWriter) {
         &[],
         VENDOR_LEFT_OUT.load(Ordering::Relaxed),
     );
+}
+
+/// Renders the DHCP metrics into `/metrics`.
+pub(crate) fn render(w: &mut PromWriter) {
+    let status = crate::api_backend::dhcp_handle().status();
+    if status.pools.is_empty() {
+        return;
+    }
+
+    render_left_out(w);
 
     w.family(
         "wrendns_dhcp_other_server_seen",

@@ -193,6 +193,25 @@ fn set_by_file(what: &str, name: &str) -> Problem {
     .hint("Change it in the configuration file. The UI shows it as set by file.")
 }
 
+/// REQ: OPS-906, OPS-907 (ADR-1210) - what the preview says when a pool's boot or vendor entries
+/// change: they can decide what code a device runs, or hand it to another controller.
+fn option_warnings(before: Option<&DhcpPoolConfig>, after: &DhcpPoolConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    if !after.vendor.is_empty() && before.is_none_or(|b| b.vendor != after.vendor) {
+        let classes: Vec<&str> = after.vendor.iter().map(|v| v.class.as_str()).collect();
+        out.push(format!(
+            "Vendor options: devices whose vendor class starts with {} are sent to the controllers and servers named here, and may take their settings from them. Check every address. Other devices are not affected.",
+            classes.join(", "),
+        ));
+    }
+    if !after.boot.is_empty() && before.is_none_or(|b| b.boot != after.boot) {
+        out.push(
+            "Network boot: a device on this network that boots from the network runs the file named here, with full control of that device. Check every server and file name. Devices that do not ask to boot are not affected.".to_owned(),
+        );
+    }
+    out
+}
+
 /// REQ: OPS-008 - plans a `PUT` or `DELETE` of a DHCP pool (see the module comment).
 pub(crate) fn plan_pool(
     src: &Sources,
@@ -269,25 +288,8 @@ pub(crate) fn plan_pool(
     {
         return Err(Problem::new(Code::MembersTooOld, msg));
     }
-    // REQ: OPS-907 (ADR-1210) - vendor options can hand a device to another controller.
-    if let Some(p) = merged.dhcp.pool.iter().find(|p| p.name.as_str() == name)
-        && !p.vendor.is_empty()
-        && before_pool.as_ref().is_none_or(|b| b.vendor != p.vendor)
-    {
-        let classes: Vec<&str> = p.vendor.iter().map(|v| v.class.as_str()).collect();
-        warnings_extra.push(format!(
-            "Vendor options: devices whose vendor class starts with {} are sent to the controllers and servers named here, and may take their settings from them. Check every address. Other devices are not affected.",
-            classes.join(", "),
-        ));
-    }
-    // REQ: OPS-906 (ADR-1210) - a boot entry decides what code a device runs, so the preview says so.
-    if let Some(p) = merged.dhcp.pool.iter().find(|p| p.name.as_str() == name)
-        && !p.boot.is_empty()
-        && before_pool.as_ref().is_none_or(|b| b.boot != p.boot)
-    {
-        warnings_extra.push(
-            "Network boot: a device on this network that boots from the network runs the file named here, with full control of that device. Check every server and file name. Devices that do not ask to boot are not affected.".to_owned(),
-        );
+    if let Some(p) = merged.dhcp.pool.iter().find(|p| p.name.as_str() == name) {
+        warnings_extra.extend(option_warnings(before_pool.as_ref(), p));
     }
     let after = merged
         .dhcp
