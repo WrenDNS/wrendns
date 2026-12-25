@@ -68,6 +68,8 @@ mod device_links;
 mod devices;
 mod dhcp;
 mod dhcp6;
+mod dhcp6_answer;
+mod dhcp6_probe;
 mod discovery;
 mod dns_provider;
 #[cfg(test)]

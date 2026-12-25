@@ -267,7 +267,12 @@ pub(crate) fn enforce_dhcp_v6(
     if after.dhcp.v6.is_default() || after.dhcp.v6 == before.dhcp.v6 {
         return Ok(());
     }
-    enforce(cluster, Feature::DhcpV6)
+    enforce(cluster, Feature::DhcpV6)?;
+    // REQ: OPS-908 (T52.5) - what devices get came later than listening.
+    if after.dhcp.v6.has_answer_settings() {
+        return enforce(cluster, Feature::DhcpV6Answers);
+    }
+    Ok(())
 }
 
 /// REQ: DSC-908 (T36.10a) - the gate for the first location: `Ok` unless `after` starts using

@@ -2631,7 +2631,7 @@ impl QueryHandler for Handler {
         self.0.keys.check(meta, id.as_ref(), clients) == crate::key_gate::Verdict::Known
     }
 
-    /// REQ: CLD-903 (ADR-1184) — the listeners ask once for each gated connection.
+    /// REQ: CLD-903 (ADR-1186) — the listeners ask once for each gated connection.
     fn knows(&self, meta: &RequestMeta) -> bool {
         let st = self.0.state.load();
         let clients = &st.policy.clients;
@@ -7260,7 +7260,7 @@ mod key_gate_tests {
         assert_eq!(p.keys.counts().0, [3, 0, 0]);
     }
 
-    /// REQ: CLD-903 (ADR-1184) — the question at the opening of a gated connection has the gate's own
+    /// REQ: CLD-903 (ADR-1186) — the question at the opening of a gated connection has the gate's own
     /// answer and counts nothing: the queries that follow are counted.
     #[tokio::test]
     async fn cld_903_knows_is_the_gates_answer_and_counts_nothing() {

@@ -10878,6 +10878,58 @@
         }
       }
     },
+    "/api/v1/dhcp/v6/check": {
+      "post": {
+        "tags": [
+          "dhcp"
+        ],
+        "summary": "Active DHCPv6 server check (\"Check now\").",
+        "description": "Sends one Information-request on each interface that the node listens on and lists the DHCPv6\nservers outside this cluster that answer: also those that give settings only, which devices never\nname (OPS-908, ADR-1210). Admin interactive session only, at most once in 10 seconds, audited as\n`dhcp.v6.check_now`; never reachable by agent tokens, and never run on a schedule.",
+        "operationId": "dhcp_v6_check_now",
+        "responses": {
+          "200": {
+            "description": "The check ran; lists the other DHCPv6 servers that answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DhcpV6CheckResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin session (`agent_not_allowed`, `reauth_required`, or `forbidden`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Checked too recently (`rate_limited`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The node does not listen for DHCPv6, or port 546 is in use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/discovery-settings/default": {
       "put": {
         "tags": [
@@ -29578,7 +29630,7 @@
       },
       "CloudHostedDevice": {
         "type": "object",
-        "description": "REQ: CLD-903 (T36.7, ADR-1184) — a device that used the names of the DNS site, as one node knows it.",
+        "description": "REQ: CLD-903 (T36.7, ADR-1186) — a device that used the names of the DNS site, as one node knows it.",
         "required": [
           "key"
         ],
@@ -37440,15 +37492,39 @@
           }
         }
       },
+      "DhcpV6CheckResponse": {
+        "type": "object",
+        "description": "Result of `POST /api/v1/dhcp/v6/check`.",
+        "required": [
+          "servers"
+        ],
+        "properties": {
+          "servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The identifiers (hexadecimal) of the DHCPv6 servers outside this cluster that answered."
+          }
+        }
+      },
       "DhcpV6Link": {
         "type": "object",
         "description": "One interface of the DHCPv6 listener.",
         "required": [
           "name",
           "listening",
-          "routerFlag"
+          "routerFlag",
+          "dns"
         ],
         "properties": {
+          "dns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The DNS servers that devices on it get when they ask. Empty: they get no answer."
+          },
           "listening": {
             "type": "boolean",
             "description": "Whether the node hears DHCPv6 messages on it."
@@ -37485,16 +37561,25 @@
       },
       "DhcpV6Status": {
         "type": "object",
-        "description": "REQ: OPS-908 (T52.4) - DHCPv6 on this node. It only listens: nothing is answered.",
+        "description": "REQ: OPS-908 (T52.4, T52.5) - DHCPv6 on this node: it listens, and when it was switched on the active\nnode answers with DNS settings. It never gives an address.",
         "required": [
           "enabled",
           "state",
+          "serve",
+          "answered",
+          "unanswered",
           "links",
           "messages",
           "serversSeenCount",
           "serversSeen"
         ],
         "properties": {
+          "answered": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Answers sent since the start.",
+            "minimum": 0
+          },
           "bindError": {
             "type": [
               "string",
@@ -37505,6 +37590,13 @@
           "enabled": {
             "type": "boolean",
             "description": "`[dhcp.v6] enabled`."
+          },
+          "heldBack": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why nothing is answered although the node was switched on."
           },
           "links": {
             "type": "array",
@@ -37534,6 +37626,10 @@
               "type": "string"
             }
           },
+          "serve": {
+            "type": "boolean",
+            "description": "`[node] dhcp_v6_serve`: this node was switched on for answers."
+          },
           "serversSeen": {
             "type": "array",
             "items": {
@@ -37548,7 +37644,19 @@
           },
           "state": {
             "type": "string",
-            "description": "`off` (not enabled, or not on this node), `listen_only`, or `bind_failed`."
+            "description": "`off` (not enabled, or not on this node), `listen_only`, `answering`, `standby` (ready, and\nanother node of the cluster answers), or `bind_failed`."
+          },
+          "unanswered": {
+            "type": "object",
+            "description": "Messages that got no answer while this node answered, by reason.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
           }
         }
       },

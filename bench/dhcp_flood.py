@@ -11,6 +11,7 @@ p50/p99 stay within tolerance under the DHCP flood.
 
 Usage:
   python3 bench/dhcp_flood.py --bin target/bench-fast/wrendns --rounds 4 --duration 10
+  python3 bench/dhcp_flood.py --v6 --rounds 4 --duration 10   (DHCPv6 on [::1]:547, OPS-908)
   python3 bench/dhcp_flood.py --target 127.0.0.1:5300 --dhcp-target 127.0.0.1:67 --rounds 4
 """
 
@@ -31,6 +32,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -88,6 +90,29 @@ def prebuild_frames(count: int = 4096) -> list[bytes]:
         "malformed_opts",
     )
     return [build_dhcp_packet(kinds[i % len(kinds)], i) for i in range(count)]
+
+
+def prebuild_frames_v6(count: int = 4096) -> list[bytes]:
+    """REQ: OPS-908 (T52.5 AC6) - Information-requests, Solicits, messages that name one of many servers
+    (each is a foreign server to record), and malformed frames."""
+
+    def option(code: int, value: bytes) -> bytes:
+        return struct.pack("!HH", code, len(value)) + value
+
+    out = []
+    for i in range(count):
+        xid = i.to_bytes(3, "big")
+        client = option(1, bytes([0, 3, 0, 1, 0x02, 0xF0]) + i.to_bytes(4, "big"))
+        out.append(
+            (
+                bytes([11]) + xid + client + option(6, bytes([0, 23, 0, 24])),
+                bytes([1]) + xid + client + option(3, bytes(12)),
+                bytes([3]) + xid + client + option(2, bytes([0, 4]) + i.to_bytes(16, "big")),
+                bytes([11]) + xid + bytes([0, 1, 0xFF, 0xFF]),
+                os.urandom(i % 60 + 1),
+            )[i % 5]
+        )
+    return out
 
 
 def parse_cpu_list(spec: str) -> set[int]:
@@ -148,7 +173,8 @@ class Flooder:
                 os.sched_setaffinity(0, self.cpu_set)
             except OSError:
                 pass
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        family = socket.AF_INET6 if ":" in self.target[0] else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_DGRAM)
         frames = self.frames
         n = len(frames)
         target = self.target
@@ -182,6 +208,19 @@ class Flooder:
         for w in self._workers:
             w.join(timeout=5.0)
         return sum(self._counts)
+
+
+def check_v6_heard() -> None:
+    """The flood counts only when the listener read it."""
+    url = f"http://127.0.0.1:{bench.METRICS_PORT}/metrics"
+    with urllib.request.urlopen(url, timeout=5) as r:
+        lines = r.read().decode().splitlines()
+    heard = sum(
+        float(ln.rsplit(" ", 1)[1]) for ln in lines if ln.startswith("wrendns_dhcp6_messages_total{")
+    )
+    print(f"DHCPv6 messages read by the node: {heard:,.0f}", file=sys.stderr)
+    if heard == 0:
+        raise SystemExit("FAIL: the node read no DHCPv6 message, so the flood proves nothing")
 
 
 def dhcp_server_config(
@@ -597,6 +636,7 @@ def main() -> int:
         action="store_true",
         help="3-node auto-failover DHCP flood bench verifying 0 election lease lapses and elect.ask RTT (T51.6 AC5)",
     )
+    ap.add_argument("--v6", action="store_true", help="flood DHCPv6 instead (T52.5 AC6)")
     ap.add_argument("--out", default=str(HERE / "results"))
     args = ap.parse_args()
 
@@ -609,8 +649,11 @@ def main() -> int:
 
     dh_host, dh_port_s = args.dhcp_target.rsplit(":", 1)
     dhcp_target = (dh_host, int(dh_port_s))
-
     frames = prebuild_frames()
+    if args.v6:
+        dhcp_target = ("::1", 547)
+        args.dhcp_target = "[::1]:547"
+        frames = prebuild_frames_v6()
 
     stub = None
     server = None
@@ -623,7 +666,8 @@ def main() -> int:
         dns_target = (h, int(p))
     else:
         cfg = d / "wrendns.toml"
-        cfg.write_text(dhcp_server_config(args.workers, d, f"udp://127.0.0.1:{bench.STUB_PORT}"))
+        text = dhcp_server_config(args.workers, d, f"udp://127.0.0.1:{bench.STUB_PORT}")
+        cfg.write_text(text + ("\n[dhcp.v6]\nenabled = true\n" if args.v6 else ""))
         stub = subprocess.Popen(
             pin_cmd(
                 [sys.executable, str(HERE / "stub_upstream.py"), "--port", str(bench.STUB_PORT)],
@@ -679,6 +723,8 @@ def main() -> int:
                     file=sys.stderr,
                 )
         rss = bench.proc_stats(server.pid) if server else None
+        if server and args.v6:
+            check_v6_heard()
     finally:
         bench.stop(server, "wrendns")
         bench.stop(stub, "stub upstream")
@@ -700,7 +746,7 @@ def main() -> int:
 
     summary = {
         "schema": 1,
-        "mode": "dhcp-flood",
+        "mode": "dhcp6-flood" if args.v6 else "dhcp-flood",
         "started": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "git": bench.git_info(),
         "host": bench.host_info(),

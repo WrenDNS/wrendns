@@ -497,7 +497,7 @@ async fn cld_902_api_mcp_cloud_status_requires_cloud_read_and_has_no_write_tools
     assert_eq!(parsed["hostedDevices"]["site"], "example-dns.wrendns.net");
 }
 
-// REQ: CLD-903, AGT-006 (T36.7 AC 7, ADR-1184) — the devices to move before an unlink: read by a viewer
+// REQ: CLD-903, AGT-006 (T36.7 AC 7, ADR-1186) — the devices to move before an unlink: read by a viewer
 // and with `cloud:read`, refused without it, and an unknown list says so.
 #[tokio::test]
 async fn cld_903_api_hosted_devices_lists_who_has_to_move() {

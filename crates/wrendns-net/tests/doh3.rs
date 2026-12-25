@@ -489,7 +489,7 @@ fn hosted_store(dir: &Path) -> (Arc<HostedCert>, Arc<CertStore>) {
     (Arc::clone(&hosted), CertStore::hosted_only(hosted))
 }
 
-/// REQ: CLD-903 (ADR-1184) — as `cld_903_dot_and_doh_connections_under_a_hosted_name_are_noted_once`.
+/// REQ: CLD-903 (ADR-1186) — as `cld_903_dot_and_doh_connections_under_a_hosted_name_are_noted_once`.
 #[tokio::test]
 async fn cld_903_a_doh3_connection_under_a_hosted_name_is_noted_once() {
     let dir = tempfile::tempdir().unwrap();
