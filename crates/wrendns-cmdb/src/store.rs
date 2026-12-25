@@ -285,6 +285,74 @@ const MIGRATIONS: &[&str] = &[
         response TEXT NOT NULL,
         at_ms INTEGER NOT NULL
     ) WITHOUT ROWID;",
+    // 4: definitive sources, precedence, per-CI pins/overrides/manual values, conflict mutes,
+    // and conflict-raised MACD requests (T31.14; DSC-904).
+    "ALTER TABLE ci ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE precedence (
+        id INTEGER PRIMARY KEY,
+        position INTEGER NOT NULL,
+        ci_type TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT '',
+        sources TEXT NOT NULL,
+        silent TEXT NOT NULL DEFAULT 'next',
+        hold_days INTEGER NOT NULL DEFAULT 7,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        UNIQUE (ci_type, attribute, scope)
+    );
+    CREATE INDEX precedence_by_type_attr ON precedence (ci_type, attribute, position);
+    CREATE TABLE ci_attr_pin (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        source TEXT NOT NULL,
+        accepted_values TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (uid, attribute)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_manual_attr (
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        value TEXT NOT NULL,
+        protected INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (uid, attribute)
+    ) WITHOUT ROWID;
+    CREATE TABLE ci_override (
+        uid TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        updated_by TEXT NOT NULL,
+        PRIMARY KEY (uid, position)
+    ) WITHOUT ROWID;
+    CREATE TABLE conflict_mute (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        definitive_value TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL,
+        expires_at INTEGER,
+        UNIQUE (uid, attribute)
+    );
+    CREATE INDEX conflict_mute_by_created ON conflict_mute (created_at, id);
+    CREATE TABLE conflict_macd_request (
+        id INTEGER PRIMARY KEY,
+        uid TEXT NOT NULL,
+        attribute TEXT NOT NULL,
+        from_value TEXT,
+        to_value TEXT,
+        source TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        state TEXT NOT NULL DEFAULT 'requested',
+        created_at INTEGER NOT NULL,
+        created_by TEXT NOT NULL
+    );
+    CREATE INDEX conflict_macd_by_uid ON conflict_macd_request (uid, attribute, state);",
 ];
 
 /// The primer of the stored bodies: the field names every record repeats (a raw-content
@@ -611,6 +679,10 @@ fn drop_orphan_bodies(tx: &Tx<'_>, used_before: i64) -> Result<u64> {
 pub fn maintain(tx: &Tx<'_>, now_ms: i64, max_disk_mib: u64) -> Result<Maintained> {
     let secs = now_ms / 1000;
     crate::review::expire(tx, now_ms)?;
+    tx.c.execute(
+        "DELETE FROM conflict_mute WHERE expires_at IS NOT NULL AND expires_at <= ?1",
+        [now_ms],
+    )?;
     tx.c.execute(
         "DELETE FROM window_mac WHERE window < ?1",
         [secs - COMPACT_AFTER_DAYS * DAY],

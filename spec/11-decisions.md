@@ -8415,6 +8415,22 @@ REQ: FLT-003, FLT-005, FLT-007, FLT-010, FLT-011, FLT-014, FLT-015, FLT-016, DNS
 
 **Consequences.** `postbuild.mjs`, the Playwright checks that state the budget (`obs_901`, `obs_902`, `api_910`), `spec/02`, `spec/07` and the bundle audit note say 600. The raise adds no code, so the UI and the image are the same size as before. The image gate (25 MiB per architecture, ADR-916) is unaffected: if all 40 KiB is used, that is under 0.2 % of it.
 
+## ADR-1181 — T31.14 CMDB definitive sources, precedence, silence, conflicts, and RBAC test seam (Proposed 2026-12-25; DSC-904; M31, T31.14; ADR-1004 §§5–6, ADR-1118)
+
+**Context.** `T31.14` implements `T31.3` steps 1–5 & 7 and ACs 1–9 & 11 inside `wrendns-cmdb` and `ui/src/cmdb/` (with step 6 / AC 10 conditional on `T25.18`, which is not built yet). Six implementation details were not fixed verbatim by `ADR-1004` or `docs/design/cmdb.md`; this record documents the conservative choices for owner confirmation.
+
+**Decision (Proposed).**
+1. **Per-pin `accepted_values` for conflict Accept.** `ci_attr_pin` stores `accepted_values` (JSON array of normalised strings observed when an operator clicked **Accept**). When that Step 1 pin wins, differing fresh values already in `accepted_values` do not re-open the conflict, avoiding wasting a `conflict_mute` slot while still alerting if a source later reports a brand-new value.
+2. **Conflict mute cap (`1,024`) defaults to `409` with opt-in `evict_oldest`.** `POST /api/v1/conflicts/{uid}/{attribute}/keep` prunes expired mutes first, refuses a new mute past `1,024` active mutes with `409 Conflict` naming the cap (`ADR-1004` §6), and supports `evict_oldest: true` to evict the oldest row (`ORDER BY created_at ASC, id ASC`) explicitly (`ADR-924` / `T31.3` AC 9).
+3. **Conflict-raised MACD staging table.** Because `T31.15` (full MACD lifecycle) lands after `T31.14`, **Raise a MACD** writes to an authored `conflict_macd_request` table (deduplicated per open `(uid, attribute)`) and records a `conflict_macd` decision row so `T31.15` can promote or display them cleanly without losing user intent.
+4. **Development operator token behind `dev-signin`.** `Config` adds optional `dev_operator_token` (`--dev-operator-token` / `WRENDNS_CMDB_DEV_OPERATOR_TOKEN`, min 16 chars), gated by the exact same `dev_signin_allowed(release_build)` refusal as `dev_token`, so Playwright tests can verify Operator UI hiding and `403` refusals on `protected` and `PUT /api/v1/precedence` against the real binary with zero release-build exposure.
+5. **Conditional `T25.18` mirror deferral.** `T25.18` (`[[group_link]]`) is not built yet, so per `ADR-1118` note (f) `T31.14` closes without step 6 / AC 10 while implementing `member_of` as a `set` union that never conflicts. Whichever of `T31.14` and `T25.18` lands second adds the read-only mirror line.
+6. **Backward-compatible backup `CORE_AUTHORED`.** Migration `#4` adds `precedence`, `ci_attr_pin`, `ci_manual_attr`, `ci_override`, `conflict_mute`, and `conflict_macd_request` to `AUTHORED` and `WIPE`, while `backup::parse()` requires only `CORE_AUTHORED` (`decision`, `ci_alias`, `xwalk`, `site_xwalk`) so older schema v1–v3 backups remain restorable.
+
+**Consequences.** Zero new runtime crates, zero node or hot-path changes, zero `ui/dist` changes, full ADR-910 default parity for `device.name` and `interface.addresses`, and deterministic five-step resolution, silence fallback/hold, conflict workflows, and admin-only `protected` and precedence enforcement.
+
+REQ: DSC-904, ADR-1004, ADR-1118.
+
 ## ADR-1220 — Device links in the cluster: where the rows live, when a node may say 401, and what a lost write leaves (Proposed 2026-12-25; T42.2, CLU-901; completes ADR-1123 points 1, 4, 5 and 16)
 
 **Context.** ADR-1123 decides the behaviour of device links and leaves the build open. T42.2 builds the store and its path between the nodes; no route uses them yet.

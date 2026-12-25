@@ -69,8 +69,13 @@ test.beforeAll(async () => {
   throw new Error(`the companion did not start:\n${log}`);
 });
 
-test.afterAll(() => {
-  proc?.kill();
+test.afterAll(async () => {
+  if (proc && proc.exitCode === null) {
+    await new Promise<void>((done) => {
+      proc?.once('exit', () => done());
+      proc?.kill();
+    });
+  }
 });
 
 /** What the TLS proxy in front of the companion would add. */
@@ -429,7 +434,7 @@ test.describe('signed in', () => {
   });
 
   test('dsc_918 t31_12 all pages have no horizontal scroll at 320px and 1280px', async ({ page }) => {
-    const routes = ['#/cis', `#/ci/${switchUid}`, '#/review', '#/quarantine', '#/sources', '#/status', '#/settings'];
+    const routes = ['#/cis', `#/ci/${switchUid}`, '#/review', '#/quarantine', '#/conflicts', '#/sources', '#/status', '#/settings'];
     for (const vp of [{ width: 320, height: 700 }, { width: 1280, height: 800 }]) {
       await page.setViewportSize(vp);
       for (const route of routes) {

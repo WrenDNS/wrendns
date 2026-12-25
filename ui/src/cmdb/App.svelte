@@ -11,6 +11,7 @@
   import CiDetail from './CiDetail.svelte';
   import Review from './Review.svelte';
   import Quarantine from './Quarantine.svelte';
+  import Conflicts from './Conflicts.svelte';
   import Sources from './Sources.svelte';
   import Status from './Status.svelte';
   import Settings from './Settings.svelte';
@@ -20,6 +21,7 @@
     | { name: 'ci'; uid: string }
     | { name: 'review' }
     | { name: 'quarantine' }
+    | { name: 'conflicts' }
     | { name: 'sources' }
     | { name: 'status' }
     | { name: 'settings' };
@@ -33,6 +35,7 @@
     switch (p) {
       case 'review': return { name: 'review' };
       case 'quarantine': return { name: 'quarantine' };
+      case 'conflicts': return { name: 'conflicts' };
       case 'sources': return { name: 'sources' };
       case 'status': return { name: 'status' };
       case 'settings': return { name: 'settings' };
@@ -99,6 +102,9 @@
           <a href="#/quarantine" aria-current={route.name === 'quarantine' ? 'page' : undefined}>
             Quarantine{#if status && status.quarantine_open > 0} <span class="badge bad">{status.quarantine_open}</span>{/if}
           </a>
+          <a href="#/conflicts" aria-current={route.name === 'conflicts' ? 'page' : undefined}>
+            Conflicts{#if status && status.conflicts_open > 0} <span class="badge warn">{status.conflicts_open}</span>{/if}
+          </a>
           <a href="#/sources" aria-current={route.name === 'sources' ? 'page' : undefined}>Sources</a>
           <a href="#/status" aria-current={route.name === 'status' ? 'page' : undefined}>Status</a>
           <a href="#/settings" aria-current={route.name === 'settings' ? 'page' : undefined}>Settings</a>
@@ -113,6 +119,9 @@
       </a>
       <a href="#/quarantine" aria-current={route.name === 'quarantine' ? 'page' : undefined}>
         Quarantine{#if status && status.quarantine_open > 0} <span class="badge bad">{status.quarantine_open}</span>{/if}
+      </a>
+      <a href="#/conflicts" aria-current={route.name === 'conflicts' ? 'page' : undefined}>
+        Conflicts{#if status && status.conflicts_open > 0} <span class="badge warn">{status.conflicts_open}</span>{/if}
       </a>
       <a href="#/sources" aria-current={route.name === 'sources' ? 'page' : undefined}>Sources</a>
       <a href="#/status" aria-current={route.name === 'status' ? 'page' : undefined}>Status</a>
@@ -136,6 +145,8 @@
         <Review {status} onchange={refresh} />
       {:else if route.name === 'quarantine'}
         <Quarantine {status} onchange={refresh} />
+      {:else if route.name === 'conflicts'}
+        <Conflicts {status} onchange={refresh} />
       {:else if route.name === 'sources'}
         <Sources {status} onchange={refresh} />
       {:else if route.name === 'settings'}
