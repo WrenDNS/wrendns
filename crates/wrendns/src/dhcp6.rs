@@ -129,6 +129,15 @@ impl Wire {
         listen_min_ms()
     }
 
+    /// [`REFRESH`], and shorter on the tests' loopback.
+    const fn refresh(&self) -> Duration {
+        if self.is_loopback() {
+            Duration::from_secs(2)
+        } else {
+            REFRESH
+        }
+    }
+
     fn links(&self) -> Vec<LinkAddrs> {
         std::fs::read_to_string(&self.interfaces)
             .map(|t| lan_links(&t))
@@ -273,6 +282,11 @@ impl Snapshot {
         self.servers.retain(|_, t| now.since(*t) < SERVER_KEEP_MS);
     }
 
+    /// A server that turns out to be a node of this cluster (it joined after it was seen) is none.
+    fn forget_known(&mut self, known: &[Vec<u8>]) {
+        self.servers.retain(|id, _| !known.contains(id));
+    }
+
     /// What the guard looks at. `level` is the privacy level: from 2 on, servers are only counted.
     fn guard_view(&self, level: u8, cluster: Option<String>, now: BootMs) -> GuardView {
         GuardView {
@@ -315,8 +329,6 @@ struct Params {
     /// This node's identifier (`None` while a node without a cluster was never switched on), or why
     /// there is none.
     identifier: Result<Option<Vec<u8>>, String>,
-    /// The identifiers that are not foreign.
-    known: Vec<Vec<u8>>,
     level: u8,
 }
 
@@ -328,7 +340,6 @@ impl Default for Params {
             reach: DnsReach::default(),
             role: Arc::new(Alone),
             identifier: Ok(None),
-            known: Vec::new(),
             level: 0,
         }
     }
@@ -337,25 +348,26 @@ impl Default for Params {
 impl Params {
     fn new(cfg: &Config, data_dir: &Path, role: Arc<dyn Role>) -> Self {
         let serve = cfg.node.dhcp_v6_serve;
-        let mut known = role.identifiers();
-        let identifier = match known.first() {
-            Some(own) => Ok(Some(own.clone())),
+        let identifier = match role.identifiers().into_iter().next() {
+            Some(own) => Ok(Some(own)),
             None => stored_id(data_dir, serve).map_err(|e| e.to_string()),
         };
-        if let Ok(Some(own)) = &identifier
-            && !known.contains(own)
-        {
-            known.push(own.clone());
-        }
         Self {
             v6: cfg.dhcp.v6.clone(),
             serve,
             reach: DnsReach::of(cfg),
             role,
             identifier,
-            known,
             level: cfg.telemetry.qlog.privacy_level,
         }
+    }
+
+    /// REQ: OPS-908, CLU-903 - the identifiers that are not foreign, as the cluster is now: members
+    /// join and leave without a reload here.
+    fn known(&self) -> Vec<Vec<u8>> {
+        let mut known = self.role.identifiers();
+        known.extend(self.identifier.iter().flatten().cloned());
+        known
     }
 }
 
@@ -441,6 +453,7 @@ impl Runtime {
             params: Arc::clone(&self.params),
             probed: Arc::clone(&self.probed),
             listener: None,
+            known: Vec::new(),
             s: Snapshot {
                 running: true,
                 ..Snapshot::default()
@@ -482,6 +495,7 @@ impl Runtime {
         for id in self.lock_probed().iter() {
             s.note_server(id.clone(), boot_now());
         }
+        s.forget_known(&p.known());
         let level = cfg.telemetry.qlog.privacy_level;
         s.guard_view(level, p.role.switch_on_refusal(), boot_now())
     }
@@ -505,7 +519,7 @@ impl Runtime {
             .map(|l| l.addrs.clone())
             .collect();
         let p = self.params.load();
-        let found = crate::dhcp6_probe::run(press, &links, &p.known)?;
+        let found = crate::dhcp6_probe::run(press, &links, &p.known())?;
         self.lock_probed().extend(found.iter().cloned());
         Ok(found.iter().map(|id| hex(id)).collect())
     }
@@ -598,6 +612,8 @@ struct Worker {
     params: Arc<ArcSwap<Params>>,
     probed: Arc<Mutex<Vec<Vec<u8>>>>,
     listener: Option<Listener>,
+    /// [`Params::known`], read again with the interfaces.
+    known: Vec<Vec<u8>>,
     s: Snapshot,
     budget: Budget,
 }
@@ -613,11 +629,12 @@ impl Worker {
         while !stop.load(Ordering::Acquire) {
             let p = self.params.load_full();
             let new = !followed.as_ref().is_some_and(|f| Arc::ptr_eq(f, &p));
-            if new || refreshed.is_none_or(|t| t.elapsed() >= REFRESH) {
+            if new || refreshed.is_none_or(|t| t.elapsed() >= self.wire.refresh()) {
                 refreshed = Some(Instant::now());
                 followed = Some(Arc::clone(&p));
                 p.role.refresh();
                 cluster = p.role.refusal();
+                self.known = p.known();
                 self.refresh(&p);
                 published = None;
             }
@@ -684,6 +701,7 @@ impl Worker {
             })
             .collect();
         self.s.forget_old(boot_now());
+        self.s.forget_known(&self.known);
     }
 
     /// REQ: OPS-908, OPS-905 - applies the guard. Every start begins with listen-only, whatever the
@@ -732,7 +750,7 @@ impl Worker {
             self.s.count("not_local");
             return;
         }
-        let Some(m) = self.s.hear(bytes, &p.known, boot_now()) else {
+        let Some(m) = self.s.hear(bytes, &self.known, boot_now()) else {
             return;
         };
         if !self.s.started || self.s.held_back.is_some() {

@@ -228,9 +228,9 @@ struct Node {
     generation: u64,
 }
 
-/// The active node or not, as the test says.
+/// The active node or not, and the members' identifiers, as the test says.
 #[derive(Default)]
-struct Switch(AtomicBool);
+struct Switch(AtomicBool, Mutex<Vec<Vec<u8>>>);
 
 impl Role for Switch {
     fn active(&self) -> bool {
@@ -240,7 +240,7 @@ impl Role for Switch {
         None
     }
     fn identifiers(&self) -> Vec<Vec<u8>> {
-        Vec::new()
+        self.1.lock().unwrap().clone()
     }
 }
 
@@ -398,6 +398,40 @@ fn clu_903_a_standby_is_silent_and_answers_after_the_failover() {
     assert!(n.ask(&message(11, &QUESTION)).is_some());
     n.role.0.store(false, Ordering::Release);
     assert!(n.ask(&message(11, &QUESTION)).is_none());
+    n.rt.stop();
+}
+
+/// REQ: OPS-908, CLU-903 (T52.5, review) - a member can join without a reload on this node.
+#[test]
+fn clu_903_a_member_that_joins_later_is_not_a_foreign_server() {
+    let own_id = vec![0, 4, 1, 1];
+    let mut n = Node::new(0);
+    n.cfg.node.dhcp_v6_serve = false;
+    n.role.1.lock().unwrap().push(own_id.clone());
+    n.apply();
+    let names_it = message(3, &[(1, &[0, 3, 1]), (2, &SERVER)]);
+    assert!(n.ask(&names_it).is_none());
+    wait(&n.rt, "the server", |s| s.servers.len() == 1);
+    assert_eq!(n.rt.guard(&n.cfg).servers_count, 1);
+
+    // It joins. The guard and "Check now" know it at once, without a reload.
+    n.role.1.lock().unwrap().push(SERVER.to_vec());
+    assert_eq!(n.rt.guard(&n.cfg).servers_count, 0);
+    let known = n.rt.params.load().known();
+    assert!(known.contains(&SERVER.to_vec()) && known.contains(&own_id));
+    let reply = message(7, &[(2, &SERVER)]);
+    assert_eq!(
+        crate::dhcp6_probe::answered_by(&reply, [1, 2, 3], &known),
+        None
+    );
+
+    // The listener learns it at its next refresh: the entry goes, and it is not recorded again.
+    wait(&n.rt, "the refresh", |s| s.servers.is_empty());
+    assert!(n.ask(&names_it).is_none());
+    wait(&n.rt, "the second message", |s| {
+        s.messages.get("request") == Some(&2)
+    });
+    assert!(n.rt.snap.load().servers.is_empty());
     n.rt.stop();
 }
 
