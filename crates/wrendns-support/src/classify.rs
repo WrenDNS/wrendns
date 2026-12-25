@@ -148,6 +148,13 @@ const TABLE: &[(&str, Class)] = &[
     ("dhcp.pool[].relay_agents[]", Scan),
     ("dhcp.pool[].router", Scan),
     ("dhcp.pool[].search[]", Scan),
+    // REQ: OPS-907, OPS-011 (T52.3) - vendor entries: a public product name, addresses, free text.
+    ("dhcp.pool[].vendor[].class", Plain),
+    ("dhcp.pool[].vendor[].controller", Scan),
+    ("dhcp.pool[].vendor[].sub_options[].ipv4[]", Scan),
+    ("dhcp.pool[].vendor[].sub_options[].text", Free),
+    ("dhcp.pool[].vendor[].tftp_name", Scan),
+    ("dhcp.pool[].vendor[].tftp_servers[]", Scan),
     ("dhcp.reservation[].client", Name(C::Device)),
     ("dhcp.reservation[].hostname", Name(C::Device)),
     ("dhcp.reservation[].ip", Scan),

@@ -60,6 +60,14 @@ pub(crate) fn record_boot_left_out() {
     BOOT_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
 }
 
+/// REQ: OPS-907 (T52.3) - the same for vendor options.
+static VENDOR_LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// Increments `wrendns_dhcp_vendor_left_out_total` by 1.
+pub(crate) fn record_vendor_left_out() {
+    VENDOR_LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Increments `wrendns_dhcp_discover_dropped_total` by 1.
 pub(crate) fn record_discover_dropped() {
     DISCOVER_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -97,6 +105,16 @@ pub(crate) fn render(w: &mut PromWriter) {
         "wrendns_dhcp_boot_left_out_total",
         &[],
         BOOT_LEFT_OUT.load(Ordering::Relaxed),
+    );
+    w.family(
+        "wrendns_dhcp_vendor_left_out_total",
+        "counter",
+        "Replies sent without the vendor options of the pool, because they did not fit.",
+    );
+    w.sample(
+        "wrendns_dhcp_vendor_left_out_total",
+        &[],
+        VENDOR_LEFT_OUT.load(Ordering::Relaxed),
     );
 
     w.family(

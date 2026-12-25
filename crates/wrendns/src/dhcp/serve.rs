@@ -9,7 +9,9 @@
 
 use std::net::Ipv4Addr;
 
-use wrendns_config::{DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig};
+use wrendns_config::{
+    DhcpBootClient, DhcpBootEntry, DhcpConfig, DhcpPoolConfig, DhcpSubOption, DhcpVendorEntry,
+};
 use wrendns_dhcp::rules::guard::{
     GatewayReadStatus, PoolRange, RouterDhcpRange, SwitchOnInput, SwitchOnOutcome, SwitchOnRefusal,
     UnreadablePolicy, switch_on_check,
@@ -23,7 +25,8 @@ use wrendns_dhcp::rules::pick::PoolDef;
 use wrendns_dhcp::status::HeldBack;
 use wrendns_dhcp::types::{BootMs, DurMs, LeaseRow};
 use wrendns_dhcp::wire::{
-    BootClient, BootReply, MessageType, Packet, Reply, ReplyConfig, build_reply, destination,
+    BootClient, BootReply, MessageType, Packet, Reply, ReplyConfig, SubValue, VendorReply,
+    build_reply, destination, encode_sub_options,
 };
 use wrendns_net::Ipv4Interface;
 
@@ -264,6 +267,45 @@ fn boot_for(entries: &[DhcpBootEntry], pkt: &Packet) -> Option<BootReply> {
     })
 }
 
+/// The typed value of one sub-option; `None` when it has none (the configuration check refuses it).
+fn sub_value(o: &DhcpSubOption) -> Option<(u8, SubValue)> {
+    let value = if !o.ipv4.is_empty() {
+        SubValue::Ipv4(o.ipv4.clone())
+    } else if let Some(t) = &o.text {
+        SubValue::Text(t.as_str().to_owned())
+    } else if let Some(n) = o.u8_value {
+        SubValue::U8(n)
+    } else if let Some(n) = o.u16_value {
+        SubValue::U16(n)
+    } else {
+        SubValue::U32(o.u32_value?)
+    };
+    Some((o.code, value))
+}
+
+/// REQ: OPS-907 (T52.3, ADR-1210) - what the pool tells the vendor class of `pkt`'s sender: the
+/// entry with the longest class that its option 60 starts with. `None` for a device without a
+/// match, and for a boot client, which has its own list.
+fn vendor_for(entries: &[DhcpVendorEntry], pkt: &Packet) -> Option<VendorReply> {
+    let class = &pkt.vendor_class;
+    if entries.is_empty() || class.is_empty() || pkt.boot_client().is_some() {
+        return None;
+    }
+    let e = entries
+        .iter()
+        .filter(|e| !e.class.is_empty() && class.starts_with(e.class.as_str().as_bytes()))
+        .max_by_key(|e| e.class.len())?;
+    let subs: Vec<(u8, SubValue)> = match e.controller {
+        Some(a) => vec![(1, SubValue::Ipv4(vec![a]))],
+        None => e.sub_options.iter().filter_map(sub_value).collect(),
+    };
+    Some(VendorReply {
+        sub_options: encode_sub_options(&subs)?,
+        tftp_name: e.tftp_name.as_ref().map(|n| n.as_str().to_owned()),
+        tftp_servers: e.tftp_servers.clone(),
+    })
+}
+
 /// Builds the wire [`ReplyConfig`] for `pool_cfg` and `server_ip`, as the client of `pkt` gets it.
 pub(crate) fn reply_config_for(
     pkt: &Packet,
@@ -291,6 +333,7 @@ pub(crate) fn reply_config_for(
             .collect(),
         lease_secs,
         boot: boot_for(&pool_cfg.boot, pkt),
+        vendor: vendor_for(&pool_cfg.vendor, pkt),
         t1_secs,
         t2_secs,
     }
@@ -559,7 +602,11 @@ where
         let rc = reply_config_for(pkt, pool_cfg, pool, server_ip, timers);
         let built = build_reply(&rc, pkt, &reply);
         if built.left_out {
-            super::metrics::record_boot_left_out();
+            if rc.boot.is_some() {
+                super::metrics::record_boot_left_out();
+            } else {
+                super::metrics::record_vendor_left_out();
+            }
         }
         let payload = built.bytes;
         let dest = destination(pkt, &reply, client_port, server_port);
@@ -749,6 +796,7 @@ mod tests {
             listen_only_min_secs: 600,
             relay_agents: Vec::new(),
             boot: Vec::new(),
+            vendor: Vec::new(),
         }
     }
 
@@ -1004,8 +1052,14 @@ mod tests {
 
     /// The OFFER and the ACK that a fresh node gives to the client of `disc`.
     fn offer_and_ack(entries: Vec<DhcpBootEntry>, disc: &Packet) -> [Vec<u8>; 2] {
+        let mut pool = sample_pool_cfg();
+        pool.boot = entries;
+        offer_and_ack_from(pool, disc)
+    }
+
+    fn offer_and_ack_from(pool: DhcpPoolConfig, disc: &Packet) -> [Vec<u8>; 2] {
         let mut cfg = sample_dhcp_cfg();
-        cfg.pool[0].boot = entries;
+        cfg.pool[0] = pool;
         let pools = pool_defs(&cfg);
         let server_ip = Ipv4Addr::new(192, 0, 2, 2);
         let now = BootMs::new(1_000_000);
@@ -1126,6 +1180,103 @@ mod tests {
             );
         }
         assert!(compared > 1_000, "{compared}");
+    }
+
+    /// The value of option `code` in a reply.
+    fn option_of(reply: &[u8], code: u8) -> Option<Vec<u8>> {
+        let mut rest = reply.get(240..)?;
+        while let [c, len, tail @ ..] = rest {
+            if *c == 255 {
+                break;
+            }
+            let (v, next) = tail.split_at_checked(usize::from(*len))?;
+            if *c == code {
+                return Some(v.to_vec());
+            }
+            rest = next;
+        }
+        None
+    }
+
+    fn vendor_pool() -> DhcpPoolConfig {
+        let text = |s: &str| SafeString::new(s).unwrap();
+        let entry = |class: &str| DhcpVendorEntry {
+            class: text(class),
+            controller: None,
+            sub_options: Vec::new(),
+            tftp_name: None,
+            tftp_servers: Vec::new(),
+        };
+        let mut pool = sample_pool_cfg();
+        pool.vendor = vec![
+            DhcpVendorEntry {
+                controller: Some(Ipv4Addr::new(192, 0, 2, 30)),
+                ..entry("ubnt")
+            },
+            DhcpVendorEntry {
+                tftp_name: Some(text("any.example.com")),
+                ..entry("examplephone")
+            },
+            DhcpVendorEntry {
+                tftp_servers: vec![Ipv4Addr::new(192, 0, 2, 31)],
+                ..entry("examplephone-7")
+            },
+        ];
+        pool
+    }
+
+    /// REQ: OPS-907 (T52.3 AC1, AC2) - the longest class that a device's option 60 starts with
+    /// wins, in the OFFER and the ACK, and the UniFi preset is `01 04` and the address.
+    #[test]
+    fn ops_907_the_longest_vendor_class_wins() {
+        let name = b"any.example.com".to_vec();
+        for (class, want) in [
+            (&b"ubnt"[..], [Some(vec![1, 4, 192, 0, 2, 30]), None, None]),
+            (b"examplephone-6", [None, Some(name), None]),
+            (b"examplephone-7.1", [None, None, Some(vec![192, 0, 2, 31])]),
+            (b"Ubnt", [None, None, None]),
+            (b"xubnt", [None, None, None]),
+        ] {
+            for reply in offer_and_ack_from(vendor_pool(), &boot_pkt(class, None, b"")) {
+                let got = [43, 66, 150].map(|code| option_of(&reply, code));
+                assert_eq!(got, want, "{class:?}");
+            }
+        }
+    }
+
+    /// REQ: OPS-907 (T52.3 AC1) - a device without a match gets the same bytes with and without
+    /// entries, and so does a boot client.
+    #[test]
+    fn ops_907_a_device_without_a_match_gets_the_same_bytes() {
+        let classes: [&[u8]; 8] = [
+            b"",
+            b"MSFT 5.0",
+            b"android-dhcp-16",
+            b"UBNT",
+            b"ubn",
+            b"PXEClient",
+            b"HTTPClient",
+            b"\xff\0",
+        ];
+        for class in classes {
+            for arch in [None, Some(0), Some(7), Some(16)] {
+                for size in [None, Some(576), Some(1500)] {
+                    let mut p = boot_pkt(class, arch, b"");
+                    p.max_size = size;
+                    assert_eq!(
+                        offer_and_ack_from(vendor_pool(), &p),
+                        offer_and_ack_from(sample_pool_cfg(), &p),
+                        "{class:?} {arch:?} {size:?}"
+                    );
+                }
+            }
+        }
+        // iPXE that also names a class of the list keeps to the boot list.
+        let p = boot_pkt(b"ubnt", None, b"iPXE");
+        assert_eq!(
+            offer_and_ack_from(vendor_pool(), &p),
+            offer_and_ack_from(sample_pool_cfg(), &p)
+        );
     }
 
     /// The four-byte value of option `code` in a reply.
