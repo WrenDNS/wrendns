@@ -638,10 +638,13 @@ impl Worker {
                 self.refresh(&p);
                 published = None;
             }
-            self.take_probed();
-            self.judge(&p, cluster.as_ref());
+            // REQ: CLU-004 - not per message: the guard reads the whole list of servers, and a flood must
+            // not make this thread take the DNS workers' time. New settings are judged at once (the
+            // refresh above clears `published`), and `answer` asks for the active node every time.
             if published.is_none_or(|t| t.elapsed() >= PUBLISH) {
                 published = Some(Instant::now());
+                self.take_probed();
+                self.judge(&p, cluster.as_ref());
                 self.publish(&p);
             }
             self.step(&p, &mut buf);
