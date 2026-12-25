@@ -128,7 +128,7 @@ Issue #114 asks for WrenDNS to replace NLnet Labs Unbound as a validating recurs
 
 | Feature | Unbound | WrenDNS today | Gap | Recommendation |
 |---|---|---|---|---|
-| DNS cookies, server side (RFC 7873, RFC 9018) | `answer-cookie` (added in a recent release; not sure which), `cookie-secret` | Parsed (`crates/wrendns-proto/src/edns.rs` `cookie`), never answered: `.cookie()` is used only in a test | M | built after this audit (T40.7, ADR-1202): `[edns] cookies`, off by default, a secret per node; the cluster-shared secret is open |
+| DNS cookies, server side (RFC 7873, RFC 9018) | `answer-cookie` (added in a recent release; not sure which), `cookie-secret` | Parsed (`crates/wrendns-proto/src/edns.rs` `cookie`), never answered: `.cookie()` is used only in a test | M | built after this audit (T40.7, ADR-1202, ADR-1204): `[edns] cookies`, off by default, with a secret shared by the cluster |
 | Padding (RFC 7830, RFC 8467) | `pad-responses`, `pad-queries` (for TLS) | Not found (`opt::PADDING` is defined in `crates/wrendns-proto/src/consts.rs` and used nowhere) | S | built after this audit (T40.7, ADR-1202): `[edns] padding`, off by default |
 | NSID (RFC 5001) | `nsid` | `[dns] nsid` (DNS-021, `schema.rs` `DnsConfig`) | 0 | parity |
 | Extended DNS errors (RFC 8914) | `ede`, `ede-serve-expired` | Blocked, stale, failed and bogus answers (DNS-013; `spec/03` §7) | 0 | already better (names the list and rule that blocked) |
