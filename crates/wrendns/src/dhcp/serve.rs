@@ -558,7 +558,7 @@ where
     let built = reply_opt.map(|reply| {
         let rc = reply_config_for(pkt, pool_cfg, pool, server_ip, timers);
         let built = build_reply(&rc, pkt, &reply);
-        if built.boot_left_out {
+        if built.left_out {
             super::metrics::record_boot_left_out();
         }
         let payload = built.bytes;

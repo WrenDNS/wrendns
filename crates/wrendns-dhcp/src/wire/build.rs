@@ -3,7 +3,9 @@
 
 use std::net::Ipv4Addr;
 
-use super::{BootReply, MAGIC, MAX_BOOT_FILE_LEN, MIN_REPLY_LEN, MessageType, Packet, Reply};
+use super::{
+    BootReply, MAGIC, MAX_BOOT_FILE_LEN, MIN_REPLY_LEN, MessageType, Packet, Reply, VendorReply,
+};
 
 /// The DHCP message size a client without option 57 is offered (576 less 28 of IP and UDP headers).
 const DEFAULT_MAX_MESSAGE: usize = 548;
@@ -52,6 +54,9 @@ pub struct ReplyConfig {
     pub lease_secs: u32,
     /// REQ: OPS-906 - what this boot client is told; `None` for every other client.
     pub boot: Option<BootReply>,
+    /// REQ: OPS-907 - what a client of this vendor class is told; `None` for every other client, and
+    /// never sent together with `boot`.
+    pub vendor: Option<VendorReply>,
     /// The renewal time T1 in seconds (option 58), as the lease rules decided it.
     pub t1_secs: u32,
     /// The rebinding time T2 in seconds (option 59), as the lease rules decided it.
@@ -104,13 +109,13 @@ fn put(b: &mut [u8], at: usize, v: &[u8]) {
     }
 }
 
-/// A reply packet, and whether its boot fields had to be left out.
+/// A reply packet, and whether its boot or vendor fields had to be left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Built {
     /// The packet.
     pub bytes: Vec<u8>,
-    /// The boot fields did not fit the client's size, so none of them was sent.
-    pub boot_left_out: bool,
+    /// The boot or vendor fields did not fit the client's size, so none of them was sent.
+    pub left_out: bool,
 }
 
 /// The packet of [`build_reply`].
@@ -119,32 +124,32 @@ pub fn build(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Vec<u8> {
 }
 
 /// The BOOTREPLY for `reply` to `p`. A NAK carries only the type and the server identifier; the ACK
-/// of an INFORM carries no lease times and no boot fields.
+/// of an INFORM carries no lease times and no boot or vendor fields.
 ///
 /// The reply fits the client's option 57 (576 when it sends none, at most 1500 with headers): the
 /// search list goes first, then the NTP servers, then the domain, then DNS addresses, and last the
-/// boot fields, all together (half a boot answer is worse than none).
+/// boot or vendor fields, all together (half a boot answer is worse than none).
 pub fn build_reply(c: &ReplyConfig, p: &Packet, reply: &Reply) -> Built {
-    let boots = c.boot.is_some()
+    let extras = (c.boot.is_some() || c.vendor.is_some())
         && matches!(reply.msg_type, MessageType::Offer | MessageType::Ack)
         && matches!(p.msg_type, MessageType::Discover | MessageType::Request);
-    if boots {
+    if extras {
         let (bytes, fits) = fit(c, p, *reply, true);
         if fits {
             return Built {
                 bytes,
-                boot_left_out: false,
+                left_out: false,
             };
         }
     }
     Built {
         bytes: fit(c, p, *reply, false).0,
-        boot_left_out: boots,
+        left_out: extras,
     }
 }
 
 /// The largest reply that fits, and whether it does.
-fn fit(c: &ReplyConfig, p: &Packet, reply: Reply, boot: bool) -> (Vec<u8>, bool) {
+fn fit(c: &ReplyConfig, p: &Packet, reply: Reply, extras: bool) -> (Vec<u8>, bool) {
     let max = budget(p);
     let with = |search, ntp, domain, dns| {
         build_with(
@@ -157,7 +162,7 @@ fn fit(c: &ReplyConfig, p: &Packet, reply: Reply, boot: bool) -> (Vec<u8>, bool)
                 domain,
                 dns,
             },
-            boot,
+            extras,
         )
     };
     for (search, ntp, domain) in [
@@ -180,6 +185,14 @@ fn fit(c: &ReplyConfig, p: &Packet, reply: Reply, boot: bool) -> (Vec<u8>, bool)
         }
         dns -= 1;
     }
+}
+
+/// Adds the options of a vendor entry.
+fn put_vendor(b: &mut Vec<u8>, v: &VendorReply) {
+    // An empty value writes no option.
+    opt(b, 43, &v.sub_options);
+    opt(b, 66, v.tftp_name.as_deref().unwrap_or("").as_bytes());
+    opt(b, 150, &ips(&v.tftp_servers));
 }
 
 /// Puts the boot fields into the header `b` and the options.
@@ -205,7 +218,7 @@ fn put_boot(b: &mut Vec<u8>, boot: &BootReply, p: &Packet) {
     }
 }
 
-fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep, boot: bool) -> Vec<u8> {
+fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep, extras: bool) -> Vec<u8> {
     let mut b = vec![0u8; 240];
     put(&mut b, 0, &[2, p.htype, p.hlen]); // BOOTREPLY, hardware type, hlen
     put(&mut b, 4, &p.xid.to_be_bytes());
@@ -255,8 +268,10 @@ fn build_with(c: &ReplyConfig, p: &Packet, reply: Reply, keep: Keep, boot: bool)
         }
         let bcast = u32::from(c.server_ip) | !u32::from(c.mask);
         opt(&mut b, 28, &Ipv4Addr::from(bcast).octets());
-        if let Some(boot) = c.boot.as_ref().filter(|_| boot) {
-            put_boot(&mut b, boot, p);
+        match (&c.boot, &c.vendor) {
+            (Some(boot), _) if extras => put_boot(&mut b, boot, p),
+            (None, Some(vendor)) if extras => put_vendor(&mut b, vendor),
+            _ => {}
         }
     }
     b.push(255);

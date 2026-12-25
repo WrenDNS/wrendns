@@ -12,6 +12,7 @@
 mod boot;
 mod build;
 mod parse;
+mod vendor;
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ use crate::types::ClientKey;
 pub use boot::{BootClient, BootReply, MACHINE_ID_LEN, MAX_BOOT_FILE_LEN, MAX_BOOT_URL_LEN};
 pub use build::{Built, ReplyConfig, build, build_reply, search_list};
 pub use parse::{MAX_PACKET_LEN, WireError, parse};
+pub use vendor::{MAX_VENDOR_LEN, SubValue, VendorReply, encode_sub_options};
 
 /// The magic cookie after the fixed header (RFC 2131 section 3).
 pub const MAGIC: [u8; 4] = [99, 130, 83, 99];
