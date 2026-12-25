@@ -248,6 +248,18 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         .map(|c| c.identity.meta.node_id.clone());
     let own_name = validate_node_name(&crate::http::node_name(&cfg)).unwrap_or_default();
 
+    // REQ: CLD-921 (spec/14 §4.6) — the public half is in the CA bundle that every member has.
+    let signer = match sources.cluster.clone() {
+        Some(c) => tokio::task::spawn_blocking(move || {
+            super::cluster_key::signing_spki(&c.identity.reload())
+        })
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    }
+    .map(|s| Fingerprint::of_spki(&s));
+
     let (disk_binding, fp, validity, req_disconnect, registry_names) = {
         let dir = data_dir.clone();
         let cluster = sources.cluster.clone();
@@ -382,6 +394,20 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         members.sort_by(|a, b| a.node_id.cmp(&b.node_id));
     }
 
+    // REQ: CLD-921 (spec/14 §3 "The broker's features") — a cloud that does not list the group gets
+    // no key, and the panel says so.
+    let unsupported = snap.as_ref().is_some_and(|s| {
+        s.state == TunnelState::Up
+            && !s
+                .broker_features
+                .iter()
+                .any(|f| f == wrendns_tunnel::cloud::CLOUD_VIEW_V1)
+    });
+    let signing_key_state = signer.map(|k| match super::cluster_key::state_word(&state, k) {
+        "unknown" if unsupported => "unsupported".to_owned(),
+        word => word.to_owned(),
+    });
+
     let pending_disconnect = req_disconnect
         || snap.as_ref().is_some_and(|s| s.disconnect_pending)
         || matches!(
@@ -469,6 +495,8 @@ pub(crate) async fn build_status(sources: Arc<Sources>) -> Result<CloudStatus, P
         renew_only,
         health_reasons,
         key_fingerprint: fp.map(Fingerprint::display_groups),
+        signing_key_fingerprint: signer.map(Fingerprint::display_groups),
+        signing_key_state,
         cert_not_before: validity.as_ref().map(|v| v.not_before),
         cert_not_after: validity.as_ref().map(|v| v.not_after),
         renew_at: validity
@@ -588,7 +616,7 @@ pub(crate) async fn start_link(
 
     // 4. Ensure this node's Ed25519 key exists, build CSR + fingerprint, and collect cluster
     //    registry members.
-    let (own_spki, fingerprint, csr, full_members, mut other_members) = {
+    let (own_spki, fingerprint, csr, full_members, mut other_members, signing_spki) = {
         let dir = data_dir.clone();
         let c = Arc::clone(&cluster);
         tokio::task::spawn_blocking(move || -> Result<_, Problem> {
@@ -622,7 +650,8 @@ pub(crate) async fn start_link(
                     spki: None,
                 });
             }
-            Ok((spki, fp, csr, full, others))
+            let signing_spki = super::cluster_key::signing_spki(&c.identity.reload());
+            Ok((spki, fp, csr, full, others, signing_spki))
         })
         .await
         .map_err(|e| Problem::internal(format!("cloud link worker failed: {e}")))??
@@ -655,6 +684,7 @@ pub(crate) async fn start_link(
         node_version: crate::build_info::VERSION.to_owned(),
         cluster_id: cluster.identity.meta.cluster_id.clone(),
         cluster_name: cluster.identity.meta.cluster_name.clone(),
+        signing_spki,
         node_id: cluster.identity.meta.node_id.clone(),
         node_name: validate_node_name(&crate::http::node_name(&cfg)).unwrap_or_default(),
         csr,
@@ -677,6 +707,10 @@ pub(crate) async fn start_link(
         expires_in: dev_auth.expires_in,
         interval: dev_auth.interval,
         fingerprint: fingerprint.display_groups(),
+        signing_key_fingerprint: request_input
+            .signing_spki
+            .as_deref()
+            .map(|s| Fingerprint::of_spki(s).display_groups()),
         members: member_previews,
     };
 

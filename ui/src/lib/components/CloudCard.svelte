@@ -94,7 +94,6 @@
         ['State', s.linked ? 'Linked' : 'Not linked', 'cloud-link-state', ''],
         s.linked && !!s.slug && ['Slug', s.suffix ? `${s.slug} (${s.slug}.${s.suffix})` : s.slug, 'cloud-slug', 'mono'],
         s.linked && !!s.tenantId && ['Tenant ID', s.tenantId, 'cloud-tenant', M],
-        s.linked && !!s.suffix && ['Suffix', s.suffix, 'cloud-suffix', 'mono'],
         s.linked && !!s.tunnelHost && ['Tunnel host', s.tunnelHost, 'cloud-tunnel-host', M],
         s.linked && !!s.portalBase && ['Portal', s.portalBase, 'cloud-portal', M],
         s.linked && [
@@ -104,6 +103,7 @@
           S,
         ],
         !!s.keyFingerprint && ['Cloud key fingerprint', s.keyFingerprint, 'cloud-fingerprint', M],
+        !!s.signingKeyFingerprint && ['Cluster key', join([s.signingKeyFingerprint, s.signingKeyState === 'pending' ? 'confirm in the portal' : s.signingKeyState]), 'cloud-signing-key', M],
         s.certNotAfter != null && [
           'Certificate',
           join([`Expires ${dateTime(s.certNotAfter)} (${ago(s.certNotAfter)})`, s.certNotBefore != null && `issued ${dateTime(s.certNotBefore)}`, s.renewAt != null && `renews ${dateTime(s.renewAt)}`]),
@@ -228,7 +228,7 @@
       const pb = portalBase.trim();
       const r = await api.cloudLinkStart(pb ? { portalBase: pb } : {});
       linkStart = { ...r, expiresAt: Math.round(Date.now() / 1000) + r.expiresIn };
-      linkPoll = { attemptId: r.attemptId, status: 'pending', notice: 'waiting for confirmation in the portal', offersNewKey: false };
+      linkPoll = { attemptId: r.attemptId, status: 'pending', offersNewKey: false };
       const seq = ++pollSeq;
       const ms = Math.max(1, r.interval || 5) * 1000;
       pollTimer = setTimeout(() => void runLinkPoll(r.attemptId, ms, seq), ms);
@@ -356,7 +356,7 @@
         {@const uri = linkStart.verificationUriComplete.startsWith('https://') ? linkStart.verificationUriComplete : linkStart.verificationUri.startsWith('https://') ? linkStart.verificationUri : '#'}
         <div class="notice my2" role="status" data-testid="cloud-link-flow">
           <div><strong>Confirm in portal:</strong> <code class="mono" data-testid="cloud-link-code">{linkStart.userCode}</code> · <a href={uri} target="_blank" rel="noreferrer" data-testid="cloud-link-uri">{linkStart.verificationUri}</a></div>
-          <div class="small muted">Expires {dateTime(linkStart.expiresAt)} ({linkStart.expiresIn} s) · Key: <code class="mono break-all">{linkStart.fingerprint}</code></div>
+          <div class="small muted">Expires {dateTime(linkStart.expiresAt)} ({linkStart.expiresIn} s) · Key: <code class="mono break-all">{linkStart.fingerprint}</code> · Cluster key: <code class="mono break-all">{linkStart.signingKeyFingerprint}</code></div>
           {#each linkStart.members as m (m.nodeId)}<div class="small mono break-all">{m.nodeId} ({m.name || 'no valid name'}): {m.fingerprint ?? 'no key'}</div>{/each}
           <div class="small mt2" class:bad-text={pollFailed} data-testid="cloud-link-poll-status">{pollText}</div>
           <div class="row mt2"><button type="button" onclick={cancelLink} data-testid="cloud-link-cancel">{linkPoll?.status === 'pending' ? 'Cancel' : 'Dismiss'}</button></div>

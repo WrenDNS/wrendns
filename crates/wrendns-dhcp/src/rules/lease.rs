@@ -1526,6 +1526,46 @@ mod tests {
         ClientKey::Mac([2, 0, 0, 0, 0, n])
     }
 
+    /// REQ: OPS-008 - a pool without T1 and T2 sends the timers that replies have always carried:
+    /// half the lease, and seven times its whole eighths.
+    #[test]
+    fn ops_008_default_timers_are_unchanged() {
+        let pool = pool();
+        assert_eq!((pool.t1_ms, pool.t2_ms), (None, None));
+        for l in (8..200_000u32).chain([2_592_000]) {
+            assert_eq!(
+                pool.reply_timers(i64::from(l) * 1000),
+                (l, l / 2, l / 8 * 7)
+            );
+        }
+    }
+
+    /// REQ: OPS-008 - whatever a stored pool says, T1 < T2 < lease; a bad pair gives the defaults,
+    /// and a lease shorter than the pool's uses them too.
+    #[test]
+    fn ops_008_bad_timers_fall_back_to_the_defaults() {
+        let mut pool = pool();
+        let lease_ms = pool.lease_ms;
+        let l = u32::try_from(lease_ms / 1000).unwrap();
+        let defaults = (l, l / 2, l / 8 * 7);
+        for (t1, t2) in [
+            (Some(l - 1), None),
+            (None, Some(l / 4)),
+            (Some(l), Some(l + 1)),
+            (Some(20), Some(20)),
+            (Some(30), Some(20)),
+            (Some(10), Some(l)),
+        ] {
+            pool.t1_ms = t1.map(|s| i64::from(s) * 1000);
+            pool.t2_ms = t2.map(|s| i64::from(s) * 1000);
+            assert_eq!(pool.reply_timers(lease_ms), defaults, "{t1:?} {t2:?}");
+        }
+        (pool.t1_ms, pool.t2_ms) = (Some(10_000), Some(20_000));
+        assert_eq!(pool.reply_timers(lease_ms), (l, 10, 20));
+        let short = pool.reply_timers(lease_ms / 2);
+        assert_eq!(short, (l / 2, l / 4, l / 2 / 8 * 7));
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn ops_008_lease_lifecycle() {

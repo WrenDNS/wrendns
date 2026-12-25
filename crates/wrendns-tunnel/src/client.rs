@@ -1160,6 +1160,22 @@ impl Ctl {
                             Metrics::bump(&conn.metrics().frames_ignored);
                         }
                     }
+                    // REQ: CLD-921 (§4.6) — a second answer with the same `request_id` can follow
+                    // `key_pending` when a tenant admin confirms, so an answer that settles
+                    // nothing here still goes to the owner of the request, who knows its ID.
+                    proto::Body::ClusterKeyResult(r)
+                        if sh
+                            .cfg
+                            .features
+                            .iter()
+                            .any(|f| f == crate::cloud::CLOUD_VIEW_V1) =>
+                    {
+                        if let Ok(mut q) = sh.up_queue.lock() {
+                            q.ack(&r.request_id);
+                            sh.status.set_identity_queue_len(q.len());
+                        }
+                        sh.emit_identity(IdentityEvent::ClusterKeyResult(r));
+                    }
                     proto::Body::MoveSlugRequest(r) => {
                         // §4.5: ignore unless it names our slug and targets another cluster.
                         if r.slug.eq_ignore_ascii_case(&sh.cfg.binding.slug)
@@ -1272,7 +1288,7 @@ impl Ctl {
         self.next_hb = now + sh.cfg.timeouts.heartbeat;
         // Re-send every standing `identity-v1` up request on a newly established full tunnel (§4.5).
         if let Ok(mut q) = sh.up_queue.lock() {
-            q.on_new_full_tunnel();
+            q.on_new_full_tunnel(h.features.iter().any(|f| f == crate::cloud::CLOUD_VIEW_V1));
         }
         self.flush_up_queue().await;
         Flow::Go
