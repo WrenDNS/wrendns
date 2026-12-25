@@ -17,7 +17,7 @@ const NOT_GLOBAL: &str = "outside IPv6 global unicast (2000::/3)";
 
 /// The refused IPv4 blocks: address, prefix length, why.
 const V4: &[(Ipv4Addr, u8, &str)] = &[
-    (Ipv4Addr::new(0, 0, 0, 0), 8, RESERVED),
+    (Ipv4Addr::UNSPECIFIED, 8, RESERVED),
     (Ipv4Addr::new(10, 0, 0, 0), 8, PRIVATE),
     (Ipv4Addr::new(100, 64, 0, 0), 10, CGNAT),
     (Ipv4Addr::new(127, 0, 0, 0), 8, LOOPBACK),

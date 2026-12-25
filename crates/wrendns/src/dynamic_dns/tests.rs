@@ -265,7 +265,7 @@ async fn dsc_915_the_write_itself_refuses_a_non_public_address() {
             .unwrap_err();
         assert!(e.to_string().contains("is not published"), "{a}: {e}");
     }
-    assert!(r.fake.calls().is_empty());
+    assert_eq!(r.fake.calls().len(), 0);
 }
 
 /// ADR-1083 point 2: with no read, a failed read, or no router that can say, nothing is published.
@@ -289,7 +289,7 @@ async fn dsc_915_no_router_read_publishes_nothing() {
     r.at(5110).await;
     r.wan(ONE);
     r.at(5120).await;
-    assert!(r.fake.calls().is_empty());
+    assert_eq!(r.fake.calls().len(), 0);
 }
 
 /// A record someone else made is left alone, whatever it holds, until an admin adopts it.
@@ -544,7 +544,7 @@ async fn dsc_915_only_the_designated_primary_writes() {
     r.wan(ONE);
     r.at(0).await;
     r.at(500).await;
-    assert!(r.fake.calls().is_empty());
+    assert_eq!(r.fake.calls().len(), 0);
     let v = r.op(DynamicDnsAction::Status).await.unwrap();
     assert!(
         v["blocked"].as_str().unwrap().contains("[discovery]"),
@@ -584,13 +584,13 @@ async fn dsc_915_a_node_that_is_not_the_primary_never_writes() {
 async fn dsc_915_off_reads_no_wan_address() {
     let h = harness("");
     let cfg = h.src.config.load_full();
-    assert!(cfg.dynamic_dns.is_empty());
+    assert_eq!(cfg.dynamic_dns.len(), 0);
     assert!(routers_needed(&h.src, &cfg).is_empty());
     let r = rig("fake-ddns-off", "enabled = false").await;
     r.wan(ONE);
     r.at(0).await;
     r.at(500).await;
-    assert!(r.fake.calls().is_empty());
+    assert_eq!(r.fake.calls().len(), 0);
     let cfg = r.h.src.config.load_full();
     assert!(routers_needed(&r.h.src, &cfg).is_empty());
 }
@@ -695,7 +695,7 @@ async fn dsc_915_the_entry_is_a_managed_audited_write() {
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v["impact"].as_str().unwrap().contains(NAME), "{v}");
-    assert!(h.src.config.load().dynamic_dns.is_empty());
+    assert_eq!(h.src.config.load().dynamic_dns.len(), 0);
     for (bad, says) in [
         (
             json!({"name": "wan.example.org", "provider": "fake-ddns-api"}),

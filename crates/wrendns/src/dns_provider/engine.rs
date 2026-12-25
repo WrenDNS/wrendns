@@ -303,6 +303,10 @@ impl Engine {
     }
 
     /// Forgets an entry that left the table.
+    #[allow(
+        dead_code,
+        reason = "`failures_among` drops the slots of removed entries; the tests use it"
+    )]
     pub(crate) fn forget(&self, name: &str) {
         lock(&self.slots).remove(name);
     }

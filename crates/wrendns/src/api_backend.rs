@@ -8112,7 +8112,7 @@ pub(crate) fn managed_impact(
             "Within 10 seconds on every node its devices go back to the names they had without it; the names under it stop being answered here.".into()
         }
         // The plans of the kinds added by T27.2 and T27.11 (ADR-1006) write their own impact.
-        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill, _) => String::new(), // rule_impact says it better
+        (ManagedKind::Rule | ManagedKind::Cache | ManagedKind::Support | ManagedKind::Updates | ManagedKind::Dnssec | ManagedKind::Filter | ManagedKind::Drill | ManagedKind::DynamicDns, _) => String::new(), // rule_impact says it better
         (ManagedKind::Sink, _) => {
             "Started, changed or stopped on every node within seconds, without a restart: a removed sink sends what it holds and ends, and the batches it kept on disk go.".into()
         }
@@ -8126,8 +8126,6 @@ pub(crate) fn managed_impact(
         (ManagedKind::DnsProvider, _) => {
             "Stored and shared by the cluster with no restart. No DNS answer changes: a provider is called only to write a record at the DNS host when an admin or a certificate or dynamic-DNS task asks, always through the write engine (dry run, ownership ledger, rate limits), and never on the query path.".into()
         }
-        // REQ: DSC-915 (T36.10e) - the plan of the kind writes its own impact.
-        (ManagedKind::DynamicDns, _) => String::new(),
         // REQ: OPS-008 (T51.3) - pools and reservations are stored; this build serves no address.
         (ManagedKind::DhcpPool | ManagedKind::DhcpReservation, _) => {
             "Stored and shared by the cluster with no restart. This build serves no DHCP address: nothing on the DNS path changes.".into()

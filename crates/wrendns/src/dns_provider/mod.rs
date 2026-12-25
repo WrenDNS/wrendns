@@ -285,6 +285,7 @@ impl std::error::Error for ProviderError {}
 /// everything around it (the zone and type rules, ownership, dry run, limits, audit).
 pub(crate) trait DnsProvider: Send + Sync + fmt::Debug {
     /// The kind, as the table spells it.
+    #[allow(dead_code, reason = "only the tests ask for it")]
     fn kind(&self) -> &'static str;
     /// Checks the credential and reports what it may change.
     fn scope(&self) -> Fut<'_, Scope>;

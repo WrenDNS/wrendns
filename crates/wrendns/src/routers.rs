@@ -1358,6 +1358,7 @@ const DEBOUNCE: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(15);
 
 /// One router's read state, as the loop keeps it between rounds.
+#[allow(clippy::struct_excessive_bools)] // each a fact of its own about the router's reads
 struct Slot {
     config: RouterConfig,
     /// Bumped when the settings change: a read still running for the old settings is dropped.
